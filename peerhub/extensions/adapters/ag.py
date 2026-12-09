@@ -74,33 +74,41 @@ def _letters(excluded: str = "") -> str:
 # last name of a path, ignoring `.` names, and reading one can hang. Without lookahead six words cost hundreds of
 # characters per use, so the run of letters, digits and `_` that starts that name is denied when it has 3 characters
 # in [cpanl][orup][nxl] or 4 in [cpanl][orup][mt][0-9], case-insensitively, and ends the name or precedes a dot
-# (`col.py` and `pol` too). A run followed by another character such as `-` is not a device (`con-x`, `HEAD~1`).
+# (`col.py` and `pol` too). In a Git operand a run followed by `-`, `+`, `~` or `@` is not a device (`con-x`, `HEAD~1`).
 _NAME = "[a-zA-Z0-9_]"
 _SAFE_RUN = (f"([{_letters('cpanl')}0-9_]{_NAME}*|[cpanlCPANL]({_NAME}?|{_NAME}{{4,}}|[{_letters('orup')}0-9_]{_NAME}*"
              f"|{_NAME}([{_letters('nxl')}0-9_]|[{_letters('mt')}0-9_]{_NAME}|{_NAME}[{_letters()}_])))")
 _WINDOWS_DEVICE_DIGITS = "\u00b9\u00b2\u00b3"  # superscript 1-3: COM and LPT with them are devices too
 
 
-def _check_operand(char: str, name: str, after_run: str, lead: str) -> str:
-    """#815: a check argument whose last name that is not `.` starts with a safe run, a dot or `lead`.
+def _check_operand(start: str, char: str, rest: str, name: str, after_run: str, lead: str) -> str:
+    """#815: a check argument whose path part has a last name, other than `.`, that starts with a safe run, a dot or
+    `lead`, optionally after `--` and an option name with `=`, whose value is checked the same way.
 
-    Names end at `/`, `:`, `=` (option values) and backslash runs; a backslash run ends before a name, so no odd run
-    ends the argument. `char` is any non-backslash character, `name` a name character, `after_run` what may follow
-    the leading run.
+    Names end at `/`, `:` and backslash runs; a backslash run ends before a name, so no odd run ends the argument.
+    The path part ends at the first `::` (a pytest node ID); `rest` follows it. The argument or option value starts
+    with `start` or one separator, never `-` (an option cluster such as `-cnul` reads `nul` as its config file), `@`
+    (an argument file), a backslash or `//` (the device namespace, `//./COM10`). `char` is a character of the path
+    part other than `:` or a backslash, `name` a name character and `after_run` what may follow the leading run.
     """
-    head = rf"(\\*{char})*(\\*[/:=]|\\+)"
+    head = rf"([/:]?{start}(:?\\*{char})*(\\*[/:]|\\+)|[/:])"
     last = rf"{_SAFE_RUN}({after_run}{name}*)?|\.*({lead}|\.{_NAME}){name}*"
-    return rf"({head})?({last})(\\*[/:=.])*|(\\*[/:=.])+"
+    return rf"(--)?({_NAME}[a-zA-Z0-9_-]*=)?(({head})?({last})(\\*[/:.])*(::(\\*{rest})*)?|/?[:.](\\*[/:.])*|/)|--"
 
 
 # #789: check arguments use the same quote rule as search operands, so `"a\" "; x; "` or `\"; x; "` cannot leave a
 # POSIX shell outside the quotes the matcher saw. Bare words carry no glob, tilde, comment or PowerShell array character,
-# which leaves ASCII letters, digits and `_+./:=-`. A quoted argument does not end in a backslash.
+# which leaves ASCII letters, digits and `_+./:=-`. A quoted argument does not end in a backslash. #815: a short
+# option cluster is bare, and `c` or `p` (pytest config file, pyright project) only ends it, so its value is a
+# separate, checked argument.
 _QUOTED_NAME_EXCLUDED = _QUOTED_ARG_EXCLUDED + "/:="
-_CHECK_ARG = (_check_operand("[a-zA-Z0-9_+./:=-]", "[a-zA-Z0-9_+.-]", "[+.-]", "[+-]") + '|"('
-              + _check_operand(f"[^{_QUOTED_ARG_EXCLUDED}]", f"[^{_QUOTED_NAME_EXCLUDED}]",
-                               f"[^{_QUOTED_NAME_EXCLUDED}a-zA-Z0-9_{_WINDOWS_DEVICE_DIGITS}]",
-                               f"[^{_QUOTED_NAME_EXCLUDED}a-zA-Z0-9_{_WINDOWS_DEVICE_DIGITS}. ]") + ')"')
+_QUOTED_LEAD_EXCLUDED = f"{_QUOTED_NAME_EXCLUDED}a-zA-Z0-9_{_WINDOWS_DEVICE_DIGITS}"
+_CHECK_ARG = ("-[abd-oq-zABD-OQ-Z0-9_]*[a-zA-Z0-9_]?|"
+              + _check_operand("[a-zA-Z0-9_+.]", "[a-zA-Z0-9_+./-]", "[a-zA-Z0-9_+./:=-]", "[a-zA-Z0-9_+.-]",
+                               "[+.-]", r"\+") + '|"('
+              + _check_operand(f"[^{_QUOTED_NAME_EXCLUDED}@-]", f"[^{_QUOTED_ARG_EXCLUDED}:=]",
+                               f"[^{_QUOTED_ARG_EXCLUDED}]", f"[^{_QUOTED_NAME_EXCLUDED}]", f"[^{_QUOTED_LEAD_EXCLUDED}]",
+                               f"[^{_QUOTED_LEAD_EXCLUDED}. @-]") + ')"')
 _COMMAND_ARGS = rf"( +({_CHECK_ARG}))* *"
 
 

@@ -270,11 +270,22 @@ def _classify(words: list[str], writable: bool, windows: bool) -> bool:
     # #832: diff and show run configured diff programs unless the guard flags come first.
     if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
         return all(_git_operand(arg) for arg in words[4:])
-    # #815: a path argument or option value (`--rootdir=nul`) can name a device. Devices exist only on Windows, so the
-    # POSIX reading, which drops the backslash of `c\on`, is not checked. A value attached to a short option (`-cnul`)
-    # is a known gap.
     return (writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
-            and not (windows and any(_names_device(word, "/\\:=") for word in words[3:])))
+            and all(_check_argument(word, windows) for word in words[3:]))
+
+
+def _check_argument(word: str, windows: bool) -> bool:
+    """#815: no argument file (`@x`), device namespace (`//./x`) or config or project file attached to a short option.
+
+    A path part (before a pytest `::`) or option value (`--rootdir=nul`) must not name a device. Devices exist only on
+    Windows, so the POSIX reading, which drops the backslash of `c\\on`, is not checked for them.
+    """
+    if re.match(r"-[^-cp]*[cp].", word):
+        return False
+    value = word.partition("=")[2] if "=" in word.split("::")[0] else word
+    if any(part.startswith("@") or re.match(r"[/\\]{2}", part) for part in {word, value}):
+        return False
+    return not (windows and _names_device(word.split("::")[0], "/\\:="))
 
 
 def oracle_allows(command: str, writable: bool) -> bool:
@@ -341,11 +352,22 @@ DENIED_WRITABLE = (
     "python -m pytest CON", "python -m pytest con.txt", "python -m pytest sub/Nul", "python -m pytest COM1.log",
     r"python -m pytest tests\CON", "python -m pytest -c CON", "python -m pytest --rootdir=nul", "python -m pytest CON/.",
     'python -m pytest "x/CON "', 'python -m pytest "CON .txt"', 'python -m pytest "LPT\u00b2"', 'python -m pyright "aux"',
+    # #815 review: an argument file, a device file before a pytest `::`, an attached config or project file, and the
+    # Windows device namespace
+    'python -m pytest "@CON"', "python -m pytest CON.py::test_a", "python -m pytest tests/nul.py::t",
+    "python -m pytest -cCON", "python -m pytest -cnul", "python -m pytest -qcnul", 'python -m pytest "-cCON"',
+    "python -m pyright -pCON", r"python -m pytest \\.\COM10", r'python -m pytest "\\.\pipe\x"',
+    "python -m pytest //./COM10", "python -m pytest --rootdir=//./COM10", r"python -m pytest --rootdir=\\.\COM10",
+    r'python -m pytest "--basetemp=\\.\pipe\x"', 'python -m pytest "--rootdir=@x"', "python -m pytest --rootdir=x/nul",
+    "python -m pytest -o cache_dir=//./x",
 )
 GRANTED_WRITABLE = (
     "python -m pytest console.py", "python -m pytest CONTRIBUTING.md", "python -m pytest nullable/",
     "python -m pytest -q --tb=line tests/x.py", 'python -m pytest -k "not slow"', r"python -m pytest tests\unit\x.py",
     'python -m pytest "tests/x.py::test_a[b-c]" -q', "python -m pytest -p no:cacheprovider", "python -m pytest .",
+    "python -m pytest -c pytest.ini", "python -m pytest -qc x.ini", "python -m pytest tests/x.py::CON",
+    "python -m pytest -rsxX", "python -m pytest -W error::DeprecationWarning", "python -m pytest /x/y.py",
+    "python -m pytest --",
 )
 
 
@@ -377,7 +399,7 @@ _FRAGMENTS = (
     "--max-depth=", "--hidden", "--pre=x", "-L", "--", "-", "--%", "x", "name", "a.b", "src", "src/", "jlink", "HEAD",
     "HEAD~1:", "main..HEAD", ".", "..", "/", "\\", "C:", "~", "'", '"', "*", "?", "[", "]", "{", "}", ",", "!", "$",
     "`", "%", "^", "&", "|", ";", "<", ">", "(", ")", "#", "@", ":", "=", " ", "\t", "\u00a0", "\u2013", "\u201c",
-    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""', "Con", "nul.txt", "com1",  # #815 device names
+    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""', "Con", "nul.txt", "com1", "-c", "::",  # #815
 )
 # Few characters joined into longer words reach quote adjacency, escaped quotes and dash words more often.
 _FOCUSED = ("-e", "-g", "--include", '"', '""', "-", ".", ":", "a", " ", "\\", "'", "#", "--", "-n", "x y", "/", "*")
