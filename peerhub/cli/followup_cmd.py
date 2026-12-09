@@ -111,6 +111,7 @@ def run_followup(args: argparse.Namespace) -> int:
         match args.followup_action:
             case "enqueue":
                 payload = _enqueue(args, scope)
+                _wake_worker(args.db, args.stream)
                 _emit(payload, json_output, lambda p: [f"{p['queue_id']}\t{p['state']}\t{p['delivery']}"])
             case "list":
                 payload = _list(args.db, scope, args.stream, args.after, args.include_terminal)
@@ -128,6 +129,17 @@ def run_followup(args: argparse.Namespace) -> int:
         error_line(refused.code, str(refused), refused.hint)
         return refused.rc
     return 0
+
+
+def _wake_worker(db: str, stream: str) -> None:
+    """Hint the run worker after a committed enqueue; a lost hint is recovered by the worker's scan, never an error."""
+    from peerhub.cli.run_scope import worker_wake
+
+    try:
+        if (wake := worker_wake(db)) is not None:
+            wake(stream)
+    except Exception:  # the entry is committed; the worker's startup and periodic scans find it
+        pass
 
 
 def resolve_scope(db: str) -> FollowupScope:

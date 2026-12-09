@@ -173,6 +173,30 @@ def test_direct_ask_winner_leaves_entries_pending_then_wakes_one_resume(env):
     assert starts(runtime.counter) == 3
 
 
+def test_direct_ask_without_stream_wakes_the_default_stream_and_survives_a_failed_wake(env):
+    db, runtime, scope, _ = env
+    chat = ask(db, PEER, "chat turn", request_id="c0", workspace=db.parent, runtime=runtime)
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ensure_schema(conn)
+        stage_sql(conn, scope, "chat-key", chat["stream_id"], SGEN, chat["record_id"], "queued", now=1.0)
+        conn.execute("COMMIT")
+    woken: list[str] = []
+
+    def lost(stream: str) -> None:
+        woken.append(stream)
+        raise OSError("wake file locked")
+
+    result = direct_ask(db, PEER, "direct", stream_id=None, request_id="c1", wake=lost, workspace=db.parent, runtime=runtime)
+    assert result["status"] == "delivered" and result["stream_id"] == chat["stream_id"]
+    assert woken == [chat["stream_id"]] and result["wake_error"] == "OSError"  # the committed turn outlives the hint
+    assert states(db) == ["pending"]
+    quiet: list[str] = []
+    assert direct_ask(db, PEER, "elsewhere", stream_id=STREAM, request_id="s1", wake=quiet.append,
+                      workspace=db.parent, runtime=runtime)["status"] == "delivered"
+    assert quiet == []  # nothing waits on STREAM: no wake
+
+
 def test_two_workers_and_a_direct_ask_race_for_one_stream_owner(env):
     db, runtime, scope, anchor = env
     stage(db, scope, ["a", "b"], anchor)

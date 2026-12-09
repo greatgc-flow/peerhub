@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,6 +11,19 @@ if TYPE_CHECKING:
     from peerhub.extensions.run_worker import RunScope, RunStatus
 
 RUNS_DB = "runs.db"
+RUNS_WAKE = "runs.wake"
+
+
+def worker_wake(db: str | Path) -> Callable[[str], None] | None:
+    """The run worker's wake hint beside the store, or None while detached runs are off or unavailable."""
+    try:
+        from peerhub.extensions import run_worker
+    except ImportError:
+        return None
+    if not run_worker.enabled():
+        return None
+    wake = run_worker.Wake(Path(db).parent / RUNS_WAKE)
+    return lambda _stream: wake.signal()
 
 
 def run_caller_id(detail: Mapping[str, object]) -> str:

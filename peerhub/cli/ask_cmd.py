@@ -530,6 +530,21 @@ def _explicit_db(args: argparse.Namespace) -> str | None:
     return str(args.db) if getattr(args, "db_source", None) == "explicit" else None
 
 
+def _direct_ask[AskFn: Callable[..., dict[str, Any]]](ask: AskFn) -> AskFn:
+    """Route an ask through the follow-up direct-ask path: its clean settlement advances waiting queue frontiers and
+    then wakes the run worker. Without the follow-up extension the ask runs unchanged."""
+    try:
+        from peerhub.extensions.followup_delivery import direct_ask
+    except ImportError:
+        return ask
+    from peerhub.cli.run_scope import worker_wake
+
+    def routed(db: str, peer: str, prompt: str, **options: Any) -> dict[str, Any]:
+        return direct_ask(db, peer, prompt, wake=worker_wake(db), ask_fn=ask, **options)
+
+    return cast(AskFn, routed)
+
+
 def run_ask(args: argparse.Namespace) -> int:
     from peerhub.cli.monitor_refresh import refresh_dispatch_quota
     from peerhub.extensions.adapters.profiles import DispatchConfigError, qualified_profile
@@ -613,7 +628,7 @@ def run_ask(args: argparse.Namespace) -> int:
             worker_options["_chain_binding"] = chain_binding
         if args.downstream_of is not None:
             worker_options["downstream_of"] = args.downstream_of
-        result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
+        result = _direct_ask(ask)(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,
                      task_class=args.task_class, usage_phase=args.usage_phase, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
