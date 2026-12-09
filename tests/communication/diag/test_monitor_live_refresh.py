@@ -708,8 +708,10 @@ def test_document_rows_are_the_text_the_static_expand_prints():
 
 
 def test_retained_block_pages_through_every_stored_session(tmp_path):
-    """#799: a read whose session sample stops at 100 of 130 retained rows; walking down the opened retained block
-    pages the store with the read's scope until every row was focused, and reads nothing after that."""
+    """A2 SESSIONS, design 08 test 46: the retained query's first 100 rows overlap the frame.
+
+    The boundary key must reach row 101 using one scoped read, even when the sample and cursor have different orders.
+    """
     from peerhub.cli.monitor_viewport import ViewState
     from tests.communication.bridge_helpers import bseed
     from tests.communication.harness.bridge import BridgeHarness
@@ -723,7 +725,7 @@ def test_retained_block_pages_through_every_stored_session(tmp_path):
             "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
             "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,?,?,?,?)",
             [(f"owned-{n:03}", f"external-{n}", n + 1, "ACTIVE" if n >= 3 else "LOST", now - 400, now - 401,
-              harness.ws.generation()) for n in range(130)])
+              harness.ws.generation()) for n in (*range(100, 108), *range(100))])
     payload = {**monitor_read_model.render_monitor_frame(harness.db_path, ["activity", "context"], read_at=now,
                                                          human=True),
                "selected_groups": ["activity", "context"]}
@@ -744,12 +746,22 @@ def test_retained_block_pages_through_every_stored_session(tmp_path):
     view.folds["retained"] = True
     assert [row.text for row in view.rows if row.id == "head:retained"] == ["retained 100/? loaded (3 LOST)"]
     seen = {view.focus_id}
+    loaded = [row for row in view.rows if row.group == "retained" and row.kind == "row"]
+    for _ in range(len(view.rows)):
+        if view.focus_id == loaded[-1].id:
+            break
+        view.handle("down")
+        seen.add(view.focus_id)
+    assert view.focus_id == loaded[-1].id and reads == []
+    view.handle("down")
+    assert reads == ["retained"] and view.focus_id not in seen
+    seen.add(view.focus_id)
     for _ in range(200):
         view.handle("down")
         seen.add(view.focus_id)
     retained = [row for row in view.rows if row.group == "retained" and row.kind == "row"]
-    assert [row.text for row in view.rows if row.id == "head:retained"] == ["130 retained (3 LOST)"]
-    assert len(retained) == 130 and {row.id for row in retained} <= seen and reads == ["retained", "retained"]
+    assert [row.text for row in view.rows if row.id == "head:retained"] == ["108 retained (3 LOST)"]
+    assert len(retained) == 108 and {row.id for row in retained} <= seen and reads == ["retained"]
     assert monitor._read_retained_page(harness.db_path, payload, pages, "retained") is False
 
 

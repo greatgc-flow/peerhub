@@ -1,14 +1,13 @@
 """The monitor viewport (design 08 D3): a window onto the document, with focus by row id, folds and panes.
 
 `ViewState(rows, height, *, load_more=None, build=None, details=None)` holds the cached document. Keys repaint from
-the cached rows and never read the store; the one exception is `load_more(group)`, called once when focus reaches the
-last loaded row of a block whose heading reports more rows in the store. `build(folds)` returns the document for the
+the cached rows. `load_more(group)` is called once when moving forward past the last loaded retained row, or when
+opening an empty retained block with more rows in the store. `build(folds)` returns the document for the
 user's fold state; without it a fold key records the state only. `details` maps `db` and `tokens` to the lines of the
 detail pane. Every action is read-only.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -31,7 +30,6 @@ LEGEND_HELP = ("Pool legend",
                "States: active (a process works now), idle (live, quiet up to 300 s), retained (stored, no live process)",
                "leads busy/total: leads with a running ask over all leads of the workspace")
 HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP)
-_LOADED = re.compile(r"(\d+)/(\d+|\?)\s+loaded")  # `?`: the store total is known after the first page
 _FOCUSABLE = {"heading", "row", "fold", "action"}
 
 
@@ -47,8 +45,7 @@ class ViewState:
         self.folds: dict[str, bool] = {}
         self.pane: list[str] | None = None
         self.pane_top = 0
-        self._saved: tuple[str, int] = ("", 0)
-        self._asked: set[tuple[str, str]] = set()
+        self._asked: set[str] = set()
         self.focus_id = next((row.id for row in self.rows if row.kind in _FOCUSABLE), "")
 
     # -- geometry ---------------------------------------------------------------------------------------------
@@ -112,12 +109,16 @@ class ViewState:
         if row_id:
             self.focus_id = row_id
             self._reveal()
-            self._maybe_load()
 
     def _move(self, step: int) -> None:
         ids = self._ids()
-        if ids:
+        at = ids.index(self.focus_id) if self.focus_id in ids else 0
+        boundary = self._page_boundary() if step > 0 and self.load_more is not None else ""
+        if boundary and at <= ids.index(boundary) < at + step:
+            self._load_page(boundary)
+            ids = self._ids()
             at = ids.index(self.focus_id) if self.focus_id in ids else 0
+        if ids:
             self._focus(ids[max(0, min(len(ids) - 1, at + step))])
 
     def _cycle(self, step: int) -> None:
@@ -129,23 +130,20 @@ class ViewState:
         ordered = ids[at + 1:] + ids[:at + 1] if step > 0 else ids[:at][::-1] + ids[at:][::-1]
         self._focus(next((row_id for row_id in ordered if row_id in heads), self.focus_id))
 
-    def _maybe_load(self) -> None:
-        """One scoped page read when focus reaches the last loaded row of a block with more rows in the store, or its
-        heading or fold line when none is loaded yet (a live sample without a retained row)."""
-        row = self.rows[self._index()] if self.rows else None
-        if row is None or self.load_more is None or row.kind not in {"row", "heading", "fold"}:
-            return
-        block = [other for other in self.rows if other.group == row.group]
-        loaded = [other for other in block if other.kind == "row"]
-        if (loaded[-1] if loaded else row).id != row.id:
-            return
-        head = next((other for other in block if other.kind == "heading"), None)
-        found = _LOADED.search(head.text) if head else None
-        more = found is not None and (found[2] == "?" or int(found[1]) < int(found[2]))
-        if found and more and (row.group, found[0]) not in self._asked:  # once per loaded count and total
-            self._asked.add((row.group, found[0]))
-            self.load_more(row.group)
-            self._maybe_load()  # a page that only told the total (`100/?` to `100/130`) reads the next one
+    def _page_boundary(self) -> str:
+        head = next((row for row in self.rows if row.id == "head:retained" and row.page_pending), None)
+        if head is None:
+            return ""
+        return next((row.id for row in reversed(self.rows) if row.group == "retained" and row.kind == "row"), head.id)
+
+    def _load_page(self, boundary: str) -> None:
+        if self.load_more is not None and boundary not in self._asked:
+            self._asked.add(boundary)
+            self.load_more("retained")
+
+    def reset_pages(self) -> None:
+        """Allow paging from the same boundary in a newly selected store scope."""
+        self._asked.clear()
 
     def _activate(self) -> None:
         row = self.rows[self._index()] if self.rows else None
@@ -170,26 +168,27 @@ class ViewState:
         row = self.rows[self._index()] if self.rows else None
         if row is None:
             return
-        if self.folds.get(row.group) is True or row.fold == "open":
+        head = f"head:{row.group}"
+        if self.folds.get(row.group) is True or any(other.id == head and other.fold == "open" for other in self.rows):
             self._set_fold(row.group, False)
-        else:
-            head = f"head:{row.group}"
-            if row.id != head and any(other.id == head for other in self.rows):
-                self._focus(head)
+        elif row.id != head and any(other.id == head for other in self.rows):
+            self._focus(head)
 
     def _toggle_all(self) -> None:
-        closed = {row.group for row in self.rows if row.kind == "fold" or (row.kind == "heading" and row.fold == "closed")}
-        opened = {group for group, value in self.folds.items() if value}
+        group = self.rows[self._index()].group if self.rows else ""
+        opened = {row.group for row in self.rows if row.kind == "heading" and row.fold == "open"}
+        closed = {row.group for row in self.rows if row.fold == "closed"} - opened
         if closed:
             self.folds.update(dict.fromkeys(closed, True))
         else:
             self.folds.update(dict.fromkeys(opened, False))
-        self._rebuild()
+        self._rebuild(prefer=(f"fold:{group}", f"head:{group}"))
 
     def _set_fold(self, group: str, value: bool) -> None:
         self.folds[group] = value
         self._rebuild(prefer=(f"fold:{group}", f"head:{group}"))
-        self._maybe_load()  # an opened block with no loaded row pages from its heading
+        if group == "retained" and value and self._page_boundary() == "head:retained":
+            self._load_page("head:retained")
 
     def _rebuild(self, prefer: tuple[str, ...] = ()) -> None:
         if self.build is None:
@@ -222,14 +221,12 @@ class ViewState:
 
     # -- panes ------------------------------------------------------------------------------------------------
     def _open_pane(self, lines: list[str]) -> None:
-        self._saved = (self.focus_id, self.top)
         self.pane, self.pane_top = lines, 0
 
     def _pane_key(self, key: str) -> bool:
         assert self.pane is not None
         if key == "esc":
             self.pane = None
-            self.focus_id, self.top = self._saved
             return True
         room = max(0, len(self.pane) - self.body)
         steps = {"down": 1, "up": -1, "pgdn": self.body, "pgup": -self.body}
@@ -246,13 +243,15 @@ class ViewState:
         """A tick or resize: new rows, focus stays on its id."""
         if height is not None:
             self.height = height
+            if self.pane is not None:
+                self.pane_top = min(self.pane_top, max(0, len(self.pane) - self.body))
         self._adopt(list(rows), self.rows)
 
     def trace_view(self) -> TraceView:
         """Focus and scroll for the key trace: the row id, its kind, `top` and the body height."""
         row = next((row for row in self.rows if row.id == self.focus_id), None)
-        kind = None if row is None else "heading" if row.kind == "heading" else "row" if row.kind == "row" else "action"
-        return TraceView(row.id if row else None, kind, self.top, self.body)
+        top = self.pane_top if self.pane is not None else self.top
+        return TraceView(row.id if row else None, row.kind if row else None, top, self.body)
 
     # -- painting ---------------------------------------------------------------------------------------------
     def footer(self) -> str:

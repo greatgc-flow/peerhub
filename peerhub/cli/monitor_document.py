@@ -8,7 +8,8 @@ API (package D's viewport builds on it):
 - `Row(id, group, kind, text, fold=None)`. `kind` is `heading`, `row`, `fold`, `action` (reserved: `[?]`, `[DB]`
   and `[Tokens]` are opened from the heading line that carries them) or `note` (a hint, legend or notice line that
   is not a focus target and gives way first). `fold` is `"closed"` on a fold line and on the heading of a block
-  folded down to its heading, `"open"` on the heading of a block the user opened.
+  folded down to its heading, `"open"` on an expanded block's heading. `page_pending` marks a retained heading with
+  more rows to read, even when the heading text is clipped.
 - Ids are scoped and never parsed from text: `head:attn` and `head:status` (the two header lines), `head:<group>`,
   `pool:<peer>:<pool_ref>`, `ask:<ask id>`, `actor:<public id>`, `fold:<group>`. A further line of the same entry
   appends `#<n>` (`pool:cc:quota:cc:C-7D#1`). Lines without a source id read `line:<group>:<n>`, which is stable
@@ -34,7 +35,7 @@ API (package D's viewport builds on it):
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from peerhub.cli.monitor_compact import (
@@ -81,6 +82,7 @@ class Row:
     kind: str  # heading | row | fold | action | note
     text: str
     fold: str | None = None
+    page_pending: bool = False
 
 
 @dataclass
@@ -113,9 +115,9 @@ class _Block:
     def rows(self) -> list[Row]:
         head = self.head
         if head and self.user is True:
-            head = [Row(head[0].id, head[0].group, head[0].kind, head[0].text, "open"), *head[1:]]
+            head = [replace(head[0], fold="open"), *head[1:]]
         elif head and not self.shown and self.units:
-            head = [Row(head[0].id, head[0].group, head[0].kind, head[0].text, "closed"), *head[1:]]
+            head = [replace(head[0], fold="closed"), *head[1:]]
         fold = self.fold()
         return [*head, *self.top, *(row for unit in self.units[:self.shown] for row in unit),
                 *([fold] if fold else []), *self.notes, *(self.tail if self.shown else [])]
@@ -301,8 +303,10 @@ def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str],
         if not fold:
             continue
         units = [[Row(row_id, group, "row", fit(text))] for row_id, text in rows]
+        pending = group == "retained" and (
+            sessions.retained_more or len(rows) < (sessions.retained_total or 0))
         block = _Block(group, [], units, zero_fold=True, fold_text=lambda _rest, _count, text=fold: fit(text),
-                       open_head=Row(f"head:{group}", group, "heading", fit(heading)))
+                       open_head=Row(f"head:{group}", group, "heading", fit(heading), page_pending=pending))
         # `+? ...`: a partial lookup, or a live sample that holds no retained row but stopped before the store's end
         block.hidden = int(not units and (sessions.partial if group == "unregistered" else sessions.retained_more))
         blocks.append(block)
@@ -382,12 +386,14 @@ def _adaptive_blocks(blocks: list[_Block], payload: dict[str, Any], facts: Frame
 
 def _initial(block: _Block, *, expand: bool) -> int:
     """The entries shown before the height fit: all when open, none when closed, else the compact cap."""
+    if block.user is False:
+        return 0
     if expand or block.user is True:
         if block.open_head:
             block.head = [block.open_head]
+        if expand and block.head and (block.units or block.head[0].page_pending):
+            block.head[0] = replace(block.head[0], fold="open")
         return len(block.units)
-    if block.user is False:
-        return 0
     cap = block.cap if block.cap is not None else CAPS.get(block.group)
     return len(block.units) if cap is None else min(cap, len(block.units))
 
