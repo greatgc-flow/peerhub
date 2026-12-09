@@ -1,2 +1,0 @@
-- ag and cc briefs now spell the exact granted forms: `git diff|show --no-ext-diff --no-textconv ARGS` (cc also `git log`), guard first, and ag `rg -g "DIR/**" PATTERN` instead of a path argument, so existing briefs stop hitting denied commands (#838).
-- `docs/permissions.md` lists the remaining Git grant residuals: clean filters, a junction that replaces a tracked directory, pathspec and Bash-glob name probes behind a link, and why no child-environment pin can disable diff programs without breaking eol, LFS or pathspec globs (#838).

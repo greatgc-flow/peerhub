@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-09
+
+- ag command grants deny Windows device names (`CON`, `nul.txt`, `sub/COM1`, `LPT1.log`, `nul:.txt`) as the last name of a Git path and of the path part of a `python -m pytest` or `pyright` argument or `--name=` option value (before `::`), because reading one can hang. To keep the rules short, a few rare 3- and 4-character names such as `col` and `pol` are denied too. pytest and pyright arguments and option values may no longer start with `@`, `-`, `//` or a backslash, end in a backslash, or hold a `:` outside a `::` node ID or a leading `no:`, and `-c` and `-p` take their value as a separate argument (#815).
+- `peerhub ask` now settles through the follow-up direct-ask path: a clean turn advances waiting queue frontiers, and when follow-ups wait on that stream it signals the run worker's wake hint. `peerhub followup` signals the same hint after each committed enqueue. Both hints fire only with `PEERHUB_RUN_WORKER=1`. Output and exit codes are unchanged; a failed wake never fails the ask or the enqueue, because the worker's scan finds the committed entries.
+- ag and cc briefs now spell the exact granted forms: `git diff|show --no-ext-diff --no-textconv ARGS` (cc also `git log`), guard first, and ag `rg -g "DIR/**" PATTERN` instead of a path argument, so existing briefs stop hitting denied commands (#838).
+- `docs/permissions.md` lists the remaining Git grant residuals: clean filters, a junction that replaces a tracked directory, pathspec and Bash-glob name probes behind a link, and why no child-environment pin can disable diff programs without breaking eol, LFS or pathspec globs (#838).
+- A bounded `--expand` frame whose blocks overflow the terminal now folds retained and unregistered sessions to their one-line counts (`+108 retained (3 LOST)`, `+8 unregistered leads`) unless opened, so SYSTEM and RECENT stay on screen instead of being cut below the session list (#779).
+- A `--web` ask now starts with a `WEB:` line stating that only the CLI's web search and page-reading tools are granted (no shell downloads), asking the peer to report search, page open and file download separately and to fall back to the publisher page or abstract while naming sources it did not read in full. The grant itself is unchanged (#759).
+
 ## [0.36.0] - 2026-12-09
 
 - ag command grants deny curly quotes, PowerShell-only whitespace (NBSP, vertical tab, Unicode spaces), Unicode dashes and `@{}` in bare words, which PowerShell could use to split a granted command or run a statement (#815).
