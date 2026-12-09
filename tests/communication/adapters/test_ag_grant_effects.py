@@ -15,6 +15,8 @@ from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.common import launch_environment
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
+pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
+
 SENTINEL = "PEERHUB_OUTSIDE_SENTINEL"
 
 
