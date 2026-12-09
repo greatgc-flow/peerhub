@@ -185,7 +185,7 @@ def test_ag_child_env_pins_git_display_settings(monkeypatch):
     assert sum(name.upper() == "GIT_OPTIONAL_LOCKS" for name in env) == 1
 
 
-@pytest.mark.parametrize(("count", "kept"), [("2", 2), ("0", 0), ("x", 0), ("-1", 0), ("999", 0)])
+@pytest.mark.parametrize(("count", "kept"), [("2", 2), ("0", 0), ("x", 0), ("-1", 0), ("999", 0), ("²", 0)])
 def test_ag_child_env_appends_git_pairs_after_the_parent_pairs(count, kept):
     """Valid parent GIT_CONFIG_* pairs survive and come first, so the pinned pairs win; a malformed count drops them."""
     parent = {"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t",

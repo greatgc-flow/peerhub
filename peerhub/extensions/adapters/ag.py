@@ -116,7 +116,7 @@ def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
     """GIT_OPTIONAL_LOCKS and the pinned GIT_CONFIG_* pairs, appended after valid parent pairs."""
     upper = {name.upper(): value for name, value in parent.items()}
     count = upper.get("GIT_CONFIG_COUNT", "0").strip()
-    start = int(count) if count.isdigit() and int(count) <= _MAX_PARENT_GIT_CONFIG else 0  # malformed: drop parent pairs
+    start = int(count) if re.fullmatch("[0-9]+", count) and int(count) <= _MAX_PARENT_GIT_CONFIG else 0  # malformed: drop parent pairs
     env = {"GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_PARAMETERS": "",
            "GIT_CONFIG_COUNT": str(start + len(_GIT_PINNED_CONFIG))}
     for offset, (key, value) in enumerate(_GIT_PINNED_CONFIG):
