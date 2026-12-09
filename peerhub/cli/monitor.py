@@ -236,14 +236,12 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
 
 
 def _human_rows(payload: dict[str, Any], *, view: str, width: int, height: int, color: bool, expand: bool = False,
-                links: bool = False, nearest_store: str | None = None,
-                folds: dict[str, bool] | None = None) -> list[Row]:
-    """The document the live viewport windows; `height` is the rows the screen offers, footer included."""
+                links: bool = False, folds: dict[str, bool] | None = None) -> list[Row]:
+    """Build viewport rows from prepared facts, with the footer included in `height`."""
     from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
     from peerhub.cli.monitor_view import document_rows
 
     unicode_ok, text_encoding = _stream_text(view)
-    payload = _human_payload(payload, view=view, links=links, nearest_store=nearest_store)
     return document_rows(payload, view="plain" if view == "plain" else "rich", color=color, unicode=unicode_ok,
                          width=width, height=height + FRAME_TRAILING_ROWS, expand=expand, text_encoding=text_encoding,
                          links=links, adaptive=not expand, folds=folds)
@@ -277,7 +275,7 @@ def _read_retained_page(db: str, payload: dict[str, Any], pages: dict[str, Any],
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.extensions.monitor_sessions import RetainedSessionScope, SessionPageError, read_retained_page
 
-    from peerhub.cli.monitor_layout import as_dict
+    from peerhub.cli.monitor_layout import as_dict, dict_items, group_data
 
     scope = as_dict(payload.get("_retained_session_scope"))
     if group != "retained" or not scope:
@@ -292,8 +290,11 @@ def _read_retained_page(db: str, payload: dict[str, Any], pages: dict[str, Any],
             active_handles=handles["active_handles"], lost_handles=handles["lost_handles"]))
     if pages["done"]:
         return False
+    context = group_data(as_dict(payload.get("groups")), "context")
+    shown = frozenset(str(actor["handle"]) for actor in dict_items(context.get("actors"))
+                      if actor.get("role") == "peer" and isinstance(actor.get("handle"), str))
     try:
-        page = read_retained_page(pages["scope"], pages["cursor"])
+        page = read_retained_page(pages["scope"], pages["cursor"], shown_handles=shown)
     except (SessionPageError, SchemaVersionError, sqlite3.Error, OSError):
         pages["done"] = True
         return False
@@ -446,8 +447,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
     def build_rows(folds: Any = None) -> list[Row]:
         return _human_rows(_with_retained_pages(shown["payload"], retained), view=effective_view, width=shown["width"],
-                           height=shown["rows"], color=color, expand=expand, links=links,
-                           nearest_store=get_nearest_store(), folds=folds)
+                           height=shown["rows"], color=color, expand=expand, links=links, folds=folds)
 
     def load_more(group: str) -> None:
         """The one store read a key can cause: the next scoped page of retained sessions (design 08 D3)."""
@@ -471,7 +471,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         from peerhub.cli.monitor_document import frame_columns
         from peerhub.cli.monitor_tokens_view import monitor_token_lines
 
-        lines = monitor_token_lines(shown.get("usable", []), frame_columns(shown["width"], False),
+        lines = monitor_token_lines(shown["payload"]["_usable_rows"], frame_columns(shown["width"], False),
                                     _stream_text(effective_view)[0])
         return ["TOKENS detail", "", *(lines or ["no token rows in this read"])]
 
@@ -480,9 +480,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         assert focus is not None
         before = focus.trace_view() if key_trace is not None and key_trace.enabled else None
         cause = "resize" if shown.get("rows") is not None and (width, rows) != (shown["width"], shown["rows"]) else "tick"
-        selection = payload.get("store_selection", {})
-        shown.update(payload=payload, width=width, rows=rows,
-                     usable=_usable_rows(Path(str(selection.get("path") or args.db)).resolve()))
+        old_scope = (shown.get("payload", {}).get("_retained_session_scope") or {}).get("source")
+        new_scope = (payload.get("_retained_session_scope") or {}).get("source")
+        if old_scope != new_scope:
+            retained.clear()
+            focus.reset_pages()
+        prepared = _human_payload(payload, view=effective_view, links=links, nearest_store=get_nearest_store())
+        shown.update(payload=prepared, width=width, rows=rows)
         focus.update(build_rows(focus.folds), height=rows)
         repainted = output.write(focus.paint())
         if before is not None and key_trace is not None:

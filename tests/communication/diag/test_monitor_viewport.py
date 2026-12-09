@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from peerhub.cli.monitor_document import Row
 from peerhub.cli.monitor_viewport import ViewState
+from tests.communication.diag.test_monitor_budget import actor, doc_payload, document
 
 
 def _doc(count: int = 212) -> list[Row]:
@@ -137,35 +138,80 @@ def test_tokens_detail_opens_from_sessions_heading():
 
 def test_down_across_loaded_boundary_loads_one_page():
     def doc(loaded: int) -> list[Row]:
-        return [Row("head:retained", "retained", "heading", f"RETAINED {loaded}/108 loaded", "open"),
+        return [Row("head:retained", "retained", "heading", f"RETAINED {loaded}/108 loaded", "open",
+                    page_pending=loaded < 108),
                 *(Row(f"actor:r{n}", "retained", "row", f"r{n}") for n in range(loaded))]
 
-    asked: list[str] = []
-    view = ViewState(doc(100), height=10, load_more=asked.append)
-    seen = _walk(view, 100)
-    assert asked == ["retained"] and seen[-1] == "actor:r99"
-    view.update(doc(108), height=10)
-    seen += _walk(view, 20)
-    assert len({*seen}) == 109 and asked == ["retained"]
-
-
-def test_unknown_retained_total_reads_until_the_rows_grow():
-    """#799: `retained 3/? loaded` asks once; a page that only reports the total asks for the next page at once."""
-    def doc(loaded: int, total: str) -> list[Row]:
-        head = f"retained {loaded}/{total} loaded" if total != str(loaded) else f"{loaded} retained"
-        return [Row("head:retained", "retained", "heading", head, "open"),
-                *(Row(f"actor:r{n}", "retained", "row", f"r{n}") for n in range(loaded))]
-
-    pages = iter([doc(3, "5"), doc(5, "5")])
     asked: list[str] = []
 
     def load_more(group: str) -> None:
         asked.append(group)
-        view.update(next(pages), height=10)
+        view.update(doc(108))
+
+    view = ViewState(doc(100), height=10, load_more=load_more)
+    seen = _walk(view, 100)
+    assert asked == [] and seen[-1] == "actor:r99"
+    view.handle("down")
+    assert view.focus_id == "actor:r100" and asked == ["retained"]
+    seen += _walk(view, 20)
+    assert len({*seen}) == 109 and asked == ["retained"]
+
+
+def test_repeat_at_unavailable_retained_boundary_does_not_fetch_again():
+    def doc(loaded: int, total: str) -> list[Row]:
+        head = f"retained {loaded}/{total} loaded" if total != str(loaded) else f"{loaded} retained"
+        return [Row("head:retained", "retained", "heading", head, "open", page_pending=total != str(loaded)),
+                *(Row(f"actor:r{n}", "retained", "row", f"r{n}") for n in range(loaded))]
+
+    asked: list[str] = []
+
+    def load_more(group: str) -> None:
+        asked.append(group)
+        view.update(doc(3, "5"))
 
     view = ViewState(doc(3, "?"), height=10, load_more=load_more)
-    seen = _walk(view, 3)
-    assert asked == ["retained", "retained"] and seen[-1] == "actor:r2"
-    seen += _walk(view, 5)
-    assert [row.text for row in view.rows][0] == "5 retained" and len({*seen} - {"head:retained"}) == 5
-    assert asked == ["retained", "retained"]
+    _walk(view, 3)
+    assert asked == []
+    _walk(view, 5)
+    assert view.focus_id == "actor:r2" and asked == ["retained"]
+
+
+def test_pane_returns_to_the_surviving_focus_after_resize():
+    rows = _doc(50)
+    view = ViewState(rows, height=10)
+    _walk(view, 30)
+    view.handle("?")
+    view.update([row for row in rows if row.id != rows[30].id], height=40)
+    view.handle("esc")
+    assert view.focus_id == rows[31].id
+    assert view.top <= len(view.rows) - view.body
+    assert rows[31] in view.window()
+
+
+def test_expand_view_can_collapse_and_reopen_default_folds():
+    """A2 compact/expanded SESSIONS and POOLS, design 08 tests 8, 14, 24 and RT26."""
+    actors = [actor(f"old-{i:03}", "lost" if i < 3 else "retained") for i in range(108)]
+    payload = doc_payload(pools=(3, 3), ended=150, actors=actors)
+
+    def build(folds):
+        return document(payload, layout="expand", height=50, folds=folds)
+
+    view = ViewState(build({}), height=50, build=build)
+    pool_ids = [row.id for row in view.rows if row.group == "pools" and row.kind == "row"]
+    assert len(pool_ids) == 6
+    for layout in ("compact", "adaptive"):
+        rows = document(payload, layout=layout, height=50)
+        assert [row.id for row in rows if row.group == "pools" and row.kind == "row"] == pool_ids
+        assert [row.text for row in rows if row.id == "fold:retained"] == ["+108 retained (3 LOST)"]
+    assert len(view.paint().splitlines()) == 50
+    view.handle(f"click:{next(i for i, row in enumerate(view.rows, 1) if row.id == 'head:retained')}:1")
+    view.handle("esc")
+    view.handle("down")
+    view.handle("left")
+    assert view.focus_id == "fold:retained"
+    assert next(row.text for row in view.rows if row.id == "fold:retained") == "+108 retained (3 LOST)"
+    view.handle("right")
+    assert sum(row.group == "retained" and row.kind == "row" for row in view.rows) == 108
+    view.handle("e")
+    assert view.focus_id == "fold:retained" and len(view.paint().splitlines()) == 50
+    assert not any(row.group == "retained" and row.kind == "row" for row in view.rows)

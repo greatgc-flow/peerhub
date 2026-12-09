@@ -18,6 +18,31 @@ def _retained_source(harness: BridgeHarness) -> str:
                                 human=True)["_retained_session_source"]
 
 
+def test_live_pages_do_not_reuse_rows_or_cursor_from_replaced_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.cli import monitor
+    from peerhub.extensions import monitor_sessions
+
+    def frame(source: str):
+        return {"_retained_session_scope": {"source": source, "read_at": 25.0},
+                "groups": {"context": {"data": {"actors": []}}}}
+
+    calls: list[tuple[str, str | None]] = []
+
+    def page(scope: monitor_sessions.RetainedSessionScope, cursor: str | None, *, shown_handles: frozenset[str]):
+        assert not shown_handles
+        calls.append((scope.source, cursor))
+        return monitor_sessions.RetainedSessionPage([{"id": scope.source}], 1, 0, "continuation")
+
+    monkeypatch.setattr(monitor_sessions, "read_retained_page", page)
+    pages = {}
+    old, new = frame("old"), frame("new")
+    assert monitor._read_retained_page("core.db", old, pages, "retained")
+    assert monitor._with_retained_pages(new, pages)["groups"]["context"]["data"]["actors"] == []
+    assert monitor._read_retained_page("core.db", new, pages, "retained")
+    assert monitor._with_retained_pages(new, pages)["groups"]["context"]["data"]["actors"] == [{"id": "new"}]
+    assert calls == [("old", None), ("new", None)]
+
+
 def test_retained_page_read_is_scoped_and_continues_once(tmp_path: Path) -> None:
     from peerhub.extensions.monitor_sessions import RetainedSessionScope, read_retained_page
 

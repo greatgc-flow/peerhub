@@ -174,6 +174,17 @@ def test_input_repaints_at_once_without_reading_the_store_and_cleans_up(monkeypa
     assert keys.closed and max(keys.timeouts) <= monitor.MONITOR_TICK_SECONDS
 
 
+def test_fold_keys_rebuild_from_the_shown_read(monkeypatch):
+    human_rows = monitor._human_rows
+    args, reads, writes = _watch(monkeypatch, FakeKeys([["e"], ["e"]]))
+    args.expand = True
+    usable_reads = []
+    monkeypatch.setattr(monitor, "_human_rows", human_rows)
+    monkeypatch.setattr(monitor, "_usable_rows", lambda store: usable_reads.append(store) or [])
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    assert len(reads) == len(usable_reads) == 1 and len(writes) == 3
+
+
 def test_cleanup_after_a_render_error(monkeypatch):
     keys = FakeKeys([])
 
@@ -288,6 +299,38 @@ def test_live_trace_does_not_count_suppressed_terminal_writes(monkeypatch, capsy
     assert [(e["cause"], e["repainted"], e["repaint_count"]) for e in changes] == [
         ("tick", True, 1), ("key:up", False, 1), ("tick", False, 1),
     ]
+
+
+def test_live_trace_records_pane_scroll_and_restores_console_after_write_error(monkeypatch, capsys):
+    kernel = FakeKernel32([key(0xBF, "?")], [key(0x22)])
+    open_keys = monitor._open_keys
+    args, reads, writes = _watch(monkeypatch, None)
+    monkeypatch.setattr(monitor, "_open_keys", open_keys)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1")
+    open_reader = _console.KeyReader.open
+    monkeypatch.setattr(_console.KeyReader, "open", lambda **kw: open_reader(kernel=kernel, **kw))
+    monkeypatch.setattr(monitor, "monotonic", lambda: 0.0)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 8)))
+
+    def write(self, frame):
+        if len(writes) == 2:
+            raise RuntimeError("frame write")
+        writes.append(frame)
+        return True
+
+    restored_modes = []
+    monkeypatch.setattr(_console.FrameOutput, "write", write)
+    monkeypatch.setattr(_console.FrameOutput, "close", lambda self: restored_modes.append(kernel.mode))
+    with pytest.raises(RuntimeError, match="frame write"):
+        monitor._run_monitor_grouped_watch(args, ["capacity"], {})
+    assert len(reads) == 1 and restored_modes == [0x0207]
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    scroll = next(event for event in events if event.get("cause") == "key:pgdn")
+    assert scroll["after"]["top"] > scroll["before"]["top"] == 0
+    assert not scroll["repainted"] and scroll["repaint_count"] == 2
+    assert events[-1]["stage"] == "restore" and events[-1]["ok"]
 
 
 def test_lookalike_rows_keep_distinct_focus_identity():

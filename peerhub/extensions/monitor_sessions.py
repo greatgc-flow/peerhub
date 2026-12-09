@@ -382,8 +382,13 @@ class RetainedSessionPage:
     next_cursor: str | None
 
 
-def read_retained_page(scope: RetainedSessionScope, cursor: str | None = None) -> RetainedSessionPage:
-    """Read up to 100 retained actors. The cursor binds to this store and view."""
+def read_retained_page(scope: RetainedSessionScope, cursor: str | None = None, *,
+                       shown_handles: frozenset[str] = frozenset()) -> RetainedSessionPage:
+    """Read a retained page scoped to this store and view.
+
+    The frame's sample and the retained cursor use different orderings. If the entire next page is already
+    shown, include its continuation in the same scoped read so one key can reach a new row.
+    """
     db_path = Path(scope.db_path).resolve()
     generation, error = workspace_generation(str(db_path))
     if error is not None or finite_number(scope.read_at, overflow_is_missing=True) is None:
@@ -408,11 +413,23 @@ def read_retained_page(scope: RetainedSessionScope, cursor: str | None = None) -
             raise SchemaVersionError(future_schema_message(schema, SUPPORTED_SCHEMA_VERSION))
         try:
             rows = session_rows(conn, after=after, retained=selection)
+            sampled = rows[:SESSION_PAGE_SIZE]
+            has_more = len(rows) > SESSION_PAGE_SIZE
+            if has_more and all(row["session_handle"] in shown_handles for row in sampled):
+                last = sampled[-1]
+                continuation = session_rows(
+                    conn, after=(last["stream_id"], last["peer_id"], last["session_handle"], last["session_generation"]),
+                    retained=selection,
+                )
+                sampled.extend(continuation[:SESSION_PAGE_SIZE])
+                has_more = len(continuation) > SESSION_PAGE_SIZE
         except sqlite3.OperationalError as exc:
             if not no_bridge_monitor_tables(conn, exc):
                 raise
             rows = []
-        sessions = _project_sessions(conn, rows[:SESSION_PAGE_SIZE])
+            sampled = []
+            has_more = False
+        sessions = _project_sessions(conn, sampled)
     if (workspace_generation(str(db_path)) != (generation, None)
             or session_scope_key(db_path, scope.workspace) != actor_scope):
         raise SessionPageError("selected session scope changed during the read")
@@ -424,7 +441,7 @@ def read_retained_page(scope: RetainedSessionScope, cursor: str | None = None) -
     last = sessions[-1]
     next_cursor = (encode_session_cursor(cursor_scope, (last["stream_id"], last["peer_id"],
                                                         last["handle"], last["generation"]))
-                   if len(rows) > SESSION_PAGE_SIZE else None)
+                   if has_more else None)
     return RetainedSessionPage(actors, int(rows[0]["total_sessions"]), int(rows[0]["total_lost"]), next_cursor)
 
 
