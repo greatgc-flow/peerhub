@@ -1274,7 +1274,7 @@ def _command_denial_events(command: str) -> list[dict]:
 @pytest.mark.parametrize(("command", "writable", "reason"), [
     ("gh issue view 1", True, "outside the writable grant"),
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
-    ("  git diff HEAD  ", True, "user deny rule or unknown"),
+    ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
     ("python -m pytest --version", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807

@@ -16,7 +16,7 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
-AG_READ_COMMANDS = "rg, git status, git diff, git log, git show, git ls-files"
+AG_READ_COMMANDS = "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, git show --no-ext-diff --no-textconv"
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
     "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg takes no path; Git paths are relative (no drive, leading slash or ..). "
@@ -49,7 +49,7 @@ def test_ag_brief_literal(writable, mode, commands):
     line = f"TOOLS: Shell commands granted for this {mode} ask: {commands}. {AG_RULES}"
     if not writable:
         line += " Read-only asks get no scratch grant."
-    line += "\nNo * or ? in git arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
+    line += "\ngit diff and git show take --no-ext-diff --no-textconv first. No * or ? in git arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief

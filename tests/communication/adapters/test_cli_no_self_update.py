@@ -42,14 +42,16 @@ def clean_parent_env(monkeypatch):
 
 
 def test_each_adapter_owns_its_switch_and_shared_code_names_none():
-    assert SPECS["cc"].launch_env == {"DISABLE_AUTOUPDATER": "1"} and SPECS["cc"].launch_args == ()
+    # #832: cc also carries the shared Git display pins, which are not a self-update switch.
+    assert {name: value for name, value in SPECS["cc"].launch_env.items() if not name.startswith("GIT_")} == {
+        "DISABLE_AUTOUPDATER": "1"} and SPECS["cc"].launch_args == ()
     assert SPECS["ag"].launch_env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" and SPECS["ag"].launch_args == ()
     assert SPECS["cx"].launch_env == {} and SPECS["cx"].launch_args == tuple(CX_LEAD)
 
 
 def test_launch_environment_overrides_whatever_the_parent_says_in_any_case():
     out = launch_environment(SPECS["cc"], {"disable_autoupdater": "0", "KEEP": "1"})
-    assert out == {"KEEP": "1", "DISABLE_AUTOUPDATER": "1"}
+    assert {name: value for name, value in out.items() if not name.startswith("GIT_")} == {"KEEP": "1", "DISABLE_AUTOUPDATER": "1"}
     assert launch_environment(SPECS["cx"], {"KEEP": "1"}) == {"KEEP": "1"}
 
 

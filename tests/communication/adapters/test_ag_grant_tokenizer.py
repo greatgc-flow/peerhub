@@ -224,7 +224,8 @@ def _search_allowed(args: list[str], switches: str, value_flags: str, long_value
 _GIT_FLAGS = {"--short", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--branch", "--oneline", "--stat",
               "--name-only", "--name-status", "--cached", "--staged", "--check", "--summary", "--no-color",
               "--no-ext-diff", "--no-textconv", "--max-count", "--untracked-files=no", "--untracked-files=normal",
-              "--untracked-files=all", "-sb", "-s", "-b", "-n", "-uno", "--"}
+              "-sb", "-s", "-b", "-n", "-uno", "--"}  # #832: all-untracked status lists names behind a junction
+_GIT_GUARD = ["--no-ext-diff", "--no-textconv"]
 _REV = r"[A-Za-z0-9_][A-Za-z0-9_.~@-]*(/[A-Za-z0-9_][A-Za-z0-9_.~@-]*)*"
 _PATH_SEGMENT = re.compile(r"\.|\.*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*")
 
@@ -252,8 +253,11 @@ def _classify(words: list[str], writable: bool) -> bool:
         if any(set(word) & set("*?[{") for word in words):
             return False
         return _search_allowed(words[1:], _GREP_SWITCHES, "ABCm", {"--include"}, False)
-    if words[:1] == ["git"] and len(words) > 1 and words[1] in ("status", "diff", "log", "show", "ls-files"):
+    if words[:1] == ["git"] and len(words) > 1 and words[1] in ("status", "log", "ls-files"):
         return all(_git_operand(arg) for arg in words[2:])
+    # #832: diff and show run configured diff programs unless the guard flags come first.
+    if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
+        return all(_git_operand(arg) for arg in words[4:])
     return writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
 
 
@@ -283,8 +287,9 @@ GRANTED = (
     'rg -nS -A 2 -t py -g "*.py" name', "rg --json --max-depth=2 -e name", "rg x -g '*.md'", 'rg "[ab]?"',
     'rg -n "pre-pr|pre_pr|ci_local"', r'rg -n "def ask\("', "rg -n 'abc'", r"rg 'a\.\.'", 'rg "a b" -g src/x.py',
     'rg "\u00e9\u00e8 \ud55c\uae00"', "rg --files --hidden", 'rg -F -e "--pre text"', "rg /api/", "rg -C 3 name",
-    "git status", "git status --short", "git diff HEAD -- peerhub/x.py", "git log -5 --oneline",
-    "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github", "git ls-files",
+    "git status", "git status --short", "git diff --no-ext-diff --no-textconv HEAD -- peerhub/x.py", "git log -5 --oneline",
+    "git show --no-ext-diff --no-textconv HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff --no-ext-diff --no-textconv origin/main -- .github",
+    "git ls-files", "git status --untracked-files=normal",
 )
 # The #780, #807 and #815 bypass corpus, the #787 link operands and shell syntax around granted commands.
 DENIED = (
@@ -300,6 +305,9 @@ DENIED = (
     "git diff -- C:x", "python -m pytest", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
     # MSYS grep globbing: --include ".*" becomes `. .. .git`, "*" lists links as paths, ".*" makes `..` a path
     'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"',
+    # #832: diff and show without the leading guard flags; all-untracked status
+    "git diff", "git show HEAD", "git diff --no-textconv --no-ext-diff", "git diff HEAD --no-ext-diff --no-textconv",
+    "git status --untracked-files=all", "git status -uall",
 )
 # Writable check commands: a POSIX shell reads an escaped quote where the matcher saw a closing one.
 DENIED_WRITABLE = (
@@ -325,7 +333,8 @@ def test_check_command_bypasses_are_outside_the_writable_grant(command):
     assert not _regex_allows(command, True) and not oracle_allows(command, True), command
 
 
-_HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -m pytest")
+_HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -m pytest",
+          "git diff --no-ext-diff --no-textconv", "git show --no-ext-diff --no-textconv")
 _FRAGMENTS = (
     "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",
     "--max-depth=", "--hidden", "--pre=x", "-L", "--", "-", "--%", "x", "name", "a.b", "src", "src/", "jlink", "HEAD",

@@ -1,4 +1,5 @@
-"""#787 and #788: run granted search and Git display commands for real under ag's grant and child environment."""
+"""#787, #788, #831 and #832: run granted Git display commands for real under the ag grant and the ag and cc child
+environments."""
 from __future__ import annotations
 
 import os
@@ -12,10 +13,12 @@ from pathlib import Path
 import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.adapters.common import launch_environment
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
+_G = "--no-ext-diff --no-textconv"  # #832 guard flags
 
 
 def _grants() -> list[list]:
@@ -79,9 +82,9 @@ def test_granted_git_display_keeps_the_index_and_skips_fsmonitor(fsmonitor_repo)
     repo, marker, base = fsmonitor_repo
     control = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
     assert any(_effects(repo, marker, "git status", control, 30))  # the fixture really shows the side effects
-    commands = ("git status", "git status --short", "git status -sb --porcelain=v2", "git diff", "git diff --stat",
-                "git diff HEAD -- f.txt", "git log --stat", "git log -1 --oneline", "git show --stat",
-                "git show HEAD:f.txt", "git ls-files", "git diff --cached")
+    commands = ("git status", "git status --short", "git status -sb --porcelain=v2", f"git diff {_G}",
+                f"git diff {_G} --stat", f"git diff {_G} HEAD -- f.txt", "git log --stat", "git log -1 --oneline",
+                f"git show {_G} --stat", f"git show {_G} HEAD:f.txt", "git ls-files", f"git diff {_G} --cached")
     for age, command in enumerate(commands, start=1):
         assert _granted(command), command
         assert _effects(repo, marker, command, _ag_env(base), age) == (False, False), command
@@ -93,7 +96,14 @@ def test_git_side_effect_overrides_stay_outside_the_grant():
                     "GIT_OPTIONAL_LOCKS=1 git status", "git status --refresh", "git update-index --refresh",
                     "git -C .. status", "git --git-dir=x status", "git --work-tree=.. status", "git status; git gc",
                     "git diff --ext-diff", "git diff --textconv", "git log --show-signature", "git diff --output=x",
-                    "git status && git config core.fsmonitor x", "set GIT_OPTIONAL_LOCKS=1&& git status"):
+                    "git status && git config core.fsmonitor x", "set GIT_OPTIONAL_LOCKS=1&& git status",
+                    # #832: diff and show need the guard flags first, in order, and cannot re-enable the programs.
+                    "git diff", "git show", "git diff HEAD", "git show --stat", "git diff --no-ext-diff",
+                    "git diff --no-textconv --no-ext-diff", f"git diff HEAD {_G}", f"git show {_G} --ext-diff",
+                    f"git diff {_G} --textconv", f"GIT_EXTERNAL_DIFF=x git diff {_G}",
+                    # #832: all-untracked status lists names behind a junction.
+                    "git status --untracked-files=all", "git status -uall", "git status -u",
+                    "git status --untracked-files", "git ls-files --others", "git ls-files -o"):
         assert not _granted(command), command
 
 
@@ -103,17 +113,19 @@ def test_ag_child_env_outranks_repository_git_config(fsmonitor_repo):
     repo, _, base = fsmonitor_repo
     _git(repo, "config", "log.showSignature", "true", env=base)
     _git(repo, "config", "diff.autoRefreshIndex", "true", env=base)
-    for key in ("core.fsmonitor", "diff.autoRefreshIndex", "log.showSignature"):
-        assert _git(repo, "config", "--get", key, env=_ag_env(base)).stdout.strip() == "false", key
+    _git(repo, "config", "status.showUntrackedFiles", "all", env=base)
+    for key, value in _PINNED:
+        assert _git(repo, "config", "--get", key, env=_ag_env(base)).stdout.strip() == value, key
     (repo / "f.txt").write_text("changed\n", encoding="utf-8")
-    assert "+changed" in _run(["git", "diff"], repo, _ag_env(base)).stdout
+    assert "+changed" in _run(shlex.split("git diff --no-ext-diff --no-textconv"), repo, _ag_env(base)).stdout
 
 
 def _pairs(env: dict[str, str]) -> list[tuple[str, str]]:
     return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
 
 
-_PINNED = [("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false")]
+_PINNED = [("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"),
+           ("status.showUntrackedFiles", "normal")]
 
 
 def test_ag_child_env_pins_git_display_settings(monkeypatch):
@@ -121,7 +133,7 @@ def test_ag_child_env_pins_git_display_settings(monkeypatch):
     monkeypatch.setenv("git_optional_locks", "1")
     monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     env = _ag_env()
-    assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_CONFIG_PARAMETERS"] == ""
+    assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_CONFIG_PARAMETERS"] == "" and env["GIT_PAGER"] == "cat"
     assert _pairs(env) == _PINNED
     assert sum(name.upper() == "GIT_OPTIONAL_LOCKS" for name in env) == 1
 
@@ -133,3 +145,76 @@ def test_ag_child_env_appends_git_pairs_after_the_parent_pairs(count, kept):
               "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "hook"}
     env = launch_environment(AgSpec(), parent, model_turn=True)
     assert _pairs(env) == [*[("user.name", "t"), ("core.fsmonitor", "hook")][:kept], *_PINNED]
+
+
+def _marker_command(tmp_path: Path, name: str, body: str = "") -> str:
+    script = tmp_path / f"{name}.py"
+    script.write_text(f"import sys\nopen({str(tmp_path / (name + '.ran'))!r}, 'a').write('x')\n{body}\n", encoding="utf-8")
+    return f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp_path):
+    """#832: diff.external, GIT_EXTERNAL_DIFF, diff.<driver>.command, textconv and pagers never run under the grant."""
+    repo, _, base = fsmonitor_repo
+    base = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+    (repo / ".gitattributes").write_text("*.txt diff=tc\n*.bin diff=drv\n", encoding="utf-8")
+    (repo / "b.bin").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", ".", env=base)
+    assert _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "attrs", env=base).returncode == 0
+    for key, name, body in (("diff.external", "external", ""), ("diff.drv.command", "driver", ""),
+                            ("diff.tc.textconv", "textconv", "sys.stdout.write(open(sys.argv[1]).read())"),
+                            ("core.pager", "pager", ""), ("pager.status", "pager_status", ""),
+                            ("pager.diff", "pager_diff", ""), ("gpg.program", "gpg", "")):
+        _git(repo, "config", key, _marker_command(tmp_path, name, body), env=base)
+    base["GIT_EXTERNAL_DIFF"] = _marker_command(tmp_path, "env_external")
+    (repo / "f.txt").write_text("changed\n", encoding="utf-8")
+    (repo / "b.bin").write_text("y\n", encoding="utf-8")
+
+    def ran(command: str, env: dict[str, str]) -> list[str]:
+        for marker in tmp_path.glob("*.ran"):
+            marker.unlink()
+        result = _run(shlex.split(command), repo, env)
+        assert result.returncode == 0, (command, result.stderr)
+        return sorted(marker.stem for marker in tmp_path.glob("*.ran"))
+
+    assert ran("git diff", base) == ["driver", "env_external"]  # the fixture really configures programs
+    assert ran("git show HEAD~1", base) == ["textconv"]
+    for command in (f"git diff {_G}", f"git diff {_G} HEAD", f"git diff {_G} --stat", f"git diff {_G} --cached",
+                    f"git diff {_G} HEAD~1 HEAD", f"git show {_G}", f"git show {_G} HEAD~1", f"git show {_G} HEAD:f.txt",
+                    "git log -2 --stat", "git log --name-status", "git status", "git status -sb", "git ls-files"):
+        assert _granted(command), command
+        assert ran(command, _ag_env(base)) == [], command
+
+
+def _link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":  # a junction needs no symlink privilege
+        assert subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True,
+                              check=False).returncode == 0
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
+def test_git_display_lists_nothing_behind_a_workspace_link(fsmonitor_repo, tmp_path, spec):
+    """#831/#832: Git for Windows walks junctions as directories. Under the child environment granted status, ls-files,
+    log and diff forms name no file behind a link out of the workspace, even when repository config asks for all
+    untracked files."""
+    repo, _, base = fsmonitor_repo
+    base = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("SECRET\n", encoding="utf-8")
+    _link(repo / "jlink", outside)
+    _git(repo, "config", "status.showUntrackedFiles", "all", env=base)
+    # Without the pin Git for Windows lists the name behind the junction; POSIX Git lists the symlink itself.
+    assert ("secret" if sys.platform == "win32" else "jlink") in _git(repo, "status", "--porcelain", env=base).stdout
+    env = launch_environment(spec, base, model_turn=True)
+    for command in ("git status", "git status --short", "git status -sb --porcelain=v2", "git status jlink",
+                    "git status --untracked-files=normal", "git ls-files", "git ls-files jlink/", "git log -- jlink",
+                    "git log --stat -- jlink/secret.txt", f"git diff {_G} -- jlink", f"git diff {_G} HEAD -- jlink/secret.txt",
+                    f"git diff {_G} jlink/secret.txt f.txt"):
+        assert _granted(command), command
+        result = _run(shlex.split(command), repo, env)
+        assert "secret" not in (result.stdout + result.stderr).lower(), (command, result.stdout)

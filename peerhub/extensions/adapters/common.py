@@ -26,6 +26,32 @@ WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path wa
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
+# #788/#832: granted Git display commands must not write .git/index, run configured programs or list files behind a
+# link. Optional locks off stops the status refresh write; diff refreshes the index without that check unless
+# diff.autoRefreshIndex is off. log.showSignature=false keeps config from running gpg on display. Git for Windows walks
+# junctions as directories, so all-untracked status mode would list names outside the workspace. GIT_PAGER=cat beats
+# core.pager and pager.<cmd> should a runner give Git a terminal. An empty diff.external is no remedy (Git spawns ""
+# and diff fails), so grants require --no-ext-diff --no-textconv where they can.
+# Environment config outranks repository config. The pairs follow any parent GIT_CONFIG_* entries, so later ones win;
+# a stray GIT_CONFIG_PARAMETERS, which Git reads after them, is cleared.
+_GIT_PINNED_CONFIG = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"),
+                      ("status.showUntrackedFiles", "normal"))
+_MAX_PARENT_GIT_CONFIG = 64
+
+
+def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
+    """GIT_OPTIONAL_LOCKS, GIT_PAGER and the pinned GIT_CONFIG_* pairs, appended after valid parent pairs."""
+    upper = {name.upper(): value for name, value in parent.items()}
+    count = upper.get("GIT_CONFIG_COUNT", "0").strip()
+    start = int(count) if re.fullmatch("[0-9]+", count) and int(count) <= _MAX_PARENT_GIT_CONFIG else 0  # malformed: drop parent pairs
+    env = {"GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_CONFIG_PARAMETERS": "",
+           "GIT_CONFIG_COUNT": str(start + len(_GIT_PINNED_CONFIG))}
+    for offset, (key, value) in enumerate(_GIT_PINNED_CONFIG):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    return env
+
+
 VERSION_CACHE_MAX_AGE_SECONDS = 900.0
 VERSION_PROBE_BACKOFF_SECONDS = 300.0
 PROBE_TIMEOUT_FLAGS = ("timed_out", "silence_timed_out", "drain_timed_out")

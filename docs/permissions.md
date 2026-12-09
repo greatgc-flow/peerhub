@@ -47,16 +47,21 @@ agy 1.5.25.
 ## cc (Claude Code)
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
-The grant covers `python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr`,
+The grant covers `python -m pytest`, `python -m pyright`,
 `git status|diff|log|show|ls-files|grep`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
 GitHub CLI use for peers. These rules apply to cc.
 
 Claude Code checks each segment of a chain or pipeline separately. Use one plain
-command per call. PeerHub clears `RIPGREP_CONFIG_PATH` and denies `rg --pre`,
-`--pre-glob`, `-z`/`--search-zip` and `--hostname-bin`. Git denials cover
-config overrides, `--output`, `--ext-diff`, `--textconv` and
-`git grep -O`/`--open-files-in-pager`. Other `gh` forms fall outside the
+command per call. `rg`, `grep` and `findstr` are denied: a path operand can name a symlink or junction that
+leads outside the workspace, and a Bash glob cannot tell a path from a pattern, so cc searches with its Grep
+and Glob tools ([#831](https://github.com/greatgc-flow/peerhub/issues/831)). PeerHub clears `RIPGREP_CONFIG_PATH` for those tools. Git denials cover
+config overrides, `--output`, `--ext-diff`, `--textconv`, `--show-signature`,
+`git grep -O`/`--open-files-in-pager`, `git grep --untracked`/`--no-index`, `git ls-files -o`/`--others`
+and `git status -u`/`--untracked-files`, because Git for Windows walks junctions as directories when it
+lists untracked files. The cc child environment carries the same Git display settings as ag (below). A Bash
+glob cannot require `--no-ext-diff --no-textconv`, so cc `git diff` and `git show` still run a configured
+`diff.external`, diff driver or textconv program. Other `gh` forms fall outside the
 allow rules and require approval in headless mode. Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
 Keep inherited permissions narrow because they can independently allow commands.
@@ -113,14 +118,14 @@ Both ag modes pass one `--settings` payload with anchored `command(regex:...)` a
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
-`--output` and `--ext-diff` are outside the grant. `rg` accepts only allowlisted search and display flags, such as `-n -i -S -w -F -l -c -v -o`,
+`--output`, `--ext-diff` and all-untracked status are outside the grant. `git diff` and `git show` must start with `--no-ext-diff --no-textconv`, because by default they run a configured `diff.external`, `GIT_EXTERNAL_DIFF`, diff driver or textconv program, and an empty `diff.external` override makes `git diff` fail ([#832](https://github.com/greatgc-flow/peerhub/issues/832)). `rg` accepts only allowlisted search and display flags, such as `-n -i -S -w -F -l -c -v -o`,
 `-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`. Every other flag is denied, including rg `--pre`, `-z` and
 `--hostname-bin`, which run programs (#780). A value attached to a flag (`-gNAME`, `--glob=NAME`) is a bare word without dots; other values follow the flag after a space, because Windows PowerShell splits a dash word at `.` or `:` (#789).
 `rg` takes no path argument: a path can name a symlink or junction that leads outside the workspace, and a static rule cannot see link targets. Without a path it searches the working directory and does not follow links ([#787](https://github.com/greatgc-flow/peerhub/issues/787)). `findstr /S` follows junctions, so `findstr` is outside the grant. `grep` is outside it too: on Windows it is the Git-for-Windows MSYS binary, whose runtime glob-expands arguments after PowerShell drops their quotes, so `--include ".*"` becomes `. .. .git`.
 Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` to list files, and `rg -g "DIR/**" TERM` to search a subtree.
 Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.
 Git pathspecs are bare relative paths with no drive, leading `/`, `~` or `..` segment. Keep `*` and `?` out of Git arguments.
-The ag child environment sets `GIT_OPTIONAL_LOCKS=0`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false` and `log.showSignature=false` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clears `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index` nor start a configured fsmonitor ([#788](https://github.com/greatgc-flow/peerhub/issues/788)). Other repository configuration, such as `diff.external`, textconv drivers and clean filters, still applies ([#832](https://github.com/greatgc-flow/peerhub/issues/832)).
+The ag and cc child environments set `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false`, `log.showSignature=false` and `status.showUntrackedFiles=normal` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clear `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index`, start a configured fsmonitor, gpg or pager, nor list untracked names behind a junction ([#788](https://github.com/greatgc-flow/peerhub/issues/788), [#832](https://github.com/greatgc-flow/peerhub/issues/832)). Clean filters (`filter.<driver>.clean` or `.process`) still run when status or diff hashes a changed worktree file, and Git reads a tracked path through a junction that replaced its directory; a pathspec can still probe whether a named file exists behind a link.
 The rules are matched as text. A token-level test oracle splits every granted command the way POSIX sh, PowerShell and cmd would and denies anything it cannot classify; it checks the rules in CI and does not run when agy does (#789). The grant assumes the caller trusts the workspace's code, filesystem links
 and CLI configuration. ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
 verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors

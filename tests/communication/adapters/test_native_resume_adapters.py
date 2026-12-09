@@ -83,18 +83,24 @@ def test_session_id_at_length_limit_and_missing_output(kind, sample):
 # #786: the cc Bash grant and its denies travel in the per-ask `--settings` file, not in argv.
 CC_ALLOW = [
     "Bash(python -m pytest:*)", "Bash(python -m pyright:*)",
-    "Bash(rg:*)", "Bash(grep:*)", "Bash(findstr:*)", "Bash(git status:*)", "Bash(git diff:*)",
+    "Bash(git status:*)", "Bash(git diff:*)",
     "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-files:*)", "Bash(git grep:*)",
     "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)",
     "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh run view:*)", "Bash(gh run list:*)",
 ]
 CC_BASE_DENY = [
-    "Bash(rg *--pre)", "Bash(rg *--pre *)", "Bash(rg *--pre=*)",
-    "Bash(rg *--pre-glob)", "Bash(rg *--pre-glob *)", "Bash(rg *--pre-glob=*)",
-    "Bash(rg *-*z*)", "Bash(rg *--search-zip*)", "Bash(rg *--hostname-bin*)",
+    # #831: search tools that follow a link operand are denied outright.
+    "Bash(rg:*)", "Bash(grep:*)", "Bash(findstr:*)",
     "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
     "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
     "Bash(git grep -*O*)", "Bash(git grep * -*O*)", "Bash(git grep *--open-files-in-pager*)",
+    # #831: untracked listings and searches walk junctions; --show-signature runs a configured gpg.program.
+    "Bash(git grep *--u*)", "Bash(git grep *--no-i*)", "Bash(git *--show-signature*)",
+    "Bash(git ls-files* -o*)", "Bash(git ls-files* --o*)",
+    *(f"Bash(git ls-files* -{a}{b}*)" for a in "cdmiskutvfz" for b in "cdmiskutvfzo"),
+    "Bash(git status* -u*)", "Bash(git status* --u*)",
+    *(f"Bash(git status* -{a}{b}*)" for a in "sbvz" for b in "sbvzu" if a + b != "sb"),
+    *(f"Bash(git status* -sb{c}*)" for c in "sbvzu"),
     *(f"Bash(gh {command}:*)" for command in (
         "actions-cache", "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
         "completion", "config", "extension", "gist", "gpg-key", "label", "org", "project", "release",
@@ -114,7 +120,7 @@ CC_QUOTE_DENY = [
     *(f"Bash(gh * -{first}{second}*)" for first in "acdhvw" for second in "acdhvw"),
     "Bash(*{*)", "Bash(*}*)", "Bash(*~*)", "Bash(*$*)", "Bash(*%*)", "Bash(*`*)",
     'Bash(*"*)', "Bash(*'*)", "Bash(*\\*)",
-    "Bash(python *:/*)", "Bash(rg *:/*)", "Bash(grep *:/*)", "Bash(findstr *:/*)", "Bash(git *:/*)",
+    "Bash(python *:/*)", "Bash(git *:/*)",
     "Bash(*/../*)", "Bash(*/..)", "Bash(*/.. *)",
     "Bash(* /*)", "Bash(* ..)", "Bash(* .. *)", "Bash(* ../*)",
     "Bash(*=/*)", "Bash(*=..)", "Bash(*=.. *)", "Bash(*=../*)",
@@ -183,6 +189,34 @@ def test_cc_denies_shell_helper_flags(command):
     assert not _cc_grant_allows(command, writable=True)
 
 
+@pytest.mark.parametrize("command", [
+    # #831: a search path operand can name a symlink or junction; a Bash glob cannot tell it from a pattern.
+    "rg x jlink", "rg -n x ./jlink", "rg --files jlink", "rg x", "grep -rn x jlink", "grep x f", "findstr /S x *.txt",
+    # Git for Windows walks junctions as directories: untracked listings and searches read behind them.
+    "git grep --untracked x", "git grep -n x --untracked", "git grep --untr x", "git grep --no-index x jlink",
+    "git grep --no-ind x", "git ls-files -o", "git ls-files --others", "git ls-files --oth jlink", "git ls-files -co",
+    "git ls-files -cdo", "git ls-files -s -o", "git status -u", "git status -uall", "git status --untracked-files=all",
+    "git status --untracked-files", "git status --unt=all", "git status -su", "git status -sbu", "git status -bu",
+    "git status -s -uall", "git status -zsu",
+    # A configured gpg.program runs on an explicit --show-signature.
+    "git log --show-signature", "git show --show-signature HEAD", "git log -1 --show-signature",
+])
+def test_cc_denies_link_following_reads(command):
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+def test_cc_child_env_pins_git_display_settings():
+    """#832: cc's Bash commands inherit the Git display pins after the parent's own pairs."""
+    parent = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t", "git_pager": "less"}
+    env = common.launch_environment(CcSpec(), parent, model_turn=True)
+    assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_PAGER"] == "cat" and env["GIT_CONFIG_PARAMETERS"] == ""
+    assert "git_pager" not in env and env["DISABLE_AUTOUPDATER"] == "1"
+    pairs = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+    assert pairs == [("user.name", "t"), ("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"),
+                     ("log.showSignature", "false"), ("status.showUntrackedFiles", "normal")]
+
+
 @pytest.mark.parametrize("module", ["pytest", "pyright"])
 @pytest.mark.parametrize("target", [
     "~/x.py", "$HOME/x.py", "%USERPROFILE%/x.py", r"C:..\x.py", "c:x.py",
@@ -234,7 +268,7 @@ def test_cc_grants_plain_checks_and_search(writable):
     for command in (
         "python -m pytest --version", "python -m pytest tests -q -p no:cacheprovider --tb=line",
         "python -m pytest tests/x.py::test_a[b-c] -q -x", "python -m pyright peerhub",
-        "rg -n name peerhub", "rg -n -e a -e b file", "git grep -n name", "git status --short",
+        "git grep -n name", "git status --short", "git status -sb", "git ls-files -s peerhub", "git log -3 --stat",
         "gh pr view 1 -c", "gh pr view 1 --json title,reviews", "gh run list -L 5",
     ):
         assert _cc_grant_allows(command, writable=writable)
@@ -298,7 +332,8 @@ def test_cc_brief_names_command_grant_classes() -> None:
     spec = CcSpec()
     writable = common.assemble_brief("Implementer", "Fix the adapter.", spec.brief_tools_for(writable=True), writable=True)
     read_only = common.assemble_brief("Reviewer", "Review the adapter.", spec.brief_tools_for(writable=False))
-    grant = "TOOLS: Search, Git display, read-only gh, pytest (relative paths only), Pyright."
+    grant = ("TOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
+             "pytest (relative paths only), Pyright.")
     assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
     assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [grant + " Workspace edits allowed."]
     assert common.launch_environment(spec, {"RIPGREP_CONFIG_PATH": "rg.conf"}, model_turn=True)["RIPGREP_CONFIG_PATH"] == ""
