@@ -912,11 +912,68 @@ class BridgeLedger(BridgeControl):
             "SELECT d.record_id FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) "
             "WHERE e.stream_id=? AND e.kind='operator_closed' AND e.peer_id=?", (stream, peer))}
 
-    def _note(self, token: ClaimToken, delivery_id: str | None, kind: str, certainty: str | None = None, **detail: Any) -> None:
+    def _note(self, token: ClaimToken, delivery_id: str | None, kind: str, certainty: str | None = None,
+              **detail: Any) -> str | None:
         with self.claims.fenced(token) as conn:
+            if kind in ("workspace_progress_v1", "workspace_comparison_v1"):
+                return self._note_workspace(conn, token, delivery_id, kind, detail)
             if delivery_id is not None and certainty == STARTED and kind in ("runtime_error", "no_terminal", "output"):
                 detail["observed_at_s"] = self.claims.now()
             self._evidence(conn, token.stream_id, token.peer_id, kind, delivery_id, certainty, **detail)
+        return None
+
+    def _note_workspace(self, conn: sqlite3.Connection, token: ClaimToken, did: str | None, kind: str,
+                        detail: dict[str, Any]) -> str | None:
+        invocation = detail.get("invocation_no")
+        row = conn.execute(
+            "SELECT d.stream_id,d.peer_id,d.delivery_id,d.acked,d.certainty,i.invocation_no,i.claim_generation "
+            "FROM bridge_deliveries d JOIN bridge_invocations i USING(delivery_id) "
+            "WHERE d.delivery_id=? AND i.stream_id=d.stream_id AND i.peer_id=d.peer_id "
+            "ORDER BY i.invocation_no DESC LIMIT 1", (did,)).fetchone()
+        if row is None:
+            raise InvocationMarkerError("workspace evidence requires a concrete invocation")
+        self._check_scope(row, token)
+        scope = ("invocation_no", "claim_generation", "workspace_generation", "workspace_id", "collector_id")
+        if (type(invocation) is not int or (invocation, detail.get("claim_generation"), detail.get("workspace_generation"))
+                != (row["invocation_no"], row["claim_generation"], token.workspace_generation)
+                or row["claim_generation"] != token.generation
+                or any(not isinstance(detail.get(key), str) or not detail[key] for key in scope[3:])):
+            raise InvocationMarkerError("workspace evidence invocation scope changed")
+        progress = detail.get("progress")
+        beginning = kind == "workspace_progress_v1" and progress == "invoked"
+        marker = conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+            "AND kind='workspace_progress_v1' "
+            "AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.invocation_no')=? "
+            "AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.progress')='invoked' "
+            "ORDER BY seq LIMIT 1", (did, token.stream_id, token.peer_id, invocation)).fetchone()
+        if beginning:
+            if marker is not None or row["acked"] or row["certainty"] != NOT_STARTED:
+                raise InvocationMarkerError("workspace collector already registered or invocation settled")
+        else:
+            saved_scope: dict[str, Any] = json.loads(marker[0]) if marker is not None else {}
+            if any(saved_scope.get(key) != detail[key] for key in scope):
+                raise InvocationMarkerError("workspace collector scope changed")
+        if kind == "workspace_progress_v1":
+            if not beginning and (progress != "output" or row["acked"] or row["certainty"] != STARTED):
+                raise InvocationMarkerError("workspace progress requires a running invocation")
+            self._evidence(conn, token.stream_id, token.peer_id, kind, did, observed_at_s=self.claims.now(), **detail)
+            return None
+        if row["certainty"] == NOT_STARTED:
+            raise InvocationMarkerError("workspace comparison requires a possible provider start")
+        previous = conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? AND kind=? "
+            "AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.invocation_no')=? ORDER BY seq LIMIT 1",
+            (did, token.stream_id, token.peer_id, kind, invocation)).fetchone()
+        digest = json_digest(detail, strict=False)
+        if previous is not None:
+            saved = json.loads(previous[0])
+            stored = saved.pop("digest", None)
+            if stored != digest or saved != detail:
+                raise InvocationMarkerError("workspace comparison conflicts with existing evidence")
+            return stored
+        self._evidence(conn, token.stream_id, token.peer_id, kind, did, digest=digest, **detail)
+        return digest
 
     def _late(self, token: ClaimToken, did: str | None, kind: str, **detail: Any) -> None:
         """Unfenced evidence-only write for stale/late callbacks (TD-25): never touches delivery state."""

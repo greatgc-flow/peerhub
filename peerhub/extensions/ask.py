@@ -22,10 +22,12 @@ from peerhub.extensions import adapters, workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.ask_budgets import read_phase_usage
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
+from peerhub.extensions.bridge_errors import InvocationMarkerError
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
 from peerhub.extensions.bridge_ledger import (BridgeLedger, CycleResult, InvocationReservation, Turn, delivery_turn, latest_turn,
                                               reap_dead_asks, record_turn_lineage, turn_lineage)
@@ -718,6 +720,115 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
         result["scope_breach"] = workspace_changes.scope_breach(result["workspace_changes"], expect_paths)
 
 
+class _WorkspaceEvidence:
+    """One writable invocation's observation window, owned by the ask wrapper."""
+
+    @classmethod
+    def attach(cls, bridge: Bridge, token: ClaimToken, target: RuntimeTarget) -> _WorkspaceEvidence | None:
+        if not isinstance(target, adapters.CliRuntimeTarget):
+            return None
+        collector = cls(bridge, token, target)
+        bridge.before_workspace_invocation = collector.begin
+        return collector
+
+    def __init__(self, bridge: Bridge, token: ClaimToken, target: CliRuntimeTarget) -> None:
+        self.bridge, self.token, self.target = bridge, token, target
+        self.redact = Sanitizer(env_secrets(target.env)).clean
+        self.writer = uuid.uuid4().hex
+        self.worktrees: list[workspace_changes.Worktree] = []
+        self.primary: workspace_changes.Worktree | None = None
+        self.before: workspace_changes.Snapshot | None = None
+        self.before_at_s = 0.0
+        self.delivery: str | None = None
+        self.scope: dict[str, Any] = {}
+
+    def _note(self, kind: str, **detail: Any) -> None:
+        self.bridge._note(self.token, self.delivery, kind, **self.scope, **detail)  # pyright: ignore[reportPrivateUsage]
+
+    def begin(self, delivery: str, invocation: int) -> None:
+        workspace = self.target.workspace
+        self.target.workspace_tree_exited = None
+        self.target.workspace_root_exited = True
+        self.target.workspace_activity = None
+        # Register every granted Git worktree, including additional writable roots.
+        unavailable = False
+        alone = False
+        for index, root in enumerate((workspace, *self.target.add_dirs)):
+            try:
+                tree = workspace_changes.Worktree.discover(root)
+                if index == 0:
+                    self.primary = tree
+                if tree is None or tree in self.worktrees:
+                    continue
+                exclusive = tree.enter(self.writer)
+                self.worktrees.append(tree)
+                if index == 0:
+                    alone = exclusive
+            except Exception:
+                # Keep registering other roots so their collectors observe an overlap.
+                unavailable = True
+        if unavailable or self.primary is None:
+            return
+        self.target.workspace_activity = self.activity
+        try:
+            if alone and self.primary.alone(self.writer, workspace):
+                # Comparison bounds use the claim clock. Progress uses monotonic provider I/O ticks.
+                self.before_at_s = self.bridge.claims.now()
+                self.before = workspace_changes.snapshot(workspace)
+        except (OSError, RuntimeError, sqlite3.Error):
+            pass
+        self.delivery = delivery
+        self.scope = dict(invocation_no=invocation, claim_generation=self.token.generation,
+                          workspace_generation=self.token.workspace_generation,
+                          workspace_id=self.primary.identity, collector_id=self.writer)
+        try:
+            self._note("workspace_progress_v1", progress="invoked", observed_monotonic_s=time.monotonic())
+        except (OSError, sqlite3.Error, InvocationMarkerError):
+            self.before = None
+
+    def activity(self, tick: float) -> None:
+        if self.delivery is None:
+            return
+        try:
+            with storage_wait_budget(0.05):
+                self._note("workspace_progress_v1", progress="output", observed_monotonic_s=tick)
+        except (OSError, sqlite3.Error, StaleClaimError, InvocationMarkerError):
+            pass  # Dropping a progress sample under contention keeps execution and silence timing independent.
+
+    def finish(self, delivery: object) -> dict[str, Any]:
+        unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
+        if (self.delivery is None or self.delivery != delivery or self.primary is None or self.before is None
+                or self.target.workspace_tree_exited is not True):
+            return unknown
+        try:
+            self.bridge.claims.assert_current(self.token)
+            workspace = self.target.workspace
+            if not self.primary.alone(self.writer, workspace):
+                return unknown
+            after = workspace_changes.snapshot(workspace)
+            if after is None:
+                return unknown
+            comparison = workspace_changes.comparison(workspace, self.before, after, self.redact)
+            after_at_s = self.bridge.claims.now()
+            if after_at_s < self.before_at_s or not self.primary.alone(self.writer, workspace):
+                return unknown
+            self._note("workspace_comparison_v1", before_at_s=self.before_at_s, after_at_s=after_at_s, **comparison)
+            return workspace_changes.changes(self.before, after)
+        except (OSError, RuntimeError, sqlite3.Error, InvocationMarkerError):
+            return unknown
+
+    def close(self) -> None:
+        self.target.workspace_activity = None
+        if not self.target.workspace_root_exited:
+            return  # A later writer can reap the registration once its wrapper exits.
+        # Root exit ends registration. The comparison itself requires separate process-tree proof.
+        for tree in self.worktrees:
+            try:
+                tree.leave(self.writer)
+            except Exception:
+                pass  # A retained registration conservatively suppresses later comparisons.
+
+
 @storage_wait_budget(STORAGE_ADMISSION_SECONDS)
 def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None = None,
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
@@ -1251,13 +1362,20 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             traits = provider_traits(kind)  # a provider with a workspace gets its changes observed after a writable ask
             observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
                        and execution_workspace is not None)
-            before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
+            collector = _WorkspaceEvidence.attach(bridge, token, target) if observe else None
             spec = SPECS.get(kind) if kind is not None else None
             check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:
                 cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
-            result = asdict(bridge.run_cycle(token, target, pact=WorkspacePact.configured(),
-                                            before_dispatch=refresh_before_dispatch))
+            try:
+                result = asdict(bridge.run_cycle(token, target, pact=WorkspacePact.configured(),
+                                                before_dispatch=refresh_before_dispatch))
+                if observe:
+                    result["workspace_changes"] = (collector.finish(result.get("delivery_id")) if collector is not None
+                                                   else {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN})
+            finally:
+                if collector is not None:
+                    collector.close()
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
                 from peerhub.extensions.quota_refusal import record_refusal
                 try:
@@ -1270,9 +1388,6 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     pass  # advisory: the committed turn stays authoritative
             if not getattr(target, "stateless", False):
                 _record_workspace_head(db, sid, peer_id, result.get("delivery_id"), workspace or Path.cwd())
-            if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
-                result["workspace_changes"] = workspace_changes.changes(
-                    before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
         cycle_status = result.get("status")
         if result.get("delivery_id") is not None:
             with read_snapshot(db) as conn:

@@ -125,6 +125,9 @@ class CliRuntimeTarget:
         self._on_timeout_checkpoint = on_timeout_checkpoint
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
+        self.workspace_activity: Callable[[float], None] | None = None
+        self.workspace_tree_exited: bool | None = None
+        self.workspace_root_exited = True
         self._account = account
         self._parent_env = dict(os.environ)
         self._env_extra = dict(env_extra or {})
@@ -523,6 +526,8 @@ class CliRuntimeTarget:
                 if external_session_id in self._active:
                     raise PrespawnError("delivery already running for session")
                 try:
+                    self.workspace_tree_exited = False
+                    self.workspace_root_exited = False
                     proc.start(suspended=publish_launch is not None or scratch is not None)
                 except BaseException:
                     proc.cancel_launch()
@@ -530,6 +535,8 @@ class CliRuntimeTarget:
                 self._active[external_session_id] = proc
                 launched = True
         except SpawnFailure as e:
+            self.workspace_tree_exited = None  # the provider was never created
+            self.workspace_root_exited = True
             if capture is not None:
                 capture.close()
             self._note("prespawn_failure")
@@ -538,6 +545,7 @@ class CliRuntimeTarget:
             if capture is not None:
                 capture.close()
             assert proc is not None
+            self.workspace_root_exited = proc.termination_confirmed is True
             raise RuntimeTargetError(san.clean(f"{self.runtime_kind} {e}", common.EXCERPT_CHARS),
                                      termination_confirmed=proc.termination_confirmed) from e
         except BaseException:
@@ -571,21 +579,30 @@ class CliRuntimeTarget:
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
+                    self.workspace_root_exited = proc.termination_confirmed is True
                     finished = True
                     yield ("timeout", self._timeout_s, proc.termination_confirmed,
                            {"kind": "total", "error": f"{self.runtime_kind} timed out after {self._timeout_s} seconds"})
                     return
                 except SpawnFailure as e:
+                    self.workspace_root_exited = True  # the gate rejected exec
                     self._note("prespawn_failure")
                     raise PrespawnError(san.clean(f"cannot spawn {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e
                 except OSError as e:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
             checkpoint = self._on_timeout_checkpoint
-            if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
+            if self.workspace_activity is not None:
+                res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint)
+                                if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS else None,
+                                on_activity=self.workspace_activity)
+            elif checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
             else:
                 res = proc.wait()
+            self.workspace_root_exited = res.returncode is not None
+            if self.workspace_activity is not None:
+                self.workspace_tree_exited = res.tree_exited
             parser.close()
             finished = True
             if capture is not None:
@@ -595,6 +612,7 @@ class CliRuntimeTarget:
                 proc.cancel_launch()
                 if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
                     proc.abort()
+                    self.workspace_root_exited |= proc.termination_confirmed is True
                     self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
                     if capture is not None:
                         capture.close()

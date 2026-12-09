@@ -35,6 +35,7 @@ class BridgeDelivery(BridgeSessions):
     _stream_budget: int | None
     _on_stream_budget: Callable[[], None] | None
     _timeout_policy: dict[str, object] | None
+    before_workspace_invocation: Callable[[str, int], None] | None = None
 
     @staticmethod
     def check_preview_claim(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str,
@@ -375,6 +376,12 @@ class BridgeDelivery(BridgeSessions):
             supervised_launch = events is None and callable(supervised)
             # Supervised runtimes publish before opening the provider's gate. Other process runtimes need an intent fence.
             unfenced_slot = slot if not supervised_launch and not getattr(runtime, "in_process", False) else None
+            if self.before_workspace_invocation is not None:
+                try:
+                    self.before_workspace_invocation(did, invocation)
+                    self.claims.assert_current(token)
+                except StaleClaimError:
+                    return CycleResult("fenced", rec.record_id, did, NOT_STARTED, session_generation=gen)
             if unfenced_slot is not None and not unfenced_slot.record_process({}):
                 raise PrespawnError("workspace pact could not record launch intent")
             if events is None:

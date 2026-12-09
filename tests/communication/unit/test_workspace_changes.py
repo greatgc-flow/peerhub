@@ -1,9 +1,12 @@
 """#515: Git change evidence for a writable ask."""
 from __future__ import annotations
 
+import json
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -108,13 +111,71 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
                                 writable=options.get("writable", False),
                                 env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(Path(workspace) / "edited.txt")})
 
-    monkeypatch.setattr(ask_mod, "build_ask_target", target)
+    monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
     db = repo.parent / "store" / "core.db"
     written = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
     assert written["status"] == "delivered", {k: written.get(k) for k in ("detail", "reason", "error", "message")}
     assert written["workspace_changes"]["files"] == [{"path": "edited.txt", "change": "modified"}]
+    assert workspace_changes.working_tree_paths(repo) == {"dirty.txt", "edited.txt"}
+    with closing(sqlite3.connect(db)) as conn:
+        raw, = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='workspace_comparison_v1'",
+                            (written["delivery_id"],)).fetchone()
+        saved = json.loads(raw)
+        assert saved["invocation_no"] == 1 and saved["before_at_s"] <= saved["after_at_s"]
+        assert saved["comparison_complete"] is True and saved["changed_count"] == 1
+        assert saved["paths"] == ["edited.txt"] and saved["paths_omitted"] == 0
+        assert str(repo) not in raw
     read_only = ask_mod.ask(db, "cx", "look", workspace=repo, request_id="r1", stream_id="other")
     assert "workspace_changes" not in read_only  # only writable asks are observed
+
+
+def test_writable_ask_still_delivers_when_registration_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(workspace_changes.Worktree, "_connect", locked)
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(repo / "edited.txt")}))
+    db = repo.parent / "store" / "core.db"
+    result = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="registration")
+    assert result["status"] == "delivered"
+    assert result["workspace_changes"] == {"status": "unavailable", "reason": "interrupted_or_unproven"}
+    assert (repo / "edited.txt").read_text(encoding="utf-8") == "edited by the fake peer\n"
+
+
+def test_overlapping_asks_skip_comparisons(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    unknown = {"status": "unavailable", "reason": "interrupted_or_unproven"}
+    snapshots: list[str | Path] = []
+    snapshot = workspace_changes.snapshot
+
+    def count_snapshot(workspace: str | Path):
+        snapshots.append(workspace)
+        return snapshot(workspace)
+
+    class Runtime(CliRuntimeTarget):
+        def deliver(self, external_session_id, record, catch_up, **options):
+            if record.body == "outer":
+                inner = ask_mod.ask(repo.parent / "second" / "core.db", "cx", "inner", workspace=repo, writable=True)
+                assert inner["status"] == "delivered" and inner["workspace_changes"] == unknown
+                assert len(snapshots) == 1
+            yield from super().deliver(external_session_id, record, catch_up, **options)
+
+    monkeypatch.setattr(workspace_changes, "snapshot", count_snapshot)
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: Runtime(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(repo / "edited.txt")}))
+    outer = ask_mod.ask(repo.parent / "first" / "core.db", "cx", "outer", workspace=repo, writable=True)
+    assert outer["status"] == "delivered" and outer["workspace_changes"] == unknown
+    assert len(snapshots) == 1
 
 
 def test_rename_reports_both_ends_and_a_vanished_untracked_file_is_deleted(repo: Path) -> None:
@@ -155,6 +216,72 @@ def test_replayed_writable_ask_observes_nothing(repo: Path, monkeypatch) -> None
     assert ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")["workspace_changes"]["count"] == 0
     replay = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
     assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
+
+
+@pytest.mark.parametrize(("mode", "certainty", "acked", "status"), [
+    pytest.param("ok", "TERMINAL", 1, "recovered_terminal", id="terminal"),
+    pytest.param("incomplete", "STARTED", 0, "blocked_uncertain", id="held"),
+])
+def test_lost_collector_never_recaptures_on_replay(repo: Path, monkeypatch, mode: str,
+                                                 certainty: str, acked: int, status: str) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+    from tests.communication.fakes import CrashInjected
+
+    starts: list[str] = []
+    snapshots: list[str | Path] = []
+
+    class Runtime(CliRuntimeTarget):
+        def deliver(self, *args, **kwargs):
+            starts.append("start")
+            return super().deliver(*args, **kwargs)
+
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: Runtime(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind, "FAKE_MODE": mode}))
+    db = repo.parent / "store" / "core.db"
+    take_snapshot = workspace_changes.snapshot
+    finish = ask_mod._WorkspaceEvidence.finish
+
+    def snapshot(workspace: str | Path):
+        snapshots.append(workspace)
+        return take_snapshot(workspace)
+
+    def interrupt(*_):
+        raise CrashInjected("after settlement")
+
+    monkeypatch.setattr(workspace_changes, "snapshot", snapshot)
+    monkeypatch.setattr(ask_mod._WorkspaceEvidence, "finish", interrupt)
+    with pytest.raises(CrashInjected):
+        ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="lost")
+    with closing(sqlite3.connect(db)) as conn:
+        original = conn.execute("SELECT certainty,acked,result_digest FROM bridge_deliveries").fetchone()
+        assert original[:2] == (certainty, acked)
+    (repo / "unrelated.txt").write_text("outside the original invocation\n", encoding="utf-8")
+    monkeypatch.setattr(ask_mod._WorkspaceEvidence, "finish", finish)
+    replay = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="lost")
+    assert replay["status"] == status
+    if acked:
+        assert replay["workspace_changes"]["reason"] == "replay"
+    else:
+        assert replay.get("response") is None
+    assert len(snapshots) == len(starts) == 1
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT certainty,acked,result_digest FROM bridge_deliveries").fetchone() == original
+        assert conn.execute("SELECT COUNT(*) FROM bridge_evidence WHERE kind='workspace_comparison_v1'").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_comparison_caps_redacted_paths_and_distinguishes_a_lower_bound(partial: bool) -> None:
+    h = "a" * 40
+    before = {"head": h, "entries": {"dirty.txt": ("M.", "old", False)}, "partial": False}
+    after = {"head": h, "entries": {**before["entries"], **{f"secret-{n:02}": ("?", h, False) for n in range(85)}},
+             "partial": partial}
+    facts = workspace_changes.comparison(".", before, after, lambda path: path.replace("secret", "redacted"))
+    assert facts == {"comparison_complete": not partial, "changed_count": None if partial else 85,
+                     "changed_count_lower_bound": 85, "paths_omitted": 65,
+                     "paths": [f"redacted-{n:02}" for n in range(20)]}
 
 
 def test_inherited_git_variables_never_redirect_the_snapshot(repo: Path, tmp_path: Path, monkeypatch) -> None:
