@@ -81,24 +81,23 @@ def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
         'rg -g "*.py" term', "rg --files", 'rg --files -g "tests/*update*"',
-        'rg --files --glob "tests/file[0-9]?.py"', "rg --files -g x --hidden", 'rg --files --glob="!tests/{old,new}_*.py"',
-        "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F -e "--pre text" file',
-        'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
-        "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
+        'rg --files --glob "tests/file[0-9]?.py"', "rg --files -g x --hidden", 'rg --files --glob "!tests/{old,new}_*.py"',
+        "rg -n name", "rg -e z", "rg --pretty -g \"*.py\" name", 'rg -F -e "--pre text"',
+        'rg "name" -g "peerhub/**"', r'rg "C:\path with spaces\\"',
+        "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
         # #746: quoted search patterns with alternation, groups and escapes
-        'rg -n "pre-pr|pre_pr|ci_local" CONTRIBUTING.md tools/ tests/', r'rg -n "def ask\(" peerhub/ask.py',
-        'grep -n "a; b & c <d>" file',
+        'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
     test_commands = ("python -m pytest --version", "python -m pyright peerhub",
                      'python -m pytest "tests/x.py::test_a[b-c]" -q')
     for argv in (ag.argv(None, None, "edit", writable=True), ag.stream_argv(None, None, writable=True)):
         assert argv[argv.index("--mode") + 1] == "accept-edits"
-        assert len(_ag_command_patterns(argv)) == 6
+        assert len(_ag_command_patterns(argv)) == 3
         _assert_ag_command_grant(argv, commands + test_commands)
     for argv in (ag.argv(None, None, "review"), ag.stream_argv(None, None)):
         assert argv[argv.index("--mode") + 1] == "plan"
-        assert len(_ag_command_patterns(argv)) == 4
+        assert len(_ag_command_patterns(argv)) == 2
         _assert_ag_command_grant(argv, commands)
         assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
 
@@ -121,15 +120,14 @@ def test_ag_grant_denies_curly_quotes_powershell_reads_as_quotes(command):
 def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
     """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
     ag = AgSpec()
-    allowed = ("rg -n name peerhub", 'rg --files -g "tests/*update*"', "git diff -- peerhub/x.py",
-               'rg -nS -A 2 -t py -g "*.py" name peerhub/ tests', "rg --json --max-depth=2 -e name .",
-               'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?" .',
-               "rg -l name ./peerhub/adapters", "rg /api/ docs", "grep -rn --include=*.py name peerhub",
-               "grep -rn -e \"-x\" peerhub", "findstr /S /N /I name *.py", r'findstr /C:"a b" peerhub\x.py',
+    allowed = ("rg -n name", 'rg --files -g "tests/*update*"', "git diff -- peerhub/x.py",
+               'rg -nS -A 2 -t py -g "*.py" name -g "peerhub/**"', "rg --json --max-depth=2 -e name",
+               'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?"',
+               'rg -l name -g "peerhub/adapters/**"', "rg /api/", 'rg -F -e "-x"',
                "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github",
-               # #807: single-quoted rg patterns with paths
-               "rg -n 'def truncated_display' 07_TOOLS", "rg -n 'abc' .", r"rg -n '^def f\(x\b' a.py src/",
-               "rg -e 'a b' x", "rg -n 'x' -g '*.md'", r"rg 'a\.\.' f", r"rg -F 'a b\.py' tests")
+               # #807: one-word single-quoted rg patterns
+               "rg -n 'def_truncated_display'", "rg -n 'abc'", r"rg -n '^def\(x\b' -g '*.py'",
+               "rg -e 'a'", "rg -n 'x' -g '*.md'", r"rg 'a\.\.'", r"rg -F 'a\.py'")
     denied = (
         "rg -H --hyperlink-format=x://{host}{path} --hostname-bin=C:/Windows/System32/whoami.exe needle .",
         'rg -H "--hyperlink-format=x://{host}{path}" --hostname-bin=C:/Windows/System32/whoami.exe needle .',
@@ -155,6 +153,17 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
         "findstr /F:list needle", r'findstr /C:"a" C:\x', r"findstr -D:C:\ needle x",
         "git diff -- /etc/passwd", "git diff -- ../x", "git show HEAD:../x", "git log C:/x", "git diff -- C:x",
         "git log -- peerhub/../..",
+        # #787: any search path operand can name a symlink or junction; findstr /S follows junctions
+        "rg -n name peerhub", "rg name .", "rg -l name ./peerhub/adapters", "rg --files peerhub", "rg -ez name file",
+        'rg "name" .\\peerhub\\', "rg -n 'def f' src", "rg -e 'a b' x", "rg 'a b'", "rg -n 'x' jlink",
+        "grep -rn name peerhub", "grep -n name file", "grep -rn name .", "findstr /S /N /I name *.py",
+        r'findstr /C:"a b" peerhub\x.py', "findstr name x",
+        # #789: Windows PowerShell splits a dash word at . or :, and re-quotes "a""b c" into a different split
+        'rg --pretty -g"*.py" name', 'rg --files --glob="!x"', "rg -gx.md x", "rg --glob=x.md x", "rg -ez",
+        "grep -rn --include=*.py name", "rg -e --glob.x",
+        # Windows grep is an MSYS binary that glob-expands words PowerShell has unquoted, so grep is outside the grant
+        'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"', "grep -rn name",
+        'grep -rn --include "*.py" name', 'grep -rn "a; b & c <d>"', 'rg "a""b jlink"', 'grep "a""b jlink"', "rg #x",
     )
     for argv in (ag.argv(None, None, "edit", writable=True), ag.argv(None, None, "review")):
         _assert_ag_command_grant(argv, allowed)

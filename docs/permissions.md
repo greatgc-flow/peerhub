@@ -108,21 +108,21 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 ### Ag command grants
 
 Both ag modes pass one `--settings` payload with anchored `command(regex:...)` allow rules for
-`rg`, `grep`, `findstr` and `git status|diff|log|show|ls-files`. Writable asks also allow
-`python -m pytest` and `python -m pyright`. Arguments are bare words or double-quoted strings. Bare words exclude shell chaining, substitution,
-redirection, quotes and line breaks. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
+`rg` and `git status|diff|log|show|ls-files`. Writable asks also allow
+`python -m pytest` and `python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
+redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
-`--output` and `--ext-diff` are outside the grant. `rg`, `grep` and `findstr` accept only allowlisted search and display flags, such as rg `-n -i -S -w -F -l -c -v -o`,
-`-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`, grep `-rn` and
-`--include=GLOB`, and findstr `/S /N /I /C:`. Every other flag is denied, including rg `--pre`, `-z` and
-`--hostname-bin`, which run programs (#780). Path arguments must be bare relative paths with no drive, leading `/` or
-`\`, `~` or `..` segment; Git pathspecs follow the same lexical rule. These checks reject explicit traversal text but do not resolve symlinks or Windows junctions and do not provide an OS read boundary. A relative operand can still reach outside through a link ([#787](https://github.com/greatgc-flow/peerhub/issues/787)).
-Use `rg --files` with an optional `-g PATTERN`, `--glob PATTERN` or `--glob=PATTERN` to list files.
-Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside double quotes.
-Use `rg -g PATTERN TERM` to search with a glob. Keep `*` and `?` out of Git and grep arguments.
-The grant assumes the caller trusts the workspace's code, filesystem links
-and CLI configuration. Bare Git display commands can also refresh the index or run configured helpers such as fsmonitor ([#788](https://github.com/greatgc-flow/peerhub/issues/788)). ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
+`--output` and `--ext-diff` are outside the grant. `rg` accepts only allowlisted search and display flags, such as `-n -i -S -w -F -l -c -v -o`,
+`-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`. Every other flag is denied, including rg `--pre`, `-z` and
+`--hostname-bin`, which run programs (#780). A value attached to a flag (`-gNAME`, `--glob=NAME`) is a bare word without dots; other values follow the flag after a space, because Windows PowerShell splits a dash word at `.` or `:` (#789).
+`rg` takes no path argument: a path can name a symlink or junction that leads outside the workspace, and a static rule cannot see link targets. Without a path it searches the working directory and does not follow links ([#787](https://github.com/greatgc-flow/peerhub/issues/787)). `findstr /S` follows junctions, so `findstr` is outside the grant. `grep` is outside it too: on Windows it is the Git-for-Windows MSYS binary, whose runtime glob-expands arguments after PowerShell drops their quotes, so `--include ".*"` becomes `. .. .git`.
+Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` to list files, and `rg -g "DIR/**" TERM` to search a subtree.
+Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.
+Git pathspecs are bare relative paths with no drive, leading `/`, `~` or `..` segment. Keep `*` and `?` out of Git arguments.
+The ag child environment sets `GIT_OPTIONAL_LOCKS=0`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false` and `log.showSignature=false` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clears `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index` nor start a configured fsmonitor ([#788](https://github.com/greatgc-flow/peerhub/issues/788)). Other repository configuration, such as `diff.external`, textconv drivers and clean filters, still applies ([#832](https://github.com/greatgc-flow/peerhub/issues/832)).
+The rules are matched as text. A token-level test oracle splits every granted command the way POSIX sh, PowerShell and cmd would and denies anything it cannot classify; it checks the rules in CI and does not run when agy does (#789). The grant assumes the caller trusts the workspace's code, filesystem links
+and CLI configuration. ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
 verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors
 the allow rules in that mode is unverified.
 

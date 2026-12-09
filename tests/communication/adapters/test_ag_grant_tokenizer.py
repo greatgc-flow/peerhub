@@ -1,0 +1,352 @@
+"""#789: a token-level oracle for ag's command grant.
+
+agy enforces only the static regex rules PeerHub passes in --settings; it offers PeerHub no per-command hook, so a
+Python tokenizer cannot run at enforcement time. This oracle is therefore a differential check, not runtime protection:
+every command the regex grants must also pass after splitting it the way each candidate runner would (POSIX sh,
+PowerShell, and cmd followed by MSVC argv rules) and checking every resulting token against per-command flag, value and
+operand rules. A tokenizer that meets anything it cannot classify (expansion, operators, unbalanced quotes, PowerShell
+parameter quirks) denies, and the interpretations must agree on the number of arguments.
+"""
+from __future__ import annotations
+
+import random
+import re
+
+import pytest
+
+from peerhub.extensions.adapters.ag import AgSpec
+from tests.communication.adapters.test_tool_grants import _ag_command_patterns
+
+
+class Unclassified(Exception):
+    """A tokenizer met syntax whose meaning it does not model."""
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+
+def _posix_words(line: str) -> list[str]:
+    words: list[str] = []
+    word: str | None = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c in " \t":
+            if word is not None:
+                words.append(word)
+            word = None
+        elif c == "'":
+            end = line.find("'", i + 1)
+            if end < 0:
+                raise Unclassified
+            word, i = (word or "") + line[i + 1:end], end
+        elif c == '"':
+            word, i = word or "", i + 1
+            while True:
+                if i >= len(line) or line[i] in "$`":
+                    raise Unclassified
+                if line[i] == '"':
+                    break
+                if line[i] == "\\" and i + 1 < len(line) and line[i + 1] in '$`"\\':
+                    i += 1
+                word, i = word + line[i], i + 1
+        elif c == "\\":
+            if i + 1 >= len(line):
+                raise Unclassified
+            word, i = (word or "") + line[i + 1], i + 1
+        elif c in "|&;<>()$`*?[{}!" or (c == "#" and word is None) or (c == "~" and (word or "=")[-1] in "=:"):
+            raise Unclassified  # operators, substitution, globbing, braces, history, comments, tilde expansion
+        else:
+            word = (word or "") + c
+        i += 1
+    return [*words, word] if word is not None else words
+
+
+_PS_SINGLE = "'\u2018\u2019\u201a\u201b"
+_PS_DOUBLE = '"\u201c\u201d\u201e'
+
+
+def _ps_words(line: str, strict: bool = True) -> list[str]:
+    """PowerShell argument mode for a native command, then the value checks its re-quoting needs."""
+    words: list[str] = []
+    word: str | None = None
+    bare_dash = False  # the token started with a bare dash: Windows PowerShell splits such tokens at '.' and ':'
+    raw = ""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c.isspace() or c in "\u180e\u200b":
+            if word is not None:
+                words.append(_ps_value(word, bare_dash, raw, strict))
+            word, raw = None, ""
+            i += 1
+            continue
+        if word is None:
+            bare_dash = c == "-"
+            if c in "@#\u2013\u2014\u2015":
+                raise Unclassified  # splatting, comments, dash-like parameter prefixes
+        raw += c
+        if c in _PS_SINGLE or c in _PS_DOUBLE:
+            quotes, word, i = (_PS_SINGLE if c in _PS_SINGLE else _PS_DOUBLE), word or "", i + 1
+            while True:
+                if i >= len(line) or (quotes == _PS_DOUBLE and line[i] in "$`"):
+                    raise Unclassified
+                if line[i] in quotes:
+                    if i + 1 < len(line) and line[i + 1] in quotes:
+                        word, i = word + line[i], i + 2  # a doubled quote is literal
+                        continue
+                    break
+                raw, word, i = raw + line[i], word + line[i], i + 1
+        elif c in "|&;<>(){}$`,\u2013\u2014\u2015" or not c.isascii():
+            raise Unclassified
+        else:
+            word = (word or "") + c
+        i += 1
+    if word is not None:
+        words.append(_ps_value(word, bare_dash, raw, strict))
+    return words
+
+
+def _ps_value(word: str, bare_dash: bool, raw: str, strict: bool) -> str:
+    trailing = len(word) - len(word.rstrip("\\"))
+    if ('"' in word or trailing % 2 or word == "--%" or (strict and not word)
+            or (strict and bare_dash and re.search(r"[.:'\"\u2018-\u201e]", raw))):
+        raise Unclassified  # dropped empty args, re-quoting of quotes or odd backslashes, stop-parsing, split tokens
+    return word
+
+
+def _cmd_words(line: str) -> list[str]:
+    """cmd's pass over the line (quote state toggled by every double quote), then MSVC argv splitting."""
+    out, quoted, i = "", False, 0
+    while i < len(line):
+        c = line[i]
+        if c in "%!":
+            raise Unclassified  # variable expansion, also inside quotes
+        if c == '"':
+            quoted = not quoted
+        elif not quoted and c in "&|<>":
+            raise Unclassified
+        elif not quoted and c == "^":
+            if i + 1 >= len(line) or line[i + 1] == '"':
+                raise Unclassified
+            i += 1
+            c = line[i]
+        out += c
+        i += 1
+    if quoted:
+        raise Unclassified
+    return _msvc_split(out)
+
+
+def _msvc_split(s: str) -> list[str]:
+    words: list[str] = []
+    word: str | None = None
+    quoted, i = False, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            n = len(s[i:]) - len(s[i:].lstrip("\\"))
+            if i + n < len(s) and s[i + n] == '"':
+                word = (word or "") + "\\" * (n // 2) + ('"' if n % 2 else "")
+                i += n + (n % 2)
+            else:
+                word, i = (word or "") + "\\" * n, i + n
+            continue
+        if c == '"':
+            if quoted and i + 1 < len(s) and s[i + 1] == '"':
+                word, i = (word or "") + '"', i + 2
+                continue
+            quoted, word = not quoted, word or ""
+        elif c in " \t" and not quoted:
+            if word is not None:
+                words.append(word)
+            word = None
+        else:
+            word = (word or "") + c
+        i += 1
+    return [*words, word] if word is not None else words
+
+
+_GLOB_VALUE = re.compile(r"'?!?[A-Za-z0-9_*?\[\]{},./-]+'?")  # cmd keeps single quotes: a harmless filter
+_RG_SWITCHES = "nNiSswxFlcvHIop"
+_RG_LONG = {"--hidden", "--json", "--heading", "--no-heading", "--trim", "--pretty", "--no-ignore-vcs", "--color=never"}
+_GREP_SWITCHES = "niwxFElLcvHhoqsrI"
+_VALUE_RULES = {"A": r"[0-9]+", "B": r"[0-9]+", "C": r"[0-9]+", "m": r"[0-9]+", "t": r"[a-z0-9]+", "T": r"[a-z0-9]+",
+                "g": _GLOB_VALUE.pattern, "--glob": _GLOB_VALUE.pattern, "--include": _GLOB_VALUE.pattern,
+                "--max-depth": r"[0-9]+"}
+
+
+def _search_allowed(args: list[str], switches: str, value_flags: str, long_values: set[str], listing: bool) -> bool:
+    """Switches, value flags, one pattern (positional or -e) or --files; any further operand is a path (#787)."""
+    pattern = files = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        name, eq, value = arg.partition("=")
+        if arg in _RG_LONG and listing:
+            pass
+        elif arg == "--files" and listing and not (pattern or files):
+            files = True
+        elif arg.startswith("--") and name in long_values:
+            if not eq:
+                i += 1
+                if i >= len(args):
+                    return False
+                value = args[i]
+            if re.fullmatch(_VALUE_RULES[name], value) is None:
+                return False
+        elif match := re.fullmatch(rf"-[{switches}]*([{value_flags}e]?)(.*)", arg, re.DOTALL):
+            flag, value = match.groups()
+            if arg == "-" or (not flag and value):
+                return False
+            if flag:
+                if not value:
+                    i += 1
+                    if i >= len(args):
+                        return False
+                    value = args[i]
+                if flag == "e":
+                    if pattern or files:
+                        return False
+                    pattern = True
+                elif re.fullmatch(_VALUE_RULES[flag], value) is None:
+                    return False
+        elif arg.startswith("-"):
+            return False
+        elif pattern or files:
+            return False  # a path operand can name a link (#787)
+        else:
+            pattern = True
+        i += 1
+    return pattern != files
+
+
+_GIT_FLAGS = {"--short", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--branch", "--oneline", "--stat",
+              "--name-only", "--name-status", "--cached", "--staged", "--check", "--summary", "--no-color",
+              "--no-ext-diff", "--no-textconv", "--max-count", "--untracked-files=no", "--untracked-files=normal",
+              "--untracked-files=all", "-sb", "-s", "-b", "-n", "-uno", "--"}
+_REV = r"[A-Za-z0-9_][A-Za-z0-9_.~@-]*(/[A-Za-z0-9_][A-Za-z0-9_.~@-]*)*"
+_PATH_SEGMENT = re.compile(r"\.|\.*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*")
+
+
+def _git_operand(arg: str) -> bool:
+    if arg in _GIT_FLAGS or re.fullmatch(r"-[0-9]+|--max-count=[0-9]+", arg):
+        return True
+    rev, colon, rest = arg.partition(":")
+    if colon and (re.fullmatch(_REV, rev) is None or len(rev.split("/")[0]) < 2):
+        return False  # a one-letter prefix is a drive
+    rest = rest if colon else arg
+    if re.fullmatch(_REV, rest):
+        return True
+    segments = [segment for segment in rest.split("/") if segment]
+    return (rest[:1] not in ("", "/", "-") and bool(segments)
+            and all(_PATH_SEGMENT.fullmatch(segment) for segment in segments))
+
+
+def _classify(words: list[str], writable: bool) -> bool:
+    if words[:1] == ["rg"]:
+        return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True)
+    if words[:1] == ["grep"]:
+        # Windows grep is an MSYS binary whose runtime glob-expands each argv word after PowerShell drops its quotes,
+        # so a glob character anywhere is a runner expansion the oracle cannot classify.
+        if any(set(word) & set("*?[{") for word in words):
+            return False
+        return _search_allowed(words[1:], _GREP_SWITCHES, "ABCm", {"--include"}, False)
+    if words[:1] == ["git"] and len(words) > 1 and words[1] in ("status", "diff", "log", "show", "ls-files"):
+        return all(_git_operand(arg) for arg in words[2:])
+    return writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
+
+
+def oracle_allows(command: str, writable: bool) -> bool:
+    if _CONTROL.search(command):
+        return False
+    try:
+        # A garbled check argument cannot widen writable test execution, so only search and Git commands use the
+        # empty-argument and dash rules.
+        strict = not command.startswith("python ")
+        readings = [_posix_words(command), _ps_words(command, strict), _cmd_words(command)]
+    except Unclassified:
+        return False
+    # Some PowerShell versions drop a bare `--` before native arguments; only Git accepts it, as a no-op separator.
+    if len({len([word for word in words if word != "--" or words[0] != "git"]) for words in readings}) != 1:
+        return False
+    return all(_classify(words, writable) for words in readings)
+
+
+def _regex_allows(command: str, writable: bool) -> bool:
+    patterns = _ag_command_patterns(AgSpec().argv(None, None, "x", writable=writable))
+    return any(pattern.fullmatch(command) for pattern in patterns)
+
+
+GRANTED = (
+    "rg -n name", "rg --files", 'rg --files -g "tests/*update*"', 'rg -n -g "peerhub/**" name', "rg -i -e name",
+    'rg -nS -A 2 -t py -g "*.py" name', "rg --json --max-depth=2 -e name", "rg x -g '*.md'", 'rg "[ab]?"',
+    'rg -n "pre-pr|pre_pr|ci_local"', r'rg -n "def ask\("', "rg -n 'abc'", r"rg 'a\.\.'", 'rg "a b" -g src/x.py',
+    'rg "\u00e9\u00e8 \ud55c\uae00"', "rg --files --hidden", 'rg -F -e "--pre text"', "rg /api/", "rg -C 3 name",
+    "git status", "git status --short", "git diff HEAD -- peerhub/x.py", "git log -5 --oneline",
+    "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github", "git ls-files",
+)
+# The #780, #807 and #815 bypass corpus, the #787 link operands and shell syntax around granted commands.
+DENIED = (
+    "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name", "rg -z name", "rg -nz name",
+    "rg --search-zip name", "rg --hostname-bin=whoami.exe needle", "rg -H --hyperlink-format=x needle", "rg -L name",
+    "rg --follow name", "rg x *", "rg -F ../*", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", r"rg -F x\ -g ../o.txt",
+    r"rg x\ ../y", "rg needle ..", "rg needle C:/x", "rg needle /etc/passwd", r"rg -n needle \\host\share",
+    "rg x jlink", "rg x ./jlink", "rg 'a b' f", "rg 'a jlink'", "rg -e 'a b' x", "rg --files jlink", "grep -rn x jlink",
+    "findstr /S x *.txt", 'rg \u201cx"; calc; "\u201d', "rg x\u00a0--pre=calc", "rg \u2013-pre=calc", "rg @{a=calc}",
+    "rg x; calc", "rg x && calc", "rg x | calc", "rg x > out", "rg $(calc)", "rg `calc`", "(rg x)", "FOO=1 rg x",
+    "rg %COMSPEC%", "rg !V!", "rg x ^& calc", 'rg "a" "|" b"', "rg \"$(whoami)\"", "git -c core.fsmonitor=x status",
+    "git diff --output=out", "git diff --ext-diff", "git diff -- ../x", "git show HEAD:../x", "git log C:/x",
+    "git diff -- C:x", "python -m pytest", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
+    # MSYS grep globbing: --include ".*" becomes `. .. .git`, "*" lists links as paths, ".*" makes `..` a path
+    'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"',
+)
+# Writable check commands: a POSIX shell reads an escaped quote where the matcher saw a closing one.
+DENIED_WRITABLE = (
+    'python -m pytest "x\\" "; calc; "', 'python -m pytest \\"; calc; "', "python -m pytest *", "python -m pytest ~",
+    "python -m pytest a,b", "python -m pytest #x", "python -m pytest x; calc", "python -m pytest $(calc)",
+    'python -m pytest "$(calc)"', "python -c pass", "python -m pip install x",
+)
+
+
+@pytest.mark.parametrize("command", GRANTED)
+def test_granted_commands_pass_the_tokenizer_oracle(command):
+    for writable in (False, True):
+        assert _regex_allows(command, writable) and oracle_allows(command, writable), command
+
+
+@pytest.mark.parametrize("command", DENIED)
+def test_bypass_corpus_is_outside_the_grant(command):
+    assert not _regex_allows(command, False) and not oracle_allows(command, False), command
+
+
+@pytest.mark.parametrize("command", DENIED_WRITABLE)
+def test_check_command_bypasses_are_outside_the_writable_grant(command):
+    assert not _regex_allows(command, True) and not oracle_allows(command, True), command
+
+
+_HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -m pytest")
+_FRAGMENTS = (
+    "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",
+    "--max-depth=", "--hidden", "--pre=x", "-L", "--", "-", "--%", "x", "name", "a.b", "src", "src/", "jlink", "HEAD",
+    "HEAD~1:", "main..HEAD", ".", "..", "/", "\\", "C:", "~", "'", '"', "*", "?", "[", "]", "{", "}", ",", "!", "$",
+    "`", "%", "^", "&", "|", ";", "<", ">", "(", ")", "#", "@", ":", "=", " ", "\t", "\u00a0", "\u2013", "\u201c",
+    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""',
+)
+# Few characters joined into longer words reach quote adjacency, escaped quotes and dash words more often.
+_FOCUSED = ("-e", "-g", "--include", '"', '""', "-", ".", ":", "a", " ", "\\", "'", "#", "--", "-n", "x y", "/", "*")
+
+
+@pytest.mark.parametrize(("fragments", "length"), [(_FRAGMENTS, 3), (_FOCUSED, 5)], ids=["broad", "focused"])
+@pytest.mark.parametrize("writable", [False, True])
+def test_every_regex_grant_passes_the_tokenizer_oracle(writable, fragments, length):
+    """Differential fuzz: the regex must never grant a command the token-level oracle denies."""
+    rng = random.Random(789)
+    patterns = _ag_command_patterns(AgSpec().argv(None, None, "x", writable=writable))
+    escapes = []
+    for _ in range(50_000):
+        words = ["".join(rng.choices(fragments, k=rng.randint(1, length))) for _ in range(rng.randint(0, 5))]
+        command = " ".join([rng.choice(_HEADS), *words])
+        if any(pattern.fullmatch(command) for pattern in patterns) and not oracle_allows(command, writable):
+            escapes.append(command)
+    assert not escapes, escapes[:10]
