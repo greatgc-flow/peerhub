@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -11,10 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.extensions import bridge_schema, workspace_changes
+from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.ask import _WorkspaceEvidence
 from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_errors import InvocationMarkerError
 from peerhub.extensions.bridge_ledger import BridgeLedger
+from tests.communication.adapters.conftest import FAKE
 from tests.communication.harness.clock import ManualClock
 
 pytestmark = pytest.mark.integration
@@ -115,27 +118,100 @@ def test_expired_collector_cannot_append_to_a_settled_delivery(ledger) -> None:
     assert tuple(conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id='d'").fetchone()) == terminal
 
 
-def test_overlap_invalidates_both_windows_even_after_the_other_writer_exits(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def writer_registry(monkeypatch: pytest.MonkeyPatch) -> Generator[workspace_changes.Worktree]:
     root = Path.cwd()
     tree = workspace_changes.Worktree(root, root / ".git", "opaque")
     uri = "file:overlap-stall-evidence?mode=memory&cache=shared"
     monkeypatch.setattr(workspace_changes.Worktree, "_connect", lambda self, **_: sqlite3.connect(uri, uri=True))
     monkeypatch.setattr(workspace_changes.Worktree, "discover", staticmethod(lambda _: tree))
     with closing(sqlite3.connect(uri, uri=True)):
-        assert tree.enter("first") and tree.alone("first", root)
-        assert not tree.enter("second") and not tree.alone("first", root) and not tree.alone("second", root)
-        tree.leave("second")
-        assert not tree.alone("first", root)
-        tree.leave("first")
-        assert tree.enter("third") and tree.alone("third", root)
+        yield tree
+
+
+def test_overlapping_ask_collectors_skip_the_second_baseline_and_drop_both_comparisons(
+    ledger, writer_registry: workspace_changes.Worktree, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge, token, _, conn = ledger
+    with conn:
+        conn.execute("INSERT INTO bridge_claims SELECT 'foreign',peer_id,owner_id,generation,expires_at,lease_sec,"
+                     "workspace_generation FROM bridge_claims WHERE stream_id='s'")
+    root = str(writer_registry.root)
+    first_target = SimpleNamespace(workspace=root, env={}, add_dirs=[])
+    second_target = SimpleNamespace(workspace=root, env={}, add_dirs=[])
+    first = _WorkspaceEvidence(bridge, token, first_target)
+    second = _WorkspaceEvidence(bridge, ClaimToken(token.workspace_generation, 2, "ask", "cx", "foreign"), second_target)
+    snapshots: list[str] = []
+
+    def snapshot(path: str) -> workspace_changes.Snapshot:
+        snapshots.append(path)
+        return {"head": "a" * 40, "entries": {}, "partial": False}
+
+    monkeypatch.setattr(workspace_changes, "snapshot", snapshot)
+    first.begin("d", 2)
+    second.begin("other", 2)
+    assert first.before is not None and second.before is None and snapshots == [root]
+
+    second_target.workspace_tree_exited = True
+    assert second.finish("other")["reason"] == "interrupted_or_unproven"
+    second.close()
+    first_target.workspace_tree_exited = True
+    assert first.finish("d")["reason"] == "interrupted_or_unproven"
+    assert snapshots == [root]
+    first.close()
+    assert writer_registry.enter("third") and writer_registry.alone("third", root)
+
+
+def test_writer_registry_reaps_a_reused_owner_pid(writer_registry: workspace_changes.Worktree,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    born = 1.0
+    monkeypatch.setattr(workspace_changes, "_writer_started", lambda _: born)
+    assert writer_registry.enter("crashed")
+    born = 2.0
+    assert writer_registry.enter("replacement")
+    assert not writer_registry.alone("crashed", writer_registry.root)
+    assert writer_registry.alone("replacement", writer_registry.root)
+
+
+def test_writer_registry_refuses_a_home_inside_a_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    checkout = Path(__file__).resolve().parents[3]
+    workspace = checkout / "another-checkout"
+    tree = workspace_changes.Worktree(workspace, workspace / ".git", "opaque")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _: checkout))
+
+    def no_write(*args, **kwargs):
+        pytest.fail("writer registry attempted a write in the checkout")
+
+    monkeypatch.setattr(Path, "mkdir", no_write)
+    with pytest.raises(OSError, match="outside the checkout"):
+        tree.enter("writer")
+
+
+def test_registration_failure_disables_the_collector(ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+    bridge, token, _, conn = ledger
+    root = Path.cwd()
+    tree = workspace_changes.Worktree(root, root / ".git", "opaque")
+    monkeypatch.setattr(workspace_changes.Worktree, "discover", staticmethod(lambda _: tree))
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(workspace_changes.Worktree, "_connect", unavailable)
+    target = SimpleNamespace(workspace=str(root), env={}, add_dirs=[])
+    collector = _WorkspaceEvidence(bridge, token, target)
+    collector.begin("d", 2)
+    assert target.workspace_activity is None and collector.before is None
+    assert collector.finish("d")["reason"] == "interrupted_or_unproven"
+    collector.close()
+    assert conn.execute("SELECT 1 FROM bridge_evidence WHERE kind='workspace_progress_v1'").fetchone() is None
 
 
 @pytest.mark.parametrize("tree_exited", [False, True], ids=["unproven", "proven"])
 def test_retained_comparison_requires_exit_and_preserves_paths(ledger, monkeypatch: pytest.MonkeyPatch,
+                                                              writer_registry: workspace_changes.Worktree,
                                                               tree_exited: bool) -> None:
     bridge, token, _, conn = ledger
     root = Path.cwd()
-    tree = workspace_changes.Worktree(root, root / ".git", "opaque")
     target = SimpleNamespace(workspace=str(root), env={"PEERHUB_TEST_TOKEN": "fixture-92"}, add_dirs=[])
     snapshots: list[str] = []
 
@@ -145,9 +221,6 @@ def test_retained_comparison_requires_exit_and_preserves_paths(ledger, monkeypat
         snapshots.append(path)
         return {"head": "a" * 40, "entries": entries, "partial": False}
 
-    monkeypatch.setattr(workspace_changes.Worktree, "discover", staticmethod(lambda _: tree))
-    monkeypatch.setattr(workspace_changes.Worktree, "enter", lambda *args: True)
-    monkeypatch.setattr(workspace_changes.Worktree, "alone", lambda *args: True)
     monkeypatch.setattr(workspace_changes, "snapshot", snapshot)
     collector = _WorkspaceEvidence(bridge, token, target)
     collector.begin("d", 2)
@@ -162,4 +235,37 @@ def test_retained_comparison_requires_exit_and_preserves_paths(ledger, monkeypat
     else:
         assert comparison == {"status": "unavailable", "reason": "interrupted_or_unproven"}
         assert snapshots == [str(root)] and raw is None
+    assert writer_registry.alone(collector.writer, root)
+    collector.close()  # A reaped root releases its writer even when the tree could not be verified.
+    assert writer_registry.enter("next")
     assert tuple(conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id='d'").fetchone()) == terminal
+
+
+@pytest.mark.parametrize("report_activity", [False, True], ids=["plain", "observed"])
+def test_ungated_cli_activity_keeps_the_silence_timeout(report_activity: bool) -> None:
+    # A real BoundedProcess runs through the CLI adapter without a launch gate or scratch.
+    command = [sys.executable, "-c", "import sys,time; sys.stdin.read(); print('working',flush=True); time.sleep(20)"]
+    target = CliRuntimeTarget("cx", Path.cwd(), command=command, timeout_s=8, silence_timeout_s=1.5)
+    ticks: list[float] = []
+    if report_activity:
+        target.workspace_activity = ticks.append
+    events = list(target.deliver("test", SimpleNamespace(body="check", metadata={}, stream_id="test"), []))
+    assert [event[0] for event in events] == ["started", "timeout"]
+    assert events[-1][1] == 1.5 and events[-1][3]["kind"] == "silence"
+    assert target.workspace_root_exited
+    assert bool(ticks) is report_activity
+    if report_activity:
+        assert target.workspace_tree_exited is False
+
+
+def test_gated_cli_reports_tree_exit_with_terminal_output() -> None:
+    target = CliRuntimeTarget("cx", Path.cwd(), command=[sys.executable, FAKE], timeout_s=8,
+                              env_extra={"FAKE_KIND": "cx"})
+    ticks: list[float] = []
+    launches: list[dict[str, object]] = []
+    target.workspace_activity = ticks.append
+    record = SimpleNamespace(body="check", metadata={}, stream_id="test")
+    events = list(target.deliver_supervised("test", record, [], launches.append))
+    assert [event[0] for event in events] == ["started", "terminal"]
+    assert ticks and len(launches) == 1 and target.workspace_root_exited
+    assert target.workspace_tree_exited is (sys.platform == "win32" or sys.platform.startswith("linux"))

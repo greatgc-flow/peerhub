@@ -740,26 +740,31 @@ class _WorkspaceEvidence:
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
         self.target.workspace_tree_exited = None
+        self.target.workspace_root_exited = True
+        self.target.workspace_activity = None
         # Register every granted Git worktree, including additional writable roots.
-        try:
-            self.primary = workspace_changes.Worktree.discover(workspace)
-            extra = [workspace_changes.Worktree.discover(path) for path in self.target.add_dirs]
-            alone = False
-            for tree in dict.fromkeys([self.primary, *extra]):
-                if tree is not None:
-                    exclusive = tree.enter(self.writer)
-                    self.worktrees.append(tree)
-                    if tree == self.primary:
-                        alone = exclusive
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
-            # A writer must register before it can race a collector in this worktree.
-            raise PrespawnError("could not register the workspace writer window") from exc
-        if self.worktrees:
-            self.target.workspace_activity = self.activity
-        if self.primary is None:
+        unavailable = False
+        alone = False
+        for index, root in enumerate((workspace, *self.target.add_dirs)):
+            try:
+                tree = workspace_changes.Worktree.discover(root)
+                if index == 0:
+                    self.primary = tree
+                if tree is None or tree in self.worktrees:
+                    continue
+                exclusive = tree.enter(self.writer)
+                self.worktrees.append(tree)
+                if index == 0:
+                    alone = exclusive
+            except Exception:
+                # Keep registering other roots so their collectors observe an overlap.
+                unavailable = True
+        if unavailable or self.primary is None:
             return
+        self.target.workspace_activity = self.activity
         try:
             if alone and self.primary.alone(self.writer, workspace):
+                # Comparison bounds use the claim clock. Progress uses monotonic provider I/O ticks.
                 self.before_at_s = self.bridge.claims.now()
                 self.before = workspace_changes.snapshot(workspace)
         except (OSError, RuntimeError, sqlite3.Error):
@@ -780,7 +785,7 @@ class _WorkspaceEvidence:
             with storage_wait_budget(0.05):
                 self._note("workspace_progress_v1", progress="output", observed_monotonic_s=tick)
         except (OSError, sqlite3.Error, StaleClaimError, InvocationMarkerError):
-            pass  # Observational progress never affects execution or the silence limit.
+            pass  # Dropping a progress sample under contention keeps execution and silence timing independent.
 
     def finish(self, delivery: object) -> dict[str, Any]:
         unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
@@ -806,12 +811,13 @@ class _WorkspaceEvidence:
 
     def close(self) -> None:
         self.target.workspace_activity = None
-        if self.target.workspace_tree_exited is False:
-            return  # A descendant may still be writing. Preserve the uncertainty in this checkout.
+        if not self.target.workspace_root_exited:
+            return  # A later writer can reap the registration once its wrapper exits.
+        # Root exit ends registration. The comparison itself requires separate process-tree proof.
         for tree in self.worktrees:
             try:
                 tree.leave(self.writer)
-            except (OSError, sqlite3.Error):
+            except Exception:
                 pass  # A retained registration conservatively suppresses later comparisons.
 
 

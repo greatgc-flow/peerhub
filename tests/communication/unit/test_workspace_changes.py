@@ -116,6 +116,7 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
     written = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
     assert written["status"] == "delivered", {k: written.get(k) for k in ("detail", "reason", "error", "message")}
     assert written["workspace_changes"]["files"] == [{"path": "edited.txt", "change": "modified"}]
+    assert workspace_changes.working_tree_paths(repo) == {"dirty.txt", "edited.txt"}
     with closing(sqlite3.connect(db)) as conn:
         raw, = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='workspace_comparison_v1'",
                             (written["delivery_id"],)).fetchone()
@@ -126,6 +127,55 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
         assert str(repo) not in raw
     read_only = ask_mod.ask(db, "cx", "look", workspace=repo, request_id="r1", stream_id="other")
     assert "workspace_changes" not in read_only  # only writable asks are observed
+
+
+def test_writable_ask_still_delivers_when_registration_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(workspace_changes.Worktree, "_connect", locked)
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(repo / "edited.txt")}))
+    db = repo.parent / "store" / "core.db"
+    result = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="registration")
+    assert result["status"] == "delivered"
+    assert result["workspace_changes"] == {"status": "unavailable", "reason": "interrupted_or_unproven"}
+    assert (repo / "edited.txt").read_text(encoding="utf-8") == "edited by the fake peer\n"
+
+
+def test_overlapping_asks_skip_comparisons(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    unknown = {"status": "unavailable", "reason": "interrupted_or_unproven"}
+    snapshots: list[str | Path] = []
+    snapshot = workspace_changes.snapshot
+
+    def count_snapshot(workspace: str | Path):
+        snapshots.append(workspace)
+        return snapshot(workspace)
+
+    class Runtime(CliRuntimeTarget):
+        def deliver(self, external_session_id, record, catch_up, **options):
+            if record.body == "outer":
+                inner = ask_mod.ask(repo.parent / "second" / "core.db", "cx", "inner", workspace=repo, writable=True)
+                assert inner["status"] == "delivered" and inner["workspace_changes"] == unknown
+                assert len(snapshots) == 1
+            yield from super().deliver(external_session_id, record, catch_up, **options)
+
+    monkeypatch.setattr(workspace_changes, "snapshot", count_snapshot)
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: Runtime(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(repo / "edited.txt")}))
+    outer = ask_mod.ask(repo.parent / "first" / "core.db", "cx", "outer", workspace=repo, writable=True)
+    assert outer["status"] == "delivered" and outer["workspace_changes"] == unknown
+    assert len(snapshots) == 1
 
 
 def test_rename_reports_both_ends_and_a_vanished_untracked_file_is_deleted(repo: Path) -> None:

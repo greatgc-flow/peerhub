@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence, cast
 
+import psutil
+
 from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
 from peerhub.core.text import clean_text
 
@@ -31,8 +33,7 @@ _INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"
 EVIDENCE_PATHS = 20
 EVIDENCE_PATH_CHARS = 160
 COMPARISON_UNKNOWN = "interrupted_or_unproven"
-_WRITERS_DB = ".peerhub/worktree-writers.sqlite3"
-_WRITERS_FILES = {_WRITERS_DB + suffix for suffix in ("", "-journal", "-wal", "-shm")}
+_WRITERS_DB = ".peerhub/cache/worktree-writers-v1.sqlite3"
 
 Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash skipped by a limit)
 Snapshot = dict[str, Any]
@@ -43,6 +44,14 @@ def _directory_identity(path: Path) -> tuple[int, int]:
     if not info.st_ino:
         raise OSError("worktree identity unavailable")
     return info.st_dev, info.st_ino
+
+
+def _writer_started(pid: int) -> float | None:
+    try:
+        process = psutil.Process(pid)
+        return None if process.status() == psutil.STATUS_ZOMBIE else process.create_time()
+    except psutil.NoSuchProcess:
+        return None
 
 
 @dataclass(frozen=True)
@@ -65,43 +74,50 @@ class Worktree:
         return cls(root, git_dir, hashlib.sha256(os.fsencode(identity)).hexdigest())
 
     def _connect(self, *, create: bool = False) -> sqlite3.Connection:
-        path = self.root / _WRITERS_DB
-        # PeerHub's worktree state belongs in the launcher workspace, which
-        # can be writable even when the Git administration directory is not.
-        if path.resolve() != path:
-            raise OSError("workspace writer registration path was redirected")
+        path = Path.home().resolve() / _WRITERS_DB
+        if (path.resolve() != path or path.is_relative_to(self.root) or path.is_relative_to(self.git_dir)
+                or any((parent / ".git").exists() for parent in path.parents)):
+            raise OSError("workspace writer registry must be outside the checkout and its Git directory")
         if create:
-            path.parent.mkdir(exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
         mode = "rwc" if create else "rw"
-        return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=1)
+        return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=0.05)
 
     def enter(self, writer: str) -> bool:
-        """Register a writer across streams, stores, and launcher processes.
-
-        Overlap invalidates both collectors. A crashed or unproved writer keeps
-        the evidence window unavailable even after its stream claim expires.
-        """
+        """Register a writer and invalidate overlapping windows in this worktree."""
+        pid = os.getpid()
+        try:
+            started = _writer_started(pid)
+        except psutil.Error as exc:
+            raise OSError("workspace writer identity unavailable") from exc
+        if started is None:
+            raise OSError("workspace writer identity unavailable")
         with closing(self._connect(create=True)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("CREATE TABLE IF NOT EXISTS writer_window (id INTEGER PRIMARY KEY CHECK(id=1), "
-                         "newest TEXT NOT NULL)")
-            conn.execute("CREATE TABLE IF NOT EXISTS active_writers (writer TEXT PRIMARY KEY)")
-            conn.execute("INSERT INTO writer_window VALUES (1,?) ON CONFLICT(id) DO UPDATE SET newest=excluded.newest",
-                         (writer,))
-            conn.execute("INSERT INTO active_writers VALUES (?)", (writer,))
-            return conn.execute("SELECT COUNT(*) FROM active_writers").fetchone()[0] == 1
+            conn.execute("CREATE TABLE IF NOT EXISTS active_writers (worktree TEXT, writer TEXT, pid INTEGER NOT NULL, "
+                         "started REAL NOT NULL, uncontested INTEGER NOT NULL, PRIMARY KEY (worktree, writer))")
+            for old, owner, born in conn.execute("SELECT writer,pid,started FROM active_writers WHERE worktree=?",
+                                                (self.identity,)).fetchall():
+                try:
+                    dead = _writer_started(owner) != born
+                except (OSError, psutil.Error):
+                    continue  # Unreadable ownership is still a possible overlapping writer.
+                if dead:
+                    conn.execute("DELETE FROM active_writers WHERE worktree=? AND writer=?", (self.identity, old))
+            other = conn.execute("UPDATE active_writers SET uncontested=0 WHERE worktree=?", (self.identity,)).rowcount
+            conn.execute("INSERT INTO active_writers VALUES (?,?,?,?,?)", (self.identity, writer, pid, started, not other))
+            return not other
 
     def alone(self, writer: str, workspace: str | Path) -> bool:
         if self != self.discover(workspace):
             return False
         with closing(self._connect()) as conn:
-            return conn.execute("SELECT newest,(SELECT COUNT(*) FROM active_writers), "
-                                "EXISTS(SELECT 1 FROM active_writers WHERE writer=?) FROM writer_window "
-                                "WHERE id=1", (writer,)).fetchone() == (writer, 1, 1)
+            return conn.execute("SELECT uncontested FROM active_writers WHERE worktree=? AND writer=?",
+                                (self.identity, writer)).fetchone() == (1,)
 
     def leave(self, writer: str) -> None:
         with closing(self._connect()) as conn, conn:
-            conn.execute("DELETE FROM active_writers WHERE writer=?", (writer,))
+            conn.execute("DELETE FROM active_writers WHERE worktree=? AND writer=?", (self.identity, writer))
 
 
 def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S) -> bytes | None:
@@ -288,8 +304,6 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
     hashed = budget = 0
     partial = False
     for code, path in _status_paths(raw):
-        if path in _WRITERS_FILES:
-            continue
         if time.monotonic() >= deadline:
             return None  # an incomplete path inventory cannot support a before/after diff
         digest, skipped = None, False

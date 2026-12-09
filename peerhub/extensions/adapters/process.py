@@ -21,6 +21,7 @@ from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 DEFAULT_MAX_BYTES = 1_048_576
 STDIN_CHUNK = 65_536
+_ACTIVITY_SAMPLE_SECONDS = 5.0
 _CMD_UNSAFE = set('&|<>^%"\r\n\0!')
 
 # The pipe's write end belongs only to the ask. EOF means the ask died before approval.
@@ -600,7 +601,7 @@ class BoundedProcess:
                 break
             if on_activity is not None and last_output > published and now >= report_after:
                 on_activity(last_output)
-                published, report_after = last_output, now + 5
+                published, report_after = last_output, now + _ACTIVITY_SAMPLE_SECONDS
             if checkpoint is not None and deadline - now <= checkpoint[0]:
                 try:
                     checkpoint[1](deadline - now)
@@ -668,9 +669,18 @@ class BoundedProcess:
             on_activity(last_output)
         if on_activity is not None and p.poll() is not None:
             try:
-                tree_exited = (not self._job.active() if self._job is not None
-                               else self._gated and sys.platform.startswith("linux")
-                               and not DeadlineSession(p.pid, None, None).active())
+                if self._job is not None:
+                    # Windows can signal the root before job accounting records its exit.
+                    until = time.monotonic() + NATIVE_EXIT_CONFIRMATION_SECONDS
+                    while self._job.active():
+                        remaining = until - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(NATIVE_POLL_SECONDS, remaining))
+                    else:
+                        tree_exited = True
+                elif self._gated and sys.platform.startswith("linux"):
+                    tree_exited = not DeadlineSession(p.pid, None, None).active()
             except OSError:
                 pass  # A reaped root by itself is insufficient.
         self._close_job()
