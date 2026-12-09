@@ -522,6 +522,62 @@ def plan_observations(report: DiagnosticReport, *, current_only: bool = False) -
     return quota_observations(items + object_items(data.get("conclusive_priors")))
 
 
+def _scoped_plan_observations(report: DiagnosticReport, *, current_only: bool) -> list[Obj]:
+    from peerhub.extensions.diag_quota import last_quota_reading, probe_quota_scope, quota_observation_order, quota_scope_reason
+
+    readings = plan_observations(report, current_only=current_only)
+    current = plan_observations(report, current_only=True)
+    scopes: dict[str, str | None] = {}
+
+    def scope_reason(item: Obj) -> str | None:
+        subject = str(item.get("subject_ref") or "")
+        scope = as_object(item.get("payload")).get("account_scope")
+        if not isinstance(scope, str) or not scope:
+            return None  # Legacy evidence has no account fingerprint.
+        if subject not in scopes:
+            scopes[subject] = probe_quota_scope(subject)
+        return quota_scope_reason(scope, scopes[subject])
+
+    def key(item: Obj) -> tuple[object, object]:
+        return item.get("subject_ref"), item.get("resource_pool_ref")
+
+    def latest(items: list[Obj]) -> dict[tuple[object, object], Obj]:
+        return {key(item): item for item in sorted(items, key=quota_observation_order)}
+
+    # Only the newest attempt of the verified scope can supersede its own reading.
+    scoped = latest([item for item in current if as_object(item.get("payload")).get("account_scope") and not scope_reason(item)])
+    conclusive = latest([item for item in readings if as_object(item.get("payload")).get("account_scope")
+                         and not scope_reason(item) and item.get("state") in {"MEASURED", "STALE"}
+                         and item.get("stored_state", item.get("state")) in {"MEASURED", "STALE"}])
+    rejected: dict[object, Obj] = {}
+    local: list[Obj] = []
+    for item in readings:
+        subject, ref = key(item)
+        if reason := scope_reason(item):
+            if ref:
+                rejected[ref] = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
+                                 "state": "UNKNOWN", "payload": {}, "quota_reason": reason}
+            continue
+        attempt = scoped.get(key(item)) or item
+        peer_attempt = scoped.get((subject, None))
+        if peer_attempt is not None and quota_observation_order(peer_attempt) > quota_observation_order(attempt):
+            attempt = peer_attempt
+        state = attempt.get("stored_state", attempt.get("state"))
+        if (ref and as_object(attempt.get("payload")).get("account_scope") and state in INCONCLUSIVE_QUOTA_STATES
+                and item.get("stored_state", item.get("state")) != "ABSENT" and not item.get("display_retired")
+                and quota_observation_order(attempt) >= quota_observation_order(item)):
+            prior = conclusive.get(key(item))
+            last = (last_quota_reading(prior, as_object(prior.get("payload")), report.read_at)
+                    if prior is not None and quota_observation_order(prior) < quota_observation_order(attempt) else None)
+            local.append({**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "payload": {},
+                          "age_seconds": attempt.get("age_seconds"), "last_observation": last,
+                          "quota_reason": "probe_failed" if state == "ERROR" else "probe_incomplete"})
+        else:
+            local.append(item)
+    local_refs = {row.get("resource_pool_ref") for row in local}
+    return local + [item for ref, item in rejected.items() if ref not in local_refs]
+
+
 def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]],
                        exhausted: Mapping[str, _PlanWindow], stale_refs: set[str],
                        profiles_by_pool: Mapping[str, list[str]] | None) -> dict[str, list[_PlanWindow]]:
@@ -599,10 +655,11 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 def plan_pools(report: DiagnosticReport, *,
                 profiles_by_pool: Mapping[str, list[str]] | None = None,
                 current_only: bool = False) -> list[_PlanPool]:
+    from peerhub.extensions.diag_quota import last_quota_reading
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    items = own_scope_items(plan_observations(report, current_only=current_only))
+    items = _scoped_plan_observations(report, current_only=current_only)
     pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
     rows = _select_quota_rows(items, pools)
     consumers = _quota_consumers(rows, items, profiles_by_pool)
@@ -631,6 +688,15 @@ def plan_pools(report: DiagnosticReport, *,
         row: dict[str, object] = {"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
                                   "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
                                   "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]}
+        if reason := r.item.get("quota_reason"):
+            row.update(quota_reason=reason, last_observation=r.item.get("last_observation"))
+        elif r.item.get("kind") is None:
+            row.update(quota_reason="no_observation", last_observation=None)
+        elif left is not None and (facts["stale"] or facts["state"] == "reset"):
+            payload = as_object(r.item.get("payload"))
+            if payload.get("account_scope"):
+                row.update(quota_reason="reset_elapsed" if facts["state"] == "reset" else "reading_aged",
+                           last_observation=last_quota_reading(r.item, payload, report.read_at))
         step = facts["remaining_step"]
         if step is not None:
             row["remaining_step"] = step

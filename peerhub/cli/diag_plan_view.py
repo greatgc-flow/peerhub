@@ -34,7 +34,9 @@ def _reset_text(read_at: float, seconds: float | None) -> str:
     if seconds is None:
         return "?"
     at = datetime.fromtimestamp(read_at + seconds, timezone.utc)
-    return f"in {format_duration(max(0.0, seconds))} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
+    if seconds <= 0:
+        return f"passed {at:%m-%d %H:%MZ}"
+    return f"in {format_duration(seconds)} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
 
 
 NO_PICK_REASON = "no profile has eligible measured pools"
@@ -125,7 +127,9 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
-            "resets_in_s": None if reset is None else int(reset), "action": PLAN_DO.get(str(plan["action"]), "wait")}
+            "resets_in_s": None if reset is None else int(reset), "action": PLAN_DO.get(str(plan["action"]), "wait"),
+            **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
+               if plan.get("quota_reason") else {})}
 
 
 def _alert_action(alert: Mapping[str, Any]) -> str:
@@ -225,6 +229,9 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
         return [pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
                 None if reset is None else format_duration(reset), pool["resets_at"], pool["action"]]
 
+    shown = pools[:SUMMARY_POOLS_CAP]
+    evidence = {pool["ref"]: {"quota_reason": pool["quota_reason"], "last_observation": pool["last_observation"]}
+                for pool in shown if "quota_reason" in pool}
     return {"v": "2.0", "at": _utc(decision["read_at"]),
             "run": [decision["running"]["used"], decision["running"]["cap"]],
             "peers": {row["peer"]: [row["used"], row["cap"]] for row in decision["peers"]},
@@ -232,7 +239,8 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
             "start_deferred": {peer: row["reason"] for peer, row in admission.items() if not row["allowed"]},
             "alerts": [[alert["code"], alert["subject"], alert["action"]]
                        for alert in cast(list[dict[str, Any]], decision["alerts"] or [])],
-            "pool_cols": SUMMARY_POOL_COLS, "pools": [pool_row(pool) for pool in pools[:SUMMARY_POOLS_CAP]],
+            "pool_cols": SUMMARY_POOL_COLS, "pools": [pool_row(pool) for pool in shown],
+            **({"pool_evidence": evidence} if evidence else {}),
             "pools_omitted": max(0, len(pools) - SUMMARY_POOLS_CAP),
             "pick": None if pick is None else [pick["profile"], pick["pool"]],
             "usable": decision["usable"], "more": SUMMARY_MORE}
@@ -275,8 +283,24 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
         pace = finite_number(pool["pace_pp"])
         lines.append(f"{label:<{width}}  {clean_text(pool['state']):<5}  "
                      f"{'?' if left is None else f'{left:.1f}%':>6}  {'?' if pace is None else f'{pace:+.0f}':>4}  "
-                     f"{_reset_text(read_at, pool['resets_in_s']):<22}  {pool['action']}")
+                     f"{_reset_text(read_at, pool['resets_in_s']):<22}  {pool['action']}"
+                     f"{_pool_evidence_text(pool)}")
     return lines
+
+
+def _pool_evidence_text(pool: Mapping[str, Any]) -> str:
+    reason = pool.get("quota_reason")
+    if not reason:
+        return ""
+    last = pool.get("last_observation")
+    detail = f"  {reason.replace('_', ' ')}"
+    if last is not None:
+        detail += f" (last {format_left_percent(last['left_pct'] / 100)} aged {format_duration(last['age_seconds'])}"
+        reset = last["resets_at"]
+        if reset is not None:
+            detail += f", observed reset {_utc(reset)}"
+        detail += ")"
+    return detail
 
 
 def _cap_alerts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -294,7 +318,7 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
     if names:
         shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
         return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
-    timed = [pool for pool in pools if pool["resets_in_s"] is not None]
+    timed = [pool for pool in pools if pool["resets_in_s"] is not None and pool["resets_in_s"] > 0]
     if not timed:
         return f"{count}; next: unknown"
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))

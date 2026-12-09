@@ -151,6 +151,95 @@ def test_registry_only_window_has_unknown_age_and_the_policy_ttl():
     assert row["family"] == FAMILIES["C"] and row["fast"] is False and row["gates"] == []
 
 
+@pytest.mark.parametrize("peer,pool", [("cx", "X-7D"), ("cc", "C-7D")])
+@pytest.mark.parametrize("prior", ["own", "elapsed", "missing", "unscoped"])
+@pytest.mark.parametrize("poolless", [False, True])
+def test_scoped_plan_explains_failed_capture_without_using_its_prior(monkeypatch, peer, pool, prior, poolless):
+    from peerhub.cli.diag_plan_view import plan_candidates, plan_decision, plan_summary, render_plan_text
+    from peerhub.extensions import diag_quota
+
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _peer: "local")
+    failed = _item(peer, pool, None, span=WEEK, elapsed=HOUR, state="ERROR", age=10)
+    ref = failed["resource_pool_ref"]
+    failed["payload"] = {"account_scope": "local"}
+    if poolless:
+        failed["resource_pool_ref"] = None
+    foreign = _item(peer, pool, .8, span=WEEK, elapsed=HOUR, age=5)
+    foreign["payload"]["account_scope"] = "foreign"
+    own = _item(peer, pool, .24, span=WEEK, elapsed=HOUR, age=FRESH_AGE)
+    if prior != "unscoped":
+        own["payload"]["account_scope"] = "local"
+    if prior == "elapsed":
+        own["payload"]["resets_at"] = NOW - 1
+    report = _report(foreign, failed)
+    if prior != "missing":
+        section = report.sections["observations"]
+        field = "items" if poolless and prior != "unscoped" else "conclusive_priors"
+        section.data.setdefault(field, []).append(own)
+
+    profiles = {f"{peer}.standard": {"mapping": "verified", "pools": [pool]}}
+    data = plan_data(report, {}, profile_facts=profiles)
+    row, = data["pools"]
+    expected = ({"left_pct": 24, "age_seconds": FRESH_AGE, "resets_at": own["payload"]["resets_at"]}
+                if prior in {"own", "elapsed"} else None)
+    expected_reason = "scope_mismatch" if poolless and prior == "missing" else "probe_failed"
+    assert row["resource_pool_ref"] == ref and row["quota_reason"] == expected_reason
+    assert row["last_observation"] == expected
+    assert row["left_pct"] is row["effective_left_pct"] is row["target_pct_per_hour"] is None
+    assert row["action"] == "blocked" and plan_candidates(data) == []
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    evidence = plan_summary(decision)["pool_evidence"][ref]
+    assert evidence == {"quota_reason": expected_reason, "last_observation": expected}
+    text = render_plan_text(decision, admission_lines=[])
+    assert expected_reason.replace("_", " ") in text and "80%" not in text
+    assert ("last 24% aged" in text) == (expected is not None)
+    if expected is not None:
+        assert "observed reset" in text and "next: unknown" in text
+
+
+def test_scoped_monitor_ages_own_prior_and_masks_foreign_prior(monkeypatch):
+    from peerhub.cli import monitor_quota_view
+
+    monkeypatch.setattr(monitor_quota_view, "probe_quota_scope", lambda _peer: "local")
+    failed = {"observation_id": "failed", "peer_id": "cc", "pool_ref": "quota:cc:C-7D", "state": "ERROR",
+              "age_seconds": 10, "reason": "timeout", "last_measurements": {"account_scope": "local"},
+              "_prior_age": FRESH_AGE, "_prior_measurement": {"account_scope": "local", "remaining_fraction": .24,
+                                                               "resets_at": NOW + HOUR}}
+    foreign = {"observation_id": "foreign", "peer_id": "cc", "pool_ref": "quota:cc:C-5H", "state": "MEASURED",
+               "age_seconds": 5, "last_measurements": {"account_scope": "foreign", "remaining_fraction": .8,
+                                                       "resets_at": NOW + HOUR}}
+    payload = {"read_at": NOW, "_human_observations": [failed, foreign]}
+    display = monitor_quota_view.with_retained_quota(monitor_quota_view.display_retired_windows(payload))
+    _, _, rows = monitor_quota_view.frame_pools(display, {})
+    by_pool = {row["pool"]: row for row in rows}
+    assert by_pool["C-7D"]["remaining"] == .24 and by_pool["C-7D"]["state"] == "aged"
+    assert by_pool["C-7D"]["reset_seconds"] == HOUR
+    assert by_pool["C-5H"]["remaining"] is None and by_pool["C-5H"]["reason"] == "scope_mismatch"
+    assert display["_quota_probe_notes"] and failed["state"] == "ERROR"
+    failed["_prior_measurement"]["account_scope"] = "foreign"
+    display = monitor_quota_view.with_retained_quota(monitor_quota_view.display_retired_windows(payload))
+    assert all(row["remaining"] is None for row in monitor_quota_view.frame_pools(display, {})[2])
+
+
+def test_scoped_plan_preserves_observed_zero_and_provider_absence(monkeypatch):
+    from peerhub.cli.diag_plan_view import plan_candidates
+    from peerhub.extensions import diag_quota
+
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _peer: "local")
+    zero = _item("cx", "X-7D", 0, span=WEEK, elapsed=HOUR)
+    omitted = _item("cx", "X-5H", None, span=SHORT, elapsed=HOUR, state="ABSENT", age=AGED,
+                    reason="not reported by provider")
+    for item in (zero, omitted):
+        item["payload"]["account_scope"] = "local"
+    report = _report(zero, omitted)
+    profiles = {"cx.standard": {"pools": ["X-5H", "X-7D"], "mapping": "verified"}}
+    data = plan_data(report, {}, profile_facts=profiles)
+    rows = {row["pool"]: row for row in data["pools"]}
+    assert (rows["X-7D"]["left_pct"], rows["X-7D"]["action"]) == (0, "blocked")
+    assert (rows["X-5H"]["group"], rows["X-5H"]["gates"]) == ("n/a", [])
+    assert plan_candidates(data) == []
+
+
 def test_scoped_weekly_parent_follows_configured_consumers():
     common = _item("cc", "C-7D", .5, span=WEEK, elapsed=WEEK / 2)
     fable = _item("cc", "F-7D", .5, span=WEEK, elapsed=WEEK / 2)
