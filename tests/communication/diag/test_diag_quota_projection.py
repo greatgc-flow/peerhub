@@ -1,6 +1,8 @@
 """Quota JSON consumes evaluated snapshots without deriving a second projection."""
 
 import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,27 @@ from peerhub.extensions.quota_projection import project_exhaustion, quota_used_f
 
 pytestmark = [pytest.mark.unit, pytest.mark.diag]
 FIELDS = {"pace_pt", "projected_at_reset", "state", "exhaustion_at", "measured_at", "anchor_basis", "reason"}
+
+
+@pytest.mark.parametrize("peer,env_var,source", [("cx", "CODEX_HOME", "codex_app_server"),
+                                                  ("cc", "CLAUDE_CONFIG_DIR", "claude_cli_usage")])
+def test_ambient_config_root_change_mismatches_a_fresh_capture(monkeypatch, peer, env_var, source):
+    from peerhub.extensions.quota_capture import _probe_account_scope  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv(env_var, str(Path.cwd() / "capture-config"))
+    scope = _probe_account_scope(peer)
+    assert scope is not None and scope == diag_quota.probe_quota_scope(peer)
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    capture = {"account_scope": scope, "state": "MEASURED", "source": source, "capture_complete": True,
+               "observed_at": now.isoformat(), "captured_at": now.isoformat(), "remaining_fraction": .8,
+               "resets_at": (now + timedelta(hours=1)).timestamp()}
+    monkeypatch.setenv(env_var, str(Path.cwd() / "reader-config"))
+    assert diag_quota.quota_verdict(capture, account_scope=diag_quota.probe_quota_scope(peer),
+                                   now=now, max_age_s=60) == ("unknown", "scope_mismatch")
+    monkeypatch.setenv(env_var, str(Path.cwd() / "capture-config"))
+    assert diag_quota.quota_verdict(capture, account_scope=diag_quota.probe_quota_scope(peer),
+                                   now=now, max_age_s=60) == ("available", None)
 
 
 @pytest.mark.parametrize("used,measured,frame,evidence,anchors,state", [

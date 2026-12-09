@@ -36,8 +36,9 @@ from peerhub.extensions.observation_model import (
     instant_us,
     oldest_measured_quota_age,
     row_to_observation,
+    valid_epoch_seconds,
 )
-from peerhub.extensions.quota_windows import quota_observations
+from peerhub.extensions.quota_windows import quota_observations, quota_reset_at
 from peerhub.extensions.quota_projection import (
     limit_by_parent,
     observation_projection as projection,
@@ -98,11 +99,8 @@ def quota_capture_fields(row: Mapping[str, Any], payload: Mapping[str, Any]) -> 
 
 def quota_verdict(capture: Mapping[str, Any], *, account_scope: str | None, now: datetime,
                   max_age_s: float) -> tuple[str, str | None]:
-    scope = capture.get("account_scope")
-    if not account_scope or not isinstance(scope, str) or not scope:
-        return "unknown", "scope_unverified"
-    if scope != account_scope:
-        return "unknown", "scope_mismatch"
+    if reason := quota_scope_reason(capture.get("account_scope"), account_scope):
+        return "unknown", reason
     if capture.get("capture_complete") is not True:
         return "unknown", "incomplete_capture"
     if capture.get("source") not in ("claude_cli_usage", "agy_cli_usage", "codex_app_server"):
@@ -138,7 +136,12 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
 
 
 def probe_quota_scope(peer: str) -> str | None:
-    """The account scope this process's quota probe records for `peer`, probe-only override included."""
+    """Fingerprint the config root selected by this process's probe environment.
+
+    A collector and reader can select different roots through CODEX_HOME,
+    CLAUDE_CONFIG_DIR, PEERHUB_CLAUDE_CONFIG_DIR, or their effective home.
+    This can mismatch a fresh capture even when the store has no account bindings.
+    """
     root = quota_config_root(ALIASES.get(peer), os.environ, probe=True)
     return runtime_quota_scope(peer, config_root=root) if root else None
 
@@ -147,6 +150,22 @@ def foreign_scope(payload: Mapping[str, Any], scope: str | None) -> bool:
     """A row recorded under another account scope (#816). Unscoped rows and an unknown reader scope are never foreign."""
     recorded = payload.get("account_scope")
     return bool(scope) and isinstance(recorded, str) and bool(recorded) and recorded != scope
+
+
+def quota_scope_reason(recorded: object, expected: str | None) -> str | None:
+    if not expected or not isinstance(recorded, str) or not recorded:
+        return "scope_unverified"
+    return "scope_mismatch" if recorded != expected else None
+
+
+def last_quota_reading(row: Mapping[str, Any], payload: Mapping[str, Any], read_at: float) -> dict[str, Any] | None:
+    """A prior measurement's own value and reset, for display only."""
+    left = finite_number(payload.get("remaining_fraction"), overflow_is_missing=True)
+    age = finite_number(row.get("age_seconds"), overflow_is_missing=True)
+    if left is None or age is None or not 0 <= left <= 1 or age < 0:
+        return None
+    reset = quota_reset_at(row, payload, read_at)
+    return {"left_pct": left * 100, "age_seconds": age, "resets_at": reset if valid_epoch_seconds(reset) else None}
 
 
 def current_probe_captures(rows: Iterable[Mapping[str, Any]], *,
@@ -158,7 +177,7 @@ def current_probe_captures(rows: Iterable[Mapping[str, Any]], *,
     latest: dict[str, Mapping[str, Any]] = {}
     for row in probes:
         subject = row["subject_ref"]
-        if subject not in latest or _obs_order_key(row) > _obs_order_key(latest[subject]):
+        if subject not in latest or quota_observation_order(row) > quota_observation_order(latest[subject]):
             latest[subject] = row
     for row in probes:
         newest = latest[row["subject_ref"]]
@@ -199,7 +218,7 @@ def _derived(meas: dict[str, Any]) -> dict[str, Any]:
     return {"used_fraction": used} if used is not None else {}
 
 
-def _obs_order_key(it: Mapping[str, Any]) -> tuple[int, int]:
+def quota_observation_order(it: Mapping[str, Any]) -> tuple[int, int]:
     stamp = it.get("captured_at") if it.get("captured_at") is not None else it.get("observed_at")
     try:
         us = instant_us(stamp) if isinstance(stamp, str) and stamp else 0
@@ -221,12 +240,12 @@ def _filter_superseded_unpooled_quota(items: list[dict[str, Any]]) -> list[dict[
     for it in items:
         if it.get("kind") == "quota" and it.get("stored_state") == "MEASURED" and it.get("resource_pool_ref") is not None:
             key = (str(it.get("subject_ref") or ""), _row_scope(it))
-            order = _obs_order_key(it)
+            order = quota_observation_order(it)
             if order > newest_measured.get(key, (-1, -1)):
                 newest_measured[key] = order
 
     def superseded(it: Mapping[str, Any]) -> bool:
-        peer, scope, order = str(it.get("subject_ref") or ""), _row_scope(it), _obs_order_key(it)
+        peer, scope, order = str(it.get("subject_ref") or ""), _row_scope(it), quota_observation_order(it)
         return any(newer > order for (other, other_scope), newer in newest_measured.items()
                    if other == peer and (scope is None or other_scope is None or other_scope == scope))
 
