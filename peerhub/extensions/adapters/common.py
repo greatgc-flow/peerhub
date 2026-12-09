@@ -140,6 +140,11 @@ class ProviderSpec:
     # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config.
     launch_env: Mapping[str, str] = {}
     launch_args: tuple[str, ...] = ()
+
+    def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
+        """`launch_env` adapted to the inherited environment (an adapter may merge with parent values)."""
+        del env
+        return self.launch_env
     # Model-turn switches apply to asks and model pings. Each adapter places its turn arguments.
     turn_env: Mapping[str, str] = {}
     turn_args: tuple[str, ...] = ()
@@ -365,7 +370,7 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
 def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn: bool = False,
                        options: frozenset[str] = frozenset()) -> dict[str, str]:
     """`env` with the spec's launch switches set. A name is replaced whatever its case (Windows names are case-blind)."""
-    overrides = dict(spec.launch_env)
+    overrides = dict(spec.launch_env_for(env))
     managed: set[str] = set()
     if model_turn:
         overrides.update(spec.turn_env)

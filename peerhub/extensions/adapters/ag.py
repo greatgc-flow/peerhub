@@ -29,7 +29,7 @@ _CURLY_QUOTES = "\u2018-\u201e"  # exactly U+2018-U+201E, all quote characters
 _POWERSHELL_BARE_EXTRA = "\x0b\x0c\x80-\U0010ffff@{}"
 _BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t{_POWERSHELL_BARE_EXTRA}"""  # the non-ASCII range covers the curly quotes
 _QUOTED_EXCLUDED = r'"$`%!\r\n' + _CURLY_QUOTES
-# #780: rg and grep take an explicit flag allowlist; every other flag is denied, including rg --pre,
+# #780: rg takes an explicit flag allowlist; every other flag is denied, including rg --pre,
 # -z/--search-zip and --hostname-bin, which run programs. Use positive regex syntax
 # for agy's command rules and keep them short: the settings payload shares ag's Windows argv budget with the prompt.
 # Quotes after an odd number of backslashes can be literal, so such quotes never match and cannot hide another
@@ -39,8 +39,6 @@ _QUOTED_BODY = rf"(\\*[^{_QUOTED_ARG_EXCLUDED}])*(\\\\)*" + '"'
 _SEARCH_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\,"
 # POSIX shells expand bare rg globs, braces and tildes before rg can distinguish patterns from paths.
 _RG_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[{}~"
-# Git for Windows grep expands bare wildcards itself (.* can yield ..), so grep keeps them inside quotes.
-_GREP_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[\]{}~"
 
 
 def _operand(bare_excluded: str, lead: str = "", value_flag: str = "") -> str:
@@ -71,10 +69,9 @@ def _relative_path(chars: str, separators: str) -> str:
             rf"([{separators}]+(\.|\.*[a-zA-Z0-9_+{chars}-][a-zA-Z0-9_.+{chars}-]*))*[{separators}]*")
 
 
-# #787: rg and grep follow a path operand that names a symlink or junction, and a static rule cannot see link targets.
-# Without a path operand they walk the working directory and skip links (rg, and grep -r, measured with a Windows
-# junction), so search commands take no path operand; rg narrows with -g. findstr /S follows junctions and needs a
-# file operand, so it is outside the grant.
+# #787: rg follows a path operand that names a symlink or junction, and a static rule cannot see link targets.
+# Without a path operand it walks the working directory and skips links (measured with a Windows junction), so the
+# search takes no path operand and narrows with -g. findstr /S follows junctions, so it is outside the grant.
 def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, listing: str = "") -> str:
     """Flags, then a pattern, a value flag such as -e or a listing flag, then flags; never a path."""
     pattern = f"{_operand(bare_excluded, lead, value_flag)}{listing}"
@@ -97,9 +94,6 @@ _RG_SQ_CHAR = r"a-zA-Z0-9_*+?()\[\]{}#@=/,;~^"
 _RG_SQ_WORD = rf"\\*[.:{_RG_SQ_CHAR}](\\*[.:{_RG_SQ_CHAR}-])*"
 _RG_SQ_PATTERN = f"({_RG_PLAIN}e +)?'{_RG_SQ_WORD}'"
 _RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e +", _RG_BARE_EXCLUDED, "-", f"|{_RG_SQ_PATTERN}|--files")
-_GREP_PLAIN = "-[niwxFElLcvHhoqsrI]*"
-_GREP_FLAGS = f"{_GREP_PLAIN}[niwxFElLcvHhoqsrI]|{_GREP_PLAIN}[ABCm] *[0-9]+|--include +{_GLOB}"
-_GREP_ARGS = _search_args(_GREP_FLAGS, f"{_GREP_PLAIN}e +", _GREP_BARE_EXCLUDED, "-")
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"
 _GIT_ARGS = (
@@ -108,21 +102,36 @@ _GIT_ARGS = (
     r"|--untracked-files=(no|normal|all)|-[0-9]+|-sb|-s|-b|-n|-uno"
     rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path('', '/')}|{_GIT_REV}(/{_GIT_REV})*)))*"
 )
-# #788: granted Git display commands must not write .git/index or start a configured fsmonitor. Optional locks off
-# stops the status refresh write; diff refreshes the index without that check unless diff.autoRefreshIndex is off.
-# Environment config outranks repository config, and the grant denies -c; a stray GIT_CONFIG_PARAMETERS is cleared.
-_GIT_DISPLAY_ENV = {
-    "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": "2",
-    "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false",
-    "GIT_CONFIG_KEY_1": "diff.autoRefreshIndex", "GIT_CONFIG_VALUE_1": "false",
-}
-_SEARCH_COMMANDS = ("grep",)
+# #788: granted Git display commands must not write .git/index or run configured programs. Optional locks off stops
+# the status refresh write; diff refreshes the index without that check unless diff.autoRefreshIndex is off.
+# log.showSignature=false keeps repository config from running gpg on display. An empty diff.external is no remedy:
+# Git then tries to spawn "" and diff fails (#832).
+# Environment config outranks repository config and the grant denies -c. The pairs follow any parent GIT_CONFIG_*
+# entries, so later ones win; a stray GIT_CONFIG_PARAMETERS, which Git reads after them, is cleared.
+_GIT_PINNED_CONFIG = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"))
+_MAX_PARENT_GIT_CONFIG = 64
+
+
+def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
+    """GIT_OPTIONAL_LOCKS and the pinned GIT_CONFIG_* pairs, appended after valid parent pairs."""
+    upper = {name.upper(): value for name, value in parent.items()}
+    count = upper.get("GIT_CONFIG_COUNT", "0").strip()
+    start = int(count) if count.isdigit() and int(count) <= _MAX_PARENT_GIT_CONFIG else 0  # malformed: drop parent pairs
+    env = {"GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_PARAMETERS": "",
+           "GIT_CONFIG_COUNT": str(start + len(_GIT_PINNED_CONFIG))}
+    for offset, (key, value) in enumerate(_GIT_PINNED_CONFIG):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    return env
+
+
+# #787/#789: Windows grep is the Git-for-Windows MSYS binary, whose runtime glob-expands argv words even after
+# PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.
 _GIT_COMMANDS = ("status", "diff", "log", "show", "ls-files")
 _CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
-_READ_ONLY_COMMANDS = ("rg", *_SEARCH_COMMANDS, *(f"git {command}" for command in _GIT_COMMANDS))
+_READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS))
 _READ_ONLY_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
-    f"command(regex:^grep({_GREP_ARGS})$)",
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}){_GIT_ARGS}$)",
 )
 _WRITABLE_COMMAND_RULES = (
@@ -166,7 +175,7 @@ class AgSpec(common.ProviderSpec):
     include_tools_in_prompt = True
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
-        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg and grep take no path; Git paths are relative (no drive, leading slash or ..). "
+        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg takes no path; Git paths are relative (no drive, leading slash or ..). "
         "User deny rules still apply. A denied command ends the ask."
     )
     can_resume = True
@@ -179,7 +188,7 @@ class AgSpec(common.ProviderSpec):
     launch_env = {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",  # R-cli-no-self-update
         "RIPGREP_CONFIG_PATH": "",  # rg ignores an empty path, so config cannot add preprocessor flags.
-        **_GIT_DISPLAY_ENV,
+        **git_display_env({}),  # launch_env_for merges the Git pairs with the parent's (#788)
     }
     turn_args = ("--disable-slash-commands",)
     option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
@@ -187,13 +196,17 @@ class AgSpec(common.ProviderSpec):
     # about 4.3k of it (pinned by test_ag_argv_with_a_max_prompt_fits_the_windows_command_line). POSIX: MAX_ARG_STRLEN.
     max_prompt_bytes = 28_000 if sys.platform == "win32" else 120_000
 
+    def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
+        static = {name: value for name, value in self.launch_env.items() if not name.startswith("GIT_")}
+        return {**static, **git_display_env(env)}
+
     def brief_tools_for(self, *, writable: bool) -> str:
         commands = (*_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
         mode = "writable" if writable else "read-only"
         scratch = "" if writable else " Read-only asks get no scratch grant."
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
-            "No * or ? in git or grep arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
+            "No * or ? in git arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
         )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:

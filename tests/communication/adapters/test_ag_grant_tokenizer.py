@@ -247,6 +247,10 @@ def _classify(words: list[str], writable: bool) -> bool:
     if words[:1] == ["rg"]:
         return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True)
     if words[:1] == ["grep"]:
+        # Windows grep is an MSYS binary whose runtime glob-expands each argv word after PowerShell drops its quotes,
+        # so a glob character anywhere is a runner expansion the oracle cannot classify.
+        if any(set(word) & set("*?[{") for word in words):
+            return False
         return _search_allowed(words[1:], _GREP_SWITCHES, "ABCm", {"--include"}, False)
     if words[:1] == ["git"] and len(words) > 1 and words[1] in ("status", "diff", "log", "show", "ls-files"):
         return all(_git_operand(arg) for arg in words[2:])
@@ -279,7 +283,6 @@ GRANTED = (
     'rg -nS -A 2 -t py -g "*.py" name', "rg --json --max-depth=2 -e name", "rg x -g '*.md'", 'rg "[ab]?"',
     'rg -n "pre-pr|pre_pr|ci_local"', r'rg -n "def ask\("', "rg -n 'abc'", r"rg 'a\.\.'", 'rg "a b" -g src/x.py',
     'rg "\u00e9\u00e8 \ud55c\uae00"', "rg --files --hidden", 'rg -F -e "--pre text"', "rg /api/", "rg -C 3 name",
-    "grep -rn name", 'grep -rn -e "-x"', 'grep -rn --include "*.py" name', 'grep -rn "a; b & c <d>"',
     "git status", "git status --short", "git diff HEAD -- peerhub/x.py", "git log -5 --oneline",
     "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github", "git ls-files",
 )
@@ -295,6 +298,8 @@ DENIED = (
     "rg %COMSPEC%", "rg !V!", "rg x ^& calc", 'rg "a" "|" b"', "rg \"$(whoami)\"", "git -c core.fsmonitor=x status",
     "git diff --output=out", "git diff --ext-diff", "git diff -- ../x", "git show HEAD:../x", "git log C:/x",
     "git diff -- C:x", "python -m pytest", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
+    # MSYS grep globbing: --include ".*" becomes `. .. .git`, "*" lists links as paths, ".*" makes `..` a path
+    'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"',
 )
 # Writable check commands: a POSIX shell reads an escaped quote where the matcher saw a closing one.
 DENIED_WRITABLE = (

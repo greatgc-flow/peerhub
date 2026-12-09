@@ -90,8 +90,6 @@ def test_granted_searches_never_read_through_a_link(linked_workspace):
     commands = [f"rg -n {SENTINEL}", "rg --files", f'rg -g "jlink/**" {SENTINEL}', f"rg --hidden -n {SENTINEL}",
                 f"rg --no-ignore-vcs -F {SENTINEL}", "rg --files -g \"*.txt\"", f"rg -l -e {SENTINEL}",
                 f"rg --max-depth=3 -c {SENTINEL}"]
-    if shutil.which("grep"):
-        commands += [f"grep -rn {SENTINEL}", f"grep -rl -e {SENTINEL}"]
     for command in commands:
         assert _granted(command), command
         result = _run(shlex.split(command), linked_workspace, _ag_env())
@@ -158,12 +156,39 @@ def test_git_side_effect_overrides_stay_outside_the_grant():
         assert not _granted(command), command
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_ag_child_env_outranks_repository_git_config(fsmonitor_repo):
+    """#788/#832: the pinned values win over repository config, including log.showSignature (gpg on display)."""
+    repo, _, base = fsmonitor_repo
+    _git(repo, "config", "log.showSignature", "true", env=base)
+    _git(repo, "config", "diff.autoRefreshIndex", "true", env=base)
+    for key in ("core.fsmonitor", "diff.autoRefreshIndex", "log.showSignature"):
+        assert _git(repo, "config", "--get", key, env=_ag_env(base)).stdout.strip() == "false", key
+    (repo / "f.txt").write_text("changed\n", encoding="utf-8")
+    assert "+changed" in _run(["git", "diff"], repo, _ag_env(base)).stdout
+
+
+def _pairs(env: dict[str, str]) -> list[tuple[str, str]]:
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+
+
+_PINNED = [("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false")]
+
+
 def test_ag_child_env_pins_git_display_settings(monkeypatch):
     """#788: the settings travel in every ag launch environment, replacing parent values in any case spelling."""
     monkeypatch.setenv("git_optional_locks", "1")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "9")
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     env = _ag_env()
     assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_CONFIG_PARAMETERS"] == ""
-    pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
-    assert pairs == {"core.fsmonitor": "false", "diff.autoRefreshIndex": "false"}
+    assert _pairs(env) == _PINNED
     assert sum(name.upper() == "GIT_OPTIONAL_LOCKS" for name in env) == 1
+
+
+@pytest.mark.parametrize(("count", "kept"), [("2", 2), ("0", 0), ("x", 0), ("-1", 0), ("999", 0)])
+def test_ag_child_env_appends_git_pairs_after_the_parent_pairs(count, kept):
+    """Valid parent GIT_CONFIG_* pairs survive and come first, so the pinned pairs win; a malformed count drops them."""
+    parent = {"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "t",
+              "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "hook"}
+    env = launch_environment(AgSpec(), parent, model_turn=True)
+    assert _pairs(env) == [*[("user.name", "t"), ("core.fsmonitor", "hook")][:kept], *_PINNED]
