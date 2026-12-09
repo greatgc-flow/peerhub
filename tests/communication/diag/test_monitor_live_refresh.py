@@ -579,7 +579,7 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
         (b"OK? (alerts not read)".ljust(93) + b"08:00Z\n")
         + b"PeerHub Monitor | [DB:explicit] | quota age ?\n"
         b"POOLS 0 [?]\nno quota evidence\nnext: peerhub observation refresh\n"
-        b"+2 hidden: 1 quota note, 1 coverage (--expand)\n"
+        b"quota: no reading -> peerhub observation refresh\n"  # #799: the adaptive document; no room for coverage
     )
     expected = {
         "snapshot": terminal_frame,

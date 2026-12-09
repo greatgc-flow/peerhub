@@ -14,7 +14,8 @@ API (package D's viewport builds on it):
   appends `#<n>` (`pool:cc:quota:cc:C-7D#1`). Lines without a source id read `line:<group>:<n>`, which is stable
   only while the block keeps its rows; the multi-line asks of `--expand` use these.
 - Groups, in the D1 order: `header`, `pools`, `running`, `sessions`, `retained`, `unregistered`, `system`,
-  `recent`, `leads`, `tokens`; `--expand` adds `detail:<group id>` blocks and `coverage`.
+  `recent`, `leads`, `tokens`; `--expand` adds `detail:<group id>` blocks and `coverage`. The adaptive layout adds
+  `usable` (without a RECENT block), `accounts` (above TOKENS), `detail:<group id>` blocks and `coverage`.
 - `build_document(payload, facts, *, layout, width, height=None, folds=None, ...) -> list[Row]`. `layout` is
   `compact`, `adaptive` or `expand`. `width` is the terminal width. With `height` (the terminal height in rows) the
   adaptive layout closes blocks in `SHRINK_ORDER` until the document fits `height - FRAME_TRAILING_ROWS
@@ -23,7 +24,8 @@ API (package D's viewport builds on it):
   `COMPACT_MAX_BYTES` bytes (file links give way first), and past the floors closes blocks to their headings, then
   drops them, in `COMPACT_SHRINK_ORDER`. Its fold lines keep the released `+2 more (--expand)` text.
   `--expand` opens every fold and never fits a height, except with `bounded=True`: a frame printed at `height`
-  without a viewport keeps the height's caps and is the top of the document, cut at whole entries (`_cut`).
+  without a viewport keeps the height's caps and is the top of the document, cut at whole entries (`_cut`). A bounded
+  adaptive frame has no footer and leaves out its closed tail blocks with one hint line (`_print_adaptive`).
   `folds` maps a group to True (open) or False (closed) and wins over the caps and the height fit. `notes` in
   `SHRINK_ORDER` stands for the `note` rows of every block.
 - `document_lines(rows)` is the static text; the renderer prints it for the compact pipe and for piped and snapshot
@@ -42,10 +44,11 @@ from peerhub.cli.monitor_compact import (
 from peerhub.cli.monitor_expanded import detail_blocks, detail_sections
 from peerhub.cli.monitor_format import limit_pool_families, omitted_pool_label, ordered_pools, pool_family_ranges
 from peerhub.cli.monitor_layout import (
-    FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow, wrap_text,
+    FILE_HYPERLINK, FRAME_TRAILING_ROWS, dict_items, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow,
+    section_rule, view_separator, wrap_text,
 )
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
-from peerhub.cli.monitor_quota_view import POOLS_CAP
+from peerhub.cli.monitor_quota_view import POOLS_CAP, account_failed, account_rows
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
 from peerhub.cli.monitor_running_view import RUNNING_CAP, ask_split, running_order
 
@@ -53,6 +56,11 @@ LAYOUTS = ("compact", "adaptive", "expand")
 FOOTER_ROWS = 1  # the viewport's one-line footer
 # Height is given back in this order: hints first, then retained and RECENT, POOLS families last (D1).
 SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessions", "running", "pools")
+# The adaptive layout first closes its tail: the detail groups from the bottom up (`details` stands for every
+# `detail:<group id>` block), ACCOUNTS, TOKENS and LEADS. A failed group keeps its first entry, ACCOUNTS its problem
+# accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
+ADAPTIVE_TAIL = ("details", "accounts", "tokens", "leads")
+ADAPTIVE_SHRINK_ORDER = (*ADAPTIVE_TAIL, *SHRINK_ORDER)
 # The compact frame (pipes and snapshots) gives back the alerts, then the blocks below RECENT (rows, then the block),
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
@@ -92,6 +100,7 @@ class _Block:
     cap: int | None = None  # the entries the compact caps admit, when the block computes them itself
     user: bool | None = None  # the user's fold state: True open, False closed
     counted: bool = True  # False: the compact frame cuts the block without a fold line (RECENT, TOKENS)
+    floor: int | None = None  # the entries the height fit keeps, when the block sets them itself (FLOORS otherwise)
 
     def fold(self) -> Row | None:
         rest = self.units[self.shown:]
@@ -121,9 +130,9 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                    folds: Mapping[str, bool] | None = None, rich: bool = False, paint: bool = False,
                    unicode: bool = True, keep: str | None = None, section_details: bool = True,
                    bounded: bool = False) -> list[Row]:
-    """Build the monitor document for `layout` (see the module docstring). `bounded`: an `--expand` frame printed at
-    `height` without a viewport (a live frame without a key reader, a terminal snapshot); it keeps the height's caps
-    and is cut to fit (`_cut`)."""
+    """Build the monitor document for `layout` (see the module docstring). `bounded`: an `--expand` or adaptive frame
+    printed at `height` without a viewport (a live frame without a key reader, a terminal snapshot); it is cut to
+    fit."""
     if layout not in LAYOUTS:
         raise ValueError(f"unknown monitor layout: {layout}")
     expand, adaptive, compact = layout == "expand", layout == "adaptive", layout == "compact"
@@ -152,6 +161,9 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                              "note", "facts"))
     blocks = _blocks(frame, facts, fit, target=target, pool_width=target if expand else pool_width, expand=expand,
                      compact=compact, unicode=unicode)
+    if adaptive and details:
+        _adaptive_blocks(blocks, payload, facts, details, frame, fit, rich=rich, paint=paint, unicode=unicode,
+                         target=target, height=height, keep=keep)
     for block in blocks:
         block.user = folds.get(block.group)
         block.shown = _initial(block, expand=expand)
@@ -159,15 +171,23 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
         limit = COMPACT_MAX_LINES if height is None else min(COMPACT_MAX_LINES, height - FRAME_TRAILING_ROWS)
         return _fit_compact(blocks, header, limit, frame=frame, fit=fit, unicode=unicode)
     tail = [Row("line:coverage", "coverage", "note", fit(details.footer))] if details else []
-    if height is not None and adaptive:
-        limit = height - FRAME_TRAILING_ROWS - FOOTER_ROWS - len(tail)
-        _fit_height(blocks, header, lambda: _size(blocks, header) <= limit)
+    if height is not None and adaptive:  # a frame printed without a viewport has no footer
+        limit = height - FRAME_TRAILING_ROWS - (0 if bounded else FOOTER_ROWS + len(tail))
+
+        def fits() -> bool:
+            gone = sum(len(block.rows()) for block in blocks if bounded and _gone(block))
+            return _size(blocks, header) - gone + int(gone > 0) <= limit
+
+        _fit_height(blocks, header, fits, ADAPTIVE_SHRINK_ORDER)
+        if bounded:
+            return _print_adaptive(header, blocks, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target,
+                                   unicode=unicode)
     extra = (_detail_rows(payload, facts, details, rich=rich, paint=paint, unicode=unicode, target=target,
                           height=height, keep=keep, section_details=section_details, fit=fit)
              if details and expand else [])
     if bounded and height is not None and expand:
         return _cut(header, blocks, extra, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target, unicode=unicode,
-                    shorten=_shorten_recent(blocks, frame, facts, fit))
+                    shorten=_shorten_recent(blocks, frame, facts, fit) if expand else None)
     return [*header, *(row for block in blocks for row in block.rows()), *extra, *tail]
 
 
@@ -288,6 +308,77 @@ def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str],
     return blocks
 
 
+def _counted(noun: str) -> Callable[[list[list[Row]], int], str]:
+    return lambda _rest, count: f"+{count} {noun}{'s' if count != 1 else ''}"
+
+
+def _gone(block: _Block) -> bool:
+    """A closed block of the adaptive tail, which a frame printed without a viewport leaves out."""
+    tail = block.group in ADAPTIVE_TAIL or block.group.startswith("detail:")
+    return tail and block.user is None and not block.shown and not block.floor
+
+
+def _print_adaptive(header: list[Row], blocks: list[_Block], tail: list[Row], limit: int, *, fit: Callable[..., str],
+                    width: int, unicode: bool) -> list[Row]:
+    """The adaptive frame printed without a viewport: the fitted document without its closed tail blocks, and one
+    hint line that counts their rows; the coverage line only when it fits. Past the floors it is the top of the
+    document, cut at whole entries, and the hint counts every row below."""
+    if limit < 2:
+        return []
+    gone = [block for block in blocks if _gone(block)]
+    pieces: list[list[Row]] = [[row] for row in header]
+    pieces.extend(piece for block in blocks if block not in gone for piece in _entries(block))
+    body = [row for piece in pieces for row in piece]
+    hidden = sum(len(block.rows()) + sum(map(len, block.units)) for block in gone)
+    if len(body) + int(hidden > 0) > limit:
+        hidden += len(body)
+        body: list[Row] = []
+        for piece in pieces:
+            if len(body) + len(piece) > limit - 1:
+                break
+            body.extend(piece)
+        hidden -= len(body)
+    rows = [*body, *(Row(f"line:hidden:{index}", "hidden", "note", fit(line))
+                     for index, line in enumerate(hidden_lines(hidden, width, unicode, single_line=True)) if hidden)]
+    return [*rows, *tail] if len(rows) + len(tail) <= limit else rows
+
+
+def _adaptive_blocks(blocks: list[_Block], payload: dict[str, Any], facts: FrameFacts, details: Any,
+                     frame: CompactFrame, fit: Callable[..., str], *, rich: bool, paint: bool, unicode: bool,
+                     target: int, height: int | None, keep: str | None) -> None:
+    """The adaptive layout's further blocks: the USABLE line when there is no RECENT block (above LEADS), ACCOUNTS
+    with its problem accounts first (above TOKENS) and the detail groups (`detail:<group id>`) at the end."""
+    groups = [block.group for block in blocks]
+    if frame.usable and "recent" not in groups:
+        usable = _Block("usable", [], [], top=_lines("usable", [fit(line) for line in frame.usable], "note"))
+        at = next((index for index, group in enumerate(groups) if group in {"leads", "tokens"}), len(blocks))
+        blocks.insert(at, usable)
+    capacity = group_data(facts.groups, "capacity")
+    if "capacity" in details.selected and (accounts := dict_items(capacity.get("accounts"))):
+        def problem(account: dict[str, Any]) -> bool:
+            return (account_failed(account) or account.get("logged_in") is False
+                    or bool(account.get("probe_error") or account.get("plan_changed")))
+
+        accounts.sort(key=lambda account: (not problem(account), str(account.get("peer_id") or "")))
+        entries = account_rows(accounts, facts.elapsed, view_separator(unicode, rich), target)
+        units = [[Row(f"line:accounts:{index}" + (f"#{line}" if line else ""), "accounts", "row", fit(text))
+                  for line, text in enumerate(entry)] for index, entry in enumerate(entries) if entry]
+        block = _Block("accounts", [_heading("accounts", fit(section_rule("ACCOUNTS", target, unicode)))], units,
+                       fold_text=_counted("account"), floor=sum(map(problem, accounts)))
+        blocks.insert(next((index for index, other in enumerate(blocks) if other.group == "tokens"), len(blocks)),
+                      block)
+    for group_id, failed, head, entries in detail_blocks(payload, facts, details, rich=rich, paint=paint,
+                                                         unicode=unicode, target=target, height=height, keep=keep,
+                                                         expand=True, adaptive=True):
+        group = f"detail:{group_id}"
+        lines = [fit(line) for line in head]
+        rows = ([Row(f"head:{group}", group, "heading", lines[0]), *_lines(group, lines[1:], "note", "head")]
+                if lines else [])
+        units = [[Row(f"line:{group}:{index}" + (f"#{line}" if line else ""), group, "row", fit(text))
+                  for line, text in enumerate(entry)] for index, entry in enumerate(entries) if entry]
+        blocks.append(_Block(group, rows, units, fold_text=_counted("row"), floor=int(failed)))
+
+
 def _initial(block: _Block, *, expand: bool) -> int:
     """The entries shown before the height fit: all when open, none when closed, else the compact cap."""
     if expand or block.user is True:
@@ -313,23 +404,29 @@ def _fit_height(blocks: list[_Block], header: list[Row], fits: Callable[[], bool
     for group in order:
         if fits():
             return True
+        if group == "details":
+            for block in reversed([block for block in blocks if block.group.startswith("detail:")]):
+                floor = block.floor or 0
+                while not fits() and block.user is None and block.shown > floor:
+                    block.shown -= 1
+            continue
         if group == "alerts":
             header[:] = [row for row in header if not (row.kind == "note" and row.id.startswith("line:header:alerts"))]
         if group == "empty":
             blocks[:] = [block for block in blocks
                          if block.units or block.hidden or block.user is not None or block.group == "pools"]
         if group == "notes":
-            for block in reversed(blocks):
-                for notes in (block.notes, block.top):
-                    while notes and not fits():
-                        notes.pop()
+            for notes in (*(block.notes for block in reversed(blocks)), *(block.top for block in reversed(blocks))):
+                while notes and not fits():  # the hints under a heading (USABLE) stay longest
+                    notes.pop()
             while not fits() and any(row.kind == "note" for row in header):
                 header.pop(max(index for index, row in enumerate(header) if row.kind == "note"))
             continue
         block = by_group.get(group)
         if block is None or block.user is not None or block not in blocks:
             continue
-        while not fits() and block.shown > (1 if group in COMPACT_TAIL else FLOORS.get(group, 0)):
+        floor = block.floor if block.floor is not None else FLOORS.get(group, 0)
+        while not fits() and block.shown > (1 if group in COMPACT_TAIL else floor):
             block.shown -= 1
         if group in COMPACT_TAIL and not fits():
             blocks.remove(block)
@@ -416,6 +513,20 @@ def _pieces(block: _Block) -> list[list[Row]]:
     pieces[0] = [*rows[:start], *pieces[0]]
     pieces[-1] = [*pieces[-1], *rows[at:]]
     return pieces
+
+
+def _entries(block: _Block) -> list[list[Row]]:
+    """A block's rows in the pieces a cut keeps whole: the heading with the first entry, each further entry, then
+    each fold, hint and gap line."""
+    rows = block.rows()
+    start = len(block.head) + len(block.top)
+    sizes = [len(unit) for unit in block.units[:block.shown]]
+    pieces = [rows[:start + (sizes[0] if sizes else 0)]]
+    at = len(pieces[0])
+    for size in sizes[1:]:
+        pieces.append(rows[at:at + size])
+        at += size
+    return [piece for piece in (*pieces, *([row] for row in rows[at:])) if piece]
 
 
 def _detail_pieces(rows: list[Row]) -> list[list[Row]]:

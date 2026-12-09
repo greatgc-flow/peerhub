@@ -1,31 +1,26 @@
 """Prepare detail sections and fit them to the monitor viewport."""
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
 from peerhub.cli.monitor_alert_view import group_error
-from peerhub.cli.monitor_compact import CompactFrame, FrameFacts
+from peerhub.cli.monitor_compact import FrameFacts
 from peerhub.cli.monitor_layout import (
-    FRAME_TRAILING_ROWS,
     as_dict,
-    fit_frame_line,
     dict_items,
     group_data,
     fit_fields,
     fit_text,
     rich_section_entries,
     section_rule,
-    wrap_text,
-    view_separator,
 )
-from peerhub.cli.monitor_format import omitted_pool_label, pool_key
+from peerhub.cli.monitor_format import pool_key
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
 from peerhub.cli.monitor_links import link_profiles
-from peerhub.cli.monitor_quota_view import account_failed, account_rows, display_peer_quotas, quota_refresh_facts
+from peerhub.cli.monitor_quota_view import display_peer_quotas, quota_refresh_facts
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
@@ -136,123 +131,6 @@ def detail_blocks(payload: dict[str, Any], facts: FrameFacts, details: DetailSec
             head = [link_profiles(line, profile_urls) for line in head]
             entries = [[link_profiles(line, profile_urls) for line in entry] for entry in entries]
         yield group_id, failed, head, entries
-
-
-def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameFacts, details: DetailSections, *,
-                     rich: bool, paint: bool, unicode: bool, target: int, height: int | None,
-                     keep: str | None) -> list[str]:
-    """The adaptive frame without a key reader: detail sections join the frame's entries by priority."""
-    blocks = detail_blocks(payload, facts, details, rich=rich, paint=paint, unicode=unicode,
-                           target=target, height=height, keep=keep, expand=True, adaptive=True)
-
-    def fit(line: str) -> str:
-        return fit_frame_line(line, target, unicode, keep)
-
-    return fit_adaptive(frame, facts, details, blocks, sep=view_separator(unicode, rich), fit=fit, target=target,
-                        height=height, unicode=unicode)
-
-
-def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections,
-                 blocks: Iterator[tuple[str, bool, list[str], list[list[str]]]], *, sep: str,
-                 fit: Callable[[str], str], target: int, height: int | None, unicode: bool) -> list[str]:
-    """Admit whole entries by priority and render the admitted rows in section order."""
-    heads: list[list[str]] = []
-    entries: list[tuple[int, int, str, list[str]]] = []
-    active, running_floor, critical, quota, routing, problems, actions, detail = range(8)
-
-    def add(name: str, head: list[str], rows: list[list[str]], tier: int, *,
-            first: int = 0, rest: int | None = None, rest_name: str | None = None) -> None:
-        index = len(heads)
-        heads.append(head if rows else [])
-        entries.extend((tier, index, name, row) if rest is None or i < first
-                       else (rest, index, rest_name or name, row)
-                       for i, row in enumerate(rows or [head]) if row)
-
-    def singles(lines: list[str]) -> list[list[str]]:
-        return [[line] for line in lines]
-
-    add("alerts", *frame.section("alerts"), problems)
-    add("DB", [], singles(frame.db_details), problems)
-    head, pools = frame.section("pools")
-    if head:
-        first = max(1, frame.priority_pools) if frame.pool_entries else len(pools)
-        add("pools", head, pools, critical, first=first, rest=quota)
-    add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
-    head, running = frame.section("running")  # design 08 D1: POOLS, RUNNING, SESSIONS, SYSTEM, RECENT
-    if head:
-        hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
-        # Keep an identifiable running ask visible even when POOLS fills its budget.
-        add("running", head, running, running_floor, first=1, rest=critical)
-        if hint:
-            add("open hint", [], hint, detail)
-    add("sessions", *frame.section("actors"), active, first=1, rest=detail)
-    add("session folds", [], singles(frame.session_folds), detail)
-    system_index = len(heads)
-    if frame.system:
-        add("system", *frame.section("system"), detail)
-    add("usable", [], singles(frame.usable), routing)
-    add("recent", *frame.section("recent"), routing)
-    add("leads", *frame.section("leads"), detail)
-    capacity = group_data(facts.groups, "capacity")
-    if "capacity" in details.selected and (accounts := dict_items(capacity.get("accounts"))):
-        def problem(account: dict[str, Any]) -> bool:
-            return (account_failed(account) or account.get("logged_in") is False
-                    or bool(account.get("probe_error") or account.get("plan_changed")))
-
-        accounts.sort(key=lambda account: (not problem(account), str(account.get("peer_id") or "")))
-        add("accounts", [section_rule("ACCOUNTS", target, unicode)], account_rows(accounts, facts.elapsed, sep, target),
-            problems, first=sum(problem(account) for account in accounts), rest=detail)
-    add("tokens", *frame.section("tokens"), detail)
-    for _, failed, head, rows in blocks:
-        add("details", head, rows, problems, first=int(failed), rest=detail)
-    add("coverage", [details.footer], [], detail)
-
-    base = [frame.verdict, *frame.header[:1]]
-    full_height = len(base) + sum(map(len, heads)) + sum(len(row) for _, _, _, row in entries)
-    limit = height - FRAME_TRAILING_ROWS if height is not None else full_height + 1
-    if limit < len(base):
-        return []
-    unlisted = max(0, frame.running_total - len(running))
-    unlisted_pools, _ = frame.hidden_pools(len(frame.pool_entries))
-    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0 or unlisted_pools > 0))
-    room = limit - reserve - len(base)
-    shown: dict[int, list[str]] = {}
-    hidden: Counter[str] = Counter({"running": unlisted}) if unlisted > 0 else Counter()
-    visible_pool_families = 0
-    blocked: set[int] = set()
-    for _, index, name, row in sorted(entries, key=lambda entry: entry[0]):
-        head = heads[index]
-        cost = len(row) + (0 if index in shown else len(head))
-        if index in blocked or cost > room:
-            if name != "pools":
-                hidden[name] += 1
-            blocked.add(index)
-        else:
-            shown.setdefault(index, head.copy()).extend(row)
-            room -= cost
-            if name == "pools":
-                visible_pool_families += 1
-    hidden_pool_rows, hidden_pool_families = frame.hidden_pools(visible_pool_families)
-    if hidden_pool_rows:
-        if hidden_pool_families:
-            noun = omitted_pool_label(hidden_pool_rows, hidden_pool_families)
-            hidden = Counter({noun: hidden_pool_rows, **hidden})
-        else:
-            hidden["pools"] = hidden_pool_rows
-    if frame.system and system_index not in shown:
-        base[0] = frame.verdict_without_system
-    lines = base + [line for index in sorted(shown) for line in shown[index]]
-    if hidden and len(lines) < limit:
-        prefix = f"+{sum(hidden.values())} hidden"
-        summary = ", ".join(f"{count} {name.removesuffix('s') if count == 1 else name}"
-                            for name, count in hidden.items())
-        suffix = " (--expand)"
-        room = target - len(suffix)
-        if room >= len(prefix):
-            summary = fit_text(f"{prefix}: {summary}", room, unicode) if room > len(prefix) + 2 else prefix
-            prefix = summary + suffix
-        lines.append(prefix)
-    return [fit(line) for line in lines]
 
 
 def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color: bool = False,

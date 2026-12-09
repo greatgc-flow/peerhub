@@ -125,18 +125,19 @@ def test_golden_rejects_unrelated_pools_change(monkeypatch):
 
 @pytest.mark.parametrize("output", ["tty80", "tty100"])
 @pytest.mark.parametrize("vt", [False, True])
-def test_adaptive_viewport_keeps_running_ids_and_pools_before_recent(output, vt, monkeypatch):
+def test_adaptive_frame_keeps_pools_and_the_first_running_ask_before_recent(output, vt, monkeypatch):
+    # #799: the frame without a key reader is the adaptive document; height is given back in the D1 order
     width, _ = OUTPUTS[output]
     screen = snapshot(monkeypatch, output, "default", height=19, vt=vt)
     plain = _console.ANSI_ESCAPE.sub("", screen)
-    assert len(plain.splitlines()) <= 17
-    assert all(cell_width(line) < width for line in plain.splitlines())
-    assert all(f"{i:012x}" in plain for i in range(1, 5))
-    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D"))
-    assert "2 pools (1 family)" in plain.splitlines()[-1]
-    assert "RECENT 4" not in plain and "4 recent" in plain.splitlines()[-1]
-    assert "QUOTA " not in plain
-    assert re.search(r"^\+\d+ hidden: .+ \(--expand\)$", plain, re.MULTILINE)
+    lines = plain.splitlines()
+    assert len(lines) <= 17
+    assert all(cell_width(line) < width for line in lines)
+    assert all(f"{i:012x}" in plain for i in (4, 1)) and "+2 running" in lines
+    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D")) and "+2 pools (1 family)" in lines
+    assert any("RECENT 4" in line for line in lines) and "rank-r1/ag" not in plain
+    assert "QUOTA " not in plain and "LEADS" not in plain
+    assert re.match(r"\+\d+ rows hidden ", lines[-1]) and "Coverage" not in plain  # the coverage line gives way first
 
 
 @pytest.mark.parametrize("pool_count", [6, POOLS_CAP + 2])
@@ -156,12 +157,9 @@ def test_adaptive_pools_claim_rows_before_recent(pool_count: int) -> None:
     assert ("3P-7D" in pool_rows) == (pool_count <= POOLS_CAP)
     if pool_count <= POOLS_CAP:
         assert pool_rows[-1] == "3P-7D"
-    assert "done-000" in screen and "done-149" not in screen
-    assert "recent" in lines[-1] and "(--expand)" in lines[-1]
-    if pool_count > POOLS_CAP:
-        assert f"{pool_count - POOLS_CAP} pools" in lines[-1]
-    else:
-        assert "pools" not in lines[-1]
+    assert "done-000" in screen and "done-149" not in screen and "+145 recent" in lines  # RECENT_CAP (D1)
+    folds = [line for line in lines if re.match(r"\+\d+ pools", line)]
+    assert folds == ([f"+{pool_count - POOLS_CAP} pools (2 families)"] if pool_count > POOLS_CAP else [])
 
 
 def test_adaptive_order_follows_read_facts_and_survives_resize():
@@ -209,7 +207,7 @@ def test_adaptive_hidden_counts_a_wrapped_session_once(width):
     short = render_grouped_frame(payload, width=width, height=6, adaptive=True)
     tall = render_grouped_frame(payload, width=width, height=50, adaptive=True)
     assert "cx " in short and "long provider status" not in short
-    assert short.splitlines()[-1].startswith("+") and "hidden" in short.splitlines()[-1]
+    assert short.splitlines()[-1] == "+1 row"  # the fold line counts the wrapped entry once
     assert sum("long provider status" in line for line in tall.splitlines()) > 1
     assert " hidden" not in tall
 
@@ -225,7 +223,7 @@ def test_adaptive_usable_and_account_problems_claim_space_before_detail():
     ]
     screen = render_grouped_frame(payload, width=100, height=27, adaptive=True)
     assert "usable 24h" in screen and "cx.effort 100%" in screen
-    assert screen.index("usable 24h") < screen.index("RECENT 4") < screen.index("cx login out")
+    assert screen.index("RECENT 4") < screen.index("usable 24h") < screen.index("cx login out")  # D1: under RECENT
     assert "ag login ok" not in screen and "SESSIONS" not in screen
 
 
@@ -235,7 +233,7 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
 
     short, tall = frame(19), frame(37)
     assert "pool_out: cx X-5H" in tall.splitlines()[0]
-    assert "2 pools (1 family)" in tall.splitlines()[-1]
+    assert "+2 pools (1 family)" in tall.splitlines()
     assert re.search(r"(?m)^ cc C-7D .*\n +└─ C-5H ", tall)
     assert re.search(r"(?m)^ ag A-7D .*~9m", tall)
     assert not re.search(r"\bAGE\b|\b10s\b", tall)
