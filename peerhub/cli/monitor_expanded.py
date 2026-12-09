@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from peerhub.core.text import clean_text
 from peerhub.cli.monitor_alert_view import group_error
-from peerhub.cli.monitor_compact import CompactFrame, FrameFacts, frame_line_ladder
+from peerhub.cli.monitor_compact import CompactFrame, FrameFacts
 from peerhub.cli.monitor_layout import (
     FRAME_TRAILING_ROWS,
     as_dict,
@@ -17,8 +17,6 @@ from peerhub.cli.monitor_layout import (
     group_data,
     fit_fields,
     fit_text,
-    hidden_lines,
-    is_section_rule,
     rich_section_entries,
     section_rule,
     wrap_text,
@@ -142,55 +140,16 @@ def detail_blocks(payload: dict[str, Any], facts: FrameFacts, details: DetailSec
 
 def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameFacts, details: DetailSections, *,
                      rich: bool, paint: bool, unicode: bool, target: int, height: int | None,
-                     keep: str | None, expand: bool, adaptive: bool) -> list[str]:
+                     keep: str | None) -> list[str]:
+    """The adaptive frame without a key reader: detail sections join the frame's entries by priority."""
     blocks = detail_blocks(payload, facts, details, rich=rich, paint=paint, unicode=unicode,
-                           target=target, height=height, keep=keep, expand=expand or adaptive, adaptive=adaptive)
-    sep = view_separator(unicode, rich)
+                           target=target, height=height, keep=keep, expand=True, adaptive=True)
 
     def fit(line: str) -> str:
         return fit_frame_line(line, target, unicode, keep)
 
-    if adaptive:
-        return fit_adaptive(frame, facts, details, blocks, sep=sep, fit=fit, target=target, height=height, unicode=unicode)
-
-    frame.pools_total = 0  # the hidden-row hint counts the trim
-    ladder = frame_line_ladder(frame, target, unicode, keep)
-    top = next(ladder)
-    rest = [fit(line) for _, _, head, entries in blocks for entry in (head, *entries) for line in entry]  # the top was fitted by its owner
-    footer = fit(details.footer)
-    if height is None:
-        return [*top, *rest, footer]
-    limit = height - FRAME_TRAILING_ROWS
-
-    every = [*top, *rest]
-    total = len(every)
-    if total + 1 <= limit:
-        return [*every, footer]
-
-    def hint(kept: int, *, single_line: bool = False) -> list[str]:
-        return [fit(line) for line in hidden_lines(total - kept, target, unicode, single_line=single_line)]
-
-    for tail in ([footer], []):  # coverage gives way before the top does
-        for kept in range(min(total, limit - len(tail) - 1), len(top) - 1, -1):
-            if kept > len(top) and is_section_rule(every[kept - 1]):
-                continue  # never keep a detail heading without a row
-            hidden = hint(kept)
-            if kept + len(hidden) + len(tail) <= limit:
-                return [*every[:kept], *hidden, *tail]
-
-    # Details have given way. Keep the verdict, title and final pool row with its gap ahead of the hint.
-    protected = 2 + (len(frame.section("pools")[0]) + 1 + len(frame.pool_gap) if frame.pools else 0)
-    if len(top) <= limit <= protected:
-        return top
-    for head in ladder:
-        kept = len(head)
-        if kept == limit and limit <= protected:
-            return head
-        if kept < limit:
-            hidden = hint(kept, single_line=limit - kept == 1)
-            tail = [footer] if kept + len(hidden) < limit else []
-            return [*head, *hidden, *tail]
-    return top[:2] if limit >= 2 else []
+    return fit_adaptive(frame, facts, details, blocks, sep=view_separator(unicode, rich), fit=fit, target=target,
+                        height=height, unicode=unicode)
 
 
 def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections,

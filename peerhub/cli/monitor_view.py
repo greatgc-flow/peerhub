@@ -46,14 +46,19 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     if compact:  # the compact pipe prints the compact document (design 08 D1)
         return document_lines(build_document(payload, facts, layout="compact", width=width, height=height, rich=rich,
                                              paint=paint, unicode=unicode, keep=keep))
+    if expand:  # bounded --expand prints the top of the document, cut to the height (design 08 D3)
+        return document_lines(build_document(payload, facts, layout="expand", width=width, height=height, rich=rich,
+                                             paint=paint, unicode=unicode, keep=keep, section_details=section_details,
+                                             bounded=True))
+    # The adaptive frame without a key reader admits entries by priority (#799: it moves to the document next).
     details = detail_sections(payload, facts)
-    if adaptive and pool_priority is None:
+    if pool_priority is None:
         pool_priority = _pool_priority(facts)
     frame = build_frame(payload, facts, rich=rich, paint=paint, unicode=unicode, width=target,
-                        height=height, keep=keep, expand=expand, pool_width=pool_width,
+                        height=height, keep=keep, expand=False, pool_width=pool_width,
                         quota_refresh_peers=details.quota_refresh_peers, pool_priority=pool_priority)
     return fit_with_details(frame, payload, facts, details, rich=rich, paint=paint, unicode=unicode,
-                            target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
+                            target=target, height=height, keep=keep)
 
 
 def _pool_priority(facts: FrameFacts) -> dict[tuple[str, str], int]:

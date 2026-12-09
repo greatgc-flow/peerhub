@@ -22,8 +22,10 @@ API (package D's viewport builds on it):
   printed frame of pipes and snapshots: it has no footer, always fits `COMPACT_MAX_LINES` rows and
   `COMPACT_MAX_BYTES` bytes (file links give way first), and past the floors closes blocks to their headings, then
   drops them, in `COMPACT_SHRINK_ORDER`. Its fold lines keep the released `+2 more (--expand)` text.
-  `--expand` opens every fold and never fits a height. `folds` maps a group to True (open) or False (closed) and
-  wins over the caps and the height fit. `notes` in `SHRINK_ORDER` stands for the `note` rows of every block.
+  `--expand` opens every fold and never fits a height, except with `bounded=True`: a frame printed at `height`
+  without a viewport keeps the height's caps and is the top of the document, cut at whole entries (`_cut`).
+  `folds` maps a group to True (open) or False (closed) and wins over the caps and the height fit. `notes` in
+  `SHRINK_ORDER` stands for the `note` rows of every block.
 - `document_lines(rows)` is the static text; the renderer prints it for the compact pipe and for piped and snapshot
   `--expand`. The live viewport (package D) paints a window of the adaptive or expand document.
 """
@@ -40,7 +42,7 @@ from peerhub.cli.monitor_compact import (
 from peerhub.cli.monitor_expanded import detail_blocks, detail_sections
 from peerhub.cli.monitor_format import limit_pool_families, omitted_pool_label, ordered_pools, pool_family_ranges
 from peerhub.cli.monitor_layout import (
-    FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, overflow, wrap_text,
+    FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow, wrap_text,
 )
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
 from peerhub.cli.monitor_quota_view import POOLS_CAP
@@ -117,12 +119,15 @@ def frame_columns(width: int, compact: bool) -> int:
 
 def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, width: int, height: int | None = None,
                    folds: Mapping[str, bool] | None = None, rich: bool = False, paint: bool = False,
-                   unicode: bool = True, keep: str | None = None, section_details: bool = True) -> list[Row]:
-    """Build the monitor document for `layout` (see the module docstring)."""
+                   unicode: bool = True, keep: str | None = None, section_details: bool = True,
+                   bounded: bool = False) -> list[Row]:
+    """Build the monitor document for `layout` (see the module docstring). `bounded`: an `--expand` frame printed at
+    `height` without a viewport (a live frame without a key reader, a terminal snapshot); it keeps the height's caps
+    and is cut to fit (`_cut`)."""
     if layout not in LAYOUTS:
         raise ValueError(f"unknown monitor layout: {layout}")
     expand, adaptive, compact = layout == "expand", layout == "adaptive", layout == "compact"
-    if expand:
+    if expand and not bounded:
         height = None  # --expand is complete at any height; the viewport scrolls it
     folds = dict(folds or {})
     target = frame_columns(width, compact)
@@ -154,14 +159,16 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
         limit = COMPACT_MAX_LINES if height is None else min(COMPACT_MAX_LINES, height - FRAME_TRAILING_ROWS)
         return _fit_compact(blocks, header, limit, frame=frame, fit=fit, unicode=unicode)
     tail = [Row("line:coverage", "coverage", "note", fit(details.footer))] if details else []
-    if height is not None and not expand:
+    if height is not None and adaptive:
         limit = height - FRAME_TRAILING_ROWS - FOOTER_ROWS - len(tail)
         _fit_height(blocks, header, lambda: _size(blocks, header) <= limit)
-    rows = [*header, *(row for block in blocks for row in block.rows())]
-    if details and expand:
-        rows.extend(_detail_rows(payload, facts, details, rich=rich, paint=paint, unicode=unicode, target=target,
-                                 height=height, keep=keep, section_details=section_details, fit=fit))
-    return [*rows, *tail]
+    extra = (_detail_rows(payload, facts, details, rich=rich, paint=paint, unicode=unicode, target=target,
+                          height=height, keep=keep, section_details=section_details, fit=fit)
+             if details and expand else [])
+    if bounded and height is not None and expand:
+        return _cut(header, blocks, extra, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target, unicode=unicode,
+                    shorten=_shorten_recent(blocks, frame, facts, fit))
+    return [*header, *(row for block in blocks for row in block.rows()), *extra, *tail]
 
 
 def document_lines(rows: Sequence[Row]) -> list[str]:
@@ -248,10 +255,12 @@ def _pool_block(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str],
     notes = [] if frame.pool_entries else frame.pools[1:]
     gap = [fit(line) for line in frame.pool_gap]
     block.notes = _lines("pools", [*(fit(line) for line in notes),
-                                   *(fit(part) for line in frame.pool_facts for part in wrap_text(line, target)),
-                                   *([] if compact else gap)], "note", "note")
+                                   *(fit(part) for line in frame.pool_facts for part in wrap_text(line, target))],
+                         "note", "note")
     if compact:
         block.tail = _lines("pools", gap, "note", "gap")
+    else:  # its own id: a bounded cut keeps the gap with the pool rows
+        block.notes.extend(_lines("pools", gap, "note", "gap"))
     return [block]
 
 
@@ -369,6 +378,113 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, frame: 
     if frame_bytes([row.text for row in found]) > COMPACT_MAX_BYTES:
         found = [Row(row.id, row.group, row.kind, FILE_HYPERLINK.sub(r"\1", row.text), row.fold) for row in found]
     return found
+
+
+def _shorten_recent(blocks: list[_Block], frame: CompactFrame, facts: FrameFacts,
+                    fit: Callable[..., str]) -> Callable[[], None] | None:
+    """Swap the bounded --expand RECENT block to one line per ask (`frame.recent_short`)."""
+    block = next((block for block in blocks if block.group == "recent"), None)
+    if block is None or not frame.recent_short:
+        return None
+    short = frame.recent_short
+
+    def shorten() -> None:
+        notes = len(block.top)
+        body = [fit(line) for line in short[notes:]]
+        asks = recent_asks(group_data(facts.groups, "activity"), facts.groups)
+        ids = [f"ask:{row['_ask_id']}" for row in asks if row.get("_ask_id")][:len(body)]
+        block.units = ([[Row(ask_id, "recent", "row", line)] for ask_id, line in zip(ids, body)]
+                       if len(ids) == len(body) else [[row] for row in _lines("recent", body, name="short")])
+        block.shown = len(block.units)
+
+    return shorten
+
+
+def _pieces(block: _Block) -> list[list[Row]]:
+    """A block's rows in the pieces a bounded cut keeps whole: the heading with the first entry, each further entry,
+    and the fold line and hints with the last entry."""
+    rows = block.rows()
+    sizes = [len(unit) for unit in block.units[:block.shown]]
+    if not sizes:
+        return [rows] if rows else []
+    start = len(block.head) + len(block.top)
+    pieces: list[list[Row]] = []
+    at = start
+    for size in sizes:
+        pieces.append(rows[at:at + size])
+        at += size
+    pieces[0] = [*rows[:start], *pieces[0]]
+    pieces[-1] = [*pieces[-1], *rows[at:]]
+    return pieces
+
+
+def _detail_pieces(rows: list[Row]) -> list[list[Row]]:
+    """Detail rows in pieces: a section heading and its heading notes stay with the section's first row."""
+    pieces: list[list[Row]] = []
+    for row in rows:
+        glued = pieces and all(other.kind != "row" for other in pieces[-1])
+        if glued and pieces[-1][0].group == row.group:
+            pieces[-1].append(row)
+        else:
+            pieces.append([row])
+    return pieces
+
+
+def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list[Row], limit: int, *,
+         fit: Callable[..., str], width: int, unicode: bool, shorten: Callable[[], None] | None = None) -> list[Row]:
+    """A frame printed at a height without a viewport (no key reader): the top of the document, cut from the bottom
+    at entry boundaries with a hint that counts every row left out. The coverage line gives way first, then the detail
+    rows; then the alerts, and the blocks from the bottom down to the first RUNNING row (RECENT one line per ask,
+    `shorten`); then the DB lines and the rest. The verdict and status line stay, and the final pool row with its gap
+    stays ahead of the hint when nothing below them fits."""
+    if limit < 2:
+        return []
+    pinned, notes = header[:2], header[2:]
+    quiet = [row for row in notes if not row.id.startswith("line:header:alerts")]
+    stages: list[tuple[list[Row], bool]] = [(notes, False), (quiet, True), ([], True)]
+
+    def hint(hidden: int, single_line: bool) -> list[Row]:
+        return [Row(f"line:hidden:{index}", "hidden", "note", fit(line))
+                for index, line in enumerate(hidden_lines(hidden, width, unicode, single_line=single_line))]
+
+    for number, (kept_notes, short) in enumerate(stages):
+        if short and shorten is not None:
+            shorten()
+            shorten = None
+        blocks_pieces = [piece for block in blocks for piece in _pieces(block)]
+        pieces = [*blocks_pieces, *_detail_pieces(details)]
+        total = len(header) + sum(map(len, pieces))
+        pools = sum(piece[0].group == "pools" for piece in blocks_pieces)
+        gap = [row for row in pieces[pools - 1] if row.id.startswith("line:pools:gap")] if pools else []
+
+        def prefix(notes_kept: list[Row], count: int) -> list[Row]:
+            rows = [*pinned, *notes_kept, *(row for piece in pieces[:count] for row in piece)]
+            return [*rows, *gap] if 0 < count < pools else rows  # the gap line stays with the pool rows
+
+        if number == 0:
+            least = len(blocks_pieces)
+        elif number == 1:
+            least = next((index + 1 for index, piece in enumerate(blocks_pieces) if piece[0].group == "running"), pools)
+        else:
+            head = next((index for index, row in enumerate(pieces[0]) if row.kind == "row"), 0) if pools else 0
+            protected = len(pinned) + head + 1 + len(gap)  # verdict, title, POOLS heading, one pool row and the gap
+            least = int(pools > 0 and len(prefix([], 1)) <= limit <= protected)
+        # The coverage line gives way before the detail rows do, and is gone once the blocks give way.
+        order = [(footer, count) for footer in (tail, []) for count in range(len(pieces), least - 1, -1)
+                 if not footer or count >= len(blocks_pieces)]
+        for footer, count in order:
+            kept = prefix(kept_notes, count)
+            room = limit - len(footer) - len(kept)
+            if len(kept) == total and room >= 0:
+                return [*kept, *footer]
+            single_line = room == 1 and count < len(blocks_pieces)  # a one-line hint only when blocks give way
+            if room > 0 and len(lines := hint(total - len(kept), single_line)) <= room:
+                return [*kept, *lines, *footer]
+        if number == len(stages) - 1:  # no room for the hint: the first entries fill the frame
+            for count in range(len(pieces), 0, -1):
+                if len(kept := prefix([], count)) <= limit:
+                    return kept
+    return pinned
 
 
 def _unlinked(lines: list[str]) -> list[str]:
