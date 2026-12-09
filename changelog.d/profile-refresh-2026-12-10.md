@@ -1,0 +1,1 @@
+- Re-verify all four packaged cx profiles on `codex` 0.175.0 (defaults revision `2026-12-10.1`). Each profile returned `PONG` with its existing model and effort.

@@ -7,15 +7,16 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-06.1"
-observed_at = "2026-12-06"
+defaults_revision = "2026-12-10.1"
+observed_at = "2026-12-09"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
 [observed_versions]
-# The 2026-12-06 live-check note records the agy 1.5.25, claude 2.1.337 and codex 0.174.0 binding probes.
+# The 2026-12-06 live-check note records the agy 1.5.25 and claude 2.1.337 binding probes.
 ag = "1.5.25"
 cc = "2.1.337"
-cx = "0.174.0"
+# The 2026-12-10 live-check note records the Codex probes from 2026-12-09 UTC.
+cx = "0.175.0"
 
 [stream_budget]
 resumed_turns = 12
@@ -49,14 +50,14 @@ selection_mode = "pinned"
 model = "gpt-6-luna"
 reasoning_effort = "low"
 source = "cli:codex debug models@0.173.0 2026-12-02"
-checked = "2026-12-06"
+checked = "2026-12-09"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "cheap triage, text edits, simple checks"
 avoid_for = "code writing (hard 34/100); arithmetic or exact computed output"
 traits = ["failed both arithmetic tasks (0/4)", "fast (~5s)", "hard 34/100, regex 110/115"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-06"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-09"
 effort_evidence = "owner decision 2026-12-02 (qualitative): low for short triage"
 
 [profiles."cx.effort"]
@@ -64,14 +65,14 @@ selection_mode = "pinned"
 model = "gpt-6.2-sol"
 reasoning_effort = "medium"
 source = "cli:codex debug models@0.173.0 2026-12-02"
-checked = "2026-12-06"
+checked = "2026-12-09"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "implementation and diff review with workspace reads and authorized checks"
 avoid_for = "out-of-grant work, installers, hooks (Windows sandbox: git clone fails, #547)"
 traits = ["sandbox hides other processes", "Win sandbox: git clone fails (#547)", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-06"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-09"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 40/40 at 1.4k vs 3.0k output (pilot)"
 
 # Deprecated alias (0.25.0 plan D11): take the Sol model from cx.effort and override its medium effort with high. It
@@ -85,14 +86,14 @@ alias_of = "cx.effort"
 effort_override = "high"
 suggest = false
 source = "cli:codex debug models@0.173.0 2026-12-02"
-checked = "2026-12-06"
+checked = "2026-12-09"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "hard review and debugging"
 avoid_for = "quick questions, routine escalation to xhigh"
 traits = ["medium/high/xhigh: 40/40 defects each", "1.4k / 3.0k / 5.5k output tokens per run", "xhigh only after a verified miss at high"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-06"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-09"
 effort_evidence = "owner decision 2026-12-02 (qualitative): high kept for hard review"
 
 # Top tier (opt-in, never a default). The 2026-11-08 benchmark used gpt-6-astra.
@@ -102,14 +103,14 @@ selection_mode = "pinned"
 model = "gpt-6.2-astra"
 reasoning_effort = "medium"
 source = "cli:codex debug models@0.173.0 2026-12-02"
-checked = "2026-12-06"
+checked = "2026-12-09"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
 avoid_for = "routine work; tight deadlines at ultra"
 traits = ["gpt-6-astra high and ultra: 45/45", "gpt-6.2-astra ultra: one PONG timeout", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-06"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-09"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 
 [profiles."cc.standard"]

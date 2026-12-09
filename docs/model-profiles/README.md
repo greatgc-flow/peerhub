@@ -150,7 +150,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-06.1`.
+Defaults revision `2026-12-10.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -203,10 +203,10 @@ details recorded at the time. A dash means the source has no value for that fiel
 | cc.effort | 2026-12-06 | 2.1.337 | claude-sonnet-5-5 | PONG | - | d18b560e06d0 |
 | cc.fable | 2026-12-06 | 2.1.337 | claude-fable-5-2 | PONG | - | 296feff0b372 |
 | cc.standard | 2026-12-06 | 2.1.337 | claude-haiku-5-5 | PONG | - | 656365b62e65 |
-| cx.astra | 2026-12-06 | 0.174.0 | gpt-6.2-astra/medium | PONG | - | d021b9340cb5 |
-| cx.deepthink | 2026-12-06 | 0.174.0 | gpt-6.2-sol/high | PONG | - | 86d0a13886f0 |
-| cx.effort | 2026-12-06 | 0.174.0 | gpt-6.2-sol/medium | PONG | - | dd73ab34b919 |
-| cx.standard | 2026-12-06 | 0.174.0 | gpt-6-luna/low | PONG | - | 2cd7378eaa9c |
+| cx.astra | 2026-12-09 | 0.175.0 | gpt-6.2-astra/medium | PONG | - | 4c07e196b213 |
+| cx.deepthink | 2026-12-09 | 0.175.0 | gpt-6.2-sol/high | PONG | - | ade1b07c4ea3 |
+| cx.effort | 2026-12-09 | 0.175.0 | gpt-6.2-sol/medium | PONG | - | 48659d5a0fb7 |
+| cx.standard | 2026-12-09 | 0.175.0 | gpt-6-luna/low | PONG | - | 150e45311fa2 |
 | ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
 | oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
