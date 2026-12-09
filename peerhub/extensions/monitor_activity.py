@@ -8,6 +8,7 @@ import platform
 import re
 import sqlite3
 import sys
+import time
 from collections import Counter
 from typing import Any, Callable, cast
 
@@ -15,6 +16,7 @@ from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 from peerhub.core.peer_kinds import config_root_key, quota_config_root
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.adapters import SPECS
+from peerhub.extensions.diag_running import read_stall
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_alive, ask_process_state
 from peerhub.extensions.monitor_queries import (
     ACTIVITY_SCOPE_CAP,
@@ -163,7 +165,7 @@ def _liveness_of(caller: dict[str, Any], liveness: Callable[..., object] | None,
 
 
 def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: str | None,
-             gen_reason: str | None, human: bool, text_on: bool, secrets: list[str],
+             generation: str | None, gen_reason: str | None, tick: float, human: bool, text_on: bool, secrets: list[str],
              liveness: Callable[..., object] | None, probe: Callable[[int], object]) -> dict[str, Any] | None:
     from peerhub.extensions.diag_running import _started_at  # pyright: ignore[reportPrivateUsage]
     reasons: list[str] = []
@@ -228,6 +230,7 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
     lease_based = state in ("run", "overdue")
     may_have_orphan = (r["result_ok"] is None and r["abandonment"] is None and r["provider_detail"] is not None
                        and (r["certainty"] in ("STARTED", "MAY_HAVE_STARTED") or last in START_KINDS))
+    process_state = None
     if (((lease_based and gen_match) or may_have_orphan) and r["wsgen_match"] and gen_reason is None
             and (liveness is None or (caller is not None and "caller_pid" in caller))):
         process_state = ask_process_state(r["caller_detail"], r["provider_detail"])
@@ -326,6 +329,9 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
     }
     if state == PROCESSES_DEAD:
         row.update(certainty="UNKNOWN")
+    if r["certainty"] == "STARTED" and state in ("run", "overdue", ORPHAN_RUNNING):
+        row["stall"] = read_stall(conn, r["delivery_id"], generation, now=now, tick=tick,
+                                  process_state=process_state if state == "run" else None, provider_detail=r["provider_detail"])
     ask_id = r["record_id"]
     if isinstance(ask_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ask_id):
         row["ask"] = ask_id  # #544: the ID `monitor open` reads, so an alert can name its ask
@@ -376,7 +382,7 @@ def _ask_session(conn: sqlite3.Connection, r: sqlite3.Row, cx_root: str | None,
 
 
 def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float, *,
-                   gen_reason: str | None, human: bool, text_on: bool,
+                   generation: str | None, gen_reason: str | None, human: bool, text_on: bool,
                    liveness: Callable[..., object] | None, probe: Callable[[int], object]) -> dict[str, Any]:
     """Rows of the activity group. Lead `asks_24h` counts the streams (scopes) of that lead with an ask in the last 24 hours,
     one per stream and peer, not every ask: older asks of a stream are replaced by its newest one (superseded rows excluded)."""
@@ -387,10 +393,12 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
     additional_running: list[dict[str, Any]] = []
     session_claims: dict[str, str] = {}
     running_leads: dict[str, bool | None] = {}
+    tick = time.monotonic()
     for r in rows:
         if r["seq"] is None:  # scope coverage without a delivery
             continue
-        ask = _ask_row(conn, r, now, cx_root=cx_root, gen_reason=gen_reason, human=human, text_on=text_on, secrets=secrets,
+        ask = _ask_row(conn, r, now, cx_root=cx_root, generation=generation, gen_reason=gen_reason, tick=tick,
+                       human=human, text_on=text_on, secrets=secrets,
                        liveness=liveness, probe=probe)
         if ask is not None:
             local_lead = ask.pop("_local_lead")
@@ -518,7 +526,8 @@ def read_activity_group(conn: sqlite3.Connection, db_path: str, now: float, *, h
     generation, generation_reason = _workspace_generation(db_path)
     try:
         rows = activity_rows(conn, now, generation, text_on)
-        activity_data = _activity_data(conn, rows, now, gen_reason=generation_reason, human=human, text_on=text_on,
+        activity_data = _activity_data(conn, rows, now, generation=generation, gen_reason=generation_reason,
+                                       human=human, text_on=text_on,
                                        liveness=liveness, probe=process_probe or _process_created)
         output["activity"] = {"status": "OK", "data": activity_data}
     except sqlite3.Error as exc:

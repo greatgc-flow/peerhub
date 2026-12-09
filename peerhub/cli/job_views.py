@@ -15,9 +15,11 @@ from peerhub._reply_completeness import linked_reply_proof_sql
 from peerhub.cli.store_select import report_missing_store
 from peerhub.cli.support import error_line
 from peerhub.core.load_limits import MINE
+from peerhub.core.models import json_digest
+from peerhub.core.scalars import finite_number
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.store import storage_errors
-from peerhub.core.text import one_line_cause, strip_terminal_controls
+from peerhub.core.text import clean_text, one_line_cause, strip_terminal_controls
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -130,9 +132,62 @@ def _unavailable(reason: str) -> int:
     return 1
 
 
+def _workspace_comparison(conn: sqlite3.Connection, delivery: str, generation: str) -> dict[str, Any] | None:
+    from peerhub.extensions.diag_running import WORKSPACE_SCOPE, evidence_detail, workspace_invocation
+    from peerhub.extensions.workspace_changes import COMPARISON_UNKNOWN, EVIDENCE_PATH_CHARS, EVIDENCE_PATHS
+
+    invocation = workspace_invocation(conn, delivery, generation)
+    if invocation is None:
+        return None
+    scope, _, stream, peer, seq = invocation
+    unknown = {"status": "unknown", "reason": COMPARISON_UNKNOWN, "changed_count": None}
+    row = conn.execute(
+        "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? AND seq>? "
+        "AND kind='workspace_comparison_v1' "
+        "AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.invocation_no')=? ORDER BY seq LIMIT 1",
+        (delivery, stream, peer, seq, scope["invocation_no"]),
+    ).fetchone()
+    if row is None:
+        return unknown
+    detail = evidence_detail(row[0])
+    digest = detail.pop("digest", None)
+    try:
+        if digest != json_digest(detail, strict=False) or any(detail.get(key) != scope[key] for key in WORKSPACE_SCOPE):
+            return unknown
+    except (ValueError, RecursionError):
+        return unknown
+    before = finite_number(detail.get("before_at_s"), overflow_is_missing=True)
+    after = finite_number(detail.get("after_at_s"), overflow_is_missing=True)
+    complete, count, lower = (detail.get(key) for key in ("comparison_complete", "changed_count", "changed_count_lower_bound"))
+    paths, omitted = detail.get("paths"), detail.get("paths_omitted")
+    count_valid = type(count) is int and count == lower if complete is True else count is None
+    if (before is None or after is None or before > after or type(complete) is not bool
+            or type(lower) is not int or lower < 0 or not count_valid
+            or not isinstance(paths, list) or type(omitted) is not int or omitted < 0 or len(paths) + omitted != lower):
+        return unknown
+    shown = [clean_text(path)[:EVIDENCE_PATH_CHARS] for path in paths[:EVIDENCE_PATHS] if isinstance(path, str)]
+    return {"status": "complete" if complete else "partial", "comparison_complete": complete, "changed_count": count,
+            "changed_count_lower_bound": lower, "paths": shown, "paths_omitted": lower - len(shown),
+            "before_at_s": before, "after_at_s": after}
+
+
+def _print_workspace_comparison(comparison: dict[str, Any] | None) -> None:
+    if comparison is None:
+        return
+    if comparison["status"] == "unknown":
+        print("Workspace comparison unknown (interrupted or unproven). Inspect the workspace.")
+        return
+    count = (str(comparison["changed_count"]) if comparison["comparison_complete"]
+             else f"at least {comparison['changed_count_lower_bound']}")
+    omitted = comparison["paths_omitted"]
+    suffix = f" ({omitted} path{'s' if omitted != 1 else ''} omitted)" if omitted else ""
+    noun = "path" if count == "1" else "paths"
+    print(f"Workspace comparison found {count} changed {noun}{suffix}. Inspect the workspace.")
+
+
 def _read_verified(
     args: argparse.Namespace, *, aliases: bool,
-) -> tuple[int, sqlite3.Row | _RunHold | None, dict[str, Any] | None]:
+) -> tuple[int, sqlite3.Row | _RunHold | None, dict[str, Any] | None, dict[str, Any] | None]:
     db = Path(args.db).resolve()
     source = getattr(args, "db_source", None)
 
@@ -141,7 +196,7 @@ def _read_verified(
                                     selected=source in ("explicit", "env"), source=source)
 
     if missing_store():
-        return 5, None, None
+        return 5, None, None, None
 
     from peerhub.cli.run_scope import lookup_scoped_run, run_scope
     from peerhub.extensions.ask import open_ask_snapshot
@@ -152,12 +207,13 @@ def _read_verified(
     lineage = running_workspace_generation(db)
     scope = run_scope(reader, lineage) if aliases else None
     meter = None
+    comparison = None
     with storage_errors():
         try:
             conn = open_ask_snapshot(db)
         except sqlite3.OperationalError:
             if missing_store():
-                return 5, None, None
+                return 5, None, None, None
             raise
         with closing(conn):
             conn.execute("BEGIN")
@@ -174,15 +230,17 @@ def _read_verified(
                 from peerhub.extensions.ask_budgets import read_phase_usage
 
                 meter = read_phase_usage(conn, row["delivery_id"])
+            if aliases and row is not None and lineage is not None:
+                comparison = _workspace_comparison(conn, row["delivery_id"], lineage)
     if running_workspace_generation(db) != lineage:
-        return _unavailable("scope_changed"), None, None
+        return _unavailable("scope_changed"), None, None, None
     if row is None and hold is None:
-        return _unavailable("unknown_id"), None, None
-    return 0, row if row is not None else hold, meter
+        return _unavailable("unknown_id"), None, None, None
+    return 0, row if row is not None else hold, meter, comparison
 
 
 def run_show(args: argparse.Namespace) -> int:
-    code, row, _ = _read_verified(args, aliases=False)
+    code, row, _, _ = _read_verified(args, aliases=False)
     if row is None or isinstance(row, _RunHold):
         return code
     print(json.dumps({"requested_record_id": args.record_id, "response_record_id": row["record_id"],
@@ -207,18 +265,20 @@ def _print_run_hold(args: argparse.Namespace, hold: _RunHold) -> int:
 
 
 def run_result(args: argparse.Namespace) -> int:
-    code, row, meter = _read_verified(args, aliases=True)
+    code, row, meter, comparison = _read_verified(args, aliases=True)
     if row is None:
         return code
     if isinstance(row, _RunHold):
         return _print_run_hold(args, row)
+    evidence = {"workspace_comparison": comparison} if comparison is not None else {}
     if not row["verified"]:
         locator = f"{row['prompt_stream']}@{row['prompt_position']}"
         if args.json:
             print(json.dumps({"prompt_id": row["prompt_id"], "locator": locator, "status": "held",
-                              "verification": "unverified"}))
+                              "verification": "unverified", **evidence}))
         else:
             print(f"held unverified {one_line_cause(locator)}")
+            _print_workspace_comparison(comparison)
         return 3
     response: object = json.loads(row["body_json"])
     text = response if isinstance(response, str) else json.dumps(response)
@@ -227,11 +287,12 @@ def run_result(args: argparse.Namespace) -> int:
     locator = f"{row['stream_id']}@{row['position']}"
     if args.json:
         payload = {"prompt_id": row["prompt_id"], "response_record_id": row["record_id"], "locator": locator,
-                   "status": "verified", "hand_back": hand_back, "usage": meter}
+                   "status": "verified", "hand_back": hand_back, "usage": meter, **evidence}
         if args.full:
             payload["response"] = response
         print(json.dumps(payload))
     else:
         print(f"verified {one_line_cause(locator)} prompt {one_line_cause(row['prompt_id'])} {_usage_text(meter)}")
         print(strip_terminal_controls(text).replace("\r\n", "\n").replace("\r", "\n") if args.full else hand_back)
+        _print_workspace_comparison(comparison)
     return 0

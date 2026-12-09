@@ -15,6 +15,7 @@ from peerhub.cli import batch_cmd
 from peerhub.cli.app import main
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.core.migrations import get_migration_registry
+from peerhub.core.models import json_digest
 from peerhub.extensions import ask, batch, bridge_schema, delivery_reads, run_worker
 
 PROMPT = "rec-000000000001"
@@ -48,7 +49,8 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
-               stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, tmp_path=None):
+               stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, tmp_path=None,
+               comparison=None, newer_delivery=False):
     db = Path(__file__)
     if tmp_path is not None:
         db = (tmp_path / "core.db").resolve()
@@ -85,6 +87,22 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         )
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
+        if comparison is not None:
+            conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith("CREATE TABLE IF NOT EXISTS bridge_invocations (")))
+            conn.execute("INSERT INTO bridge_invocations VALUES ('d',1,?,'cx',1,NULL,NULL)", (stream,))
+            scope = dict(invocation_no=1, claim_generation=1, workspace_generation=generation,
+                         workspace_id="worktree", collector_id="writer")
+            events = [("d", "about_to_invoke", dict(invocation_no=1, claim_generation=1, caller=dict(v=1, owner=owner))),
+                      ("d", "workspace_progress_v1", dict(scope, progress="invoked"))]
+            if comparison:
+                proof = dict(scope, before_at_s=10, after_at_s=20, **comparison)
+                events.append(("d", "workspace_comparison_v1", dict(proof, digest=json_digest(proof))))
+            else:
+                late = dict(scope, before_at_s=30, after_at_s=40, comparison_complete=True, changed_count=1,
+                            changed_count_lower_bound=1, paths=["later.txt"], paths_omitted=0)
+                events.append(("other-delivery", "workspace_comparison_v1", dict(late, digest=json_digest(late))))
+            conn.executemany("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES (?,?, 'cx',?,?)",
+                             [(delivery, stream, kind, json.dumps(detail)) for delivery, kind, detail in events])
         if phase:
             usage = {"scope": "delivery", "coverage": {"state": "MEASURED"},
                      "normalized": {"provider_input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 4}}
@@ -94,6 +112,14 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
                 "VALUES ('d',?,'cx','session_telemetry',?)",
                 (stream, json.dumps(telemetry)),
             )
+        if newer_delivery:
+            conn.execute(
+                "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
+                "attempt,certainty,claim_generation,acked) VALUES ('later',2,?,'cx',?,1,2,'MAY_HAVE_STARTED',2,0)",
+                (stream, PROMPT),
+            )
+            conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('later',?,'cx','caller',?)",
+                         (stream, json.dumps(dict(v=1, owner=owner))))
         conn.commit()
         conn.execute("PRAGMA query_only=ON")
         conn.set_trace_callback(trace.append)
@@ -285,6 +311,71 @@ def test_result_keeps_verified_reply_when_the_optional_meter_is_malformed(monkey
     assert fields["response"] == "complete answer"
     assert fields["usage"]["delivery_id"] == "d"
     assert set(fields["usage"]["meter"].values()) == {None}
+
+
+@pytest.mark.parametrize("complete", [True, False], ids=["complete", "partial"])
+def test_held_result_projects_only_saved_comparison(monkeypatch, capsys, complete):
+    from peerhub.extensions import workspace_changes
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("result started a provider or captured the current workspace")
+
+    monkeypatch.setattr(ask, "build_ask_target", unexpected)
+    monkeypatch.setattr(workspace_changes, "snapshot", unexpected)
+    paths = [f"file-{n:02}.txt" for n in range(20)]
+    db, _ = _seed_show(monkeypatch, verified=False, comparison={"comparison_complete": complete,
+                       "changed_count": 85 if complete else None, "changed_count_lower_bound": 85,
+                       "paths": paths, "paths_omitted": 65})
+    assert _result(db, PROMPT, "--json", "--full") == 3
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["status"] == "held" and "response" not in saved
+    evidence = saved["workspace_comparison"]
+    assert evidence["changed_count"] == (85 if complete else None)
+    assert evidence["paths"] == paths and evidence["paths_omitted"] == 65
+    assert evidence["changed_count_lower_bound"] == 85
+    assert _result(db, PROMPT) == 3
+    rendered = capsys.readouterr().out
+    assert "85 changed paths (65 paths omitted). Inspect the workspace." in rendered
+    assert ("at least 85" in rendered) is not complete
+    assert "complete answer" not in rendered
+    assert _result(db, RESPONSE, "--json", "--full") == 1
+    assert json.loads(capsys.readouterr().out) == {"reason": "unknown_id", "records_returned": 0}
+
+
+def test_interrupted_comparison_stays_unknown_on_result_replay(monkeypatch, capsys):
+    from peerhub.extensions import workspace_changes
+
+    db, _ = _seed_show(monkeypatch, verified=False, comparison={})
+    def replay():
+        return _result(db, PROMPT, "--json", "--full")
+
+    assert replay() == 3
+    first = json.loads(capsys.readouterr().out)
+    assert first["workspace_comparison"] == {"status": "unknown", "reason": "interrupted_or_unproven", "changed_count": None}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("replay started a provider or captured the later writer's edits")
+
+    monkeypatch.setattr(ask, "build_ask_target", unexpected)
+    monkeypatch.setattr(workspace_changes, "snapshot", unexpected)
+    assert replay() == 3
+    assert json.loads(capsys.readouterr().out) == first
+
+
+def test_held_run_comparison_uses_receipt_delivery_even_after_retry(monkeypatch, capsys):
+    from peerhub.cli import run_scope
+
+    db, _ = _seed_show(monkeypatch, verified=False, newer_delivery=True,
+                       comparison={"comparison_complete": True, "changed_count": 1, "changed_count_lower_bound": 1,
+                                   "paths": ["changed.txt"], "paths_omitted": 0})
+    monkeypatch.setattr(run_scope, "lookup_scoped_run", lambda db, scope, run_id:
+                        SimpleNamespace(state="held", stream="s", receipt_ref="bridge:1") if run_id == RUN else None)
+    assert _result(db, PROMPT, "--json", "--full") == 3
+    assert "workspace_comparison" not in json.loads(capsys.readouterr().out)
+    assert _result(db, RUN, "--json", "--full") == 3
+    held = json.loads(capsys.readouterr().out)
+    assert held["locator"] == "s@1" and held["workspace_comparison"]["changed_count"] == 1
+    assert "response" not in held
 
 
 RUN = "run"  # replaced by the run ID the real RunStore returns

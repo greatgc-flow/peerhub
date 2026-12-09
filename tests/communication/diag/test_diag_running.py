@@ -561,6 +561,71 @@ def test_running_progress_samples_own_output_and_measured_same_class_asks(lease_
     assert "commits 2 | tracked diff 1 file +2/-0" in rendered
 
 
+def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store, monkeypatch):
+    from peerhub.cli.monitor_running_view import compact_running, expanded_running
+    from peerhub.extensions import diag_running, monitor_activity
+
+    seed_leases(lease_store, 1)
+    lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED'")
+    detail = dict(invocation_no=2, claim_generation=1, workspace_generation="test", workspace_id="tree", collector_id="writer")
+
+    def note(kind, **evidence):
+        lease_store.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d0','s0','cx',?,?)",
+                            (kind, json.dumps(evidence)))
+        lease_store.commit()
+
+    lease_store.execute("INSERT INTO bridge_invocations(delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
+                        "VALUES ('d0',1,'s0','cx',1),('d0',2,'s0','cx',1)")
+    note("workspace_progress_v1", **(detail | {"invocation_no": 1, "progress": "output", "observed_monotonic_s": 699}))
+    note("about_to_invoke", invocation_no=2, claim_generation=1, caller={"v": 1},
+         timeout_policy={"silence_mode": "off", "silence_seconds": None})
+    note("workspace_progress_v1", **detail, progress="invoked", observed_monotonic_s=100)
+    note("launch_reserved", invocation_no=2, provider_pid=42, deadline_monotonic=2000)
+    workspace = "test"
+    local = True
+    tick = 699
+    monkeypatch.setattr(diag_running, "running_workspace_generation", lambda _: workspace)
+    monkeypatch.setattr(monitor_activity, "_workspace_generation", lambda _: (workspace, None))
+    for module in (diag_running, monitor_activity):
+        monkeypatch.setattr(module, "ask_process_state", lambda *a, **kw: "alive" if local else None)
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: tick))
+    monkeypatch.setattr(diag_running, "_same_clock", lambda _: True)
+
+    def check(expected):
+        diag = report(__file__, include_progress=True)
+        monitor = read_activity_group(lease_store, __file__, NOW, human=True, text_on=False,
+                                      liveness=None, process_probe=None, output={}, errors={})
+        assert monitor is not None
+        assert monitor["asks"][0].get("stall") is expected
+        assert (diag["rows"][0]["stall"] if diag["rows"] else None) is expected
+        assert (diag_running.STALL_HINT in format_running(diag)) is (expected is True)
+        assert ("stall" in "\n".join(compact_running(monitor, 100, False)[0])) is (expected is True)
+        expanded = expanded_running(monitor, 180, False, None, rich=False, paint=False, links=False)
+        assert (diag_running.STALL_HINT in "\n".join(expanded)) is (expected is True)
+
+    check(False)
+    tick = 700
+    check(True)
+    local = False
+    check(None)
+    local = True
+    workspace = "foreign"
+    check(None)
+    workspace = "test"
+    note("workspace_progress_v1", **detail, progress="output", observed_monotonic_s=699)
+    check(False)
+
+
+@pytest.mark.parametrize("deadline,silence,same_clock,expected", [
+    (699, None, True, False), (1000, 599, True, False), (1000, None, False, None), (None, None, True, None),
+])
+def test_stall_classifier_respects_earlier_deadlines_and_unknown_clock(deadline, silence, same_clock, expected):
+    from peerhub.extensions.diag_running import classify_stall
+
+    assert classify_stall(started=100, last_output=None, now=700, total_deadline=deadline,
+                          silence=silence, same_clock=same_clock) is expected
+
+
 def test_report_has_no_progress_or_staleness_fields(db):
     add(db, 1)
     rep = report(db)

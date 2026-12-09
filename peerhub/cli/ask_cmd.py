@@ -163,6 +163,8 @@ def report_ask_error(
     session: dict[str, Any] | None,
     exception: BaseException | None,
     rc: int,
+    *,
+    action: str | None = None,
 ) -> None:
     from peerhub.cli.recovery_render import make_guidance_payload, render_exception_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
@@ -179,19 +181,18 @@ def report_ask_error(
             sid = default_stream(args.peer, getattr(args, "request_id", None), stateless=resolve_peer_kind(db_arg, args.peer, offline=getattr(args, "dry_run", False)) in API_TARGETS)
         except Exception:  # any failure the lookup itself does not handle: the error being reported wins, and no stream is named
             sid = None
-    hint = render_exception_guidance_hint(guidance_code or code, exception)
+    hint = action or render_exception_guidance_hint(guidance_code or code, exception)
     if downstream is not None:
         hint = downstream.get("inspect_command", hint)
     result: dict[str, Any] = {"status": "error", "response": None, "session": session, "stream_id": sid}
     facts = _outcome_facts(result, message, exception)
-    if _summary(args):  # one result line; the error and its next step still reach stderr
-        if facts["class"] == "failed":
+    if _summary(args) or _compact(args):
+        if facts["class"] == "failed" and (_summary(args) or action is not None):
             facts["class"] = code
         _print_ask_result(args, result, facts, rc, hint)
-    elif _compact(args):
-        _print_ask_result(args, result, facts, rc, hint)
-        mark_ask_terminal(args, rc, code)
-        return
+        if _compact(args):
+            mark_ask_terminal(args, rc, code)
+            return
     if args.receipt_only:
         emit_receipt(args, {**result, "reason": code}, rc)
     elif args.final_only:
@@ -609,12 +610,18 @@ def run_ask(args: argparse.Namespace) -> int:
             scope = batch_timeout_scope(os.environ.get("PEERHUB_BATCH_ID"), os.environ.get("PEERHUB_BATCH_TASK"),
                                         args.db, args.stream_id, args.request_id, args.peer, workspace)
             batch_timeouts = decode_batch_timeouts(payload, scope, args.task_class)
-        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile or args.role_file else None
+        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile or args.role_file or args.add_dir else None
+        from peerhub.extensions.adapters.registry import SPECS
+
+        spec = SPECS.get(kind) if kind else None
+        if args.add_dir and not args.writable and spec is not None and spec.add_dir_needs_write:
+            message = f"--add-dir needs a writable {kind} ask"
+            report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
+                             action=f"{message}; remove --add-dir for a read-only ask")
+            return INVALID_ARGUMENTS_EXIT
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
-            from peerhub.extensions.adapters.registry import SPECS
 
-            spec = SPECS.get(kind) if kind else None
             tools = spec.brief_tools_for(writable=args.writable) if spec else None
             args.prompt = assemble_brief(args.brief_role, args.prompt, tools, writable=args.writable)
         if kind and args.profile:
