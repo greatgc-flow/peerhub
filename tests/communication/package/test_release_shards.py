@@ -455,6 +455,18 @@ def test_serial_timing_ids_belong_to_one_report(tmp_path: Path, monkeypatch: pyt
 def test_merge_allows_only_listed_skips(tmp_path: Path):
     expected_skips = {
         (
+            "tests.communication.adapters.test_ag_grant_link_effects",
+            "test_granted_searches_never_read_through_a_link",
+            "tests/communication/adapters/test_ag_grant_link_effects.py::test_granted_searches_never_read_through_a_link",
+            "needs ripgrep",
+        ),
+        (
+            "tests.communication.adapters.test_ag_grant_link_effects",
+            "test_link_escape_commands_are_outside_the_grant",
+            "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant",
+            "needs ripgrep",
+        ),
+        (
             "tests.communication.adapters.test_recorded_error_classes",
             "test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text",
             "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text",
