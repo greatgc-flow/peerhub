@@ -97,6 +97,9 @@ class _Pact:
         return {peer: StartDecision(False, "at cap 3/3") if peer == "cc" else StartDecision(True, "within pact")
                 for peer in peers}
 
+    def caps(self):
+        return 8, {"cx": 3, "ag": 2, "cc": 3}
+
 
 @pytest.fixture
 def diag_plan_fixture(tmp_path, monkeypatch):
@@ -218,6 +221,27 @@ def test_packaged_top_tier_profiles_carry_the_top_tier():
     assert {name for name, tier in tiers.items() if tier == "top"} == TOP_TIER
 
 
+def test_top_tier_follows_the_effective_profile_layers(tmp_path, monkeypatch):
+    """#796 E5: a global or workspace layer may mark or unmark the top tier; a non-boolean value is rejected."""
+    from peerhub.extensions.adapters.profiles import inspect_profile
+
+    home = tmp_path / "cfg"
+    home.mkdir()
+    (home / "models.toml").write_text('schema_version = 1\n[profiles."cx.effort"]\ntop_tier = true\n'
+                                      '[profiles."cx.astra"]\ntop_tier = false\n', encoding="utf-8")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    catalog: list[dict[str, object]] = []
+    diag_cmd._diagnostic_profiles(catalog)
+    top = {str(entry["profile"]) for entry in catalog if entry["tier"] == "top"}
+    assert top == TOP_TIER - {"cx.astra"} | {"cx.effort"}
+    assert "cx.deepthink" not in top  # an alias never inherits the target's tier
+    assert inspect_profile("cx.effort", tmp_path, include_meta=True)["fields"]["top_tier"] == {"value": True, "source": "global"}
+    (home / "models.toml").write_text('schema_version = 1\n[profiles."cx.effort"]\ntop_tier = "yes"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="top_tier must be true or false"):
+        inspect_profile("cx.effort", tmp_path, include_meta=True)
+
+
 def test_bare_json_summarizes_streams(diag_plan_fixture, capsys):
     data = json.loads(_run(diag_plan_fixture, capsys, "--json"))
     streams = data["streams"]
@@ -244,6 +268,35 @@ def test_plan_keeps_start_admission(diag_plan_fixture, capsys, monkeypatch):
     assert data["start_admission"]["cc"]["allowed"] is False
     summary = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary"))
     assert summary["start_deferred"] == {"cc": "at cap 3/3"}
+
+
+def test_plan_shows_pact_caps_and_cap_alerts(diag_plan_fixture, capsys, monkeypatch):
+    """#796 E1/E3: a configured pact fills RUN caps and raises one alert per peer at its cap."""
+    monkeypatch.setattr("peerhub.extensions.dispatch_policy.WorkspacePact", _Pact)
+    lines = _run(diag_plan_fixture, capsys, "--plan").splitlines()
+    assert lines[1].split() == ["RUN", "4/8", "cx", "1/3", "ag", "0/2", "cc", "3/3"]
+    alerts = [line for line in lines if line.startswith("ALERT")]
+    assert alerts[0] == "ALERT cc: at cap 3/3 -> queue or use cx" and len(alerts) == len(ALERTS) + 1
+    data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
+    assert data["running"] == {"used": 4, "cap": 8} and data["peers"][2] == {"peer": "cc", "used": 3, "cap": 3}
+    summary = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary"))
+    assert summary["run"] == [4, 8] and summary["alerts"][0] == ["cc_at_cap", "cc", "queue or use cx"]
+
+
+def test_pact_caps_reader(tmp_path, monkeypatch):
+    from peerhub.extensions.dispatch_policy import PACT_WORKSPACE_ENV, WorkspacePact
+
+    pact = tmp_path / "pact.json"
+    pact.write_text(json.dumps({"version": 1, "workspaces": ["w"], "peer_caps": {"cc": 3}, "total_cap": 8,
+                                "min_free_ram_gib": 1, "pause_reason": None, "expires_at": 4e9}), encoding="utf-8")
+    monkeypatch.setenv(PACT_PATH_ENV, str(pact))
+    monkeypatch.setenv(PACT_WORKSPACE_ENV, "w")
+    assert WorkspacePact.configured().caps() == (8, {"cc": 3})
+    monkeypatch.setenv(PACT_WORKSPACE_ENV, "other")
+    assert WorkspacePact.configured().caps() is None  # outside the pact: no caps
+    pact.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(PACT_WORKSPACE_ENV, "w")
+    assert WorkspacePact.configured().caps() is None  # an invalid pact gives no caps
 
 
 def test_plan_text_ends_with_usable_line(diag_plan_fixture, capsys, monkeypatch):

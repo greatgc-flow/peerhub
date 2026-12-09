@@ -38,7 +38,7 @@ For a deletion, remove the profile table and add its qualified ID to `retired_pr
 
 ### Optional profile fields (0.25.0)
 
-All four are optional; the loader checks their format in every layer (an invalid value is a configuration error).
+All five are optional; the loader checks their format in every layer (an invalid value is a configuration error).
 `peerhub profile list` shows them in its `NOTES` column and `profile show` as rows with the layer that set them.
 
 | Key | Values | Default | Meaning |
@@ -47,6 +47,7 @@ All four are optional; the loader checks their format in every layer (an invalid
 | `effort_override` | nonempty string | unset | Effort for an alias. Higher layers win across this key and `reasoning_effort`. |
 | `suggest` | `true` / `false` | `true` | Legacy key. Either boolean is accepted and ignored for planning. |
 | `measurement` | `measured` / `unmeasured` | `measured` | `unmeasured` = no recorded measurement for the model id (the API peers `ca`, `oa` and `ga` until each has one). |
+| `top_tier` | `true` / `false` | `false` | Opt-in top tier. `diag --plan --pick` skips it without `--tier top`. Read from the effective layers; an alias keeps its own value. |
 
 Every `ca.*`, `oa.*` and `ga.*` profile has `measurement = "unmeasured"`.
 See [Compatibility](../commands.md#compatibility) for the packaged Codex alias.

@@ -220,15 +220,13 @@ def _nonnegative_seconds(value: str) -> int:
 
 
 def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
-    from peerhub.extensions.adapters.profiles import (known_model_pools, list_profiles, packaged_profile_layer,
-                                                      profile_pool_mapping)
+    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
 
     pools_of_profile: dict[str, list[str]] = {}
     profiles_by_pool: dict[str, list[str]] = {}
     try:
         profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
         registry = known_model_pools(Path.cwd())
-        packaged = cast(dict[str, dict[str, Any]], packaged_profile_layer().get("profiles") or {})
     except Exception as exc:  # any broken profile config must not hide a healthy diagnostic report
         print(f"Warning: profiles unavailable ({type(exc).__name__}); run peerhub profile check.", file=sys.stderr, flush=True)
         return pools_of_profile, None  # #498: no profile map, so the scoped weekly cap follows pool refs
@@ -237,8 +235,9 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
         refs, verified = profile_pool_mapping(profile["fields"], registry)
         pools = [ref.rsplit(":", 1)[-1] for ref in refs]
         if catalog is not None:
+            tier = cast(dict[str, Any], profile["fields"].get("top_tier") or {}).get("value")
             catalog.append({**profile, "mapped_pools": pools, "mapping": "verified" if verified else "unverified",
-                            "tier": "top" if packaged.get(name, {}).get("top_tier") is True else "standard"})
+                            "tier": "top" if tier is True else "standard"})
         pools_of_profile[name] = pools
         for pool in pools:
             profiles_by_pool.setdefault(pool, []).append(name)
@@ -431,7 +430,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 frame = monitor if monitor is not None and set(DECISION_GROUPS) <= set(monitor["selected_groups"]) else (
                     _plan_frame(args.db, list(DECISION_GROUPS), read_at=rep.read_at, observation_db=obs_db, load=load))
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
-                                         include_top=args.tier == "top")
+                                         include_top=args.tier == "top", caps=pact.caps() if pact is not None else None)
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":

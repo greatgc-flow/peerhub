@@ -174,8 +174,9 @@ def stream_budget(workspace: str | Path) -> int:
 BINDING_KEYS = ("selection_mode", "model", "reasoning_effort")
 CARD_KEYS = ("use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence", "fallback")
 # 0.25.0 plan D11/A9: optional per-profile fields. They are never inherited from an alias target.
-META_KEYS = ("alias_of", "effort_override", "suggest", "measurement")
-META_DEFAULTS: dict[str, Any] = {"alias_of": None, "effort_override": None, "suggest": True, "measurement": "measured"}
+META_KEYS = ("alias_of", "effort_override", "suggest", "measurement", "top_tier")
+META_DEFAULTS: dict[str, Any] = {"alias_of": None, "effort_override": None, "suggest": True, "measurement": "measured",
+                                 "top_tier": False}
 MEASUREMENTS = ("measured", "unmeasured")
 _PROFILE_ID = re.compile(rf"(?:{'|'.join(map(re.escape, BUILTIN_PEER_KINDS))})\.[A-Za-z0-9_.-]+")
 _NOTICED: set[tuple[str, str, str | None]] = set()
@@ -238,6 +239,8 @@ def _check_meta(profile: str, entry: dict[str, Any]) -> None:
     suggest: object = entry.get("suggest", True)
     if not isinstance(suggest, bool):
         raise ValueError(f"profile {profile}: suggest must be true or false")
+    if not isinstance(entry.get("top_tier", False), bool):
+        raise ValueError(f"profile {profile}: top_tier must be true or false")
     measurement: object = entry.get("measurement", "measured")
     if measurement not in MEASUREMENTS:
         raise ValueError(f"profile {profile}: measurement must be measured or unmeasured")
