@@ -111,7 +111,7 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
                                 writable=options.get("writable", False),
                                 env_extra={"FAKE_KIND": kind, "FAKE_WRITE": str(Path(workspace) / "edited.txt")})
 
-    monkeypatch.setattr(ask_mod, "build_ask_target", target)
+    monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
     db = repo.parent / "store" / "core.db"
     written = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
     assert written["status"] == "delivered", {k: written.get(k) for k in ("detail", "reason", "error", "message")}

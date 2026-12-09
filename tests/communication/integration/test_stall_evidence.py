@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from peerhub.extensions import ask as ask_module
 from peerhub.extensions import bridge_schema, workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.ask import _WorkspaceEvidence
@@ -18,6 +19,7 @@ from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimT
 from peerhub.extensions.bridge_errors import InvocationMarkerError
 from peerhub.extensions.bridge_ledger import BridgeLedger
 from tests.communication.adapters.conftest import FAKE
+from tests.communication.fakes.runtime import FakeRuntimeTarget
 from tests.communication.harness.clock import ManualClock
 
 pytestmark = pytest.mark.integration
@@ -68,6 +70,22 @@ SCOPE: dict[str, object] = dict(invocation_no=2, claim_generation=2, workspace_g
                                 workspace_id="opaque-worktree", collector_id="collector")
 COMPARISON: dict[str, object] = dict(before_at_s=1000.0, after_at_s=1001.0, comparison_complete=True,
                                      changed_count=85, changed_count_lower_bound=85, paths=["file"], paths_omitted=84)
+
+
+@pytest.mark.parametrize("cli", [False, True], ids=["fake-runtime", "cli-runtime"])
+def test_workspace_collector_checks_the_factory_result(ledger, monkeypatch: pytest.MonkeyPatch, cli: bool) -> None:
+    bridge, token, _, _ = ledger
+    runtime = CliRuntimeTarget("cx", Path.cwd()) if cli else FakeRuntimeTarget()
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *args, **kwargs: runtime)
+    target = ask_module.build_ask_target("cx", Path.cwd(), writable=True)
+
+    collector = _WorkspaceEvidence.attach(bridge, token, target)
+
+    if cli:
+        assert collector is not None
+        assert bridge.before_workspace_invocation == collector.begin
+    else:
+        assert collector is None
 
 
 def _settle(conn: sqlite3.Connection) -> tuple[object, ...]:

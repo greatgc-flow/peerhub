@@ -723,6 +723,14 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
 class _WorkspaceEvidence:
     """One writable invocation's observation window, owned by the ask wrapper."""
 
+    @classmethod
+    def attach(cls, bridge: Bridge, token: ClaimToken, target: RuntimeTarget) -> _WorkspaceEvidence | None:
+        if not isinstance(target, adapters.CliRuntimeTarget):
+            return None
+        collector = cls(bridge, token, target)
+        bridge.before_workspace_invocation = collector.begin
+        return collector
+
     def __init__(self, bridge: Bridge, token: ClaimToken, target: CliRuntimeTarget) -> None:
         self.bridge, self.token, self.target = bridge, token, target
         self.redact = Sanitizer(env_secrets(target.env)).clean
@@ -1354,13 +1362,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             traits = provider_traits(kind)  # a provider with a workspace gets its changes observed after a writable ask
             observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
                        and execution_workspace is not None)
-            collector = _WorkspaceEvidence(bridge, token, target) if observe and isinstance(target, CliRuntimeTarget) else None
+            collector = _WorkspaceEvidence.attach(bridge, token, target) if observe else None
             spec = SPECS.get(kind) if kind is not None else None
             check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:
                 cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
-            if collector is not None:
-                bridge.before_workspace_invocation = collector.begin
             try:
                 result = asdict(bridge.run_cycle(token, target, pact=WorkspacePact.configured(),
                                                 before_dispatch=refresh_before_dispatch))
