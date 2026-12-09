@@ -186,6 +186,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                           height=height, keep=keep, section_details=section_details, fit=fit)
              if details and expand else [])
     if bounded and height is not None and expand:
+        _fold_retained(blocks, header, height - FRAME_TRAILING_ROWS)
         return _cut(header, blocks, extra, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target, unicode=unicode,
                     shorten=_shorten_recent(blocks, frame, facts, fit) if expand else None)
     return [*header, *(row for block in blocks for row in block.rows()), *extra, *tail]
@@ -539,6 +540,17 @@ def _detail_pieces(rows: list[Row]) -> list[list[Row]]:
         else:
             pieces.append([row])
     return pieces
+
+
+def _fold_retained(blocks: list[_Block], header: list[Row], limit: int) -> None:
+    """#779: a bounded --expand frame cannot scroll, so when its blocks overflow, the retained and unregistered
+    sessions the user did not open give way to their one-line folds (they shrink first, SHRINK_ORDER) before the cut
+    reaches RECENT and the blocks below."""
+    if _size(blocks, header) <= limit:
+        return
+    for block in blocks:
+        if block.group in ("retained", "unregistered") and block.user is not True:
+            block.head, block.shown = [], 0
 
 
 def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list[Row], limit: int, *,
