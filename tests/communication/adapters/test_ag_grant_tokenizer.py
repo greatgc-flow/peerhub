@@ -228,6 +228,16 @@ _GIT_FLAGS = {"--short", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--b
 _GIT_GUARD = ["--no-ext-diff", "--no-textconv"]
 _REV = r"[A-Za-z0-9_][A-Za-z0-9_.~@-]*(/[A-Za-z0-9_][A-Za-z0-9_.~@-]*)*"
 _PATH_SEGMENT = re.compile(r"\.|\.*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*")
+_DEVICE = re.compile(r"con|prn|aux|nul|(com|lpt)[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$", re.IGNORECASE)
+
+
+def _names_device(arg: str, separators: str) -> bool:
+    """#815: Windows opens a device for a last name, ignoring `.` names, whose part before the first dot is reserved.
+
+    Trailing spaces before the dot do not count. Only the last name matters: `con/x` is a file in a folder.
+    """
+    names = [name for name in re.split(f"[{re.escape(separators)}]", arg) if name not in ("", ".")]
+    return bool(names) and _DEVICE.fullmatch(names[-1].split(".")[0].rstrip(" ")) is not None
 
 
 def _git_operand(arg: str) -> bool:
@@ -237,6 +247,8 @@ def _git_operand(arg: str) -> bool:
     if colon and (re.fullmatch(_REV, rev) is None or len(rev.split("/")[0]) < 2):
         return False  # a one-letter prefix is a drive
     rest = rest if colon else arg
+    if _names_device(rest, "/"):
+        return False
     if re.fullmatch(_REV, rest):
         return True
     segments = [segment for segment in rest.split("/") if segment]
@@ -244,7 +256,7 @@ def _git_operand(arg: str) -> bool:
             and all(_PATH_SEGMENT.fullmatch(segment) for segment in segments))
 
 
-def _classify(words: list[str], writable: bool) -> bool:
+def _classify(words: list[str], writable: bool, windows: bool) -> bool:
     if words[:1] == ["rg"]:
         return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True)
     if words[:1] == ["grep"]:
@@ -258,7 +270,11 @@ def _classify(words: list[str], writable: bool) -> bool:
     # #832: diff and show run configured diff programs unless the guard flags come first.
     if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
         return all(_git_operand(arg) for arg in words[4:])
-    return writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
+    # #815: a path argument or option value (`--rootdir=nul`) can name a device. Devices exist only on Windows, so the
+    # POSIX reading, which drops the backslash of `c\on`, is not checked. A value attached to a short option (`-cnul`)
+    # is a known gap.
+    return (writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
+            and not (windows and any(_names_device(word, "/\\:=") for word in words[3:])))
 
 
 def oracle_allows(command: str, writable: bool) -> bool:
@@ -274,7 +290,7 @@ def oracle_allows(command: str, writable: bool) -> bool:
     # Some PowerShell versions drop a bare `--` before native arguments; only Git accepts it, as a no-op separator.
     if len({len([word for word in words if word != "--" or words[0] != "git"]) for words in readings}) != 1:
         return False
-    return all(_classify(words, writable) for words in readings)
+    return all(_classify(words, writable, windows=index > 0) for index, words in enumerate(readings))
 
 
 def _regex_allows(command: str, writable: bool) -> bool:
@@ -290,6 +306,9 @@ GRANTED = (
     "git status", "git status --short", "git diff --no-ext-diff --no-textconv HEAD -- peerhub/x.py", "git log -5 --oneline",
     "git show --no-ext-diff --no-textconv HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff --no-ext-diff --no-textconv origin/main -- .github",
     "git ls-files", "git status --untracked-files=normal",
+    # #815: names that only start like a device, and a device name that is not the last name
+    "git log console.py", "git log CONTRIBUTING.md", "git log nullable/", "git log con-x", "git log com",
+    "git log main..HEAD~1", "git log CON/x",
 )
 # The #780, #807 and #815 bypass corpus, the #787 link operands and shell syntax around granted commands.
 DENIED = (
@@ -308,12 +327,25 @@ DENIED = (
     # #832: diff and show without the leading guard flags; all-untracked status
     "git diff", "git show HEAD", "git diff --no-textconv --no-ext-diff", "git diff HEAD --no-ext-diff --no-textconv",
     "git status --untracked-files=all", "git status -uall",
+    # #815: Windows device names, with any case, extension, trailing dot or trailing slash
+    "git log CON", "git ls-files COM1", "git diff --no-ext-diff --no-textconv -- CON",
+    "git show --no-ext-diff --no-textconv HEAD:CON", "git log con.txt", "git log sub/Nul", "git log COM1.log",
+    "git log aux.", "git log x/lpt9/", "git log CON/.", "git diff --no-ext-diff --no-textconv -- ./prn",
 )
 # Writable check commands: a POSIX shell reads an escaped quote where the matcher saw a closing one.
 DENIED_WRITABLE = (
     'python -m pytest "x\\" "; calc; "', 'python -m pytest \\"; calc; "', "python -m pytest *", "python -m pytest ~",
     "python -m pytest a,b", "python -m pytest #x", "python -m pytest x; calc", "python -m pytest $(calc)",
     'python -m pytest "$(calc)"', "python -c pass", "python -m pip install x",
+    # #815: Windows device names as a path, option value or quoted name (reading one can hang)
+    "python -m pytest CON", "python -m pytest con.txt", "python -m pytest sub/Nul", "python -m pytest COM1.log",
+    r"python -m pytest tests\CON", "python -m pytest -c CON", "python -m pytest --rootdir=nul", "python -m pytest CON/.",
+    'python -m pytest "x/CON "', 'python -m pytest "CON .txt"', 'python -m pytest "LPT\u00b2"', 'python -m pyright "aux"',
+)
+GRANTED_WRITABLE = (
+    "python -m pytest console.py", "python -m pytest CONTRIBUTING.md", "python -m pytest nullable/",
+    "python -m pytest -q --tb=line tests/x.py", 'python -m pytest -k "not slow"', r"python -m pytest tests\unit\x.py",
+    'python -m pytest "tests/x.py::test_a[b-c]" -q', "python -m pytest -p no:cacheprovider", "python -m pytest .",
 )
 
 
@@ -321,6 +353,11 @@ DENIED_WRITABLE = (
 def test_granted_commands_pass_the_tokenizer_oracle(command):
     for writable in (False, True):
         assert _regex_allows(command, writable) and oracle_allows(command, writable), command
+
+
+@pytest.mark.parametrize("command", GRANTED_WRITABLE)
+def test_granted_check_commands_pass_the_tokenizer_oracle(command):
+    assert _regex_allows(command, True) and oracle_allows(command, True), command
 
 
 @pytest.mark.parametrize("command", DENIED)
@@ -340,7 +377,7 @@ _FRAGMENTS = (
     "--max-depth=", "--hidden", "--pre=x", "-L", "--", "-", "--%", "x", "name", "a.b", "src", "src/", "jlink", "HEAD",
     "HEAD~1:", "main..HEAD", ".", "..", "/", "\\", "C:", "~", "'", '"', "*", "?", "[", "]", "{", "}", ",", "!", "$",
     "`", "%", "^", "&", "|", ";", "<", ">", "(", ")", "#", "@", ":", "=", " ", "\t", "\u00a0", "\u2013", "\u201c",
-    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""',
+    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""', "Con", "nul.txt", "com1",  # #815 device names
 )
 # Few characters joined into longer words reach quote adjacency, escaped quotes and dash words more often.
 _FOCUSED = ("-e", "-g", "--include", '"', '""', "-", ".", ":", "a", " ", "\\", "'", "#", "--", "-n", "x y", "/", "*")

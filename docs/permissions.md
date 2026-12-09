@@ -124,7 +124,9 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 ### Ag command grants
 
 Both ag modes pass one `--settings` payload with anchored `command(regex:...)` allow rules for
-`rg` and `git status|diff|log|show|ls-files`. Writable asks also allow
+`rg` and `git status|diff|log|show|ls-files`. A Git path or revision and a pytest or pyright argument may not end in a Windows device
+name such as `CON`, `nul.txt` or `sub/COM1`, because reading one can hang; to keep the rules short, a few rare 3- and
+4-character names such as `col` and `pol` are denied too ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
 `python -m pytest` and `python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,

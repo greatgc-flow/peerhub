@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import string
 import sys
 from collections.abc import Mapping
 from typing import Any, NamedTuple, cast
@@ -57,16 +58,61 @@ def _operand(bare_excluded: str, lead: str = "", value_flag: str = "") -> str:
     return f"{bare}|{quoted}"
 
 
+def _letters(excluded: str = "") -> str:
+    """ASCII letters of both cases without `excluded`, as class ranges."""
+    kept = [c for c in string.ascii_lowercase if c not in excluded]
+    ranges, start = "", 0
+    for end in range(1, len(kept) + 1):
+        if end == len(kept) or ord(kept[end]) != ord(kept[end - 1]) + 1:
+            run = kept[start:end]
+            ranges += run[0] + (f"-{run[-1]}" if len(run) > 2 else "".join(run[1:]))
+            start = end
+    return ranges + ranges.upper()
+
+
+# #815: Windows opens a device (CON, PRN, AUX, NUL, COM1-9, LPT1-9, also with an extension or trailing dots) for the
+# last name of a path, ignoring `.` names, and reading one can hang. Without lookahead six words cost hundreds of
+# characters per use, so the run of letters, digits and `_` that starts that name is denied when it has 3 characters
+# in [cpanl][orup][nxl] or 4 in [cpanl][orup][mt][0-9], case-insensitively, and ends the name or precedes a dot
+# (`col.py` and `pol` too). A run followed by another character such as `-` is not a device (`con-x`, `HEAD~1`).
+_NAME = "[a-zA-Z0-9_]"
+_SAFE_RUN = (f"([{_letters('cpanl')}0-9_]{_NAME}*|[cpanlCPANL]({_NAME}?|{_NAME}{{4,}}|[{_letters('orup')}0-9_]{_NAME}*"
+             f"|{_NAME}([{_letters('nxl')}0-9_]|[{_letters('mt')}0-9_]{_NAME}|{_NAME}[{_letters()}_])))")
+_WINDOWS_DEVICE_DIGITS = "\u00b9\u00b2\u00b3"  # superscript 1-3: COM and LPT with them are devices too
+
+
+def _check_operand(char: str, name: str, after_run: str, lead: str) -> str:
+    """#815: a check argument whose last name that is not `.` starts with a safe run, a dot or `lead`.
+
+    Names end at `/`, `:`, `=` (option values) and backslash runs; a backslash run ends before a name, so no odd run
+    ends the argument. `char` is any non-backslash character, `name` a name character, `after_run` what may follow
+    the leading run.
+    """
+    head = rf"(\\*{char})*(\\*[/:=]|\\+)"
+    last = rf"{_SAFE_RUN}({after_run}{name}*)?|\.*({lead}|\.{_NAME}){name}*"
+    return rf"({head})?({last})(\\*[/:=.])*|(\\*[/:=.])+"
+
+
 # #789: check arguments use the same quote rule as search operands, so `"a\" "; x; "` or `\"; x; "` cannot leave a
-# POSIX shell outside the quotes the matcher saw. Bare words carry no glob, tilde, comment or PowerShell array character.
-_CHECK_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[\]~#"
-_COMMAND_ARGS = rf"( +({_operand(_CHECK_BARE_EXCLUDED)}))* *"
+# POSIX shell outside the quotes the matcher saw. Bare words carry no glob, tilde, comment or PowerShell array character,
+# which leaves ASCII letters, digits and `_+./:=-`. A quoted argument does not end in a backslash.
+_QUOTED_NAME_EXCLUDED = _QUOTED_ARG_EXCLUDED + "/:="
+_CHECK_ARG = (_check_operand("[a-zA-Z0-9_+./:=-]", "[a-zA-Z0-9_+.-]", "[+.-]", "[+-]") + '|"('
+              + _check_operand(f"[^{_QUOTED_ARG_EXCLUDED}]", f"[^{_QUOTED_NAME_EXCLUDED}]",
+                               f"[^{_QUOTED_NAME_EXCLUDED}a-zA-Z0-9_{_WINDOWS_DEVICE_DIGITS}]",
+                               f"[^{_QUOTED_NAME_EXCLUDED}a-zA-Z0-9_{_WINDOWS_DEVICE_DIGITS}. ]") + ')"')
+_COMMAND_ARGS = rf"( +({_CHECK_ARG}))* *"
 
 
-def _relative_path(chars: str, separators: str) -> str:
-    """A bare relative path without a drive, root, home, UNC, leading dash or all-dot segment other than `.`."""
-    return (rf"(\.|\.*[a-zA-Z0-9_+{chars}][a-zA-Z0-9_.+{chars}-]*)"
-            rf"([{separators}]+(\.|\.*[a-zA-Z0-9_+{chars}-][a-zA-Z0-9_.+{chars}-]*))*[{separators}]*")
+def _relative_path() -> str:
+    """A bare relative path without a drive, root, home, UNC, leading dash or all-dot segment other than `.`.
+
+    #815: its last segment that is not `.` starts with a dot, `+`, a run followed by `+` or `-`, or a safe run.
+    """
+    rest = "[a-zA-Z0-9_.+-]*"
+    head = rf"(\.|\.*[a-zA-Z0-9_+]{rest})(/+(\.|\.*[a-zA-Z0-9_+-]{rest}))*/+"
+    last = rf"(\.+[a-zA-Z0-9_+]|{_NAME}+[+-]|\+){rest}|{_SAFE_RUN}(\.{rest})?"
+    return rf"(({head})?({last})|\.)(/+\.)*/*"
 
 
 # #787: rg follows a path operand that names a symlink or junction, and a static rule cannot see link targets.
@@ -96,11 +142,13 @@ _RG_SQ_PATTERN = f"({_RG_PLAIN}e +)?'{_RG_SQ_WORD}'"
 _RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e +", _RG_BARE_EXCLUDED, "-", f"|{_RG_SQ_PATTERN}|--files")
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"
+# #815: a revision or path operand ends in a segment that is not a device (see _SAFE_RUN).
+_GIT_REV_PATH = rf"({_GIT_REV}/)*({_NAME}+[~@-][a-zA-Z0-9_.~@-]*|{_SAFE_RUN}(\.[a-zA-Z0-9_.~@-]*)?)"
 _GIT_ARGS = (
     r"( +(--|--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
     r"|--check|--summary|--no-color|--no-ext-diff|--no-textconv|--max-count(=[0-9]+)?"
     r"|--untracked-files=(no|normal)|-[0-9]+|-sb|-s|-b|-n|-uno"
-    rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path('', '/')}|{_GIT_REV}(/{_GIT_REV})*)))*"
+    rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path()}|{_GIT_REV_PATH})))*"
 )
 # #787/#789: Windows grep is the Git-for-Windows MSYS binary, whose runtime glob-expands argv words even after
 # PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.

@@ -1,0 +1,1 @@
+- ag command grants deny Windows device names (`CON`, `nul.txt`, `sub/COM1`, `LPT1.log`) as the last name of a Git path or revision and of a `python -m pytest` or `pyright` argument, because reading one can hang. To keep the rules short, a few rare 3- and 4-character names such as `col` and `pol` are denied too, and a check argument may not end in a backslash (#815).
