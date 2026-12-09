@@ -54,7 +54,8 @@ FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
 HOST_UPGRADE_PENDING_EXIT = 3
-HOST_INSTALL_BUDGET_SECONDS = 180
+HOST_INSTALL_TIMEOUT_SECONDS = 300
+HOST_INSTALL_RETRY_BUDGET_SECONDS = 180
 HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
@@ -1831,19 +1832,21 @@ class ReleaseFlow:
         command = ("& " if windows else "") + format_shell_command(pip)
         resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
                                        "--publish", "--host-python", str(python)])
-        deadline = self.clock() + HOST_INSTALL_BUDGET_SECONDS
+        retry_deadline: float | None = None
         attempts = 0
 
-        def install_time_left(*, before_sleep: float = 0) -> float:
-            remaining = deadline - self.clock()
+        def install_timeout(cap: float = HOST_INSTALL_TIMEOUT_SECONDS, *, before_sleep: float = 0) -> float:
+            if retry_deadline is None:
+                return cap
+            remaining = retry_deadline - self.clock()
             if remaining <= before_sleep:
-                raise HostUpgradePending(f"host upgrade pending ({HOST_INSTALL_BUDGET_SECONDS} s install budget "
+                raise HostUpgradePending(f"host upgrade pending ({HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget "
                                          f"exhausted after {attempts} pip attempts). Resume with:\n{resume}")
-            return remaining
+            return min(cap, remaining)
 
         while current != expected:
             report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"], cwd=self.root,
-                                                      timeout=min(30, install_time_left()))))
+                                                      timeout=install_timeout(30))))
             if not isinstance(report, dict):
                 raise FlowError("peerhub diag running returned a non-object report")
             if (report.get("status") != "OK" or report.get("basis") != "lease"
@@ -1854,13 +1857,15 @@ class ReleaseFlow:
                                          f"leases and resume with:\n{resume}\nExact pip command:\n{command}")
             if windows and (processes := update.blocking_processes(cli)):
                 raise _host_upgrade_blocked(command, processes)
-            timeout = install_time_left()
+            timeout = install_timeout()
             attempts += 1
             try:
                 result = self.run(pip, cwd=python.parent, timeout=timeout)
             except subprocess.TimeoutExpired:
-                raise FlowError(f"host pip attempt {attempts} timed out. Check the selected venv, then resume with:\n"
-                                f"{resume}") from None
+                raise FlowError(f"host pip attempt {attempts} timed out. The host install may be partial. "
+                                f"If the host CLI cannot report its version or leases, restore it in the selected venv. "
+                                f"The pinned resume command checks version and leases before safely rerunning pip "
+                                f"if an upgrade is still needed:\n{resume}") from None
             except OSError as exc:
                 if getattr(exc, "winerror", None) == 32:
                     raise _host_upgrade_blocked(command, update.blocking_processes(cli)) from None
@@ -1876,11 +1881,13 @@ class ReleaseFlow:
             if not _pinned_distribution_missing(result, self.version):
                 raise FlowError(f"host pip attempt {attempts} exited {result.returncode}. Diagnose pip in "
                                 f"the selected venv, then resume with:\n{resume}")
+            if retry_deadline is None:
+                retry_deadline = self.clock() + HOST_INSTALL_RETRY_BUDGET_SECONDS
             delay = HOST_INSTALL_RETRY_DELAYS[min(attempts, len(HOST_INSTALL_RETRY_DELAYS)) - 1]
-            install_time_left(before_sleep=delay)
+            install_timeout(before_sleep=delay)
             print(f"Host pip attempt {attempts} could not see peerhub=={self.version}. Retrying in {delay} s.", flush=True)
             self.sleep(delay)
-            current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=min(30, install_time_left()))).strip()
+            current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=install_timeout(30))).strip()
         print(f"Host {expected.decode()} verified ({cli}).")
 
     def retire_candidate_ref(self, head: str) -> None:

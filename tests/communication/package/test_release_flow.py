@@ -318,8 +318,8 @@ def fake_host_upgrade(monkeypatch):
                            advance=advance, sleep=sleep, clock=lambda: elapsed)
 
 
-@pytest.mark.parametrize("outcome", ["lease", "already-installed", "exhausted", "slow-install", "timeout",
-                                     "slow-lease-check"])
+@pytest.mark.parametrize("outcome", ["lease", "already-installed", "exhausted", "elapsed-budget", "slow-install",
+                                     "timeout", "retry-timeout", "slow-lease-check"])
 def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake_host_upgrade, outcome):
     host = fake_host_upgrade
     flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
@@ -333,14 +333,18 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
         return host.clear
 
     def slow_install():
-        host.advance(176)
+        host.advance(240)
+        return 0, b"", b""
+
+    def elapsed_failure():
+        host.advance(80)
         return host.pip.return_value
 
     delays = [5]
-    timeouts = [180]
+    timeouts = [300]
     trace = ["version", "lease", "pip"]
     code = release_flow.HOST_UPGRADE_PENDING_EXIT
-    reason = "install budget exhausted"
+    reason = "retry budget exhausted"
     if outcome == "lease":
         host.lease.side_effect = [host.clear, {**host.clear, "rows": [{"state": "active"}]}]
         trace += ["version", "lease"]
@@ -351,15 +355,29 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
         code, reason = 0, "verified"
     elif outcome == "exhausted":
         delays = [5, 10, 20, 30, 30, 30, 30]
-        timeouts = [180, 175, 165, 145, 115, 85, 55, 25]
+        timeouts = [300, 175, 165, 145, 115, 85, 55, 25]
         trace = trace * 8
+    elif outcome == "elapsed-budget":
+        host.pip.side_effect = elapsed_failure
+        delays = [5, 10]
+        timeouts = [300, 175, 85]
+        trace = trace * 3
+        reason = "retry budget exhausted after 3 pip attempts"
     elif outcome == "slow-install":
         host.pip.side_effect = slow_install
+        host.version.side_effect = [host.old, host.expected]
         delays = []
+        trace += ["version"]
+        code, reason = 0, "verified"
     elif outcome == "timeout":
-        host.pip.side_effect = subprocess.TimeoutExpired("pip", 180)
+        host.pip.side_effect = subprocess.TimeoutExpired("pip", 300)
         delays = []
         code, reason = 1, "pip attempt 1 timed out"
+    elif outcome == "retry-timeout":
+        host.pip.side_effect = [host.pip.return_value, subprocess.TimeoutExpired("pip", 175)]
+        timeouts = [300, 175]
+        trace = trace * 2
+        code, reason = 1, "pip attempt 2 timed out"
     else:
         host.lease.side_effect = late_lease_check
         trace += ["version", "lease"]
@@ -370,6 +388,12 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
     assert reason in (output.err if code else output.out)
     if code:
         assert f"--version {VERSION} --publish --host-python" in output.err
+    if code == release_flow.HOST_UPGRADE_PENDING_EXIT:
+        assert output.err.startswith("host upgrade pending (")
+    if outcome in {"timeout", "retry-timeout"}:
+        assert "The host install may be partial" in output.err
+        assert "restore it in the selected venv" in output.err
+        assert "checks version and leases before safely rerunning pip if an upgrade is still needed" in output.err
     assert host.trace == trace
     assert host.sleeps == delays
     assert host.pip_timeouts == timeouts
@@ -385,8 +409,9 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
     (PIN_MISSING + b"\nERROR: Ignored the following versions that require a different python version", b""),
     (PIN_SUMMARY + f" (from versions: {VERSION}.0)\n".encode() + PIN_MISSING, b""),
     (PIN_MISSING + b"\nERROR: Cannot install peerhub because its dependencies conflict", b""),
+    (b"", b""),
 ], ids=["permission", "dependency", "other-pin", "hash", "certificate", "locale", "incompatible-python",
-        "already-visible", "dependency-conflict"])
+        "already-visible", "dependency-conflict", "empty-output"])
 def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, stderr, stdout):
     host = fake_host_upgrade
     host.pip.return_value = (1, stdout, stderr)
@@ -1761,7 +1786,7 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt
         assert actions == ["prepare", "create", "upload", "dispatch", "dry-run", "flip", "pypi"]
         assert not remote["draft"]
         assert host.trace == ["version", "lease", "pip"] * 3 + ["version"]
-        assert host.pip_timeouts == [180, 175, 165]
+        assert host.pip_timeouts == [300, 175, 165]
         assert host.sleeps == [5, 10]
         assert f"Host peerhub {VERSION} verified" in capsys.readouterr().out
         return
