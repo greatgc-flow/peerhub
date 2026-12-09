@@ -1,1 +1,0 @@
-- Release flow: retry read-only GitHub API calls on transient HTTP 500, 502, 503 or 504 errors with bounded backoff (4xx and writes are not retried), and upgrade the host with `pip install --no-cache-dir` so a stale index cache cannot hide the new release (#803).

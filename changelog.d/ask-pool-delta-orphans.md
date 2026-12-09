@@ -1,1 +1,0 @@
-- Per-ask quota deltas are recorded again: a call with no terminal record no longer blocks every later delta of its provider. It stops counting as a competitor after its recorded launch limit plus the ask lease margin, or after 24 hours when no launch limit is recorded (#812).

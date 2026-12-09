@@ -1,2 +1,0 @@
-- The live monitor's opened retained block pages through the store: its heading reads `retained 100/? loaded` or `retained 100/130 loaded` until every stored retained session is loaded, and moving focus onto the last loaded row reads the next scoped page (#799).
-- The live DB pane shows the schema version of the shown read instead of reading the store on a key, and the Tokens pane lists the profile token rows even when the usage group is not selected (#799).

@@ -1,1 +1,0 @@
-- ag's read-only and writable search grants accept a single-quoted rg pattern such as `rg -n 'def name' src`, so a review ask no longer ends empty on that denial. Each later quoted word must still be a safe workspace operand because cmd splits single quotes at spaces (#807).
