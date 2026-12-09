@@ -106,7 +106,10 @@ def test_git_side_effect_overrides_stay_outside_the_grant():
                     "git status --untracked-files", "git ls-files --others", "git ls-files -o",
                     # #837 review: --no-index diffs a file behind a junction; --ignored lists names behind one.
                     f"git diff {_G} --no-index f.txt jlink/secret.txt", "git status --ignored",
-                    "git status --ignored=matching"):
+                    "git status --ignored=matching",
+                    # ag's git log takes no patch or pickaxe option, so it needs no guard.
+                    "git log -p", "git log -1 -wp", "git log -1 -Rp", "git log --diff-merges=on -1", "git log -S x",
+                    "git log -G x", "git log -L1,1:f.txt", "git log --cc", "git log -m"):
         assert not _granted(command), command
 
 
@@ -188,6 +191,13 @@ def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp
                     "git log -2 --stat", "git log --name-status", "git status", "git status -sb", "git ls-files"):
         assert _granted(command), command
         assert ran(command, _ag_env(base)) == [], command
+    # #832: cc grants git log only behind the guard; its patch, cluster, merge and pickaxe forms then run nothing.
+    assert ran("git log -p -2", base) == ["textconv"]
+    cc_env = launch_environment(CcSpec(), base, model_turn=True)
+    for command in (f"git log {_G} -p -2", f"git log {_G} -2 -wp", f"git log {_G} -2 -Rp", f"git log {_G} -2 -m -p",
+                    f"git log {_G} --diff-merges=on -2", f"git log {_G} -G a", f"git log {_G} -S a",
+                    f"git log {_G} -L1,1:f.txt", f"git log {_G} --cc -2"):
+        assert ran(command, cc_env) == [], command
 
 
 def _link(link: Path, target: Path) -> None:

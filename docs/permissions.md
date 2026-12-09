@@ -48,7 +48,7 @@ agy 1.5.25.
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
 The grant covers `python -m pytest`, `python -m pyright`,
-`git status|log|ls-files|grep`, `git diff|show --no-ext-diff --no-textconv`, `gh issue view|list`,
+`git status|ls-files|grep`, `git diff|log|show --no-ext-diff --no-textconv`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
 GitHub CLI use for peers. These rules apply to cc.
 
@@ -60,12 +60,12 @@ config overrides, `--output`, `--ext-diff`, `--textconv`, `--show-signature`, `-
 `git grep -O`/`--open-files-in-pager`, `git grep --untracked`, `git ls-files -o`/`--others`
 and `git status -u`/`--untracked-files`/`--ignored`, because Git for Windows walks junctions as directories when
 it lists untracked or ignored files, and `--no-index` compares any two files. The cc child environment carries
-the same Git display settings as ag (below). The grant names `git diff` and `git show` only with the leading
-`--no-ext-diff --no-textconv` guard, and denies the `git log` patch and pickaxe options (`-p`, `-u`, `-U`, `-c`,
-`--cc`, `-L`, `-G`, `-S` and similar), which run a configured textconv program
+the same Git display settings as ag (below). The grant names `git diff`, `git log` and `git show` only with the
+leading `--no-ext-diff --no-textconv` guard: their patches and log pickaxe searches (`-p`, option clusters such as
+`-wp`, `--diff-merges`, `-L`, `-G`, `-S`) otherwise run a configured `diff.external`, diff driver or textconv
+program, and a deny list of patch options cannot cover every spelling
 ([#832](https://github.com/greatgc-flow/peerhub/issues/832)). A deny glob cannot require the guard, so if Claude
-Code approves a plain read-only `git diff` or `git show` on its own, a configured `diff.external`, diff driver or
-textconv program still runs. Other `gh` forms fall outside the
+Code approves a plain read-only `git diff`, `git log` or `git show` on its own, such a program still runs. Other `gh` forms fall outside the
 allow rules and require approval in headless mode. Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
 Keep inherited permissions narrow because they can independently allow commands.

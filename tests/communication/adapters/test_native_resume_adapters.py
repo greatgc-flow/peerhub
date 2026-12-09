@@ -84,7 +84,7 @@ def test_session_id_at_length_limit_and_missing_output(kind, sample):
 CC_ALLOW = [
     "Bash(python -m pytest:*)", "Bash(python -m pyright:*)",
     "Bash(git status:*)", "Bash(git diff --no-ext-diff --no-textconv:*)",
-    "Bash(git log:*)", "Bash(git show --no-ext-diff --no-textconv:*)", "Bash(git ls-files:*)", "Bash(git grep:*)",
+    "Bash(git log --no-ext-diff --no-textconv:*)", "Bash(git show --no-ext-diff --no-textconv:*)", "Bash(git ls-files:*)", "Bash(git grep:*)",
     "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)",
     "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh run view:*)", "Bash(gh run list:*)",
 ]
@@ -97,9 +97,6 @@ CC_BASE_DENY = [
     # #831: untracked listings and searches walk junctions; --show-signature runs a configured gpg.program.
     "Bash(git grep *--u*)", "Bash(git grep *--no-i*)", "Bash(git *--no-index*)", "Bash(git *--show-signature*)",
     "Bash(git status* --ig*)",
-    # #832: patch and pickaxe options of git log run textconv.
-    *(f"Bash(git log* {option}*)" for option in ("-p", "--patch", "-u", "-U", "--unified", "-c", "--cc", "-L",
-                                                 "--remerge", "--dd", "-G", "-S", "--pickaxe")),
     "Bash(git ls-files* -o*)", "Bash(git ls-files* --o*)",
     *(f"Bash(git ls-files* -{a}{b}*)" for a in "cdmiskutvfz" for b in "cdmiskutvfzo"),
     "Bash(git status* -u*)", "Bash(git status* --u*)",
@@ -205,11 +202,13 @@ def test_cc_denies_shell_helper_flags(command):
     # --no-index diffs any two files; --ignored lists ignored names behind a junction (#837 review).
     "git diff --no-index .gitignore jlink/secret.txt", "git diff --no-ext-diff --no-textconv --no-index a jlink/x", "git show --no-index x",
     "git status --ignored", "git status --short --ignored=matching", "git status --ignored=traditional",
-    # #832: unguarded diff and show, and log forms that print a patch or run pickaxe (both run textconv).
+    # #832: unguarded diff, show and log; log patches and pickaxe run textconv, clusters and --diff-merges included.
     "git diff", "git diff HEAD", "git show", "git show HEAD:f.txt", "git diff --no-textconv --no-ext-diff",
     "git log -p", "git log -1 --patch", "git log -u", "git log -U3", "git log --unified=3", "git log --cc",
     "git log -c", "git log -L1,1:f.txt", "git log --remerge-diff", "git log --dd", "git log -G x", "git log -S x",
-    "git log -S x --pickaxe-regex", "git log --patch-with-stat",
+    "git log -S x --pickaxe-regex", "git log --patch-with-stat", "git log -1 -wp", "git log -1 -Rp",
+    "git log --diff-merges=on -1", "git log --diff-merges=1 HEAD", "git log --oneline", "git log",
+    "git log -1 --no-ext-diff --no-textconv -p", "git log --no-textconv --no-ext-diff -p",
     # A configured gpg.program runs on an explicit --show-signature.
     "git log --show-signature", "git show --show-signature HEAD", "git log -1 --show-signature",
 ])
@@ -280,8 +279,11 @@ def test_cc_grants_plain_checks_and_search(writable):
     for command in (
         "python -m pytest --version", "python -m pytest tests -q -p no:cacheprovider --tb=line",
         "python -m pytest tests/x.py::test_a[b-c] -q -x", "python -m pyright peerhub",
-        "git grep -n name", "git status --short", "git status -sb", "git ls-files -s peerhub", "git log -3 --stat",
-        "git log --oneline -5", "git log -1 --name-status", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv HEAD -- peerhub",
+        "git grep -n name", "git status --short", "git status -sb", "git ls-files -s peerhub", "git log --no-ext-diff --no-textconv -3 --stat",
+        "git log --no-ext-diff --no-textconv --oneline -5", "git log --no-ext-diff --no-textconv -1 --name-status",
+        # #832: guarded log patches and pickaxe run no textconv or diff.external (test_ag_grant_effects pins this).
+        "git log --no-ext-diff --no-textconv -1 -wp", "git log --no-ext-diff --no-textconv -1 -Rp", "git log --no-ext-diff --no-textconv --diff-merges=on -1", "git log --no-ext-diff --no-textconv -p -2",
+        "git log --no-ext-diff --no-textconv -G x", "git log --no-ext-diff --no-textconv -S x", "git log --no-ext-diff --no-textconv -L1,1:f.txt", "git diff --no-ext-diff --no-textconv", "git diff --no-ext-diff --no-textconv HEAD -- peerhub",
         "git show --no-ext-diff --no-textconv HEAD", "git show --no-ext-diff --no-textconv HEAD:peerhub/x.py",
         "gh pr view 1 -c", "gh pr view 1 --json title,reviews", "gh run list -L 5",
     ):

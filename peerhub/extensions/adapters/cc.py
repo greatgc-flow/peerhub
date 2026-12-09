@@ -26,13 +26,15 @@ _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 # Claude Code checks each segment of a compound Bash command independently.
 # #831: rg, grep and findstr follow a path operand that names a symlink or junction out of the workspace, and a Bash
 # glob cannot tell a pattern from a path, so they are denied outright; cc searches with its Grep and Glob tools.
-# #832: diff and show run a configured diff.external, diff driver or textconv program unless the guard flags come
-# first, so only guarded prefixes are granted. A deny glob cannot require the flags, so Claude Code's own read-only
+# #832: diff, show and log patches and pickaxe searches run a configured diff.external, diff driver or textconv
+# program unless the guard flags come first, so only guarded prefixes are granted (option clusters such as -wp and
+# --diff-merges make a deny list of patch options leaky). A deny glob cannot require the flags, so Claude Code's own read-only
 # approval of a plain `git diff` (if it gives one) is outside this grant's control.
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
 _BASH_COMMANDS = (
     "python -m pytest", "python -m pyright",
-    "git status", f"git diff {_GIT_PATCH_GUARD}", "git log", f"git show {_GIT_PATCH_GUARD}", "git ls-files", "git grep",
+    "git status", *(f"git {command} {_GIT_PATCH_GUARD}" for command in ("diff", "log", "show")), "git ls-files",
+    "git grep",
     "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
     "gh run view", "gh run list",
 )
@@ -69,10 +71,6 @@ _BASH_DENIES = (
     # options do not. A config gpg.program runs on --show-signature.
     # --no-index compares any two files, including one behind a junction; --ignored lists ignored names behind one.
     "git grep *--u*", "git grep *--no-i*", "git *--no-index*", "git *--show-signature*", "git status* --ig*",
-    # #832: these git log options print a patch or run pickaxe, which runs a textconv program; patches come from the
-    # guarded git show or git diff.
-    *(f"git log* {option}*" for option in ("-p", "--patch", "-u", "-U", "--unified", "-c", "--cc", "-L", "--remerge",
-                                           "--dd", "-G", "-S", "--pickaxe")),
     "git ls-files* -o*", "git ls-files* --o*",
     *(f"git ls-files* -{first}{second}*" for first in _LS_FILES_SHORT for second in _LS_FILES_SHORT + "o"),
     "git status* -u*", "git status* --u*",
