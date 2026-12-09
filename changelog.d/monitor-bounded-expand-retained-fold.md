@@ -1,1 +1,0 @@
-- A bounded `--expand` frame whose blocks overflow the terminal now folds retained and unregistered sessions to their one-line counts (`+108 retained (3 LOST)`, `+8 unregistered leads`) unless opened, so SYSTEM and RECENT stay on screen instead of being cut below the session list (#779).
