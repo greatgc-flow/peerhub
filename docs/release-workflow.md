@@ -25,7 +25,7 @@ is off PATH, pass `--host-python` with that venv's Python executable. The flow
 checks `peerhub --version` in the selected venv and skips the install if it
 already reports the published version.
 
-Before installing, the flow runs the host's `peerhub diag running --json`
+Before each install attempt, the flow runs the host's `peerhub diag running --json`
 from the release checkout. It uses the checkout's selected store, which you
 can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade. If
 the report shows lease-active asks, the flow exits 3 with `host upgrade pending`
@@ -33,6 +33,13 @@ and prints the exact pip command. After the asks finish, rerun the same
 `--publish` command to recheck leases and resume without publishing again.
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
+After PyPI verification, an explicit pip diagnostic that the exact pin is missing
+can trigger a retry (#850). The install and retry budget is 180 seconds, including
+lease checks and backoff. Delays are 5, 10, 20, then 30 seconds. The flow checks
+the installed version again before checking leases and starting another attempt.
+Budget exhaustion exits 3 with a pinned resume command. Other pip errors and
+timeouts stop for diagnosis. Resume from the same checkout and selected store
+with the same `--publish` command to reuse the verified publication.
 
 Use the [current handoff](../NOW.md) when closing the release.
 

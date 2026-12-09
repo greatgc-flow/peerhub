@@ -1,0 +1,1 @@
+- Retry the pinned host upgrade after PyPI verification when pip reports that the exact release is missing. Recheck the host version and leases before retrying, and exit with a pinned resume command when the 180-second budget is exhausted (#850).

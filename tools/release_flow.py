@@ -25,6 +25,8 @@ from zipfile import BadZipFile, ZipFile
 
 import psutil
 from filelock import FileLock
+from packaging.specifiers import Specifier
+from packaging.version import InvalidVersion, Version
 
 from peerhub.cli import update
 from peerhub.core.shell import format_shell_command
@@ -52,6 +54,8 @@ FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
 HOST_UPGRADE_PENDING_EXIT = 3
+HOST_INSTALL_BUDGET_SECONDS = 180
+HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
@@ -247,6 +251,37 @@ def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> Host
     detail = f"blocking processes: {blockers}" if blockers else "Windows reported a sharing violation (WinError 32)"
     return HostUpgradePending(f"host upgrade pending ({detail}). After closing blockers from this installation, "
                               f"rerun the publish command or run:\n{command}")
+
+
+_PIP_INDEX_INFO = re.compile(
+    r"Looking in indexes: .+|\[notice\] (?:A new release of pip is available: .+|To update, run: .+)"
+)
+
+
+def _pinned_distribution_missing(result: CommandResult, version: str) -> bool:
+    """Recognize pip's English resolution diagnostic for the requested pin alone."""
+    output = b"\n".join((result.stderr or b"", result.stdout or b"")).decode("utf-8", errors="replace")
+    lines = [line for line in output.splitlines() if line.strip() and not _PIP_INDEX_INFO.fullmatch(line)]
+    pin = f"peerhub=={version}"
+    missing = f"ERROR: No matching distribution found for {pin}"
+    if lines == [missing]:
+        return True
+    if len(lines) != 2 or lines[1] != missing:
+        return False
+    summary = re.fullmatch(
+        rf"ERROR: Could not find a version that satisfies the requirement {re.escape(pin)} \(from versions: ([^)]+)\)",
+        lines[0],
+    )
+    if summary is None:
+        return False
+    if summary[1] == "none":
+        return True
+    target = Specifier(f"=={version}")
+    try:
+        candidates = [Version(candidate.strip()) for candidate in summary[1].split(",")]
+    except InvalidVersion:
+        return False
+    return all(not target.contains(candidate, prereleases=True) for candidate in candidates)
 
 
 @dataclass
@@ -1792,33 +1827,60 @@ class ReleaseFlow:
         version_cmd = [str(cli), "--version"]
         expected = f"peerhub {self.version}".encode()
         current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
-        if current != expected:
-            report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"],
-                                                      cwd=self.root, timeout=30)))
+        pip = [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={self.version}"]
+        command = ("& " if windows else "") + format_shell_command(pip)
+        resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
+                                       "--publish", "--host-python", str(python)])
+        deadline = self.clock() + HOST_INSTALL_BUDGET_SECONDS
+        attempts = 0
+
+        def install_time_left(*, before_sleep: float = 0) -> float:
+            remaining = deadline - self.clock()
+            if remaining <= before_sleep:
+                raise HostUpgradePending(f"host upgrade pending ({HOST_INSTALL_BUDGET_SECONDS} s install budget "
+                                         f"exhausted after {attempts} pip attempts). Resume with:\n{resume}")
+            return remaining
+
+        while current != expected:
+            report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"], cwd=self.root,
+                                                      timeout=min(30, install_time_left()))))
             if not isinstance(report, dict):
                 raise FlowError("peerhub diag running returned a non-object report")
             if (report.get("status") != "OK" or report.get("basis") != "lease"
                     or not isinstance(report.get("rows"), list) or type(report.get("truncated")) is not bool):
                 raise FlowError("could not verify lease-active asks with peerhub diag running")
-            pip = [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={self.version}"]
-            command = ("& " if windows else "") + format_shell_command(pip)
             if report["rows"] or report["truncated"]:
-                raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, rerun "
-                                         f"the publish command to check leases again, or run:\n{command}")
+                raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, recheck "
+                                         f"leases and resume with:\n{resume}\nExact pip command:\n{command}")
             if windows and (processes := update.blocking_processes(cli)):
                 raise _host_upgrade_blocked(command, processes)
+            timeout = install_time_left()
+            attempts += 1
             try:
-                result = self.run(pip, cwd=python.parent, timeout=300)
+                result = self.run(pip, cwd=python.parent, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise FlowError(f"host pip attempt {attempts} timed out. Check the selected venv, then resume with:\n"
+                                f"{resume}") from None
             except OSError as exc:
-                if getattr(exc, "winerror", None) != 32:
-                    raise
-                raise _host_upgrade_blocked(command, update.blocking_processes(cli)) from None
+                if getattr(exc, "winerror", None) == 32:
+                    raise _host_upgrade_blocked(command, update.blocking_processes(cli)) from None
+                raise FlowError(f"could not start host pip attempt {attempts} (errno {exc.errno}). "
+                                f"Check the selected venv, then resume with:\n{resume}") from None
             if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
                 raise _host_upgrade_blocked(command, update.blocking_processes(cli))
-            self.checked(result)
-            actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
-            if actual != expected:
-                raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}")
+            if not result.returncode:
+                actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
+                if actual != expected:
+                    raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}")
+                break
+            if not _pinned_distribution_missing(result, self.version):
+                raise FlowError(f"host pip attempt {attempts} exited {result.returncode}. Diagnose pip in "
+                                f"the selected venv, then resume with:\n{resume}")
+            delay = HOST_INSTALL_RETRY_DELAYS[min(attempts, len(HOST_INSTALL_RETRY_DELAYS)) - 1]
+            install_time_left(before_sleep=delay)
+            print(f"Host pip attempt {attempts} could not see peerhub=={self.version}. Retrying in {delay} s.", flush=True)
+            self.sleep(delay)
+            current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=min(30, install_time_left()))).strip()
         print(f"Host {expected.decode()} verified ({cli}).")
 
     def retire_candidate_ref(self, head: str) -> None:
