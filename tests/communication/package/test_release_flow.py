@@ -264,6 +264,165 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         assert "verified" in capsys.readouterr().out
 
 
+PIN_MISSING = f"ERROR: No matching distribution found for peerhub=={VERSION}".encode()
+PIN_SUMMARY = f"ERROR: Could not find a version that satisfies the requirement peerhub=={VERSION}".encode()
+
+
+@pytest.fixture
+def fake_host_upgrade(monkeypatch):
+    windows = sys.platform == "win32"
+    scripts = Path.cwd() / "host venv" / ("Scripts" if windows else "bin")
+    cli = scripts / ("peerhub.exe" if windows else "peerhub")
+    python = scripts / ("python.exe" if windows else "python")
+    expected = f"peerhub {VERSION}\n".encode()
+    old = b"peerhub 0.1.0\n"
+    clear = {"status": "OK", "basis": "lease", "rows": [], "truncated": False}
+    trace = []
+    sleeps = []
+    pip_timeouts = []
+    elapsed = 0.0
+    version = Mock(return_value=old)
+    lease = Mock(return_value=clear)
+    pip = Mock(return_value=(1, b"", PIN_MISSING))
+
+    def runner(cmd, *, cwd, timeout):
+        assert timeout > 0
+        if cmd == [str(cli), "--version"]:
+            assert cwd == scripts
+            trace.append("version")
+            return subprocess.CompletedProcess(cmd, 0, version())
+        if cmd == [str(cli), "diag", "running", "--json"]:
+            assert cwd == Path(".")
+            trace.append("lease")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(lease()).encode())
+        assert cmd == [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={VERSION}"]
+        assert cwd == scripts
+        trace.append("pip")
+        pip_timeouts.append(timeout)
+        return subprocess.CompletedProcess(cmd, *pip())
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        advance(seconds)
+
+    is_file = Path.is_file
+    host_files = {python, cli, scripts.parent / "pyvenv.cfg"}
+    monkeypatch.setattr(Path, "is_file", lambda path: path in host_files or is_file(path))
+    monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [])
+    return SimpleNamespace(python=python, expected=expected, old=old, clear=clear, trace=trace, sleeps=sleeps,
+                           pip_timeouts=pip_timeouts, version=version, lease=lease, pip=pip, runner=runner,
+                           advance=advance, sleep=sleep, clock=lambda: elapsed)
+
+
+@pytest.mark.parametrize("outcome", ["lease", "already-installed", "exhausted", "elapsed-budget", "slow-install",
+                                     "timeout", "retry-timeout", "slow-lease-check"])
+def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake_host_upgrade, outcome):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *args: flow)
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(flow, "release_run", lambda **kw: flow.upgrade_host())
+
+    def late_lease_check():
+        if host.lease.call_count == 2:
+            host.advance(175)
+        return host.clear
+
+    def slow_install():
+        host.advance(240)
+        return 0, b"", b""
+
+    def elapsed_failure():
+        host.advance(80)
+        return host.pip.return_value
+
+    delays = [5]
+    timeouts = [300]
+    trace = ["version", "lease", "pip"]
+    code = release_flow.HOST_UPGRADE_PENDING_EXIT
+    reason = "retry budget exhausted"
+    if outcome == "lease":
+        host.lease.side_effect = [host.clear, {**host.clear, "rows": [{"state": "active"}]}]
+        trace += ["version", "lease"]
+        reason = "lease-active asks"
+    elif outcome == "already-installed":
+        host.version.side_effect = [host.old, host.expected]
+        trace += ["version"]
+        code, reason = 0, "verified"
+    elif outcome == "exhausted":
+        delays = [5, 10, 20, 30, 30, 30, 30]
+        timeouts = [300, 175, 165, 145, 115, 85, 55, 25]
+        trace = trace * 8
+    elif outcome == "elapsed-budget":
+        host.pip.side_effect = elapsed_failure
+        delays = [5, 10]
+        timeouts = [300, 175, 85]
+        trace = trace * 3
+        reason = "retry budget exhausted after 3 pip attempts"
+    elif outcome == "slow-install":
+        host.pip.side_effect = slow_install
+        host.version.side_effect = [host.old, host.expected]
+        delays = []
+        trace += ["version"]
+        code, reason = 0, "verified"
+    elif outcome == "timeout":
+        host.pip.side_effect = subprocess.TimeoutExpired("pip", 300)
+        delays = []
+        code, reason = 1, "pip attempt 1 timed out"
+    elif outcome == "retry-timeout":
+        host.pip.side_effect = [host.pip.return_value, subprocess.TimeoutExpired("pip", 175)]
+        timeouts = [300, 175]
+        trace = trace * 2
+        code, reason = 1, "pip attempt 2 timed out"
+    else:
+        host.lease.side_effect = late_lease_check
+        trace += ["version", "lease"]
+
+    args = ["run", "--version", VERSION, "--publish", "--host-python", str(host.python)]
+    assert release_flow.main(args) == code
+    output = capsys.readouterr()
+    assert reason in (output.err if code else output.out)
+    if code:
+        assert f"--version {VERSION} --publish --host-python" in output.err
+    if code == release_flow.HOST_UPGRADE_PENDING_EXIT:
+        assert output.err.startswith("host upgrade pending (")
+    if outcome in {"timeout", "retry-timeout"}:
+        assert "The host install may be partial" in output.err
+        assert "restore it in the selected venv" in output.err
+        assert "checks version and leases before safely rerunning pip if an upgrade is still needed" in output.err
+    assert host.trace == trace
+    assert host.sleeps == delays
+    assert host.pip_timeouts == timeouts
+
+
+@pytest.mark.parametrize(("stderr", "stdout"), [
+    (b"ERROR: [Errno 13] Permission denied", b""),
+    (b"ERROR: No matching distribution found for dependency==1.0 (from peerhub)", b""),
+    (b"ERROR: No matching distribution found for peerhub==0.0.0", b""),
+    (PIN_MISSING + b"\nERROR: THESE PACKAGES DO NOT MATCH THE HASHES", b""),
+    (PIN_MISSING, b"WARNING: Retrying after SSLCertVerificationError"),
+    (b"ERROR: Keine passende Distribution fuer peerhub gefunden", b""),
+    (PIN_MISSING + b"\nERROR: Ignored the following versions that require a different python version", b""),
+    (PIN_SUMMARY + f" (from versions: {VERSION}.0)\n".encode() + PIN_MISSING, b""),
+    (PIN_MISSING + b"\nERROR: Cannot install peerhub because its dependencies conflict", b""),
+    (b"", b""),
+], ids=["permission", "dependency", "other-pin", "hash", "certificate", "locale", "incompatible-python",
+        "already-visible", "dependency-conflict", "empty-output"])
+def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, stderr, stdout):
+    host = fake_host_upgrade
+    host.pip.return_value = (1, stdout, stderr)
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    with pytest.raises(release_flow.FlowError, match=rf"pip attempt 1 exited 1.*\n.*--version {re.escape(VERSION)} --publish"):
+        flow.upgrade_host()
+    assert host.trace == ["version", "lease", "pip"]
+    assert host.sleeps == []
+
+
 def job(name, conclusion="success"):
     return {"name": name, "run_id": RUN_ID, "head_sha": SHA, "status": "completed",
             "conclusion": conclusion}
@@ -1488,11 +1647,16 @@ def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch):
     ancestry.assert_called_once_with(flow.root, SHA)
 
 
-@pytest.mark.parametrize(("interrupt", "publish_first"), [
-    ("create", False), ("upload", False), ("dispatch", False), ("dry-run", False),
-    (None, False), (None, True),
+@pytest.mark.parametrize(("interrupt", "publish_first", "host_upgrade_lag"), [
+    pytest.param("create", False, False, id="create-False"),
+    pytest.param("upload", False, False, id="upload-False"),
+    pytest.param("dispatch", False, False, id="dispatch-False"),
+    pytest.param("dry-run", False, False, id="dry-run-False"),
+    pytest.param(None, False, False, id="None-False"),
+    pytest.param(None, True, False, id="None-True"),
+    pytest.param(None, True, True, id="host_upgrade_lag"),
 ])
-def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish_first):
+def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt, publish_first, host_upgrade_lag):
     remote = {}
     stored = {}
     actions = []
@@ -1523,16 +1687,17 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
         monkeypatch.setattr(flow, "publication_receipt", lambda _: receipt)
         monkeypatch.setattr(flow, "api_bytes", asset_request)
         monkeypatch.setattr(flow, "upload_asset", upload)
-        monkeypatch.setattr(flow, "api_request", request)
+        monkeypatch.setattr(flow, "api_request", release_request)
         monkeypatch.setattr(flow, "publish_runs", lambda *args: [{"id": hosted_id}] if "dispatch" in actions else [])
         monkeypatch.setattr(flow, "dispatch_workflow", dispatch)
         monkeypatch.setattr(flow, "wait_for_publish_run", wait)
         monkeypatch.setattr(flow, "verify_dry_run", lambda *args: None)
         monkeypatch.setattr(flow, "check_verified_draft", lambda *args: None)
-        monkeypatch.setattr(flow, "upgrade_host", upgrade_host)
+        if not host_upgrade_lag:
+            monkeypatch.setattr(flow, "upgrade_host", upgrade_host)
         return flow
 
-    def request(endpoint, method, verb, *flags):
+    def release_request(endpoint, method, verb, *flags):
         nonlocal crashed
         if verb == "POST":
             assert endpoint == f"repos/{REPO}/releases"
@@ -1600,6 +1765,31 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *args: None)
     monkeypatch.setattr(release_flow.release_ci, "verify_remote_tag", lambda *args: None)
     args = ["run", "--version", VERSION]
+    if host_upgrade_lag:
+        host = request.getfixturevalue("fake_host_upgrade")
+        host.version.side_effect = [host.old, host.old, host.old, host.expected]
+        host.pip.side_effect = [
+            (1, b"Looking in indexes: https://example.invalid/simple\n",
+             PIN_SUMMARY + b" (from versions: 0.0.1)\n" + PIN_MISSING),
+            (1, b"", PIN_SUMMARY + b" (from versions: none)\n" + PIN_MISSING
+             + b"\n\n[notice] A new release of pip is available: 26.0 -> 26.1\n"
+             b"[notice] To update, run: python -m pip install --upgrade pip"),
+            (0, b"", b""),
+        ]
+
+        def runner(*args, **kwargs):
+            assert actions[-2:] == ["flip", "pypi"]
+            return host.runner(*args, **kwargs)
+
+        assert release_flow.main([*args, "--publish", "--host-python", str(host.python)], root=Path("."),
+                                 runner=runner, sleep=host.sleep, clock=host.clock) == 0
+        assert actions == ["prepare", "create", "upload", "dispatch", "dry-run", "flip", "pypi"]
+        assert not remote["draft"]
+        assert host.trace == ["version", "lease", "pip"] * 3 + ["version"]
+        assert host.pip_timeouts == [300, 175, 165]
+        assert host.sleeps == [5, 10]
+        assert f"Host peerhub {VERSION} verified" in capsys.readouterr().out
+        return
     if interrupt:
         assert release_flow.main(args, root=Path(".")) == 1
         assert "Next:" not in capsys.readouterr().err
