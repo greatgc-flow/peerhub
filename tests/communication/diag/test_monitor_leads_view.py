@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
+from peerhub.cli import monitor_document
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_legend import MONITOR_LEGEND
-from peerhub.cli.monitor_compact import COMPACT_MAX_LINES, CompactFrame, fit_compact_frame
+from peerhub.cli.monitor_compact import COMPACT_MAX_LINES
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
@@ -190,38 +191,38 @@ def test_running_header_and_line_1_are_unchanged_by_sessions(frame):
     assert after[0] == before[0] and after[2] == before[2]
 
 
-# 15. fit order ------------------------------------------------------------------------------------------------------
-def parts(**over: Any) -> CompactFrame:
-    base: dict[str, Any] = dict(
-        verdict="OK | 9 running | 1 lead",
-        header=["PeerHub Monitor 2026-11-14 01:46Z | DB:env | quota age 10s"],
-        running=["RUNNING 9 | cc 9", *[f" {i}m  cc.effort  lead  request {i}  task-{i}" for i in range(5)]],
-        running_total=9,
-        leads=["LEADS 5", *[f" lead-{i}  busy  1m  ctx 10%  0 run  fable-5-2  title" for i in range(3)]],
-        leads_total=5,
-        recent=["RECENT 4", " ok  1m  cc.effort  lead  reply a  done-a", " ok  2m  cc.effort  lead  reply b  done-b"],
-        pools=["POOLS 10  STATE LEFT", *[f" cc P{i}-7D  ok  50%" for i in range(8)]],
-        pools_total=10)
-    base.update(over)
-    return CompactFrame(**base)
+# 15. fit order: the compact document ---------------------------------------------------------------------------------
+def leads_payload(count: int = 5, **over: Any) -> dict[str, Any]:
+    """The budget tests' read (10 pools, 9 running, 2 ended asks) with `count` lead sessions."""
+    from tests.communication.diag.test_monitor_budget import compact_payload
+    return with_leads(compact_payload(**over), [lead(f"lead-{i}", lead_id=f"{i:08x}", session=sess())
+                                                for i in range(count)])
 
 
-def fitted(height: int | None, max_lines: int = 24, **over: Any) -> list[str]:
-    return fit_compact_frame(parts(**over), width=99, height=height, unicode=True, max_lines=max_lines).splitlines()
+def fitted(payload: dict[str, Any], height: int | None) -> list[str]:
+    from tests.communication.diag.test_monitor_budget import document
+    return [row.text for row in document(payload, width=100, height=height)]
+
+
+@pytest.fixture
+def tall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lift the 24-line bound so every step of the height fit shows."""
+    monkeypatch.setattr(monitor_document, "COMPACT_MAX_LINES", 40)
 
 
 def test_the_unbounded_frame_with_leads_keeps_24_lines():
-    lines = fitted(None)
+    lines = fitted(leads_payload(), None)
     assert len(lines) <= COMPACT_MAX_LINES
     heads = [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)]
-    assert heads == [head for head in FRAME_HEADS if head not in {"ALERTS", "LEADS"}]
-    assert "+4 more (--expand)" in lines and "RECENT 4" in lines
+    assert heads == ["POOLS", "RUNNING", "RECENT"]  # LEADS gives way first
+    assert "+4 more (--expand)" in lines and "RECENT 2 (9 running)" in lines
 
-def test_each_step_removes_in_the_one_order_with_leads():
+
+def test_each_step_removes_in_the_one_order_with_leads(tall):
     previous = None
     seen: list[tuple[int, ...]] = []
     for height in range(30, 1, -1):
-        lines = fitted(height, max_lines=40)  # above the 24-line bound, so every step shows
+        lines = fitted(leads_payload(), height)
         assert len(lines) <= height - 1
         state = (sum("done-" in line for line in lines), sum(line.startswith(" lead-") for line in lines),
                  sum("task-" in line for line in lines), sum(line.startswith(" cc P") for line in lines),
@@ -233,31 +234,28 @@ def test_each_step_removes_in_the_one_order_with_leads():
         seen.append(state)
     assert any(recent == 0 and running == 5 for recent, _, running, *_ in seen)
     assert all(running == 5 for recent, _, running, *_ in seen if recent)
+    assert all(leads == 0 for recent, leads, *_ in seen if recent < 2)  # LEADS goes before RECENT
 
 
 def test_the_removal_that_creates_the_leads_overflow_line_removes_two_rows():
-    base: dict[str, Any] = dict(running=None, running_total=0, recent=None, pools=None, pools_total=0,
-                                leads=["LEADS 3", " a", " b", " c"], leads_total=3)
-    full = fitted(None, **base)
-    assert len(full) == 6 and not any(line.startswith("+") for line in full)
-    lines = fitted(len(full), **base)
-    assert lines[-2:] == [" a", "+2 leads (--expand)"] and len(lines) == len(full) - 1
-
-
-TWO_LEADS: dict[str, Any] = dict(leads=["LEADS 2", " lead-0  busy  1m  ctx 10%", " lead-1  busy  2m  ctx 20%"],
-                                 leads_total=2)
+    payload = leads_payload(3, pools=0, running=0, ended=0, groups=["activity"])
+    full = fitted(payload, None)
+    assert len(full) == 7 and not any(line.startswith("+") for line in full)
+    lines = fitted(payload, len(full))
+    assert lines[-2].startswith(" lead-0") and lines[-1] == "+2 leads (--expand)" and len(lines) == len(full) - 1
 
 
 def test_two_lead_rows_give_way_before_recent():
-    lines = fitted(None, **TWO_LEADS)
-    assert "LEADS 2" not in lines and sum("done-" in line for line in lines) == 2
+    lines = fitted(leads_payload(2), None)
+    assert not any(line.startswith("LEADS") for line in lines) and sum("done-" in line for line in lines) == 2
     assert sum("task-" in line for line in lines) == 5
 
 
-def test_two_lead_rows_leave_together_with_their_header():
+def test_two_lead_rows_leave_with_their_header(tall):
     for height in range(2, 30):
-        lines = fitted(height, max_lines=40, **TWO_LEADS)
-        assert sum(line.startswith(" lead-") for line in lines) in ((0, 2) if "LEADS 2" not in lines else (2,)), (height, lines)
+        lines = fitted(leads_payload(2), height)
+        rows = sum(line.startswith(" lead-") for line in lines)
+        assert rows in ((1, 2) if any(line.startswith("LEADS") for line in lines) else (0,)), (height, lines)
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 5])
@@ -269,22 +267,13 @@ def test_no_height_shows_a_leads_header_without_a_row(frame, count):
         assert all(i + 1 < len(lines) and lines[i + 1].startswith(" ") for i in heads), (count, height, lines)
 
 
-def test_running_and_pools_steps_are_unchanged_by_the_leads_rule():
-    # floors 3, 4 and 0: the K5 double removal still happens (two rows for the first overflow line)
-    for key, total in (("running", 4), ("pools", 5)):
-        rows = [f" row {i}" for i in range(total)]
-        other = "pools" if key == "running" else "running"
-        base: dict[str, Any] = {key: ["RUNNING 4" if key == "running" else "POOLS 5", *rows], f"{key}_total": total,
-                                other: None, f"{other}_total": 0, "recent": None, "leads": None}
-        full = fitted(None, **base)
-        lines = fitted(len(full), **base)
-        noun = "more" if key == "running" else "pools"
-        assert f"+2 {noun} (--expand)" in lines and sum(line.startswith(" row") for line in lines) == total - 2
-    base = {"running": ["RUNNING 9", " r0", " r1"], "running_total": 9, "pools": None, "recent": None,
-            "leads": None}
-    assert fitted(6, **base) == ["OK | 9 running | 1 lead", "PeerHub Monitor 2026-11-14 01:46Z | DB:env | quota age 10s",
-                                 "RUNNING 9", " r0", "+8 more (--expand)"]
-    assert all(not line.startswith("RUNNING ") for line in fitted(5, **base))
+def test_running_steps_are_unchanged_by_the_leads_rule():
+    from tests.communication.diag.test_monitor_budget import compact_payload
+    base: dict[str, Any] = dict(pools=0, running=4, ended=0, groups=["activity"], lead=None)
+    without = fitted(compact_payload(**base), None)
+    lines = fitted(leads_payload(2, **base), len(without))  # one line over once LEADS is gone
+    assert not any(line.startswith("LEADS") for line in lines)
+    assert "+2 more (--expand)" in lines and sum("task-" in line for line in lines) == 2
 
 
 @pytest.mark.parametrize("width", [80, 100])

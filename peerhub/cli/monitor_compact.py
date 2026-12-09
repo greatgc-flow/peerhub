@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -13,22 +13,17 @@ from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
 from peerhub.cli.monitor_format import (
-    limit_pool_families, omitted_pool_label, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key,
+    limit_pool_families, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key,
 )
 from peerhub.cli.monitor_layout import (
-    FILE_HYPERLINK,
-    FRAME_TRAILING_ROWS,
     as_dict,
     ascii_text,
     cell_width,
     compact_age,
     dict_items,
     group_data,
-    fit_bytes,
-    fit_frame_line,
     live_quota_status,
     heading_rule,
-    overflow,
     paint_role,
     wrap_text,
     view_separator,
@@ -132,139 +127,8 @@ class CompactFrame:
         return lines[:1], [[line] for line in lines[1:]]
 
 
-def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,
-                      max_lines: int = COMPACT_MAX_LINES, max_bytes: int = COMPACT_MAX_BYTES,
-                      keep: str | None = None, pool_width: int | None = None) -> str:
-    """Fit a built frame to the compact budgets."""
-    ladder = frame_line_ladder(frame, width, unicode, keep, pool_width=pool_width)
-    lines = fit_compact(ladder, frame.verdict, width=width, height=height, unicode=unicode,
-                        max_lines=max_lines, max_bytes=max_bytes)
-    return "\n".join(lines) + "\n" if lines else ""
-
-
-def fit_compact(ladder: Iterator[list[str]], verdict: str, *, width: int, height: int | None, unicode: bool,
-                max_lines: int = COMPACT_MAX_LINES, max_bytes: int = COMPACT_MAX_BYTES) -> list[str]:
-    limit = max_lines if height is None else min(max_lines, height - FRAME_TRAILING_ROWS)
-    if limit < 2 or width <= 0:
-        return []
-    fallback = [verdict]
-    for lines in ladder:
-        fallback = lines[:2]
-        if len(lines) <= limit:
-            if frame_bytes(lines) <= max_bytes:
-                return lines
-            unlinked = [FILE_HYPERLINK.sub(r"\1", line) for line in lines]
-            if frame_bytes(unlinked) <= max_bytes:
-                return unlinked
-    return [fit_bytes(line, max(0, max_bytes // 2 - 1), unicode) for line in fallback]
-
-
 def frame_bytes(lines: Sequence[str]) -> int:
     return sum(len(line.encode("utf-8")) + 1 for line in lines)
-
-
-def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str | None,
-                       *, pool_width: int | None = None) -> Iterator[list[str]]:
-    """Yield the fitted frame, then shrink and drop each section from the bottom up."""
-
-    def fit(line: str, columns: int = width) -> str:
-        return fit_frame_line(line, columns, unicode, keep)
-
-    verdict = fit(frame.verdict)
-    header = [fit(line) for line in frame.header]
-    order = BLOCK_ORDER if frame.system else SCOPED_BLOCK_ORDER
-    parts = {key: frame.section(key) for key in order}
-    for key, (head, rows) in parts.items():
-        columns = (pool_width or width) if key == "pools" else width
-        for entry in (head, *rows):
-            entry[:] = [fit(line, columns) for line in entry]
-    pool_gap = [fit(line) for line in frame.pool_gap]
-    pool_facts = [[fit(part) for part in wrap_text(line, width)] for line in frame.pool_facts]
-    attn = [fit(line) for line in frame.alerts or []]
-    db = [fit(line) for line in frame.db_details]
-    counted = {"running": (frame.running_total, "more"), "leads": (frame.leads_total, "leads"),
-               "pools": (frame.pools_total, "pools"), "actors": (frame.actors_total or max(0, len(frame.actors) - 1), "sessions"),
-               "system": (max(0, len(frame.system) - 1), "system rows")}
-
-    def assemble() -> list[str]:
-        line = verdict
-        if frame.verdict_without_system and not parts.get("system", ([], []))[0]:
-            line = fit(frame.verdict_without_system)
-        lines = [line, *header, *attn, *db]
-        if frame.pools is None:
-            lines.extend(line for fact in pool_facts for line in fact)
-        for key, (head, rows) in parts.items():
-            if not head:
-                continue
-            lines.extend(head)
-            lines.extend(line for row in rows for line in row)
-            total, noun = counted.get(key, (0, ""))
-            if key == "pools" and frame.pool_family_sizes:
-                hidden_rows, hidden_families = frame.hidden_pools(len(rows))
-                if hidden_rows:
-                    noun = omitted_pool_label(hidden_rows, hidden_families)
-                    lines.append(overflow(hidden_rows, noun, width, unicode))
-            elif 0 < len(rows) < total:
-                lines.append(overflow(total - len(rows), noun, width, unicode))
-            if key == "running" and rows and frame.running_hint:
-                lines.append(fit(frame.running_hint))
-            if key == "actors":
-                lines.extend(fit(line) for line in frame.session_folds)
-            if key == "pools":
-                lines.extend(line for fact in pool_facts for line in fact)
-                lines.extend(pool_gap)
-        return lines
-
-    yield assemble()
-    if attn and not frame.stopped:
-        attn.clear()
-        yield assemble()
-    if frame.actors:
-        if db:
-            db.clear()
-            yield assemble()
-        pools = parts["pools"][1]
-        if pool_facts or pool_gap:
-            pool_facts.clear()
-            pool_gap.clear()
-            yield assemble()
-        while len(pools) > 1:
-            pools.pop()
-            yield assemble()
-    trim_order = list(reversed(parts))
-    if frame.actors:
-        # Preserve the session label and pair when optional rows compete with it.
-        trim_order.remove("actors")
-        trim_order.append("actors")
-    for key in trim_order:
-        head, rows = parts[key]
-        if key == "pools" and attn:
-            attn.clear()
-            yield assemble()
-        if head and key == "recent" and frame.recent_short:
-            rows[:] = [[fit(line)] for line in frame.recent_short]
-            yield assemble()
-        total = counted.get(key, (0, ""))[0]
-        while len(rows) > 1:
-            # The first one-line cut can cost a new overflow line. Cut two rows if the detail floor allows it.
-            cut = 2 if len(rows[-1]) == 1 and 0 < total <= len(rows) else 1
-            if len(rows) <= cut:
-                break
-            del rows[-cut:]
-            yield assemble()
-        if key == "pools" and pool_facts:
-            pool_facts.clear()
-            yield assemble()
-        if key in {"running", "pools"} and db:
-            db.clear()
-            yield assemble()
-        if key == "pools" and frame.pool_family_sizes and frame.pools_total and rows:
-            rows.clear()
-            pool_gap.clear()
-            yield assemble()
-        if head:
-            head.clear()
-            yield assemble()
 
 
 @dataclass(frozen=True)
