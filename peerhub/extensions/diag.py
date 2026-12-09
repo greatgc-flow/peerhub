@@ -14,6 +14,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Mapping
 from typing import cast, Any, Callable
 
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
@@ -66,6 +67,7 @@ class DiagnosticReport:
 
 _ObsKey = tuple[str, str, str | None, str | None]
 PRIOR_SCAN_ROWS = 256  # newest conclusive rows of a pool searched for its last conclusive reading
+OWN_SCAN_ROWS = 4096  # newest rows of a pool searched for the reader's own last reading behind other scopes (#852)
 
 
 def _quota_scope(obs: Any) -> str | None:
@@ -143,14 +145,18 @@ def integrity_check(db_path: str | Path) -> dict[str, Any]:
 class ReadonlyDiag:
     def __init__(self, db_path: str | Path, *, log_path: str | Path | None = None, policy: FreshnessPolicy | None = None,
                  connection_factory: Callable[[str], Any] | None = None, open_log: Callable[[Path], Any] | None = None,
-                 section_hook: Callable[[str], None] | None = None) -> None:
-        """`connection_factory`, `open_log`, `section_hook` are test seams; the factory's handle is forced to query_only and verified."""
+                 section_hook: Callable[[str], None] | None = None,
+                 quota_scope: Callable[[str], str | None] | None = None) -> None:
+        """`connection_factory`, `open_log`, `section_hook` are test seams; the factory's handle is forced to query_only and verified.
+        `quota_scope` (subject -> the account scope this reader's probe records) keeps the reader's own last quota reading
+        visible however old it is when other scopes record newer rows (#852)."""
         self.db_path = str(db_path)
         self.log_path = None if log_path is None else Path(log_path)
         self.policy = policy or FreshnessPolicy()
         self._factory = connection_factory or _default_factory
         self._open_log = open_log or _default_open_log
         self._hook = section_hook
+        self._quota_scope = quota_scope
 
     # ------------------------------------------------------------------ connection
     def _open(self) -> sqlite3.Connection:
@@ -297,6 +303,13 @@ class ReadonlyDiag:
         take(rows)
         ttl = self.policy.ttl_for("quota")
         window_us = read_us - round(ttl * 1_000_000) if math.isfinite(ttl) else 0
+        reader_scopes: dict[str, str | None] = {}
+        if self._quota_scope is not None:
+            for subject in sorted({k[0] for k in scoped if k[1] == "quota"}):
+                try:
+                    reader_scopes[subject] = self._quota_scope(subject)
+                except (OSError, RuntimeError, ValueError, TypeError):
+                    reader_scopes[subject] = None
         if has_rollups:
             # The rollup keeps one newest row per pool; when that row is scoped, read the other scopes' rows that are
             # still inside the quota freshness window (older ones could only be aged).
@@ -305,7 +318,20 @@ class ReadonlyDiag:
                     "SELECT capture_seq, observation_id, subject_ref, resource_pool_ref, kind, source, state, payload_json, "
                     "observed_at, captured_at, effective_at_us FROM observations WHERE subject_ref=? AND kind='quota' "
                     "AND effective_at_us>=? ORDER BY capture_seq", (subject, window_us)).fetchall())
-        best = self._unhidden(scoped, window_us)
+            # #852: the rollup's newest row can be another scope's; this reader's own last reading of that pool stays
+            # visible (aged) instead of vanishing, looked up among the pool's newest OWN_SCAN_ROWS rows.
+            for key in sorted(k for k in scoped if k[1] == "quota" and k[2] is not None and k[3] is not None):
+                own = reader_scopes.get(key[0])
+                if own is None or own == key[3] or (key[0], "quota", key[2], own) in scoped:
+                    continue
+                take(conn.execute(
+                    "SELECT * FROM (SELECT capture_seq, observation_id, subject_ref, resource_pool_ref, kind, source, state, "
+                    "payload_json, observed_at, captured_at, effective_at_us FROM observations WHERE subject_ref=? "
+                    "AND kind='quota' AND resource_pool_ref=? ORDER BY effective_at_us DESC,capture_seq DESC LIMIT ?) o "
+                    "WHERE CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.account_scope') END=? "
+                    "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1",
+                    (key[0], key[2], OWN_SCAN_ROWS, own)).fetchall())
+        best = self._unhidden(scoped, window_us, reader_scopes)
         latest_quota: dict[str, ObservationView] = {}
         if include_quota_samples:
             for view in best.values():
@@ -367,9 +393,12 @@ class ReadonlyDiag:
         return Section("observations", "ERROR" if errors else "OK", data, tuple(errors))
 
     @classmethod
-    def _unhidden(cls, scoped: dict[_ObsKey, ObservationView], window_us: int) -> dict[_ObsKey, ObservationView]:
+    def _unhidden(cls, scoped: dict[_ObsKey, ObservationView], window_us: int,
+                  reader_scopes: Mapping[str, str | None] | None = None) -> dict[_ObsKey, ObservationView]:
         """Per (subject, kind, pool) the newest row stays; a row of another account scope stays beside it while it is
-        inside the quota window. Unscoped rows supersede and are superseded as before B09."""
+        inside the quota window, and the reader's own scope stays at any age (#852). Unscoped rows supersede and are
+        superseded as before B09."""
+        own_scopes = reader_scopes or {}
         groups: dict[tuple[str, str, str | None], list[tuple[_ObsKey, ObservationView]]] = {}
         for key, view in scoped.items():
             groups.setdefault(key[:3], []).append((key, view))
@@ -377,7 +406,8 @@ class ReadonlyDiag:
         for entries in groups.values():
             newest = max((view for _, view in entries), key=lambda v: (effective_us(v.observation), v.capture_seq))
             for key, view in entries:
-                if view is not newest and (key[3] is None or effective_us(view.observation) < window_us or any(
+                own = key[3] is not None and key[3] == own_scopes.get(key[0])
+                if view is not newest and (key[3] is None or (effective_us(view.observation) < window_us and not own) or any(
                         other_key[3] is None and cls._newer(other, view) for other_key, other in entries)):
                     continue
                 kept[key] = view

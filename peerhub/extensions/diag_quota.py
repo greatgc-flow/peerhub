@@ -277,7 +277,7 @@ def _reset_credit_view(it: dict[str, Any], now: float) -> dict[str, Any]:
 def read_quota_snapshot(db_path: str | Path, *, read_at: float | None = None, policy: FreshnessPolicy | None = None,
                         include_quota_samples: bool = False) -> DiagnosticReport:
     """Read pools and observations together on the diagnostic read-only connection."""
-    reader = ReadonlyDiag(db_path, policy=policy)
+    reader = ReadonlyDiag(db_path, policy=policy, quota_scope=probe_quota_scope)  # #852: own aged reading stays
     sections = ["resource_pools", "observations"]
     if include_quota_samples:
         read_options = {"read_at": read_at} if read_at is not None else {}

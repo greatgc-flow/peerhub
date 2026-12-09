@@ -634,3 +634,36 @@ def test_live_gate_deferral_uses_the_probe_scope(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "unrelated"))
     monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
     assert live_gate._selected_peer_deferred("cc") is True
+
+
+def test_aged_own_reading_stays_behind_another_scopes_newer_rows(tmp_path, monkeypatch):
+    """#852: another config root's newer rows must not turn this account's aged reading into a bare unknown in diag --plan."""
+    from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+    from peerhub.extensions import diag_read_model
+
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=QUOTA_TTL_SECONDS * 3, own_text=FOREIGN_WEEK,
+                               foreign_text=FOREIGN_WEEK)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    report = diag_quota.read_quota_snapshot(db, read_at=now, include_quota_samples=True)
+    plan = [row for _, row, _ in diag_read_model.plan_pools(report) if row["resource_pool_ref"] == "quota:cc:C-7D"]
+    assert [(row["left_pct"], row["stale"], row["age_seconds"] > QUOTA_TTL_SECONDS) for row in plan] == [(60, True, True)]
+    assert plan[0]["reason"].startswith(diag_read_model.PLAN_STALE_TAG)
+
+
+def test_another_scopes_newer_report_does_not_retire_this_scopes_window():
+    """#852: plan-omitted retirement compares reports within one account scope; a retired row keeps its scope."""
+    from peerhub.extensions.quota_windows import quota_observations
+
+    def row(scope, pool, at, state="MEASURED"):
+        return {"kind": "quota", "subject_ref": "cc", "resource_pool_ref": f"quota:cc:{pool}", "source": "claude_cli_usage",
+                "stored_state": "MEASURED", "state": state, "effective_at_us": at,
+                "payload": {"account_scope": scope, "remaining_fraction": 0.5}}
+
+    account = {"kind": "account", "subject_ref": "cc", "stored_state": "MEASURED", "state": "MEASURED",
+               "payload": {"plan_status": "reported", "plan": "max"}}
+    items = [account, row("own", "C-7D", 1, "STALE"), row("other", "C-7D", 3),
+             row("third", "C-5H", 1, "STALE"), row("third", "C-7D", 2)]
+    retired = {(item["payload"].get("account_scope"), item["resource_pool_ref"]): item.get("display_retired", False)
+               for item in quota_observations(items) if item["state"] in ("STALE", "ABSENT")}
+    # "other"'s newer report does not retire the own aged week; "third"'s own newer report omits its C-5H window.
+    assert retired == {("own", "quota:cc:C-7D"): False, ("third", "quota:cc:C-5H"): True}

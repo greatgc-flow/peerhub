@@ -348,7 +348,8 @@ def test_quota_refresh_has_no_probe_for_an_api_peer(tmp_path):
     db = tmp_path / "core.db"
     CoreStore(db)
     for peer in API_KINDS:
-        with pytest.raises(ValueError, match="quota providers: cx/codex, cc/claude, ag/agy"):
+        with pytest.raises(ValueError, match=f"not a quota provider: '{peer}'; give space-separated peers from cx cc ag "
+                                             r"\(or codex claude agy\), e.g. --peers cx cc ag"):
             refresh_quota(db, [peer], pollers={})
 
 

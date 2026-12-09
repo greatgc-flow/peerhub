@@ -455,7 +455,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from peerhub.cli.view import render_view
         from peerhub.extensions.diag_read_model import dashboard_data
 
-        rep = ReadonlyDiag(args.db).render(["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
+        from peerhub.extensions.diag_quota import probe_quota_scope
+
+        rep = ReadonlyDiag(args.db, quota_scope=probe_quota_scope).render(
+            ["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
         _, profiles_by_pool = _diagnostic_profiles()
         instructions, formatted = _instruction_section(args)
         if args.json:
