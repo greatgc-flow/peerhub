@@ -306,9 +306,8 @@ def test_old_bridge_read_and_additive_outcome_migration(old_bridge):
         conn.execute("UPDATE bridge_ask_outcomes SET outcome='accepted'")
 
 
-@pytest.mark.parametrize(("overlap", "reset", "expected"), [(False, 100, 20), (True, 100, None), (False, 200, None)])
-def test_quota_writer_checks_other_invocations_and_reset_evidence(old_bridge, overlap, reset, expected):
-    conn = old_bridge
+def _pool_delta_with_other(conn, reset=100, other=None):
+    """Record the delta of ask 'd' (call 19-35, readings at 20 and 30) beside an optional other cx call."""
     ask_budgets.install_ask_metrics(conn)
     conn.execute("INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
                  "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at) "
@@ -323,13 +322,16 @@ def test_quota_writer_checks_other_invocations_and_reset_evidence(old_bridge, ov
 
     evidence("d", "about_to_invoke", {"invocation_no": 1, "quota_invoked_at": 15, "quota_pools": [pool]})
     evidence("d", "session_call", {"started_at": 19})
-    if overlap:
+    if other is not None:
+        invoked_at, terminal_at, launch_limit = other
         conn.execute("INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
-                     "claim_generation,terminal_at) VALUES ('other',2,'other','cx','other-prompt',1,1,'NOT_STARTED',1,"
-                     "'1970-01-01T00:00:25Z')")
+                     "claim_generation,terminal_at) VALUES ('other',2,'other','cx','other-prompt',1,1,'NOT_STARTED',1,?)",
+                     (terminal_at,))
         conn.execute("INSERT INTO bridge_invocations(delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
                      "VALUES ('other',1,'other','cx',1)")
-        evidence("other", "about_to_invoke", {"invocation_no": 1, "quota_invoked_at": 22, "quota_pools": [pool]})
+        evidence("other", "about_to_invoke", {"invocation_no": 1, "quota_invoked_at": invoked_at, "quota_pools": [pool]})
+        if launch_limit is not None:
+            evidence("other", "launch_reserved", {"invocation_no": 1, "limit_seconds": launch_limit})
 
     for observed, left, window in ((20, 0.8, 100), (30, 0.6, reset)):
         iso = datetime.fromtimestamp(observed, timezone.utc).isoformat()
@@ -338,11 +340,36 @@ def test_quota_writer_checks_other_invocations_and_reset_evidence(old_bridge, ov
                      (str(observed), pool, json.dumps(dict(remaining_fraction=left, window_started_at=1, resets_at=window)),
                       iso, iso, observed * 1_000_000))
     ask_budgets.record_ask_pool_delta(conn, conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id='d'").fetchone(), 35)
-    result = conn.execute("SELECT delta_pp,before_id,after_id FROM bridge_ask_pool_deltas").fetchone()
+    return conn.execute("SELECT delta_pp,before_id,after_id FROM bridge_ask_pool_deltas").fetchone()
+
+
+def _assert_delta(result, expected):
     if expected is None:
         assert result is None
     else:
         assert tuple(result) == (pytest.approx(expected), "20", "30")
+
+
+@pytest.mark.parametrize(("overlap", "reset", "expected"), [(False, 100, 20), (True, 100, None), (False, 200, None)])
+def test_quota_writer_checks_other_invocations_and_reset_evidence(old_bridge, overlap, reset, expected):
+    other = (22, "1970-01-01T00:00:25Z", None) if overlap else None
+    _assert_delta(_pool_delta_with_other(old_bridge, reset, other), expected)
+
+
+_LAUNCH_END = 5 + ask_budgets.ASK_LEASE_MARGIN_SECONDS
+
+
+@pytest.mark.parametrize(("other", "expected"), [
+    # #812: an orphan (no terminal_at) older than the age bound no longer blocks every later delta
+    ((19 - ask_budgets.ORPHAN_COMPETITOR_SECONDS - 1, None, None), 20),
+    ((10, None, None), None),  # an orphan inside the age bound may still be running
+    ((19 - _LAUNCH_END - 1, None, 5), 20),  # past its recorded launch deadline, though inside the age bound
+    ((10, None, 5), None),  # inside its recorded launch deadline
+    ((-1e6, "1970-01-01T00:00:25Z", 5), None),  # terminal_at still decides a finished call
+    ((10, "1970-01-01T00:00:18Z", None), 20),
+])
+def test_quota_writer_bounds_calls_without_terminal_evidence(old_bridge, other, expected):
+    _assert_delta(_pool_delta_with_other(old_bridge, other=other), expected)
 
 
 class ScriptedCodex(FakeRuntimeTarget):

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, cast
 
-from peerhub._model_config import ASK_USAGE_PHASES
+from peerhub._model_config import ASK_LEASE_MARGIN_SECONDS, ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
@@ -343,6 +343,24 @@ def _epoch(value: str | None) -> float | None:
         return None
 
 
+# A call with no terminal_at and no recorded launch limit stops counting as a competitor
+# after this age (#812). Ask totals are configurable without a cap, so the bound sits far
+# above the longest packaged ask lease (3600 s + ASK_LEASE_MARGIN_SECONDS): such a call is
+# then a crashed or abandoned delivery, not a provider still spending quota.
+ORPHAN_COMPETITOR_SECONDS = 24 * 3600.0
+
+
+def _orphan_end(start: object, launch_limit: object) -> float | None:
+    """Bound a call without terminal evidence by its launch deadline, else by its age."""
+    if not valid_observed_at(start):
+        return None
+    if valid_observed_at(launch_limit) and launch_limit > 0:
+        # The launch follows the marker, and the runtime limit plus the ask lease margin
+        # covers setup, teardown and storage around it, as the ask lease does.
+        return start + launch_limit + ASK_LEASE_MARGIN_SECONDS
+    return start + ORPHAN_COMPETITOR_SECONDS
+
+
 def _competing_calls(conn: sqlite3.Connection, delivery_id: str, provider: str, started: float,
                      stopped: float) -> list[tuple[float | None, float | None, list[str] | None]]:
     competitors: list[tuple[float | None, float | None, list[str] | None]] = []
@@ -350,7 +368,11 @@ def _competing_calls(conn: sqlite3.Connection, delivery_id: str, provider: str, 
         "WITH candidates AS ("
         f"SELECT delivery_id FROM bridge_deliveries WHERE {_CONFIRMED_END}>=? UNION ALL "
         f"SELECT delivery_id FROM bridge_deliveries WHERE {_CONFIRMED_END} IS NULL) "
-        "SELECT e.detail,d.terminal_at,d.result_digest,t.detail AS telemetry "
+        "SELECT e.detail,d.terminal_at,d.result_digest,t.detail AS telemetry,"
+        "(SELECT json_extract(CASE WHEN json_valid(l.detail) THEN l.detail END,'$.limit_seconds') "
+        "FROM bridge_evidence l WHERE l.delivery_id=d.delivery_id AND l.kind='launch_reserved' "
+        "AND json_extract(CASE WHEN json_valid(l.detail) THEN l.detail END,'$.invocation_no')=i.invocation_no "
+        "ORDER BY l.seq DESC LIMIT 1) AS launch_limit "
         "FROM candidates c CROSS JOIN bridge_deliveries d ON d.delivery_id=c.delivery_id "
         "CROSS JOIN bridge_invocations i ON i.delivery_id=d.delivery_id "
         "LEFT JOIN records r ON r.record_id=d.record_id "
@@ -367,6 +389,8 @@ def _competing_calls(conn: sqlite3.Connection, delivery_id: str, provider: str, 
         end = _epoch(row["terminal_at"])
         if end is None and row["result_digest"] is not None:
             end = json_object(row["telemetry"]).get("observed_at")
+        if end is None:
+            end = _orphan_end(start, row["launch_limit"])
         if (start is None or start <= stopped) and (end is None or end >= started):
             competitors.append((start, end, marker.get("quota_pools")))
     return competitors
