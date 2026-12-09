@@ -10,8 +10,11 @@ import fnmatch
 import hashlib
 import os
 import re
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence, cast
 
@@ -24,10 +27,81 @@ MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
 SHOWN_FILES = 50  # changed files listed in a result
 _GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-_INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}  # the workspace, not the caller's repository
+_INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+EVIDENCE_PATHS = 20
+EVIDENCE_PATH_CHARS = 160
+COMPARISON_UNKNOWN = "interrupted_or_unproven"
+_WRITERS_DB = ".peerhub/worktree-writers.sqlite3"
+_WRITERS_FILES = {_WRITERS_DB + suffix for suffix in ("", "-journal", "-wal", "-shm")}
 
 Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash skipped by a limit)
 Snapshot = dict[str, Any]
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    if not info.st_ino:
+        raise OSError("worktree identity unavailable")
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class Worktree:
+    root: Path
+    git_dir: Path
+    identity: str
+
+    @classmethod
+    def discover(cls, workspace: str | Path) -> Worktree | None:
+        ws = Path(workspace)
+        # Separate calls avoid treating a newline in a valid POSIX path as a delimiter.
+        top = _git(ws, "rev-parse", "--show-toplevel")
+        git = _git(ws, "rev-parse", "--absolute-git-dir")
+        if top is None or git is None:
+            return None
+        root, git_dir = (Path(os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
+                         for raw in (top, git))
+        identity = repr(tuple((os.path.normcase(str(path)), _directory_identity(path)) for path in (root, git_dir)))
+        return cls(root, git_dir, hashlib.sha256(os.fsencode(identity)).hexdigest())
+
+    def _connect(self, *, create: bool = False) -> sqlite3.Connection:
+        path = self.root / _WRITERS_DB
+        # PeerHub's worktree state belongs in the launcher workspace, which
+        # can be writable even when the Git administration directory is not.
+        if path.resolve() != path:
+            raise OSError("workspace writer registration path was redirected")
+        if create:
+            path.parent.mkdir(exist_ok=True)
+        mode = "rwc" if create else "rw"
+        return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=1)
+
+    def enter(self, writer: str) -> bool:
+        """Register a writer across streams, stores, and launcher processes.
+
+        Overlap invalidates both collectors. A crashed or unproved writer keeps
+        the evidence window unavailable even after its stream claim expires.
+        """
+        with closing(self._connect(create=True)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS writer_window (id INTEGER PRIMARY KEY CHECK(id=1), "
+                         "newest TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS active_writers (writer TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO writer_window VALUES (1,?) ON CONFLICT(id) DO UPDATE SET newest=excluded.newest",
+                         (writer,))
+            conn.execute("INSERT INTO active_writers VALUES (?)", (writer,))
+            return conn.execute("SELECT COUNT(*) FROM active_writers").fetchone()[0] == 1
+
+    def alone(self, writer: str, workspace: str | Path) -> bool:
+        if self != self.discover(workspace):
+            return False
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT newest,(SELECT COUNT(*) FROM active_writers), "
+                                "EXISTS(SELECT 1 FROM active_writers WHERE writer=?) FROM writer_window "
+                                "WHERE id=1", (writer,)).fetchone() == (writer, 1, 1)
+
+    def leave(self, writer: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM active_writers WHERE writer=?", (writer,))
 
 
 def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S) -> bytes | None:
@@ -214,6 +288,8 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
     hashed = budget = 0
     partial = False
     for code, path in _status_paths(raw):
+        if path in _WRITERS_FILES:
+            continue
         if time.monotonic() >= deadline:
             return None  # an incomplete path inventory cannot support a before/after diff
         digest, skipped = None, False
@@ -234,6 +310,8 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
                         skipped = partial = True
                     else:
                         hashed += 1
+            else:
+                skipped = partial = True
         except OSError:
             skipped = partial = True
         entries[path] = (code, digest, skipped)
@@ -263,18 +341,44 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
     return before[:2] != after[:2]
 
 
+def _changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
+    old, new = before["entries"], after["entries"]
+    return {path: _change(old.get(path), new.get(path))
+            for path in set(old) | set(new) if _differs(old.get(path), new.get(path))}
+
+
 def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:
     """Files whose status or content differ between the two snapshots, with a one-line `summary`."""
     if before is None or after is None:
         return {"status": "unavailable"}
-    old, new = before["entries"], after["entries"]
-    changed = sorted(path for path in set(old) | set(new) if _differs(old.get(path), new.get(path)))
-    files = [{"path": path, "change": _change(old.get(path), new.get(path))} for path in changed]
+    changed = _changed_paths(before, after)
+    files = [{"path": path, "change": changed[path]} for path in sorted(changed)]
     result: dict[str, Any] = {"status": "observed", "count": len(files), "files": files[:SHOWN_FILES],
                               "head_changed": before["head"] != after["head"],
                               "partial": bool(before["partial"] or after["partial"] or len(files) > SHOWN_FILES)}
     result["summary"] = summary(result)
     return result
+
+
+def comparison(workspace: str | Path, before: Snapshot, after: Snapshot,
+               redact: Callable[[str], str]) -> dict[str, Any]:
+    """Bound persisted evidence independently of the immediate ask display."""
+    changed = set(_changed_paths(before, after))
+    old_head, new_head = before["head"], after["head"]
+    complete = not (before["partial"] or after["partial"])
+    if not old_head or not new_head:
+        complete = False
+    elif old_head != new_head:
+        # Snapshot status alone omits files committed during the window.
+        raw = _git(Path(workspace), "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames",
+                   "-z", old_head, new_head, "--", ".")
+        if raw is None:
+            complete = False
+        else:
+            changed.update(os.fsdecode(path) for path in raw.split(b"\0") if path)
+    sample = [clean_text(redact(path))[:EVIDENCE_PATH_CHARS] for path in sorted(changed)[:EVIDENCE_PATHS]]
+    return {"comparison_complete": complete, "changed_count": len(changed) if complete else None,
+            "changed_count_lower_bound": len(changed), "paths": sample, "paths_omitted": len(changed) - len(sample)}
 
 
 def summary(evidence: object) -> str | None:

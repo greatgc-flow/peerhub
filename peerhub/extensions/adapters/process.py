@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS,
                                    NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
-from peerhub.extensions.process_tree import descendants_stopped, kill_process_tree, snapshot_descendants
+from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped, kill_process_tree, snapshot_descendants
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 DEFAULT_MAX_BYTES = 1_048_576
@@ -101,6 +101,7 @@ class ProcessResult:
     stdin_bytes_written: int = 0
     stdout_eof: bool = True
     stderr_eof: bool = True
+    tree_exited: bool = False
 
 
 def _write_some(stdin: Any, view: memoryview) -> int | None:
@@ -220,6 +221,7 @@ class BoundedProcess:
         self._launch_gate: int | None = None
         self._launch_status: int | None = None
         self._job: win_job.Job | None = None
+        self._gated = False
         self._gate_job_handle: int | None = None
         self.job_name: str | None = None
         self._t0 = 0.0
@@ -302,6 +304,7 @@ class BoundedProcess:
                     self._launch_status, write_status = os.pipe()
                     try:
                         self._proc = self._start_gated(read_gate, write_status)
+                        self._gated = True
                     finally:
                         os.close(write_status)
                 finally:
@@ -574,12 +577,15 @@ class BoundedProcess:
                         self._termination_confirmed = False
         self.wait()
 
-    def wait(self, *, checkpoint: tuple[float, Callable[[float], None]] | None = None) -> ProcessResult:
+    def wait(self, *, checkpoint: tuple[float, Callable[[float], None]] | None = None,
+             on_activity: Callable[[float], None] | None = None) -> ProcessResult:
         p = self._proc
         assert p is not None
         timed_out = False
         silence_timed_out = False
         deadline = self._t0 + self._timeout_s
+        published = self._t0
+        report_after = self._t0
         while not self._aborted.is_set():
             if p.poll() is not None:
                 break
@@ -592,6 +598,9 @@ class BoundedProcess:
             if self._silence_timeout_s is not None and now - last_output >= self._silence_timeout_s:
                 silence_timed_out = True
                 break
+            if on_activity is not None and last_output > published and now >= report_after:
+                on_activity(last_output)
+                published, report_after = last_output, now + 5
             if checkpoint is not None and deadline - now <= checkpoint[0]:
                 try:
                     checkpoint[1](deadline - now)
@@ -652,6 +661,18 @@ class BoundedProcess:
         stdout_truncated = self._bufs["out"].truncated
         stderr_truncated = self._bufs["err"].truncated
         truncated = stdout_truncated or stderr_truncated
+        tree_exited = False
+        with self._activity_lock:
+            last_output = self._last_output
+        if on_activity is not None and last_output > published:
+            on_activity(last_output)
+        if on_activity is not None and p.poll() is not None:
+            try:
+                tree_exited = (not self._job.active() if self._job is not None
+                               else self._gated and sys.platform.startswith("linux")
+                               and not DeadlineSession(p.pid, None, None).active())
+            except OSError:
+                pass  # A reaped root by itself is insufficient.
         self._close_job()
         return ProcessResult(pid=p.pid, returncode=p.returncode, stdout=out_bytes, stderr=err_bytes,
                              timed_out=timed_out, output_exceeded=truncated, output_truncated=truncated,
@@ -662,6 +683,7 @@ class BoundedProcess:
                              display_truncated=self._display_truncated,
                              parser_failed=self._parser_failed,
                              stdout_eof="out" in self._pipe_eof, stderr_eof="err" in self._pipe_eof,
+                             tree_exited=tree_exited,
                              stdin_state=self._stdin_state if self._stdin_done.is_set() else "pending",
                              stdin_bytes_written=self._stdin_written)
 
