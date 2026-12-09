@@ -58,7 +58,8 @@ def test_brief_command_spelling(monkeypatch):
     assert main([*common, "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "1"]) == 0
     assert len(prompts) == 2
     for prompt in prompts:
-        assert "\nTOOLS: Search, Git display, read-only gh, pytest (relative paths only), Pyright.\n" in prompt
+        assert ("\nTOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
+                "pytest (relative paths only), Pyright.\n") in prompt
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError, PermissionError, None], ids=["missing", "inaccessible", "present"])

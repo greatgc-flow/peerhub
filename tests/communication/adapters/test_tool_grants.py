@@ -84,8 +84,8 @@ def test_ag_writable_command_grant():
         'rg --files --glob "tests/file[0-9]?.py"', "rg --files -g x --hidden", 'rg --files --glob "!tests/{old,new}_*.py"',
         "rg -n name", "rg -e z", "rg --pretty -g \"*.py\" name", 'rg -F -e "--pre text"',
         'rg "name" -g "peerhub/**"', r'rg "C:\path with spaces\\"',
-        "git status --short", "git diff HEAD -- file",
-        "git log -5 --oneline", "git show HEAD:file", "git ls-files",
+        "git status --short", "git diff --no-ext-diff --no-textconv HEAD -- file",
+        "git log -5 --oneline", "git show --no-ext-diff --no-textconv HEAD:file", "git ls-files",
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
@@ -120,11 +120,12 @@ def test_ag_grant_denies_curly_quotes_powershell_reads_as_quotes(command):
 def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
     """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
     ag = AgSpec()
-    allowed = ("rg -n name", 'rg --files -g "tests/*update*"', "git diff -- peerhub/x.py",
+    allowed = ("rg -n name", 'rg --files -g "tests/*update*"', "git diff --no-ext-diff --no-textconv -- peerhub/x.py",
                'rg -nS -A 2 -t py -g "*.py" name -g "peerhub/**"', "rg --json --max-depth=2 -e name",
                'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?"',
                'rg -l name -g "peerhub/adapters/**"', "rg /api/", 'rg -F -e "-x"',
-               "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github",
+               "git show --no-ext-diff --no-textconv HEAD~1:peerhub/x.py", "git log main..HEAD -- docs",
+               "git diff --no-ext-diff --no-textconv origin/main -- .github",
                # #807: one-word single-quoted rg patterns
                "rg -n 'def_truncated_display'", "rg -n 'abc'", r"rg -n '^def\(x\b' -g '*.py'",
                "rg -e 'a'", "rg -n 'x' -g '*.md'", r"rg 'a\.\.'", r"rg -F 'a\.py'")
@@ -191,6 +192,7 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                        " %COMSPEC%", " ^echo", " !VAR!"):
             assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
     for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
+                    "git diff --no-ext-diff --no-textconv --output=out", "git show --no-ext-diff --no-textconv --ext-diff", "git diff --no-textconv --no-ext-diff",
                     "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y", 'rg -F "--pre text" file',
                     'rg --"files" -g x --pre=y', 'rg --files -g "x y"',
                     'rg --files -g "!V!"',
@@ -301,7 +303,7 @@ def test_cc_readonly_preapproves_only_the_enumerated_shell_grant_and_claims_no_c
     assert permissions["allow"] == [f"Bash({prefix}:*)" for prefix in CC_BASH_PREFIXES]
     # No bare Bash, no wildcard prefix and no other tool: every shell approval is one literal command prefix.
     for prefix in CC_BASH_PREFIXES:
-        assert prefix.split()[0] in ("python", "rg", "grep", "findstr", "git", "gh") and not set("*?[]\"'\\") & set(prefix)
+        assert prefix.split()[0] in ("python", "git", "gh") and not set("*?[]\"'\\") & set(prefix)
     assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY]
     note = argv[end + 1]
     assert "one plain command per call" in note

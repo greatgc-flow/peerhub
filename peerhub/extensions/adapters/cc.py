@@ -6,7 +6,7 @@ from string import ascii_letters
 from typing import Any, Mapping, cast
 
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
-from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, json_lines
+from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.telemetry import cc_main_event
@@ -24,9 +24,17 @@ BACKGROUND_CAUSE = "the run requested a background task (it may have been denied
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 
 # Claude Code checks each segment of a compound Bash command independently.
+# #831: rg, grep and findstr follow a path operand that names a symlink or junction out of the workspace, and a Bash
+# glob cannot tell a pattern from a path, so they are denied outright; cc searches with its Grep and Glob tools.
+# #832: diff, show and log patches and pickaxe searches run a configured diff.external, diff driver or textconv
+# program unless the guard flags come first, so only guarded prefixes are granted (option clusters such as -wp and
+# --diff-merges make a deny list of patch options leaky). A deny glob cannot require the flags, so Claude Code's own read-only
+# approval of a plain `git diff` (if it gives one) is outside this grant's control.
+_GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
 _BASH_COMMANDS = (
-    "python -m pytest", "python -m pyright", "rg", "grep", "findstr",
-    "git status", "git diff", "git log", "git show", "git ls-files", "git grep",
+    "python -m pytest", "python -m pyright",
+    "git status", *(f"git {command} {_GIT_PATCH_GUARD}" for command in ("diff", "log", "show")), "git ls-files",
+    "git grep",
     "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
     "gh run view", "gh run list",
 )
@@ -51,13 +59,24 @@ def _short_clusters(command: str, letters: str) -> tuple[str, ...]:
     return tuple(f"{command} * -{first}{second}*" for first in letters for second in letters)
 
 
+_LINK_READERS = ("rg", "grep", "findstr")
+_LS_FILES_SHORT = "cdmiskutvfz"  # boolean short options of git ls-files; a cluster may end in -o
+_STATUS_SHORT = "sbvz"  # boolean short options of git status; a cluster may end in -u
 _BASH_DENIES = (
-    "rg *--pre", "rg *--pre *", "rg *--pre=*",
-    "rg *--pre-glob", "rg *--pre-glob *", "rg *--pre-glob=*",
-    # Bash globs have no token-bounded wildcard. Cover bundled -z conservatively.
-    "rg *-*z*", "rg *--search-zip*", "rg *--hostname-bin*",
+    *(f"{command}:*" for command in _LINK_READERS),
     "git -c*", "git --config-env*", "git *--output*", "git *--ext-diff*", "git *--textconv*",
     "git grep -*O*", "git grep * -*O*", "git grep *--open-files-in-pager*",
+    # #831: Git for Windows walks junctions as directories, so listing or searching untracked files reads outside the
+    # workspace. Status, ls-files and grep accept unique long-option prefixes (--unt, --oth, --no-ind); log and diff
+    # options do not. A config gpg.program runs on --show-signature.
+    # --no-index compares any two files, including one behind a junction; --ignored lists ignored names behind one.
+    "git grep *--u*", "git grep *--no-i*", "git *--no-index*", "git *--show-signature*", "git status* --ig*",
+    "git ls-files* -o*", "git ls-files* --o*",
+    *(f"git ls-files* -{first}{second}*" for first in _LS_FILES_SHORT for second in _LS_FILES_SHORT + "o"),
+    "git status* -u*", "git status* --u*",
+    *(f"git status* -{first}{second}*" for first in _STATUS_SHORT for second in _STATUS_SHORT + "u"
+      if first + second != "sb"),
+    *(f"git status* -sb{third}*" for third in _STATUS_SHORT + "u"),
     *(f"{command}:*" for command in _GH_DENIED_PREFIXES),
     "gh -*", "gh *--web*", "gh * -w", "gh * -w *",
     # Bundled -w: deny every cluster of gh's boolean short options (-a -c -d -h -v -w).
@@ -66,7 +85,7 @@ _BASH_DENIES = (
     # a denied flag or path from plain pieces, so deny those characters in any argument.
     *(f"*{char}*" for char in _SHELL_CHARS),
     # Match the remaining literal path spellings. Claude globs do not parse paths.
-    *(f"{command} *:/*" for command in ("python", "rg", "grep", "findstr", "git")),
+    *(f"{command} *:/*" for command in ("python", "git")),
     "*/../*", "*/..", "*/.. *",
     *(f"*{separator}{path}" for separator in (" ", "=") for path in ("/*", "..", ".. *", "../*")),
     # Only pytest and Pyright are granted under the python prefix.
@@ -110,13 +129,14 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 class CcSpec(ProviderSpec):
     supports_web = True
-    brief_tools = "Search, Git display, read-only gh, pytest (relative paths only), Pyright."
+    brief_tools = ("Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
+                   "pytest (relative paths only), Pyright.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     needs_rules_preflight = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
-    launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)
+    launch_env = {"DISABLE_AUTOUPDATER": "1", **git_display_env({})}  # R-cli-no-self-update (Claude Code env docs)
     turn_env = {
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "RIPGREP_CONFIG_PATH": "",  # rg ignores an empty path.
@@ -133,6 +153,11 @@ class CcSpec(ProviderSpec):
     ping_option_names = frozenset({"no_chrome"})
 
     background_cause = BACKGROUND_CAUSE
+
+    def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
+        """#832: Bash commands inherit the Git display pins, merged after the parent's GIT_CONFIG_* pairs."""
+        static = {name: value for name, value in self.launch_env.items() if not name.startswith("GIT_")}
+        return {**static, **git_display_env(env)}
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         return f"{self.brief_tools} Workspace edits allowed." if writable else self.brief_tools

@@ -99,40 +99,23 @@ _GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"
 _GIT_ARGS = (
     r"( +(--|--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
     r"|--check|--summary|--no-color|--no-ext-diff|--no-textconv|--max-count(=[0-9]+)?"
-    r"|--untracked-files=(no|normal|all)|-[0-9]+|-sb|-s|-b|-n|-uno"
+    r"|--untracked-files=(no|normal)|-[0-9]+|-sb|-s|-b|-n|-uno"
     rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path('', '/')}|{_GIT_REV}(/{_GIT_REV})*)))*"
 )
-# #788: granted Git display commands must not write .git/index or run configured programs. Optional locks off stops
-# the status refresh write; diff refreshes the index without that check unless diff.autoRefreshIndex is off.
-# log.showSignature=false keeps repository config from running gpg on display. An empty diff.external is no remedy:
-# Git then tries to spawn "" and diff fails (#832).
-# Environment config outranks repository config and the grant denies -c. The pairs follow any parent GIT_CONFIG_*
-# entries, so later ones win; a stray GIT_CONFIG_PARAMETERS, which Git reads after them, is cleared.
-_GIT_PINNED_CONFIG = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"))
-_MAX_PARENT_GIT_CONFIG = 64
-
-
-def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
-    """GIT_OPTIONAL_LOCKS and the pinned GIT_CONFIG_* pairs, appended after valid parent pairs."""
-    upper = {name.upper(): value for name, value in parent.items()}
-    count = upper.get("GIT_CONFIG_COUNT", "0").strip()
-    start = int(count) if re.fullmatch("[0-9]+", count) and int(count) <= _MAX_PARENT_GIT_CONFIG else 0  # malformed: drop parent pairs
-    env = {"GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_PARAMETERS": "",
-           "GIT_CONFIG_COUNT": str(start + len(_GIT_PINNED_CONFIG))}
-    for offset, (key, value) in enumerate(_GIT_PINNED_CONFIG):
-        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
-        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
-    return env
-
-
 # #787/#789: Windows grep is the Git-for-Windows MSYS binary, whose runtime glob-expands argv words even after
 # PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.
-_GIT_COMMANDS = ("status", "diff", "log", "show", "ls-files")
+# #832: diff and show run diff.external, diff drivers and textconv programs from config unless told not to, and an
+# empty diff.external pin breaks diff, so those two take the guard flags first. Status, log and ls-files with the
+# granted flags print no patch. Clean filters still run when a worktree file is hashed.
+_GIT_COMMANDS = ("status", "log", "ls-files")
+_GIT_PATCH_COMMANDS = ("diff", "show")
+_GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
 _CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
-_READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS))
+_READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
+                       *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS))
 _READ_ONLY_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
-    f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}){_GIT_ARGS}$)",
+    f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
 )
 _WRITABLE_COMMAND_RULES = (
     # One rule for both checks: the argument pattern is long and the payload shares the Windows argv budget.
@@ -188,7 +171,7 @@ class AgSpec(common.ProviderSpec):
     launch_env = {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",  # R-cli-no-self-update
         "RIPGREP_CONFIG_PATH": "",  # rg ignores an empty path, so config cannot add preprocessor flags.
-        **git_display_env({}),  # launch_env_for merges the Git pairs with the parent's (#788)
+        **common.git_display_env({}),  # launch_env_for merges the Git pairs with the parent's (#788)
     }
     turn_args = ("--disable-slash-commands",)
     option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
@@ -198,7 +181,7 @@ class AgSpec(common.ProviderSpec):
 
     def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
         static = {name: value for name, value in self.launch_env.items() if not name.startswith("GIT_")}
-        return {**static, **git_display_env(env)}
+        return {**static, **common.git_display_env(env)}
 
     def brief_tools_for(self, *, writable: bool) -> str:
         commands = (*_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
@@ -206,6 +189,7 @@ class AgSpec(common.ProviderSpec):
         scratch = "" if writable else " Read-only asks get no scratch grant."
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
+            f"git diff and git show take {_GIT_PATCH_GUARD} first. "
             "No * or ? in git arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
         )
 
