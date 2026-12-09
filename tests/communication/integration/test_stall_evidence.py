@@ -130,26 +130,36 @@ def test_overlap_invalidates_both_windows_even_after_the_other_writer_exits(monk
         assert tree.enter("third") and tree.alone("third", root)
 
 
-def test_unproven_provider_exit_leaves_the_comparison_unknown(ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("tree_exited", [False, True], ids=["unproven", "proven"])
+def test_retained_comparison_requires_exit_and_preserves_paths(ledger, monkeypatch: pytest.MonkeyPatch,
+                                                              tree_exited: bool) -> None:
     bridge, token, _, conn = ledger
     root = Path.cwd()
     tree = workspace_changes.Worktree(root, root / ".git", "opaque")
-    target = SimpleNamespace(workspace=str(root), env={}, add_dirs=[])
+    target = SimpleNamespace(workspace=str(root), env={"PEERHUB_TEST_TOKEN": "fixture-92"}, add_dirs=[])
     snapshots: list[str] = []
 
     def snapshot(path: str) -> workspace_changes.Snapshot:
         assert not conn.in_transaction
+        entries = {"edited.txt": ("?", "one", False), "note-fixture-92.txt": ("?", "two", False)} if snapshots else {}
         snapshots.append(path)
-        return {"head": "a" * 40, "entries": {}, "partial": False}
+        return {"head": "a" * 40, "entries": entries, "partial": False}
 
     monkeypatch.setattr(workspace_changes.Worktree, "discover", staticmethod(lambda _: tree))
     monkeypatch.setattr(workspace_changes.Worktree, "enter", lambda *args: True)
     monkeypatch.setattr(workspace_changes.Worktree, "alone", lambda *args: True)
     monkeypatch.setattr(workspace_changes, "snapshot", snapshot)
-    collector = _WorkspaceEvidence(bridge, token, target, "task")
+    collector = _WorkspaceEvidence(bridge, token, target)
     collector.begin("d", 2)
     terminal = _settle(conn)
-    target.workspace_tree_exited = False
-    assert collector.finish("d") == {"status": "unavailable", "reason": "interrupted_or_unproven"}
-    assert snapshots == [str(root)]
+    target.workspace_tree_exited = tree_exited
+    comparison = collector.finish("d")
+    raw = conn.execute("SELECT detail FROM bridge_evidence WHERE kind='workspace_comparison_v1' "
+                       "AND json_valid(detail)").fetchone()
+    if tree_exited:
+        assert comparison["status"] == "observed" and snapshots == [str(root)] * 2
+        assert json.loads(raw[0])["paths"] == ["edited.txt", "note-[REDACTED].txt"]
+    else:
+        assert comparison == {"status": "unavailable", "reason": "interrupted_or_unproven"}
+        assert snapshots == [str(root)] and raw is None
     assert tuple(conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id='d'").fetchone()) == terminal
