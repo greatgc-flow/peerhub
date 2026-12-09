@@ -1,0 +1,1 @@
+- A `--web` ask now starts with a `WEB:` line stating that only the CLI's web search and page-reading tools are granted (no shell downloads), asking the peer to report search, page open and file download separately and to fall back to the publisher page or abstract while naming sources it did not read in full. The grant itself is unchanged (#759).

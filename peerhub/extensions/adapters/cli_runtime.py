@@ -46,6 +46,11 @@ def _now() -> str:
 
 PEER_ENV = "PEERHUB_PEER"  # peer CLI kind (cc, cx or ag) of a process started by `peerhub ask` or `batch`
 STREAM_ENV = "PEERHUB_STREAM"  # its conversation stream
+# #759 I759-1: a --web ask states search, page open and download as separate facts; the grant itself is unchanged.
+WEB_NOTE = ("WEB: this ask grants the CLI's web search and page-reading tools only. Shell network commands "
+            "(curl, Invoke-WebRequest, pip or git downloads) are not granted. Report web search, page open and "
+            "file download separately as used, denied or not tried. If a page or file is blocked, continue from "
+            "the publisher page, abstract or search result, and name each source you did not read in full.\n\n")
 
 
 class _TestScratch(Protocol):
@@ -390,10 +395,13 @@ class CliRuntimeTarget:
             if decision.transport not in ("stream", "argv"):
                 raise PrespawnError(self._san.with_prompt(original_prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
             stream = decision.transport == "stream"
+        web_note = WEB_NOTE if web else ""
+        prompt = web_note + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
         if n_bytes > limit:
-            prompt = common.render_prompt(record, catch_up, limit=limit, tools=tools)
+            prompt = web_note + common.render_prompt(record, catch_up, limit=limit - len(web_note.encode("utf-8")),
+                                                     tools=tools)
             n_bytes = len(prompt.encode("utf-8"))
         if n_bytes > limit:
             raise PrespawnError(f"prompt is {n_bytes} bytes, exceeding the {self.runtime_kind} inline limit of {limit} bytes "

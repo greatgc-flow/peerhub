@@ -37,7 +37,9 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 Use `peerhub ask cx "Find current sources for this claim" --web` or set `"web": true` on a [batch task](batch.md).
 The grant defaults to off and applies only to the requested turn. Ask JSON, receipts and prompt metadata record
 the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
-network restrictions in place.
+network restrictions in place. Each web turn starts with a `WEB:` line: the grant covers the CLI's web search
+and page-reading tools only, not shell downloads such as `curl`, and the peer reports search, page open and file
+download separately and falls back to the publisher page or abstract, naming each source it did not read in full.
 
 PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
