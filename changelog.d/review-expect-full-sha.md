@@ -1,0 +1,1 @@
+- Require `review summary --expect-sha` to use a full 40-digit SHA and clarify recovery guidance to review the current head before rerunning.
