@@ -9,7 +9,7 @@ INVENTORY = ROOT / "docs/design/roadmap-2026-12/10-monitor-requirements.md"
 REGISTRY = Path(__file__).with_name("monitor_requirements.json")
 OWNERS = Path(__file__).parents[1] / "package/owner_requirements.json"
 INVENTORY_IDS = {f"M{number:02d}" for number in range(1, 52)}
-MAX_UNMET = 33
+MAX_UNMET = 29
 
 
 def test_monitor_all_requirements_have_pins():

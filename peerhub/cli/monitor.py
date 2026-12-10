@@ -368,6 +368,7 @@ def _open_keys(trace: KeyTrace) -> KeyReader | None:
 
 def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
     """Emit selected grouped snapshots while retaining quota refresh cadence and safety stops."""
+    from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
     from peerhub.cli.store_select import report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -511,8 +512,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         if before is not None and key_trace is not None:
             key_trace.view(cause, before, focus.trace_view(), repainted=repainted)
 
-    def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
+    def emit(cycle: int, phase: str, refresh: dict[str, Any], *,
+             refresh_outcomes: dict[str, Any] | None = None) -> int:
         payload = read_frame()
+        if refresh_outcomes is not None:
+            payload["_refresh_outcomes"] = refresh_outcomes
         if output.live and refresh.get("status") not in (None, "NOT_STARTED"):
             warnings = refresh.get("warnings", [])
             warning_count = len(cast(list[Any], warnings)) if isinstance(warnings, list) else 0
@@ -545,8 +549,6 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
     def watch_live() -> int:
         nonlocal last_payload, focus, key_trace, key_enabled
-        from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
-
         collect = auto_probe
         peers = tuple(cast(list[str], getattr(args, "peers", list(QUOTA_CAPABLE_PEERS))))
         required = required_quota_pools(args.db, peers) if collect else dict.fromkeys(peers, set[str]())
@@ -665,11 +667,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 return code
         done = 0
         last_refresh_code = 0
+        scripted_schedule: RefreshSchedule | None = None
         next_deadline = monotonic() + args.interval
         while True:
             if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
                 return 5
             result = None
+            refresh_outcomes = None
             if auto_probe:
                 result = refresh_monitor_quota(args, (lambda: redraw("REFRESHING")) if output.live else None)
             if result is not None:
@@ -687,9 +691,19 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     else:
                         print(message, file=sys.stderr, flush=True)
                     return 1
+                if scripted_schedule is None:
+                    scripted_schedule = RefreshSchedule(required_quota_pools(args.db, args.peers))
+                readings = read_quota_readings(args.db)
+                now = monotonic()
+                scripted_schedule.update(readings, now)
+                scripted_schedule.completed(args.peers, result, now)
             else:
                 refresh = {"skipped": True}
-            code = emit(done, "complete", refresh)
+            if scripted_schedule is not None:
+                # Scripted watches keep their interval and do not use the live cooldown.
+                refresh_outcomes = {peer: {**row, "retry_in_s": None}
+                                    for peer, row in scripted_schedule.outcomes(monotonic()).items()}
+            code = emit(done, "complete", refresh, refresh_outcomes=refresh_outcomes)
             done += 1
             if code == 6:
                 return code

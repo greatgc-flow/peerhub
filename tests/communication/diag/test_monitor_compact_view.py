@@ -19,7 +19,7 @@ from peerhub.cli.monitor_legend import (
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_USE_FIRST_HINT
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import decision_payload, render_grouped_frame
 from peerhub.cli.quota_format import format_left_percent as left
 from tests.communication.diag.test_monitor_activity_view import anchor_pool
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION
@@ -86,7 +86,7 @@ def _solo(frame, drop=":G-7D", **kw):
 def test_header_uses_shared_lead_tally(compact_frame, coverage, label):
     compact_frame["groups"]["activity"] = {"status": "OK", "data": {
         "counts": {"running": 4},
-        "lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage},
+        "_lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage},
     }}
 
     title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100).splitlines()[0]
@@ -96,9 +96,10 @@ def test_header_uses_shared_lead_tally(compact_frame, coverage, label):
 def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
     # G4: POOLS uses the shared columns and includes the nonbinding short window. 0.29.2: FAMILY needs the 24-cell bar.
     screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=120)
-    assert screen.splitlines()[1] == "DB discovered partial"
+    assert screen.splitlines()[1] == "DB discovered ok"
     assert "/work/.peerhub/core.db" not in screen
     assert "next: peerhub observation refresh" in screen
+    assert "min quota ag 3P-7D 0% aged" in screen
     assert _header(screen).replace("[?]", "").split() == ["POOLS", "6", *COMPACT_COLUMNS, *POOLS_USE_FIRST_HINT.split()]
     for name, state, value in (("3P-5H", "low", left(.01)), ("3P-7D", "aged", left(0) + "!"),
                                 ("A-7D", "aged", left(.55)), ("F-7D", "?", None),
@@ -303,6 +304,32 @@ def test_database_path_ignores_sampling_caps_but_shows_read_errors(compact_frame
     assert ("partial (capacity)" in screen.splitlines()[1]) == show_path
 
 
+def test_header_uses_db_read_state_for_a_per_group_sample_cap(compact_frame):
+    compact_frame["groups"]["sessions"]["coverage"] = {"truncated": True}
+    wire = decision_payload(compact_frame, compact_frame["configured_profiles"])
+    assert wire["decision"]["db_read"] == {"state": "ok", "affected": [], "history_sampled": True}
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False)
+    assert screen.splitlines()[1] == "DB discovered ok | history sampled"
+
+
+def test_narrow_title_marks_omitted_fields(compact_frame):
+    compact_frame["_peerhub_version"] = "0.38.0"
+    title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=25).splitlines()[0]
+    assert title.endswith(" ...") and "leads" not in title and "0.38.0" not in title and "10:48Z" not in title
+    assert cell_width(title) < 25
+
+
+def test_pipe_alert_count_points_to_expand(compact_frame):
+    compact_frame["alerts"] = [
+        {"code": "a6", "kind": "store", "subject": "capacity"},
+        {"code": "a5", "kind": "quota", "subject": "ag 3P-7D"},
+    ]
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False)
+    assert "ATTN 2? (--expand)" in screen.splitlines()[0]
+    expanded = render_grouped_frame(compact_frame, view="plain", unicode=False, expand=True)
+    assert "store: capacity" in expanded and "quota: ag 3P-7D" in expanded
+
+
 @pytest.mark.parametrize("width", [20, 32, 47, 48, 64, 80, 100])
 def test_width_and_narrow_path_never_cut_numbers(compact_frame, width):
     compact_frame["configured_profiles"][0]["profile"] = "ag." + "long" * 60
@@ -312,7 +339,7 @@ def test_width_and_narrow_path_never_cut_numbers(compact_frame, width):
     # the narrowest terminals POOLS keeps the pool name and the bar whole; LEFT drops as a column, never as a cut number.
     head = re.escape(FRAME_SECTIONS["pools"])
     pools = re.split(rf"\n(?:-- )?{head} ", screen, maxsplit=1)[1]  # P21: rich with ASCII glyphs draws a rule
-    pools = pools.split("\nPACE(pp)=", 1)[0]
+    pools = re.split(r"\n(?:PACE\(pp\)=|oldest quota age)", pools, maxsplit=1)[0]
     hidden = re.search(r"(?m)^\+(\d+) pools", pools)
     if "LEFT" in pools.splitlines()[0].split():
         assert left(.55) in pools and (left(.89) in pools or hidden)  # G4: LEFT stays whole.
@@ -452,6 +479,7 @@ def test_tick_advances_header_age_and_ttl_without_mutation(compact_frame):
     compact_frame["display_elapsed_seconds"] = 60
     screen = render_grouped_frame(compact_frame, view="plain")
     assert "10:49Z" in screen and "~10m" in screen
+    assert "oldest quota age 10m" in screen.splitlines()[2:]
     assert compact_frame["read_at"] == NOW
 
 
@@ -473,6 +501,7 @@ def test_poolless_probe_does_not_poison_quota_age_or_refresh(compact_frame):
     screen = render_grouped_frame(compact_frame, view="plain")
     assert "next:" not in screen
     assert "probe error" not in screen  # later successful pool evidence supersedes this failed attempt
+    assert "oldest quota age 1m" in screen.splitlines()[2:]
     assert len([line for line in screen.splitlines() if line.startswith(" ag ")]) == 1  # #374: one POOLS row, no PEERS line
     rows[1]["age_seconds"] = 30
     screen = render_grouped_frame(compact_frame, view="plain")

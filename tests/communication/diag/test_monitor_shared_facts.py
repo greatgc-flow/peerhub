@@ -1,11 +1,14 @@
 """One captured read projected through the offline public entry points."""
 import json
+from pathlib import Path
 
 from peerhub.cli.app import main
 from peerhub.cli import monitor
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import decision_payload, render_grouped_frame
 from peerhub.extensions.monitor_alerts import merge_activity_frame
+from peerhub.extensions.monitor_read_model import render_monitor_frame
 from tests.communication.diag.test_diag_plan_339 import DAY, NOW, _item, _report
+from tests.communication.harness.bridge import BridgeHarness
 
 
 def test_monitor_shared_facts(monkeypatch, capsys):
@@ -19,11 +22,12 @@ def test_monitor_shared_facts(monkeypatch, capsys):
                 {"profile": "cc.fable", "fields": {"pools": {"value": ["C-7D", "F-7D"]}}}]
     tally = {"verified_busy": 1, "verified_live": 2, "coverage": "partial", "unregistered": 1}
     activity = {"status": "OK", "data": {"counts": {"running": 4},
-                "run_health": {"run": 3, "overdue": 1, "orphan": 0}, "lead_tally": tally}}
+                "_run_health": {"run": 3, "overdue": 1, "orphan": 0}, "_lead_tally": tally}}
     raw = {"schema_version": "2.0", "status": "PARTIAL", "read_at": NOW,
            "store": {"database_size_bytes": 459591680}, "errors": {"scope_cap": "truncated"},
            "alerts": [], "alert_sources": {"activity": "read"}, "_human_observations": observations,
-           "groups": {"activity": activity, "capacity": {"status": "OK", "data": {"observations": observations}}}}
+           "groups": {"activity": activity, "context": {"status": "OK", "data": {"_lead_tally": tally}},
+                      "capacity": {"status": "OK", "data": {"observations": observations}}}}
 
     def read(_db, groups, **_kw):
         return {**raw, "groups": {group: raw["groups"][group] for group in groups if group in raw["groups"]}}
@@ -40,16 +44,37 @@ def test_monitor_shared_facts(monkeypatch, capsys):
     assert main([*argv, "monitor", "--snapshot", "--json"]) == 0
     snapshot = json.loads(capsys.readouterr().out)
     assert snapshot["schema_version"] == "2.0" and snapshot["status"] == "PARTIAL"
-    assert snapshot["groups"]["activity"] == activity
+    assert snapshot["groups"]["activity"] == {"status": "OK", "data": {"counts": {"running": 4}}}
+    assert snapshot["groups"]["context"] == {"status": "OK", "data": {}}
     decision = snapshot["decision"]
     assert decision["store"]["database_size_bytes"] == snapshot["store"]["database_size_bytes"] == 459591680
     assert "_human_observations" not in snapshot
     assert decision["db_read"] == {"state": "ok", "affected": [], "history_sampled": True}
     assert decision["runs"]["open"] == 4 and decision["leads"] == tally
+    assert decision["runs"]["run"] == 3
     assert decision["plan_absent"] == 1
     child = next(pool for pool in decision["pools"] if pool["ref"].endswith(":F-7D"))
     assert child["parent"] == "quota:cc:C-7D" and child["left_pct"] == .624125 * 100
     assert child["own_left_pct"] == 81
+
+    assert main([*argv, "monitor", "--snapshot", "--group", "activity", "--json"]) == 0
+    legacy, key, rest = capsys.readouterr().out.partition(',"decision":')
+    projected, end = json.JSONDecoder().raw_decode(rest)
+    assert key and projected["leads"] == tally
+    assert (legacy + rest[end:]).encode("utf-8") == (
+        b'{"schema_version":"2.0","status":"PARTIAL","read_at":1794134880.0,'
+        b'"store":{"database_size_bytes":459591680},"errors":{"scope_cap":"truncated"},'
+        b'"alerts":[],"alert_sources":{"activity":"read"},"groups":{"activity":{"status":"OK","data":'
+        b'{"counts":{"running":4}}}},"selected_groups":["activity"],'
+        b'"available_groups":["overview","activity","peers","execution","sessions","usage","context","capacity",'
+        b'"runtime","coverage","store","system"],"preference":{"status":"OK","source":"command","reason":null},'
+        b'"store_selection":{"path":' + json.dumps(str(Path("synthetic.db").resolve())).encode("ascii")
+        + b',"source":"explicit"}}\n'
+    )
+
+    assert main([*argv, "monitor", "--snapshot", "--group", "context", "--json"]) == 0
+    context = json.loads(capsys.readouterr().out)
+    assert context["groups"]["context"]["data"] == {} and context["decision"]["leads"] == tally
 
     assert main([*argv, "monitor", "--cycles", "1", "--json"]) == 0
     for line in capsys.readouterr().out.splitlines():
@@ -71,7 +96,7 @@ def test_monitor_shared_facts(monkeypatch, capsys):
     text = render_grouped_frame(static, view="plain", unicode=False, width=118)
     assert "C-7D" in text and "F-7D" in text and "62.41%" in text
     changed_activity = {**raw, "groups": {"activity": {**activity, "data": {
-        **activity["data"], "lead_tally": {**tally, "verified_busy": 0}, "counts": {"running": 2}}}},
+        **activity["data"], "_lead_tally": {**tally, "verified_busy": 0}, "counts": {"running": 2}}}},
         "errors": {}, "read_at": NOW + 5}
     merged = merge_activity_frame({**raw, "decision": decision}, changed_activity)
     newer = monitor.monitor_json_payload({**merged, "store_selection": snapshot["store_selection"],
@@ -79,3 +104,15 @@ def test_monitor_shared_facts(monkeypatch, capsys):
     assert newer["leads"]["verified_busy"] == 0 and newer["runs"]["open"] == 2
     assert newer["runs"]["read_at"] == NOW + 5 and newer["read_at"] == NOW
     assert newer["pools"] == decision["pools"] and newer["separate_observation_store"]
+
+
+def test_reader_keeps_decision_facts_private(tmp_path):
+    harness = BridgeHarness(tmp_path / "workspace")
+    frame = render_monitor_frame(str(harness.db_path), ["activity"], read_at=NOW)
+    data = frame["groups"]["activity"]["data"]
+    assert data["_run_health"]["run"] == 0 and data["_lead_tally"]["verified_live"] == 0
+    wire = decision_payload(frame, [])
+    assert wire["decision"]["runs"]["run"] == 0 and wire["decision"]["leads"]["verified_live"] == 0
+    assert wire["groups"]["activity"]["data"] == {
+        key: value for key, value in data.items() if key not in {"_run_health", "_lead_tally"}
+    }

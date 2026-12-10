@@ -51,6 +51,16 @@ def decision_payload(payload: dict[str, Any], profiles: list[dict[str, Any]]) ->
     public = {key: value for key, value in payload.items() if key not in {
         "_human_observations", "_human_quota_accounts", "_refresh_outcomes",
     }}
+    groups = as_dict(public.get("groups"))
+    cleaned: dict[str, Any] = {}
+    for name in ("activity", "context"):
+        section = as_dict(groups.get(name))
+        data = as_dict(section.get("data"))
+        if "_lead_tally" in data or "_run_health" in data:
+            cleaned[name] = {**section, "data": {key: value for key, value in data.items()
+                                                 if key not in {"_lead_tally", "_run_health"}}}
+    if cleaned:
+        public["groups"] = {**groups, **cleaned}
     if "decision" in projected:
         public["decision"] = projected["decision"]
     return public

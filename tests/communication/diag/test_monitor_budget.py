@@ -92,7 +92,7 @@ def test_first_cut_above_the_floor_keeps_the_overflow_count(key, total):
     base: dict[str, Any] = (dict(pools=0, running=total, ended=0, groups=["activity"], lead=None) if key == "running"
                             else dict(pools=total, running=0, ended=0, groups=["capacity"]))
     full = fitted(None, **base)
-    notes = sum(line.startswith("next: ") for line in full)
+    notes = sum(line.startswith(("next: ", "oldest quota age ", "min quota ")) for line in full)
     lines = fitted(len(full) - notes, **base)
     noun = "more" if key == "running" else "pools (2 families)"
     rows = sum(("task-" if key == "running" else " cc P") in line for line in lines)

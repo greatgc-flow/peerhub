@@ -39,6 +39,7 @@ def owner_frame():
     return {
         "status": "PARTIAL", "errors": {"scope_cap": "truncated"}, "alert_sources": SOURCES_READ,
         "read_at": READ_AT, "display_elapsed_seconds": 0, "_live_refresh": {"failed_ago": 23},
+        "_refresh_outcomes": {"ag": {"state": "failed", "reason": "probe_failed", "age_s": 23}},
         "store_selection": {"source": "env", "path": "/fixture/.peerhub/core.db"},
         "store": {"schema_version": 4, "database_size_bytes": 459_591_680},
         "_peerhub_version": "0.38.0", "configured_profiles": profiles,

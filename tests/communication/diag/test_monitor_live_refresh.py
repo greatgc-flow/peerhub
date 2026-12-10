@@ -619,6 +619,33 @@ def test_human_monitor_render_caches_nearest_store_selection(monkeypatch):
     assert calls == []
 
 
+def test_scripted_json_keeps_the_per_peer_refresh_outcome(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: {
+        "schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
+    })
+    monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["G-7D"])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
+    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *a: {
+        "status": "FAILED", "observations": [{"kind": "quota", "subject_ref": "ag", "state": "ERROR",
+                                             "payload": {"reason": "quota_probe_delayed_by_load"}}],
+    })
+    assert main(["--db", __file__, "monitor", "--json", "--cycles", "1", "--peers", "ag",
+                 "--group", "capacity"]) == 1
+    initial, complete = map(json.loads, capsys.readouterr().out.splitlines())
+    assert initial["snapshot"]["decision"]["quota_refresh"]["live"] is None
+    assert complete["refresh"] == {"status": "FAILED", "warnings": [], "observations": 1}
+    snapshot = complete["snapshot"]
+    assert "_refresh_outcomes" not in snapshot
+    assert snapshot["decision"]["quota_refresh"]["live"] == {
+        "ag": {"state": "delayed_by_load", "reason": "quota_probe_delayed_by_load",
+               "age_s": 0, "retry_in_s": None},
+    }
+
+
 def test_a_deferred_peer_that_another_process_refreshed_is_not_due_again_at_the_cooldown():
     from peerhub.cli.monitor_refresh import RefreshSchedule
 

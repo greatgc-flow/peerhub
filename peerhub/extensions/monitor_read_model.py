@@ -623,7 +623,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             lead_read = context_activity["leads_read"]
             from peerhub.extensions.monitor_view_model import lead_tally
 
-            context_activity["lead_tally"] = lead_tally(context_activity, running_leads, now)
+            context_activity["_lead_tally"] = lead_tally(context_activity, running_leads, now)
             if activity_data is not None and scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
                 inspection.pop("lead")
                 inspection["reason"] = "lead_read_error"
@@ -642,7 +642,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             )
             context_data["lead_coverage"] = context_activity.get("leads_read") if context_activity else None
             if activity_data is None and context_activity is not None:
-                context_data["lead_tally"] = context_activity["lead_tally"]
+                context_data["_lead_tally"] = context_activity["_lead_tally"]
             if session_page is not None and session_scope is not None:
                 evidence = _session_evidence(activity_data or {"leads": []}, sessions, session_page, session_scope, now)
                 context_data["session_evidence"] = evidence
@@ -650,7 +650,6 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             if retained_source != actor_scope or "context" in errors or "sessions" in errors:
                 retained_source = None
         if activity_data is not None:
-            activity_data["run_health"] = activity_data.pop("_run_health")
             for lead in activity_data["leads"]:
                 lead.pop("_key", None)
                 if not human and lead["session"] is not None:

@@ -540,7 +540,10 @@ def test_live_status_packs_refresh_and_countdown_after_store_origin(
     screen = render_grouped_frame(round2_frame, width=width, view=_view(expand), expand=expand)
     title, status, *body = screen.splitlines()
     assert status.startswith("DB long-source-label ok")
-    assert "22:25Z" in title
+    if width == 40:
+        assert title.endswith(" …")
+    else:
+        assert "22:25Z" in title
     assert refresh_state in status
     countdown = f"refresh in {seconds}s"
     assert screen.count(countdown) == 1

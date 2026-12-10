@@ -335,7 +335,7 @@ def test_7_height_limited_tty_cuts_from_the_bottom_and_names_the_count(peers_fra
     peers_frame["groups"]["peers"]["status"] = "ERROR"
 
     tall = render_grouped_frame(peers_frame, view="plain", width=80, height=80)
-    assert tall.startswith("PeerHub") and tall.splitlines()[1] == "DB unknown ok"
+    assert tall.startswith("PeerHub") and tall.splitlines()[1] == "DB unknown partial (peers)"
     assert tall.index("PEERS [ERROR]") < tall.index("EXECUTION [OK]")
     assert "database read failed" in tall and "[unrecognized group]" not in tall
     short = render_grouped_frame(peers_frame, view="plain", width=80, height=7)

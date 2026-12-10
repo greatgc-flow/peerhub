@@ -11,7 +11,8 @@ from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_alerts, group_error, unread_sources
 from peerhub.cli.monitor_format import (
-    is_reset_pending, limit_pool_families, na_reason, ordered_pools, pool_family_ranges, pool_gap, pool_heading,
+    display_min_quota, is_reset_pending, limit_pool_families, na_reason, ordered_pools, pool_family_ranges, pool_gap,
+    pool_heading,
 )
 from peerhub.cli.monitor_layout import (
     as_dict,
@@ -44,13 +45,14 @@ from peerhub.cli.monitor_quota_view import (
     selected_quota_readings,
 )
 from peerhub.cli.profile_stats import usable_line, usable_lines
-from peerhub.cli.quota_format import early_restart_lines, format_reset_credits
+from peerhub.cli.quota_format import early_restart_lines, format_left_percent, format_reset_credits
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import billing_summary
 from peerhub.cli.monitor_system_view import system_lines
 from peerhub.cli.monitor_tokens_view import monitor_token_lines
 from peerhub.extensions.diag_quota import quota_stale_line
+from peerhub.extensions.monitor_view_model import monitor_read_state
 from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, oldest_measured_quota_age
 
 
@@ -165,18 +167,25 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     age = oldest + elapsed if oldest is not None else None
     refresh_state = clean_text(payload.get("refresh_state") or "")
     next_refresh = finite_number(payload.get("next_refresh_in"))
+    decision = as_dict(payload.get("decision"))
+    outcomes = as_dict(as_dict(decision.get("quota_refresh")).get("live"))
+    refresh_reasons: list[str] = []
+    for peer, outcome in outcomes.items():
+        item = as_dict(outcome)
+        if reason := item.get("reason"):
+            state = clean_text(item.get("state") or "unknown").replace("_", " ")
+            outcome_age = finite_number(item.get("age_s"))
+            when = f" {compact_age(outcome_age)} ago" if outcome_age is not None else ""
+            refresh_reasons.append(f"refresh {clean_text(peer)} {state}{when} ({clean_text(reason)})")
     progress = (live_quota_status({"age": age, **live_refresh}, refresh_state, unicode).partition(" ")[2].split(" | ")
                 if live_refresh else [refresh_state, f"refresh in {max(0, int(next_refresh))}s" if next_refresh is not None else ""])
+    if refresh_reasons:
+        progress = [*refresh_reasons, *(field for field in progress if not field.startswith("refresh failed "))]
 
-    errors = as_dict(payload.get("errors"))
-    failed = sorted(clean_text(key) for key in errors if key != "scope_cap")
-    sampled = errors.get("scope_cap") == "truncated"
-    status = str(payload.get("status") or "unknown").lower()
-    if failed and status not in {"failed", "error"}:
-        status = "partial"
-    elif sampled and not failed and status == "partial":
-        status = "ok"
-    db_state = status + (f" ({', '.join(failed)})" if failed else "")
+    db_read = as_dict(decision.get("db_read")) or monitor_read_state(payload)[0]
+    affected = ", ".join(clean_text(key) for key in cast(list[str], db_read.get("affected", [])))
+    db_state = clean_text(db_read.get("state") or "unknown") + (f" ({affected})" if affected else "")
+    sampled = bool(db_read.get("history_sampled"))
     db_label = f"DB {source}"
     db_url = payload.get("_db_url")
     quota_age = progress.pop() if live_refresh.get("failed_ago") is not None else ""
@@ -200,7 +209,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     busy_leads = sessions.leads if sessions else None
     counts = as_dict(group_data(groups, "activity").get("counts"))
     count = format_count(counts.get("running"))
-    lead_tally = as_dict(as_dict(payload.get("decision")).get("leads"))
+    lead_tally = as_dict(decision.get("leads"))
     coverage = lead_tally.get("coverage")
     leads = "?/?"
     if coverage in ("complete", "partial"):
@@ -217,26 +226,31 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     unread = unread_sources(payload)
     alert_count = f"{len(alerts)} {'alert' if len(alerts) == 1 else 'alerts'}" + ("?" if unread else "")
     health = f"ATTN {len(alerts)}{'?' if unread else ''}" if alerts else alert_count
+    alert_hint = "(--expand)" if alerts and not (expand or adaptive) else ""
     if paint:
         health = paint_role(health, "warn" if alerts else "ok")
         brand = paint_role(brand, "title")
-    title = sep.join(field for field in (brand, clock, f"{count} running", f"leads {leads}", health) if field)
+    running = f"{count} running"
+    title = sep.join(field for field in (brand, clock, running, f"leads {leads}", health) if field)
     if cell_width(title) > width:
-        title = sep.join(field for field in (brand, clock, f"{count} running", health) if field)
-    if cell_width(title) > width:
-        title = sep.join((brand, f"{count} running", health))
-    if cell_width(title) > width:
-        title = sep.join(("PeerHub", f"{count} running", health))
-    if cell_width(title) > width:
-        title = sep.join((health, f"{count} running"))
-    if cell_width(title) > width:
-        title = health
+        marker = "…" if unicode else "..."
+        for fields in ((brand, clock, running, health), (brand, running, health),
+                       ("PeerHub", running, health), (running, health), (health,)):
+            title = sep.join(field for field in fields if field) + f" {marker}"
+            if cell_width(title) <= width:
+                break
+    alert_note = ""
+    if alert_hint:
+        if cell_width(title) + len(alert_hint) + 1 <= width:
+            title += f" {alert_hint}"
+        else:
+            alert_note = alert_hint
     if guide_url := payload.get("_guide_url"):
         gap = width - cell_width(title) - cell_width(GUIDE_TEXT)
         if gap >= 2:
             title += " " * gap + osc_link(guide_url, GUIDE_TEXT)
 
-    pool_notices: list[str] = []
+    pool_notices = [alert_note] if alert_note else []
     if policy := payload.get("_dispatch_policy"):
         pool_notices.append(clean_text(policy))
     if "peers" in selected_ids:
@@ -253,6 +267,12 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     pool_notices.extend(overflow_status)
     if quota_age:
         pool_notices.append(quota_age)
+    elif not live_refresh and "capacity" in selected_ids and age is not None:
+        pool_notices.append(f"oldest quota age {compact_age(age)}")
+    if "capacity" in selected_ids and (minimum := display_min_quota(rows)):
+        value = format_left_percent(minimum["left_pct"] / 100)
+        aged = " aged" if minimum["aged"] else ""
+        pool_notices.append(f"min quota {minimum['pool']} {value}{aged}")
     warnings = [f"Warning: {warning}" for warning in _safe_refresh_warning_labels(payload.get("refresh_warnings"))]
     refresh_peers: set[str] = set()
     if quota_selected:  # #328: a peer's newest quota probe failed before it named a pool

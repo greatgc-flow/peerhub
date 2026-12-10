@@ -81,7 +81,9 @@ def test_rich_header_keeps_ram_in_system(width: int):
     }
     screen = render_grouped_frame(payload, width=width, height=3, view="rich")
     header = screen.splitlines()
-    assert len(header) == 2 and header[0].startswith("PeerHub 0.32.0")
+    assert len(header) == 2 and header[0].startswith("PeerHub")
+    assert ("0.32.0" in header[0]) == (width >= 40)
+    assert header[0].endswith(" …") == (width < 80)
     assert ("23:31Z" in header[0]) == (width == 80)
     assert header[1] == "DB unknown unknown"
     assert "RAM" not in screen

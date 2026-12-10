@@ -367,7 +367,8 @@ def test_attn_carries_a_question_mark_when_a_source_was_not_read(frame, sources,
     # The header marks incomplete alert coverage. The pane identifies the affected sources.
     frame["alert_sources"].update(sources)
     frame["alerts"] = [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H", "age_s": None, "severity": "high"}]
-    assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].endswith(head.removesuffix(" |"))
+    title = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0]
+    assert title.endswith(f'{head.removesuffix(" |")} (--expand)')
     alerts = alert_pane(frame)[1:]
     reasons = {"not_selected": "not selected", "stale": "stale", "error": "read failed",
                "unknown": "unknown (no 7-day pool has a number)"}

@@ -57,7 +57,8 @@ def _group_data(groups: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return _mapping(_mapping(groups.get(name)).get("data"))
 
 
-def _read_state(snapshot: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+def monitor_read_state(snapshot: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Classify read faults and evidence coverage independently of the frame clock."""
     groups = _mapping(snapshot.get("groups"))
     errors = _mapping(snapshot.get("errors"))
     faults = sorted({key for key, value in errors.items() if value != "truncated" or key != "scope_cap"}
@@ -172,12 +173,12 @@ def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
                              profile_inputs: Mapping[str, list[str]], store_selection: Mapping[str, Any],
                              refresh: Mapping[str, Any] | None = None) -> MonitorViewModel:
     """Project sanitized monitor evidence at a single clock. The caller supplies scoped quota observations."""
-    db_read, coverage = _read_state(snapshot)
+    db_read, coverage = monitor_read_state(snapshot)
     groups = _mapping(snapshot.get("groups"))
     activity = _group_data(groups, "activity")
     context = _group_data(groups, "context")
     counts = _mapping(activity.get("counts"))
-    health = _mapping(activity.get("run_health"))
+    health = _mapping(activity.get("_run_health"))
     runs = {"open": counts.get("running"),
             **{key: health.get(key) for key in ("run", "overdue", "orphan", "stalled", "stall_unknown")},
             "coverage": coverage["activity"],
@@ -200,7 +201,7 @@ def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
     separate = observation_path not in {None, store_selection.get("path")}
     return MonitorViewModel(pools, {"read_at": read_at, "store": selection, "db_read": db_read,
                                   "coverage": coverage, "separate_observation_store": separate,
-                                  "runs": runs, "leads": activity.get("lead_tally") if activity else context.get("lead_tally"),
+                                  "runs": runs, "leads": activity.get("_lead_tally", context.get("_lead_tally")),
                                   "quota_refresh": {"stored": refresh_rows, "live": refresh,
                                                     "stored_omitted": max(0, len(stored) - len(refresh_rows))},
                                   "pools": [_pool_decision(row, read_at) for row in visible[:DECISION_POOL_CAP]],

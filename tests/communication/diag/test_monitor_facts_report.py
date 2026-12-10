@@ -75,7 +75,7 @@ def test_newer_drift_report_wins_over_older_ok_reports(store):
     report, expanded, compact = _facts(store)
     assert report["status"] == "needs_recheck"
     assert "Facts: needs_recheck (ag: unknown_pool: new-pool)" in expanded
-    assert compact.endswith("ATTN 1?")  # A7: `peers` alone does not read the asks
+    assert compact.endswith("ATTN 1? (--expand)")  # A7: `peers` alone does not read the asks
 
 
 def test_no_capacity_row_with_report_keeps_the_fallback(store):

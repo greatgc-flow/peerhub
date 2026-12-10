@@ -222,7 +222,7 @@ def test_no_color_keeps_the_rich_layout_with_unicode_and_no_sgr(monkeypatch):
     screen = rich(full_payload(), color=True, width=120)
     assert "\x1b" not in screen and screen == bare
     assert f"── {POOLS_HEAD} 9" in screen and "█" in screen and U["ok"] in screen and " · " in screen.splitlines()[0]
-    assert screen.splitlines()[0].endswith("· ATTN 2")
+    assert screen.splitlines()[0].endswith("· ATTN 2 (--expand)")
     assert screen.splitlines()[1] == "DB env ok"
 
 
@@ -268,7 +268,8 @@ def test_line_1_ends_with_alert_health(unread, alert_count, health, role):
     payload["alerts"] = [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H",
                           "age_s": None, "severity": "high"}] * alert_count
     line = rich(payload).splitlines()[0]
-    assert line.endswith(f"\x1b[{monitor_layout.RICH_SGR[role]}m{health}\x1b[0m")
+    hint = " (--expand)" if alert_count else ""
+    assert line.endswith(f"\x1b[{monitor_layout.RICH_SGR[role]}m{health}\x1b[0m{hint}")
     assert strip(line).startswith("PeerHub · 23:46Z · 0 running · leads ?/? · ")
 
 def test_line_1_places_the_clock_between_brand_and_activity():
@@ -280,9 +281,9 @@ def test_narrow_header_drops_lead_count_then_clock_before_running_or_alerts():
     payload = full_payload()
     wide, medium, narrow = [rich(payload, width=width, color=False).splitlines()[0]
                             for width in (80, 40, 30)]
-    assert wide == "PeerHub · 23:46Z · 4 running · leads ?/? · ATTN 2"
-    assert medium == "PeerHub · 23:46Z · 4 running · ATTN 2"
-    assert narrow == "PeerHub · 4 running · ATTN 2"
+    assert wide == "PeerHub · 23:46Z · 4 running · leads ?/? · ATTN 2 (--expand)"
+    assert medium == "PeerHub · 23:46Z · 4 running · ATTN 2 …"
+    assert narrow == "4 running · ATTN 2 …"
     payload.pop("read_at")
     assert "23:46Z" not in rich(payload, color=False).splitlines()[0]
 
@@ -666,7 +667,7 @@ def test_a_capacity_read_error_stays_an_error(sources):
     payload["alerts"] = [{"code": "a6", "kind": "store", "subject": "capacity: OperationalError", "age_s": None,
                           "severity": "high"}]
     lines = plain(payload).splitlines()
-    assert lines[0].endswith("| ATTN 1?") and lines[1] == "DB env partial (capacity)"
+    assert lines[0].endswith("| ATTN 1? (--expand)") and lines[1] == "DB env partial (capacity)"
     assert "/w/.peerhub/core.db" not in "\n".join(lines)
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
     assert "store: capacity: OperationalError" in expanded and "path /w/.peerhub/core.db" in expanded
@@ -693,7 +694,7 @@ def test_quota_first_rich_frame_keeps_quota_and_live_activity_within_24_rows():
 def test_narrow_quota_first_header_shows_running_even_when_alert_labels_compete():
     screen = rich(full_payload(), color=False, width=64, height=23)
     verdict = screen.splitlines()[0]
-    assert verdict.startswith("PeerHub") and verdict.endswith("ATTN 2")
+    assert verdict.startswith("PeerHub") and "ATTN 2" in verdict
     assert "4 running" in verdict and "gone:" not in verdict
     assert cell_width(verdict) < 64
 

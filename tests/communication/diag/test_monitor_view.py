@@ -233,7 +233,7 @@ def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame)
 
     assert "CONTEXT [" not in rendered
     assert "no_context_measurement" not in rendered
-    assert rendered.splitlines()[1].startswith("DB unknown partial")
+    assert rendered.splitlines()[1].startswith("DB unknown ok")
     assert "Coverage: partial" in rendered
 
 
