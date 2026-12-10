@@ -43,7 +43,7 @@ passes, send the NW session this live checklist:
 1. Check `peerhub --version`.
 2. Read `peerhub diag --plan` text and JSON.
 3. Run one `peerhub ask` smoke per family.
-4. Capture one `peerhub monitor --once` frame.
+4. Capture one `peerhub monitor --snapshot` frame.
 
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.

@@ -35,7 +35,8 @@ writes, resolve the findings from the permissions check.
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
 - **Packets for read-only reviewers.** A reviewer without tools (an inline or file-only ask in a private empty
-  workspace, or an API peer) gets the material inline, under a size limit (about 25 KB), and the brief says
+  workspace, or an API peer) gets the material inline, under the 12 KB packet limit in the
+  [brief contract](#sync-before-work), and the brief says
   "READ-ONLY. No tools; answer in chat." A code review packet carries the diff or the full file, never a prose
   summary of it. For repo reviews in plan mode, the reviewer may run the grant-qualified commands the brief lists
   (`git status --short` and the named `python -m pytest <node> -q -p no:cacheprovider`).
@@ -66,8 +67,6 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 | Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
 | Test | Focused regression and edge-case checks. See [local verification](../CONTRIBUTING.md#development-setup). | `effort` | — |
 | Review | Independent findings on the diff | the design stage's usual tier | the usual tier is insufficient for a hard review: one top-tier seat |
-
-Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557); the current release is v0.38.0.
 
 A follow-up keeps its stream only at the stage's tier: a mechanical edit (wording, cards, renames, recorded results)
 goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
@@ -241,7 +240,7 @@ can run the missing check.
 - Freeze the item first (commit, file list, content hash). Review one item at a time.
 - Each vote is AGREE or OBJECT on that hash. It carries its findings and one negative test: an input that would break
   the item, and whether it fails safely.
-- Use at most two review rounds. Apply the [reviewer SAFETY definition](roles/reviewer.md#gate-review-or-vote), tag the rest EDGE. Only SAFETY blocks. Use the second round to confirm fixes. Defer EDGE findings
+- Follow the review-round limit and confirmation scope in the [reviewer role](roles/reviewer.md#gate-review-or-vote). Only SAFETY blocks; defer EDGE findings
   and rethink the approach if a SAFETY finding remains open.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
