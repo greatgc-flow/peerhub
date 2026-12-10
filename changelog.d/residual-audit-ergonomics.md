@@ -1,0 +1,2 @@
+- Residual audit packets inherit the approved read root's permissions and include the diagnostic plan sources and explicit field evidence instructions. Ingest accepts a prose preamble before the bound reply header and names the expected batch in mismatch errors (#862, #881).
+- Residual audit capture creates missing output parents and uses the fixture clock for peer registration. Native visual comparisons normalize temporary fixture database paths while retaining the original evidence (#879).
