@@ -1,1 +1,2 @@
 - Fix `field-check` to verify packet-local evidence and source IDs in existing sealed field ingests (#871).
+- `residual_view_field field-check --annotation-capture` accepts a full lane-A capture, so a recapture that adds native frames reuses the earlier capture's ingests for unchanged cases.

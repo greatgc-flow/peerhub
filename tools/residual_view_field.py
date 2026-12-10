@@ -612,7 +612,7 @@ def field_check(capture: Path, out: Path, *, git: Path = audit.ROOT, baseline: P
         lineage = {"baseline_sha256": binding["baseline_sha256"], "delta_sha256": delta_sha}
     else:
         changes = [{"key": list(key), "status": "new"} for key in sorted(current.fields)]
-    partitions = [_capture(path, git, {"A1", "A2"}) for path in annotation_captures]
+    partitions = [_capture(path, git, {"A", "A1", "A2"}) for path in annotation_captures]
     rows = _field_rows(current, git, old, changes, ingests, partitions, declarations, removal_records)
     meta = {**current.binding, **lineage, "capture_sha256": current.seal, "count": len(rows)}
     roots = [git, capture, *ingests, *annotation_captures]
