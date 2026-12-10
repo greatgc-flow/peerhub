@@ -1,5 +1,8 @@
 usage: peerhub result [-h] [--full] [--json] ID
 
+Read a verified ask result. By default, a verified result shows its locator, prompt ID, usage and
+a short preview of the first nonblank reply line.
+
 positional arguments:
   ID          Prompt ID, reply ID, STREAM@POSITION or run ID
 

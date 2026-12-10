@@ -87,8 +87,9 @@ def test_explain_ag_leads_with_recipe_and_records_open_observation(capsys):
     out = capsys.readouterr().out
     assert out.splitlines()[0].startswith("ag-recipe:")
     recipe = next(lesson for lesson in load_lessons() if lesson["id"] == "ag-recipe")
-    for needle in ('--query-file and say "no tools"', "trusted project root", "--writable on every turn",
-                   "start a new stream with the content inlined", "docs/adapters/ag.md"):
+    for needle in ('--query-file and say "no tools"', "trusted project root", "--writable for pytest, pyright and every writing turn",
+                   "confirmed read-only denial", "new stream and request ID", "peerhub explain writes-and-uncertain",
+                   "docs/adapters/ag.md"):
         assert needle in recipe["fix"], needle
     assert "#302" in recipe["issue"] and "#140" in recipe["issue"]
 
@@ -161,7 +162,7 @@ def test_review_recipe_links_the_pr_gates_and_runs_snapshot_check():
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
     assert main(["explain", "instruction-diet"]) == 0
-    assert "peerhub diag --plan once per session" in " ".join(capsys.readouterr().out.split())
+    assert "peerhub diag --plan once per turn" in " ".join(capsys.readouterr().out.split())
 
 
 def test_exit_codes_wrap_without_splitting_the_unregistered_peer_mapping(capsys):
@@ -199,12 +200,13 @@ def test_new_and_moved_lesson_content():
     """#366 A1/A4/A5: subagents, cx tmp_path limits, expanded ACCOUNTS, votes and timeouts."""
     by_id = {lesson["id"]: lesson for lesson in load_lessons()}
     sub = by_id["peer-subagents"]["fix"]
-    for needle in ("Agent tool", "spawn_agent", "names that tool explicitly", "invoke_subagent",
+    for needle in ("Supported CLI peers", "Agent tool", "spawn_agent", "names that tool explicitly", "invoke_subagent",
                    "no /loop-style persistence", "same peer quota", "disjoint task", "one merged final report"):
         assert needle in sub, needle
     assert "#361" in by_id["peer-subagents"]["issue"]
     cx_fix = by_id["cc-allow-rules"]["fix"]
-    assert "tmp_path tests as NOT RUN" in cx_fix and "docs/adapters/cx.md" in cx_fix
+    assert "If scratch is unavailable, report affected tmp_path nodes as NOT RUN" in cx_fix
+    assert "docs/adapters/cx.md" in cx_fix
     cx_doc = " ".join(Path("docs/adapters/cx.md").read_text(encoding="utf-8").split())
     for needle in ("Tests that use `tmp_path` cannot run", "`--basetemp`", "measured 2026-11-14 on Python 3.15",
                    "Never add shims or temporary folders"):
@@ -235,7 +237,8 @@ def test_ag_adapter_holds_the_full_recipe():
     for needle in ("one task per ask", "Verify Flash-tier claims", "30,000 on Windows",
                    "120,000 elsewhere", "use cc/cx on a separate stream", "new request ID",
                    "temporary or scratch directory", "reviews and votes need no `--writable`", "workspace-wide edit approval",
-                   "after an empty or `denied_empty` reply", "agy auto-denies", "three re-tests"):
+                   "after an empty or `denied_empty` reply from a confirmed read-only denial",
+                   "agy auto-denies", "three re-tests"):
         assert needle.casefold() in doc.casefold(), needle
 
 
@@ -255,7 +258,7 @@ def test_ag_recipe_names_allow_list_scope_and_cx_lesson_holds_the_cx_facts():
                    "reader asks must be launched by the orchestrator",
                    "use checkpoint receipts and a silence timeout",
                    "runtime_error can leave partial edits"):
-        assert needle in cx["fix"], needle
+        assert needle.casefold() in cx["fix"].casefold(), needle
     assert "#391" in cx["issue"] and {"store", "checkpoint", "runtime_error"} <= set(cx["keywords"])
     assert [lesson["id"] for lesson in lookup_lessons("ag allow-list scope")] == ["ag-recipe"]
     assert [lesson["id"] for lesson in lookup_lessons("cx checkpoint")] == ["cc-allow-rules"]
@@ -304,7 +307,7 @@ def test_readme_documents_the_builtin_peers_and_guide_points_to_setup():
     assert "never downloads or runs an installer" in section
     rows = {line.split("`")[1]: line for line in section.splitlines() if line.startswith("| `")}
     assert set(rows) == set(BUILTIN_PEER_KINDS)
-    assert "for: setup, " in render_guide()
+    assert "`peerhub explain setup`" in render_guide()
     for peer, (tool, page) in SETUP_TOOLS.items():
         assert f"`{tool}` CLI" in rows[peer] and page in rows[peer] and f"`{tool} --version`" in rows[peer], peer
     assert "`ant auth login`" in rows["ca"] and ANT_WINDOWS in rows["ca"]
@@ -396,7 +399,8 @@ def test_catalog_and_rendering():
         assert all(lesson.values())
         rendered = render_lesson(lesson)
         if not lesson.get("aliases"):
-            assert len(lesson["fix"].splitlines()) <= 2
+            limit = {"writes-and-uncertain": 4, "exit-codes": 8}.get(lesson["id"], 2)
+            assert len(lesson["fix"].splitlines()) <= limit
         assert lesson["issue"] in rendered
 
 
@@ -497,4 +501,25 @@ def test_onboarding_is_the_first_guide_topic(capsys):
     order = [lesson["fix"].index(step) for step in steps]
     assert order == sorted(order)
     assert main(["guide"]) == 0
-    assert "for: setup, " in capsys.readouterr().out
+    guide = capsys.readouterr().out
+    assert guide.index("peerhub diag --plan") < guide.index("peerhub --db DB ask")
+    assert re.findall(r"peerhub explain ([a-z-]+)", guide)[0] == "setup"
+
+
+@pytest.mark.parametrize(("topic", "prefix"), [
+    ("collaboration", "peerhub batch run"),
+    ("batch-shell-crlf", "peerhub batch run"),
+    ("independent-peer-votes", "peerhub batch run"),
+    ("writes-and-uncertain", "peerhub monitor abandon"),
+    ("writes-and-uncertain", "peerhub ask"),
+])
+def test_lesson_work_loop_examples_parse(topic, prefix):
+    import shlex
+
+    from peerhub.cli.app import build_parser
+
+    (lesson,) = lesson_by_id(topic)
+    command, = re.findall(r"`(" + re.escape(prefix) + r" [^`]+)`", lesson["fix"])
+    args = build_parser().parse_args(["2" if word == "n" else word for word in shlex.split(command)[1:]])
+    if topic == "independent-peer-votes":
+        assert args.task_class == "vote"

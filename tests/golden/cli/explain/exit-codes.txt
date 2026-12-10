@@ -1,21 +1,25 @@
 exit-codes: CLI exit codes and error output
-  Symptom: A command returned an exit code or error.
+  Symptom: A command returned an exit code.
   Fix: Ask returns 0 for delivery, terminal replay or a valid dry run, 1 for uncertainty or delivery
   failure (including denied_empty or session_lost), 1 for an unregistered peer (peer_not_found), 2
   for syntax, invalid selectors or idempotency conflict, and 3 for a compare-and-swap conflict.
-  Batch run returns 0 for a valid dry run or all tasks completed and 1 for an invalid manifest or
-  unsuccessful tasks. An empty terminal reply without an error exits 0 in ask and 1 in batch
-  (UNVERIFIED). Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a
+       - Batch run returns 0 for a valid dry run or all tasks completed and 1 for an invalid
+  manifest or unsuccessful tasks. An empty terminal reply without an error exits 0 in ask and 1 in
+  batch (UNVERIFIED).
+       - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a
   storage/read fault (including PARTIAL reports), 5 for an unavailable store, and 6 for an
   unsupported schema version. A missing alternate --observation-db with a healthy main store gives
-  health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag health returns 1 for a missing stream. Update
-  --check returns 0. Update --plan returns 0 when ready, 1 if an ask is or may be running, and 4/5/6
-  for an unreadable/missing/incompatible store. Explain returns 0 for a match or 2 for an invalid
-  topic or profile. Profile commands return 1 for invalid TOML. Monitor snapshot/watch use 0 for
-  success, 1 for an agy token-use stop or failed final refresh, and the diag store codes. Monitor
-  open and outcome return 1 for an unknown ask (ask_not_found). Invalid arguments exit 2.
-  Observation refresh returns 0 for OK or 1 otherwise. Shared store errors use the diag store codes.
-  Coded errors appear on stderr as [code] message; next: ... With --json, ask errors and invalid
-  manifests can include code and message on stdout. Other reports use command-specific JSON. See
-  peerhub explain CODE.
+  health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag health returns 1 for a missing stream.
+       - Update --check returns 0. Update --plan returns 0 when ready, 1 if an ask is or may be
+  running, and 4/5/6 for an unreadable/missing/incompatible store.
+       - Explain returns 0 for a match or 2 for an invalid topic or profile. Profile commands return
+  1 for invalid TOML.
+       - Monitor snapshot/watch use 0 for success, 1 for an agy token-use stop or failed final
+  refresh, and the diag store codes. Monitor open and outcome return 1 for an unknown ask
+  (ask_not_found).
+       - Observation refresh returns 0 for OK or 1 otherwise. Shared store errors use the diag store
+  codes.
+       - Invalid arguments exit 2. Coded errors appear on stderr as [code] message; next: ... With
+  --json, ask errors and invalid manifests can include code and message on stdout. See peerhub
+  explain CODE.
   Issue: #446

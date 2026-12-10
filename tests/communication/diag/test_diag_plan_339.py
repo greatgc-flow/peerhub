@@ -390,6 +390,23 @@ def test_cli_brief_plan_prints_usable_rows_and_one_blocked_line(monkeypatch, cap
     assert captured.err == ""
 
 
+@pytest.mark.parametrize(("groups", "reason"), [
+    ([], "no pool rows in scope"),
+    ([("unknown", "no_observation")], "missing quota evidence"),
+    ([("unknown", "probe_failed")], "unknown"),
+    ([("excluded", "no_observation"), ("stale", "reading_aged"), ("rest", None), ("n/a", None)],
+     "excluded, n/a, rest, stale"),
+])
+def test_brief_plan_explains_why_no_pools_are_shown(groups, reason):
+    from peerhub.cli.diag_cmd import render_plan_brief
+
+    pools = [{"peer": "cx", "pool": "X-7D", "group": group, "quota_reason": quota_reason}
+             for group, quota_reason in groups]
+    assert render_plan_brief({"pools": pools}).splitlines() == [
+        f"no eligible or blocked pools: {reason} (see peerhub diag --plan)", "blocked: -",
+    ]
+
+
 @pytest.mark.parametrize("status,error,code", [("PARTIAL", None, 4), ("FAILED", "SchemaVersionError: v99", 6)])
 def test_cli_plan_exit_codes(plan_store, capsys, monkeypatch, status, error, code):
     from peerhub.extensions.diag import ReadonlyDiag

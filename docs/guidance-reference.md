@@ -157,7 +157,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 1
 - **Meaning**: A concurrent ask operation or active lease currently holds the delivery claim for this peer and stream.
-- **Why**: Only one caller can execute an ask turn per peer and stream at a time to prevent concurrent dispatch races. Wait for the active turn to finish, or use a distinct --stream for genuinely separate parallel work. If your own earlier ask looked cut off because your tool stopped waiting, it may still be running: wait for the claim to end, then rerun the identical command with the same --request-id; a completed turn replays its stored reply; otherwise follow the returned uncertainty guidance (ask_uncertain or ask_blocked_uncertain) (lesson caller-timeout-claim-held).
+- **Why**: Only one caller can execute an ask turn per peer and stream at a time to prevent concurrent dispatch races. Wait for the active turn to finish, or use a distinct --stream for genuinely separate parallel work. If your earlier ask looked cut off, check diag running and diag health --stream ID --peer PEER in the same store. An identical command with the same --request-id replays a settled reply. If execution is unresolved, follow peerhub explain writes-and-uncertain. See peerhub explain caller-timeout-claim-held.
 - **Safe Recovery Actions**:
   1. `peerhub diag health --stream STREAM_ID`: Inspect store connectivity and stream activity (note: diag health checks store and stream records, not active in-memory leases or claims) (Prerequisites: Wait for the active turn or lease timeout to expire.)
 - **Avoid**: Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs.

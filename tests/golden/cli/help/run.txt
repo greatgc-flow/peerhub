@@ -12,3 +12,11 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Machine-readable JSON output
+
+Disabled by default. Set PEERHUB_RUN_WORKER=1 to enable.
+Use the same caller and store throughout:
+  peerhub run submit STREAM --request-key ID --ask-json JSON
+  peerhub run work
+  peerhub run await --timeout 30  (or peerhub run inbox)
+  peerhub result RUN_ID --full
+  peerhub run ack CURSOR          (from the last inbox row read)

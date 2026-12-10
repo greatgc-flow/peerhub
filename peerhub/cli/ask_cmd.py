@@ -87,7 +87,9 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--final-only", action="store_true",
                             help="Print only the final response, status, ask ID and session handle as compact JSON (execution only)")
     ask_parser.add_argument("--receipt-only", action="store_true",
-                            help="Print bounded status, review evidence and a stored reply locator as compact JSON")
+                            help="Print bounded status and review evidence as compact JSON. "
+                                 "Read a stored reply with peerhub result ID --full, using rows[0].response_record_id "
+                                 "or, if absent, rows[0].evidence_ref (the prompt ID).")
     ask_parser.add_argument("--quiet", action="store_true", help="Print one ASK-RESULT line and the final reply (execution only)")
     ask_parser.add_argument("--verbose", action="store_true", help="Show the reply and detailed execution notices")
     ask_parser.add_argument("--response-out", metavar="FILE", help="Write the final reply as UTF-8 and suppress its text on stdout")
@@ -98,10 +100,12 @@ def register_ask_parser(subparsers: Subparsers) -> None:
 def register_outcome_parser(subparsers: Subparsers) -> None:
     outcome = subparsers.add_parser("outcome", help="Append an outcome correction to a stored ask")
     outcome.add_argument("ask_id", help="Ask ID from the receipt or requested_record_id in ask JSON")
-    outcome_meanings = {"accepted": "used the result", "rejected": "declined the result", "retried": "attempted the ask again"}
+    outcome_meanings = {"accepted": "used the result", "rejected": "discarded the result as unusable",
+                        "retried": "attempted the ask again"}
     outcome.add_argument("outcome", choices=list(outcome_meanings), metavar="{" + ",".join(outcome_meanings) + "}",
                          help="Record how you handled the ask. "
-                              + ", ".join(f"{choice} ({meaning})" for choice, meaning in outcome_meanings.items()))
+                              + ", ".join(f"{choice} ({meaning})" for choice, meaning in outcome_meanings.items())
+                              + ". Leave sound unused replies unmarked.")
 
 
 def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:

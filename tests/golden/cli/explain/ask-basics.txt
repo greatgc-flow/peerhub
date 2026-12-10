@@ -1,7 +1,9 @@
 ask-basics: Ask basics: stream reuse, long asks, tiers, transport
   Symptom: A caller needs the reuse pattern, the tier choice, the long-ask behaviour or the transport options that the short guide states only as decisions.
-  Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn; start a
-       new stream for a new task or each independent vote. Use --dry-run to preview the ask. See
+  Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn. Start a
+       new stream for each new task or independent vote. Use --query-file for file prompts and
+       --dry-run to preview the ask. For tier choice, see peerhub explain parallel-quota and peerhub
+       profile show PROFILE. For long asks, see peerhub explain ask-timeouts. See
        docs/commands.md#ask for flags, transport and timeouts.
        - Image asks: one fresh stream per brief, at most 20 images, each output named after its
          image ID; a resumed image stream loses the image-to-output pairing (40/40 on the first
