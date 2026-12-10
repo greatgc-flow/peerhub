@@ -1,1 +1,0 @@
-- Pin host-upgrade tests to a fixed UTC clock, cover blackout overlap after PyPI lag, and include lease-check time in the first-attempt blackout horizon.

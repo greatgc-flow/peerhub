@@ -1,1 +1,0 @@
-- ag grant: allow a final `.` path on rg searches, because a pathless rg reads the open stdin pipe under agy and hangs until the ask times out; the brief now tells ag to end every rg with `.` (#875).

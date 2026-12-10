@@ -1,1 +1,0 @@
-- Allow a release version to be re-cut after a closed unmerged preparation PR when its remote branch has been deleted and `--abandon-stale` is supplied.

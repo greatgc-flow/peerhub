@@ -1,1 +1,0 @@
-- Preserve legacy monitor JSON outside `decision`, show history sampling and per-peer refresh reasons, and restore compact alert guidance, quota age, and minimum quota. Mark shortened titles.

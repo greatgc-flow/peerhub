@@ -1,2 +1,0 @@
-- Clarify quota planning, batch votes, receipt lookup and interrupted asks in the CLI guide and lessons. Add runnable follow-up and run worker examples, and show why an empty brief plan has no eligible or blocked pools.
-- Clarify that callers choose batch concurrency with `--max-parallel` and that clone-dependent checks stay UNKNOWN in the Windows cx sandbox.

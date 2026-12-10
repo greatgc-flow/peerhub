@@ -1,1 +1,0 @@
-- Bind merged B visual proof directly to a release cut when both sides name the same commit and tree and the verdicts cover its exact sealed capture. Retire a waiver when the final verdict passes and an earlier verdict recorded the waived defect on that case.

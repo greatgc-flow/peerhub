@@ -1,2 +1,0 @@
-- Fix failed-job CI reruns by accepting shard reports from different successful attempts of the same run and tested commit (#921).
-- Ignore successful shard artifacts from attempts before that shard's last failure.
