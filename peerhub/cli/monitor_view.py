@@ -11,7 +11,8 @@ from peerhub.cli.monitor_compact import (
     frame_bytes,
 )
 from peerhub.cli.monitor_document import Row, build_document, document_lines, frame_columns
-from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width
+from peerhub.cli.monitor_format import pool_order
+from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width, dict_items
 from peerhub.cli.monitor_links import (
     GUIDE_TEXT,
     file_link_url,
@@ -20,7 +21,54 @@ from peerhub.cli.monitor_links import (
     monitor_links_enabled,
     osc_link,
 )
-from peerhub.cli.monitor_quota_view import display_retired_windows, with_retained_quota
+from peerhub.cli.monitor_quota_view import (
+    _compact_pool, display_retired_windows, frame_consumers, with_retained_quota,
+)
+from peerhub.core.scalars import finite_number
+from peerhub.extensions.monitor_view_model import build_monitor_view_model, persisted_refresh
+
+
+def project_monitor(payload: dict[str, Any]) -> dict[str, Any]:
+    """Prepare quota once and attach the shared facts at the frame's current clock."""
+    display = display_retired_windows(payload)
+    capacity = as_dict(as_dict(as_dict(display.get("groups")).get("capacity")).get("data"))
+    observations = dict_items(display.get("_human_observations", capacity.get("observations")))
+    display = with_retained_quota(display)
+    read_at = finite_number(display.get("read_at"))
+    if read_at is None:
+        return display
+    now = read_at + (finite_number(display.get("display_elapsed_seconds")) or 0)
+    model = build_monitor_view_model({**display, "_persisted_refresh": persisted_refresh(observations)},
+                                     read_at=now, profile_inputs=frame_consumers(display),
+                                     store_selection=as_dict(display.get("store_selection")),
+                                     refresh=display.get("_refresh_outcomes"))
+    return {**display, "decision": model.decision, "_monitor_model": model}
+
+
+def decision_payload(payload: dict[str, Any], profiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Attach only the public projection, preserving all legacy grouped evidence."""
+    projected = project_monitor({**payload, "configured_profiles": profiles})
+    public = {key: value for key, value in payload.items() if key not in {
+        "_human_observations", "_human_quota_accounts", "_refresh_outcomes",
+    }}
+    if "decision" in projected:
+        public["decision"] = projected["decision"]
+    return public
+
+
+def _frame_facts(payload: dict[str, Any]) -> FrameFacts:
+    model = payload.get("_monitor_model")
+    if model is None:
+        return FrameFacts.read(payload)
+    groups = as_dict(payload.get("groups"))
+    capacity = as_dict(as_dict(groups.get("capacity")).get("data"))
+    observations = dict_items(payload.get("_human_observations", capacity.get("observations")))
+    quota = [item for item in observations if item.get("kind", "quota") == "quota" and item.get("pool_ref")]
+    rows = [_compact_pool(row) for row in model.pools]
+    rows.sort(key=lambda row: pool_order(str(row["peer"]), str(row["pool"])))
+    return FrameFacts(groups, finite_number(payload.get("read_at")),
+                      finite_number(payload.get("display_elapsed_seconds")) or 0,
+                      frame_consumers(payload), observations, quota, rows)
 
 
 def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bool,
@@ -31,7 +79,7 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     compact = not (expand or adaptive)
     if not frame_columns(width, compact) or (height is not None and height <= FRAME_TRAILING_ROWS):
         return []
-    facts = FrameFacts.read(payload)
+    facts = _frame_facts(payload)
     rich = view == "rich"
     paint = color and rich and "NO_COLOR" not in os.environ
     if expand and not adaptive and height is None:  # static --expand prints every row of the document (design 08 D3)
@@ -52,7 +100,7 @@ def prepare_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[
     enabled = view == "rich" and links and monitor_links_enabled(os.environ)
     guide_url = guide_link_url(os.environ) if enabled else None
     store = as_dict(payload.get("store_selection"))
-    return {**with_retained_quota(display_retired_windows(payload)),
+    return {**project_monitor(payload),
             "_guide_url": guide_url,
             "_state_doc_url": guide_text_url({}) if enabled else None,
             "_db_url": file_link_url(store.get("path")) if enabled else None,
@@ -67,7 +115,7 @@ def document_rows(payload: dict[str, Any], *, view: str = "rich", color: bool = 
     payload = prepare_payload(payload, view=view, links=links)
     rich = view == "rich"
     layout = "expand" if expand else "adaptive" if adaptive else "compact"
-    return build_document(payload, FrameFacts.read(payload), layout=layout, width=width, height=height, folds=folds,
+    return build_document(payload, _frame_facts(payload), layout=layout, width=width, height=height, folds=folds,
                           rich=rich, paint=color and rich and "NO_COLOR" not in os.environ, unicode=unicode,
                           keep=text_encoding)
 

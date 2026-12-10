@@ -24,6 +24,7 @@ from peerhub.extensions.observation_model import (
     INCONCLUSIVE_QUOTA_STATES,
     MEASUREMENT_KEYS,
     NOT_REPORTED_REASON,
+    QUOTA_PROJECTION_SAMPLE_COUNT_SQL,
     FreshnessPolicy,
     ObservationCorruptError,
     account_text as _account_text,
@@ -471,7 +472,11 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
         payload: object = json.loads(row["payload_json"])
     except ValueError:
         return display
-    reason = cast(dict[str, Any], payload).get("reason") if isinstance(payload, dict) else None
+    facts = cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
+    capture = display.get("last_measurements") or {}
+    if capture.get("account_scope") != facts.get("account_scope"):
+        return display
+    reason = facts.get("reason")
     fresh_disabled = (isinstance(reason, str) and reason.startswith(DISABLED_REASON)
                       and now - int(row["effective_at_us"]) / 1_000_000 < FreshnessPolicy().ttl_for("quota"))
     if not isinstance(reason, str) or not (reason.startswith(NOT_REPORTED_REASON) or fresh_disabled):
@@ -480,6 +485,39 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
     return {**display, "state": "ABSENT", "stored_state": "ABSENT", "reason": reason, "measurements": None,
             "age_seconds": max(0.0, now - int(row["effective_at_us"]) / 1_000_000),
             "last_measurements": None, "resets_at": None, "reset_in_seconds": None, "projection": {}}
+
+
+def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], evidence: dict[str, sqlite3.Row],
+                   now: float) -> dict[str, sqlite3.Row]:
+    """Recover the reader's last quota reading when the newest rollup came from a different account."""
+    from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
+
+    scopes: dict[str, str | None] = {}
+    requests: list[tuple[str, str, str, str]] = []
+    for item in originals:
+        row = evidence.get(item["observation_id"])
+        if row is None or not item.get("pool_ref") or item.get("kind") != "quota":
+            continue
+        raw = json.loads(row["payload_json"])
+        if not isinstance(raw, dict) or not raw.get("account_scope"):
+            continue
+        peer = item["peer_id"]
+        if peer not in scopes:
+            scopes[peer] = probe_quota_scope(peer)
+        if (scope := scopes[peer]) and foreign_scope(raw, scope):
+            requests.append((item["observation_id"], peer, item["pool_ref"], scope))
+    if not requests:
+        return {}
+    return {row["replaced"]: row for row in conn.execute(
+        "SELECT json_extract(request.value,'$[0]') AS replaced,o.*,"
+        + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples "
+        "FROM json_each(?) request JOIN observations o ON o.capture_seq=(SELECT s.capture_seq "
+        "FROM observations s WHERE s.kind='quota' AND s.subject_ref=json_extract(request.value,'$[1]') "
+        "AND s.resource_pool_ref=json_extract(request.value,'$[2]') AND s.effective_at_us<=? "
+        "AND (CASE WHEN json_valid(s.payload_json) THEN COALESCE(json_extract(s.payload_json,'$.account_scope'),'') END) "
+        "IN ('',json_extract(request.value,'$[3]')) ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1)",
+        (json.dumps(requests), round(now * 1_000_000)),
+    )}
 
 
 def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: list[dict[str, Any]], now: float
@@ -498,8 +536,24 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
         ids = [item["observation_id"] for item in observations]
         evidence = quota_evidence_rows(conn, ids, now)
         by_id = {row["observation_id"]: row for row in evidence}
+        scoped = _local_rollups(conn, observations, by_id, now)
+        prior = ({row["observation_id"]: row for row in quota_evidence_rows(
+            conn, [row["observation_id"] for row in scoped.values()], now)} if scoped else {})
         for item in observations:
             row = by_id.get(item["observation_id"])
+            if (local := scoped.get(item["observation_id"])) is not None:
+                try:
+                    observation, seq = row_to_observation(local)
+                except ObservationCorruptError as exc:
+                    raise sqlite3.DataError("invalid scoped quota observation") from exc
+                freshness = evaluate_observation(observation, seq, round(now * 1_000_000), FreshnessPolicy())
+                item = {**item, "observation_id": observation.observation_id, "source": observation.source,
+                        "state": freshness.state.value, "stored_state": freshness.stored_state.value,
+                        "observed_at": observation.observed_at, "captured_at": observation.captured_at,
+                        "effective_at_us": local["effective_at_us"], "age_seconds": freshness.age_seconds,
+                        "ttl_seconds": freshness.ttl_seconds, "reason": observation.payload.get("reason"),
+                        "measurements": None, "projection": {}, "reset_in_seconds": None}
+                row = prior.get(observation.observation_id)
             raw: dict[str, Any] = json.loads(row["payload_json"]) if row is not None else {}
             display = {**item, "last_measurements": raw, "resets_at": raw.get("resets_at"),
                        "projection_samples": row["samples"] if row else 0}

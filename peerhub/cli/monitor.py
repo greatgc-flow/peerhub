@@ -48,7 +48,7 @@ class _MonitorHelpFormatter(argparse.HelpFormatter):
 def _lead_reader(**facts: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The lead sessions of the registered Claude Code folders (#376 A-1); looked up at call time, so tests isolate it."""
     from peerhub.extensions import lead_sessions
-    return lead_sessions.read_leads(lead_sessions.lead_dirs(os.environ), **facts)
+    return lead_sessions.read_leads(lead_sessions.lead_dirs(os.environ), include_headless=True, **facts)
 
 
 def register_monitor_parser(subparsers: Any) -> None:
@@ -183,6 +183,18 @@ def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> 
     # The caller workspace and both owner files are part of the cache key.
     peers = sorted(dispatch_exclusions())
     return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
+
+
+def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    from peerhub.cli.monitor_view import decision_payload
+
+    path = Path(payload["store_selection"]["path"]).resolve()
+    workspace = path.parent.parent if path.parent.name == ".peerhub" else path.parent
+    try:
+        profiles = _cached_profiles(str(workspace), _profile_fingerprints(workspace))
+    except (OSError, ValueError):
+        profiles = []
+    return decision_payload(payload, profiles)
 
 
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool, nearest_store: str | None = None) -> dict[str, Any]:
@@ -399,7 +411,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             with storage_errors():
                 return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                             lead_reader=_lead_reader,
-                                            efficiency=expand and not args.json, sample_system=not watch_system)
+                                            efficiency=expand and not args.json, sample_system=not watch_system,
+                                            decision_evidence=args.json)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
                     "errors": {"schema": "SchemaVersionError"}}
@@ -508,13 +521,15 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             if warning_count:
                 payload["refresh_warnings"] = warnings
         if args.json:
+            payload = monitor_json_payload(payload)
             print(json.dumps({"schema_version": "2.0", "cycle": cycle, "phase": phase, "refresh": refresh,
                               "snapshot": payload}, ensure_ascii=True, separators=(",", ":")), flush=True)
         else:
             write_frame(payload)
         return read_code(payload)
 
-    def redraw(state: str | None = None, *, live_refresh: dict[str, Any] | None = None) -> None:
+    def redraw(state: str | None = None, *, live_refresh: dict[str, Any] | None = None,
+               refresh_outcomes: dict[str, Any] | None = None) -> None:
         """Redraw the latest activity and age the quota facts since their full read, consistently in line 1 and POOLS."""
         if last_payload is None:
             return
@@ -524,6 +539,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         display["display_elapsed_seconds"] = max(0.0, monotonic() - last_frame_monotonic)
         if live_refresh is not None:
             display["_live_refresh"] = live_refresh
+        if refresh_outcomes is not None:
+            display["_refresh_outcomes"] = refresh_outcomes
         write_frame(display)
 
     def watch_live() -> int:
@@ -612,6 +629,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):
                     job = RefreshJob.start(args, due, required=required,
                                            retry=tuple(peer for peer in due if schedule.failed(peer)))
+                    if job is None:
+                        schedule.deferred(due, now)
                     job_started = now
                 if last_payload is not None:
                     last_payload["refresh_warnings"] = warnings
@@ -620,7 +639,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     "next_in": schedule.next_in(now) if collect else None,
                     "peers": job.peers if job is not None else (), "elapsed": now - job_started,
                     "failed_ago": schedule.failed_ago(now), "retry_in": schedule.retry_in(now),
-                })
+                }, refresh_outcomes=schedule.outcomes(now, active=job.peers if job is not None else (),
+                                                       started=job_started) if collect else None)
                 if stop:
                     return 1
                 if payload is not None and read_code(payload) == 6:
@@ -718,7 +738,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
             before = getattr(args, "session_before", None)
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                            lead_reader=_lead_reader, efficiency=expand and not args.json,
-                                           session_after=getattr(args, "session_after", None),
+                                           session_after=getattr(args, "session_after", None), decision_evidence=args.json,
                                            **({"session_before": before} if before is not None else {}))
     except SessionPageError as exc:
         error_line("invalid_session_cursor", str(exc), "peerhub monitor --snapshot --json")
@@ -737,7 +757,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     payload["preference"] = preference
     payload["store_selection"] = {"path": args.db, "source": getattr(args, "db_source", "unknown")}
     if args.json:
-        print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
+        print(json.dumps(monitor_json_payload(payload), ensure_ascii=True, separators=(",", ":")))
     else:
         _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
     if _read_failed(payload) or payload["status"] == "FAILED":

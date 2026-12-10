@@ -151,6 +151,7 @@ class RefreshSchedule:
         self._evidence_due: dict[str, float] = {}
         self._retry_at: dict[str, float] = {}
         self._failed_at: dict[str, float] = {}
+        self._outcomes: dict[str, tuple[str, str | None, float]] = {}
 
     def update(self, readings: Sequence[Mapping[str, Any]], now: float) -> None:
         from peerhub.extensions.observation_model import ABSENT_FACT_REASONS
@@ -197,30 +198,65 @@ class RefreshSchedule:
     def retry_in(self, now: float) -> float | None:
         return max(0, min(map(self._due_at, self._failed_at)) - now) if self._failed_at else None
 
-    def deferred(self, peers: Sequence[str], now: float) -> None:
+    def deferred(self, peers: Sequence[str], now: float, *, lock: bool = True) -> None:
         self._retry_at.update(dict.fromkeys(peers, now + QUOTA_REFRESH_COOLDOWN_SECONDS))
+        if lock:
+            self._outcomes.update(dict.fromkeys(peers, ("lock_deferred", "refresh_lock", now)))
 
     def completed(self, peers: Sequence[str], result: Mapping[str, Any], now: float) -> None:
+        from peerhub.extensions.monitor_view_model import refresh_outcome
+
         reported: dict[str, set[str]] = {}
         failed_peers: set[str] = set()
+        incomplete_peers: set[str] = set()
+        delayed: set[str] = set()
         for item in result.get("observations", []):
             if item.get("kind") != "quota":
                 continue
             peer = item["subject_ref"]
             pool = item.get("resource_pool_ref")
+            payload = item.get("payload") or {}
+            if refresh_outcome(item["state"], payload.get("reason") or payload.get("condition"))[0] == "delayed_by_load":
+                delayed.add(peer)
             if pool and item["state"] in {"MEASURED", "ABSENT"}:
                 reported.setdefault(peer, set()).add(pool)
-            else:
+            elif item["state"] == "ERROR":
                 failed_peers.add(peer)
+            else:
+                incomplete_peers.add(peer)
         for peer in peers:
-            pools = reported.get(peer)
-            complete = pools is not None and self.required[peer] <= pools
-            if result["status"] not in {"OK", "PARTIAL"} or peer in failed_peers or not complete or self._evidence_due[peer] <= now:
+            alias = ALIASES.get(peer, peer)
+            pools = reported.get(peer, reported.get(alias))
+            if peer in delayed or alias in delayed:
+                state, reason = "delayed_by_load", "quota_probe_delayed_by_load"
+            elif result["status"] not in {"OK", "PARTIAL"} or peer in failed_peers or alias in failed_peers:
+                state, reason = "failed", "worker_exception" if result.get("_worker_exception") else "probe_failed"
+            elif pools is None or not self.required[peer] <= pools:
+                state, reason = "incomplete", "missing_windows"
+            elif peer in incomplete_peers or alias in incomplete_peers:
+                state, reason = "incomplete", "probe_incomplete"
+            elif self._evidence_due.get(peer, now) <= now:
+                state, reason = "incomplete", "stale_commit"
+            else:
+                state, reason = "measured", None
+            self._outcomes[peer] = state, reason, now
+            if state != "measured":
                 self._failed_at[peer] = now
-                self.deferred((peer,), now)
+                self.deferred((peer,), now, lock=False)
             else:
                 self._failed_at.pop(peer, None)
                 self._retry_at.pop(peer, None)
+
+    def outcomes(self, now: float, *, active: Sequence[str] = (), started: float = 0.0) -> dict[str, Any]:
+        rows: dict[str, Any] = {}
+        for peer in self.required:
+            state, reason, at = self._outcomes.get(peer, ("unavailable", None, None))
+            if peer in active:
+                state, reason, at = "refreshing", None, started
+            due = self._due_at(peer)
+            rows[peer] = {"state": state, "reason": reason, "age_s": None if at is None else max(0.0, now - at),
+                          "retry_in_s": max(0.0, due - now) if peer in self._retry_at else None}
+        return rows
 
 
 class RefreshJob:
@@ -282,7 +318,7 @@ class RefreshJob:
                         self.result = result
         except Exception as exc:
             if not self.cancelled():
-                self.result = {"status": "FAILED", "warnings": [type(exc).__name__]}
+                self.result = {"status": "FAILED", "warnings": [type(exc).__name__], "_worker_exception": True}
         finally:
             self._release()
 

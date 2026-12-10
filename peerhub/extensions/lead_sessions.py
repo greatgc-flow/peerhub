@@ -102,7 +102,8 @@ def process_ticks(pid: int, *, os_name: str | None = None) -> int | None:
 
 def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str], created: Probe,
                ticks: Probe = process_ticks, os_name: str = sys.platform,
-               host: str | None = None, context_evidence: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+               host: str | None = None, context_evidence: bool = False,
+               include_headless: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read}.
 
     A folder whose sessions cannot be listed (or that fails unexpectedly) makes the state `error`; the next folder is
@@ -116,7 +117,8 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
     for base in dirs[:LEAD_DIRS_CAP]:
         try:
             kept.update(_read_folder(base, kept, counts, now=now, text_on=text_on, secrets=secrets,
-                                     created=created, ticks=ticks, domain=domain, context_evidence=context_evidence))
+                                     created=created, ticks=ticks, domain=domain, context_evidence=context_evidence,
+                                     include_headless=include_headless))
         except Exception:  # _Unreadable for the sessions folder; anything else is a defect that must not stop the frame
             failed = True
     state = "error" if failed else "partial" if counts["unreadable"] + counts["not_read"] else "read"
@@ -125,7 +127,7 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
 
 def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, int], *, now: float, text_on: bool,
                  secrets: list[str], created: Probe, ticks: Probe, domain: str,
-                 context_evidence: bool) -> dict[str, dict[str, Any]]:
+                 context_evidence: bool, include_headless: bool) -> dict[str, dict[str, Any]]:
     """The rows of one folder by session id: new sessions, and whole rows that replace an unconfirmed row of `kept`."""
     names = _candidates(base, counts)
     if not names:
@@ -136,8 +138,11 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
     transcripts: dict[str, tuple[Read | None, int | None]] = {}
     for name in names:
         item = _candidate(base, name, counts, created)
-        if item is None or item.get("kind") != "interactive" or not isinstance(item.get("entrypoint"), str) \
-                or item["entrypoint"].startswith("sdk-"):
+        if item is None:
+            continue
+        entrypoint = item.get("entrypoint")
+        headless = item.get("kind") != "interactive" or not isinstance(entrypoint, str) or entrypoint.startswith("sdk-")
+        if headless and not include_headless:
             continue
         sid = item["sessionId"]
         known = rows.get(sid) or kept.get(sid)  # only a kept row hides a later file of the same session (a dead file never does)
@@ -158,6 +163,8 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
         facts = _tail_facts(tail[0], tail[1], text_on, context_evidence=context_evidence) if tail else {}
         facts["session_start_tokens"] = start
         row = _row(item, alive, tail[2] if tail else None, facts, windows, text_on, secrets)
+        if headless:
+            row["_requires_caller"] = True
         if context_evidence:
             evidence = _inspection_context(facts.get("context_evidence"), windows, secrets, cut=bool(tail and tail[1]))
             if tail is None:

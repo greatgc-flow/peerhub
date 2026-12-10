@@ -590,7 +590,17 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
                 + snapshot + b"}\n",
     }
     captured = capsys.readouterr()
-    assert captured.out.encode("utf-8") == expected[mode]
+    output = captured.out
+    if mode == "json":
+        import json
+
+        events = [json.loads(line) for line in output.splitlines()]
+        for event in events:
+            decision = event["snapshot"].pop("decision")
+            assert decision["coverage"]["capacity"] == "unknown" and decision["pools"] == []
+            assert decision["leads"] is None and decision["runs"]["open"] is None
+        output = "".join(json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n" for event in events)
+    assert output.encode("utf-8") == expected[mode]
     assert captured.err == ""
 
 

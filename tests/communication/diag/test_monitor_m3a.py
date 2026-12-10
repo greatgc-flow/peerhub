@@ -161,7 +161,11 @@ def test_plan_monitor_and_snapshot_share_frozen_evidence(monkeypatch: pytest.Mon
     snap = json.loads(capsys.readouterr().out)
     assert app.main(["diag", "--plan", "--json", "--monitor", "--observation-db", "observations.db"]) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert {key: value for key, value in plan.items() if key != "monitor"} == default
+    assert {key: value for key, value in plan.items() if key not in {"monitor", "decision"}} == {
+        key: value for key, value in default.items() if key != "decision"}
+    assert default["decision"]["separate_observation_store"] is False
+    assert plan["decision"] == plan["monitor"]["decision"]
+    assert plan["decision"]["separate_observation_store"] is True
     for key in ("schema_version", "selected_groups", "groups", "alerts", "alert_sources", "errors"):
         assert plan["monitor"][key] == snap[key]
     assert reads[-1][0] == "work.db"

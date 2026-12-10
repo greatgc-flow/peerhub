@@ -41,7 +41,8 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
     "session_receipts": {"usage_normalization"},
     "monitor_read_model": {"adapters", "ask_budgets", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
-                           "monitor_sessions", "monitor_system", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
+                           "monitor_sessions", "monitor_system", "monitor_view_model", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
+    "monitor_view_model": {"observation_model", "pool_health", "quota_read_model", "quota_windows"},
     "monitor_activity": {"adapters", "caller", "diag_running", "lead_sessions", "liveness", "monitor_queries", "monitor_sessions",
                          "monitor_values"},
     "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_values"},
@@ -170,7 +171,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "run_launcher", "followup_delivery",
-          "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values",
+          "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
           "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (

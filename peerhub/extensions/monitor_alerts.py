@@ -107,7 +107,9 @@ def merge_activity_frame(snapshot: dict[str, Any], activity: dict[str, Any]) -> 
         elif alert["code"] not in ("a1", "a2"):
             others.append(alert)
     # The activity-only read supplies store failures first, then activity incidents.
-    return {**snapshot, "groups": {**snapshot["groups"], "activity": activity["groups"]["activity"]},
+    merged = {key: value for key, value in snapshot.items() if key != "decision"}
+    return {**merged, "groups": {**snapshot["groups"], "activity": activity["groups"]["activity"]},
+            "_activity_read_at": activity.get("read_at"),
             "status": "PARTIAL" if errors else "OK", "errors": errors, "alert_sources": sources,
             "alerts": failures + activity["alerts"] + others}
 

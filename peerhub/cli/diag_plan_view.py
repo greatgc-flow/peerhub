@@ -182,17 +182,10 @@ def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
             "ram_total_gib": data.get("ram_total_gb"), "gpus": gpus}
 
 
-def _leads(frame: Mapping[str, Any] | None) -> list[int] | None:
-    leads = (_group_data(frame, "activity") or {}).get("leads")
-    if not isinstance(leads, list):
-        return None
-    rows = cast(list[dict[str, Any]], leads)
-    return [sum((finite_number(lead.get("running")) or 0) > 0 for lead in rows), len(rows)]
-
-
 def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None,
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
-                  include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None) -> dict[str, Any]:
+                  include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
+                  pool_filter: bool = False) -> dict[str, Any]:
     """The design 08 decision fields. `caps` is the workspace pact's (total, per-peer kind) start caps; without a
     pact the caps stay None. No offline source gives the latest release, so the upgrade state stays unknown."""
     read_at = float(cast(float, data["read_at"]))
@@ -221,12 +214,16 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
             for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))]
     if alerts is not None:
         alerts[:0] = _cap_alerts(rows)
+    shared = (frame or {}).get("decision")
+    leads = shared.get("leads") if shared else None
     return {
         "read_at": read_at,
         "host": _host(frame, version),
         "running": {"used": load.get("active"), "cap": total},
         "peers": rows,
-        "leads": _leads(frame),
+        "leads": None if leads is None else [leads["verified_busy"], leads["verified_live"]],
+        "monitor_decision": shared,
+        "pool_filter": pool_filter,
         "start_admission": {peer: {"allowed": decision.allowed, "reason": decision.reason}
                             for peer, decision in admission.items()} or None,
         "alerts": alerts,
@@ -250,6 +247,8 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
+    if decision.get("monitor_decision") is not None and streams is None:
+        fields["decision"] = decision["monitor_decision"]
     return fields
 
 
@@ -267,7 +266,7 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
     shown = pools[:SUMMARY_POOLS_CAP]
     evidence = {pool["ref"]: {"quota_reason": pool["quota_reason"], "last_observation": pool["last_observation"]}
                 for pool in shown if "quota_reason" in pool}
-    return {"v": "2.0", "at": _utc(decision["read_at"]),
+    summary = {"v": "2.0", "at": _utc(decision["read_at"]),
             "run": [decision["running"]["used"], decision["running"]["cap"]],
             "peers": {row["peer"]: [row["used"], row["cap"]] for row in decision["peers"]},
             "leads": decision["leads"],
@@ -279,6 +278,25 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
             "pools_omitted": max(0, len(pools) - SUMMARY_POOLS_CAP),
             "pick": None if pick is None else [pick["profile"], pick["pool"]],
             "usable": decision["usable"], "more": SUMMARY_MORE}
+    if (shared := decision.get("monitor_decision")) is not None and shared["coverage"]["capacity"] != "unknown":
+        order = {row["ref"]: index for index, row in enumerate(pools)}
+        shared_pools = [row for row in shared["pools"] if not decision["pool_filter"] or row["ref"] in order]
+        shared_pools.sort(key=lambda row: order.get(row["ref"], len(order)))
+        rows = []
+        for pool in shared_pools:
+            reset = pool["resets_in_s"]
+            rows.append([pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
+                         None if reset is None else format_duration(reset),
+                         None if pool["resets_at"] is None else _utc(pool["resets_at"]),
+                         pool["action"], pool["parent"]])
+        summary.update(pool_cols=[*SUMMARY_POOL_COLS, "parent"], pools=rows[:SUMMARY_POOLS_CAP],
+                       pools_omitted=shared["pools_omitted"] + max(0, len(rows) - SUMMARY_POOLS_CAP),
+                       lead_coverage=(shared["leads"] or {}).get("coverage", "unknown"),
+                       run_open=shared["runs"]["open"], db_read=shared["db_read"]["state"],
+                       capacity=shared["coverage"]["capacity"])
+        if shared["separate_observation_store"]:
+            summary["separate_observation_store"] = True
+    return summary
 
 
 def _count(value: object) -> str:

@@ -450,6 +450,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          session_after: str | None = None,
                          sample_system: bool = True, session_before: int | str | None = None,
                          observation_db: str | None = None, load: Mapping[str, object] | None = None,
+                         decision_evidence: bool = False,
                          ) -> dict[str, Any]:
     """Read grouped monitor facts using query-only SQLite transactions.
 
@@ -570,8 +571,12 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 "sample_size": sample_size, "truncated": is_truncated,
                 "reason": "query_error" if group_status == "ERROR" else "sample_cap" if is_truncated else None,
             }
-        human_observations, quota_age = (monitor_quota.read_human_quota(quota_conn, groups, quota.observations, now)
-                                         if human else ([], {}))
+        human_observations, quota_age = [], {}
+        if human or decision_evidence and set(groups) & {"capacity", "peers"}:
+            try:
+                human_observations, quota_age = monitor_quota.read_human_quota(quota_conn, groups, quota.observations, now)
+            except sqlite3.Error as exc:
+                errors["capacity"] = type(exc).__name__
         scope = None
         if efficiency and ("activity" in groups or "context" in groups):
             try:
@@ -616,6 +621,9 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                                   context_evidence=True,
                                                   inspect=inspect_leads if scope is not None and activity_data is not None else None)
             lead_read = context_activity["leads_read"]
+            from peerhub.extensions.monitor_view_model import lead_tally
+
+            context_activity["lead_tally"] = lead_tally(context_activity, running_leads, now)
             if activity_data is not None and scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
                 inspection.pop("lead")
                 inspection["reason"] = "lead_read_error"
@@ -633,6 +641,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 generations=(session_page or {}).get("generations", {}), lineage=workspace_generation(str(Path(db_path).resolve())),
             )
             context_data["lead_coverage"] = context_activity.get("leads_read") if context_activity else None
+            if activity_data is None and context_activity is not None:
+                context_data["lead_tally"] = context_activity["lead_tally"]
             if session_page is not None and session_scope is not None:
                 evidence = _session_evidence(activity_data or {"leads": []}, sessions, session_page, session_scope, now)
                 context_data["session_evidence"] = evidence
@@ -640,6 +650,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             if retained_source != actor_scope or "context" in errors or "sessions" in errors:
                 retained_source = None
         if activity_data is not None:
+            activity_data["run_health"] = activity_data.pop("_run_health")
             for lead in activity_data["leads"]:
                 lead.pop("_key", None)
                 if not human and lead["session"] is not None:
@@ -667,9 +678,9 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 **({"_efficiency": inspection} if efficiency else {}),
                 **({"_retained_session_source": retained_source,
                     "_retained_session_scope": retained_scope} if retained_source is not None else {}),
-                **({"_peerhub_version": __version__,
-                    "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
-                    "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
+                **({"_peerhub_version": __version__, "_human_peer_pools": mapped_pools, **quota_age} if human else {}),
+                **({"_human_observations": human_observations, "_human_quota_accounts": quota.accounts}
+                   if human or decision_evidence else {})}
     finally:
         if quota_conn is not conn:
             quota_conn.close()
