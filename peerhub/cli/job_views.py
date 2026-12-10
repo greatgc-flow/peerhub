@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, cast
 
 from peerhub._reply_completeness import linked_reply_proof_sql
 from peerhub.cli.store_select import report_missing_store
@@ -163,9 +163,9 @@ def _workspace_comparison(conn: sqlite3.Connection, delivery: str, generation: s
     count_valid = type(count) is int and count == lower if complete is True else count is None
     if (before is None or after is None or before > after or type(complete) is not bool
             or type(lower) is not int or lower < 0 or not count_valid
-            or not isinstance(paths, list) or type(omitted) is not int or omitted < 0 or len(paths) + omitted != lower):
+            or not isinstance(paths, list) or type(omitted) is not int or omitted < 0 or len(cast("list[object]", paths)) + omitted != lower):
         return unknown
-    shown = [clean_text(path)[:EVIDENCE_PATH_CHARS] for path in paths[:EVIDENCE_PATHS] if isinstance(path, str)]
+    shown = [clean_text(path)[:EVIDENCE_PATH_CHARS] for path in cast("list[object]", paths)[:EVIDENCE_PATHS] if isinstance(path, str)]
     return {"status": "complete" if complete else "partial", "comparison_complete": complete, "changed_count": count,
             "changed_count_lower_bound": lower, "paths": shown, "paths_omitted": lower - len(shown),
             "before_at_s": before, "after_at_s": after}
