@@ -123,6 +123,11 @@ A pending entry reports `queued_worker_unavailable` until `PEERHUB_RUN_WORKER=1 
 | `diag readiness` | Cached profile readiness. `READY` requires fresh positive verified quota and a matching terminal delivery. Legacy account-scope readings are historical. A pool's remaining value expires at its reset even when its observation is still fresh. The text shows a scoped pool's own remaining quota and any effective parent limit. |
 | `diag running` | Lease-active asks, with caller relation `mine`, `other` or `unknown`. The peer filter applies before the limit. A lease can outlast the process. See [caller ownership](lessons.md#identify-your-sessions-running-asks-caller-ownership). |
 | `diag integrity` | Full SQLite integrity check, which may take time. |
+| `store` | Maintain a settled store. |
+| `store retarget` | Run `peerhub store retarget --from OLD --to NEW` to preview stored path changes. Use absolute roots and add `--json` for structured output. |
+
+Stop all store users before adding `--apply`. Use native absolute paths, with the old root absent and the new directory present. The command requires a supported store and Bridge registry schema and verifies a backup beside the database before changing paths.
+Tombstoned sessions, hashed bindings and digests retain their original values. Exact resume can still reject moved sessions. Restore by copying the backup over the settled database while all store users are stopped.
 
 `peerhub diag --stale-roots` counts current, stale and foreign stored paths by field and lists the ten most frequent missing root prefixes. Add `--json` for structured output.
 The current root is the workspace containing the selected `.peerhub` directory, or the caller's working directory for other store locations. Override it with `--workspace PATH`.

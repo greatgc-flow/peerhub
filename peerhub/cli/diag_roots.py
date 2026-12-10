@@ -57,7 +57,7 @@ class _Report(TypedDict):
     dry_run: str
 
 
-def _absolute_path(value: object) -> PurePath | None:
+def absolute_path(value: object) -> PurePath | None:
     if not isinstance(value, str) or "\0" in value:
         return None
     if Path(value).is_absolute():
@@ -74,10 +74,10 @@ def _paths(value: object, key: str) -> list[PurePath]:
         for part in key.split("."):
             value = cast(dict[str, object], value).get(part) if isinstance(value, dict) else None
     values = cast(list[object], value) if key == "add_dirs" and isinstance(value, list) else [value]
-    return [path for item in values if (path := _absolute_path(item)) is not None]
+    return [path for item in values if (path := absolute_path(item)) is not None]
 
 
-def _collect(conn: sqlite3.Connection) -> dict[str, tuple[_PathRole, Counter[PurePath]]]:
+def stored_path_counts(conn: sqlite3.Connection) -> dict[str, tuple[_PathRole, Counter[PurePath]]]:
     sources: dict[str, tuple[_PathRole, Counter[PurePath]]] = {}
     for (table, column), fields in _SOURCES.items():
         columns = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
@@ -136,12 +136,9 @@ def _other_prefix(path: PurePath, role: _PathRole, workspaces: set[PurePath]) ->
     return first_missing
 
 
-def _scan(conn: sqlite3.Connection, workspace_root: Path, store_selection: dict[str, str]) -> _Report:
-    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if version > SUPPORTED_SCHEMA_VERSION:
-        raise SchemaVersionError(future_schema_message(version, SUPPORTED_SCHEMA_VERSION))
-
-    sources = _collect(conn)
+def classify_stored_paths(
+    sources: dict[str, tuple[_PathRole, Counter[PurePath]]], workspace_root: PurePath,
+) -> tuple[dict[str, dict[str, int]], Counter[PurePath]]:
     workspaces = {path for role, paths in sources.values() if role == "workspace" for path in paths}
     stale: Counter[PurePath] = Counter()
     columns: dict[str, dict[str, int]] = {}
@@ -160,6 +157,15 @@ def _scan(conn: sqlite3.Connection, workspace_root: Path, store_selection: dict[
             else:
                 counts["STALE"] += count
                 stale[prefix] += count
+    return columns, stale
+
+
+def _scan(conn: sqlite3.Connection, workspace_root: Path, store_selection: dict[str, str]) -> _Report:
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version > SUPPORTED_SCHEMA_VERSION:
+        raise SchemaVersionError(future_schema_message(version, SUPPORTED_SCHEMA_VERSION))
+
+    columns, stale = classify_stored_paths(stored_path_counts(conn), workspace_root)
     ranked = sorted(stale.items(), key=lambda item: (-item[1], str(item[0])))
     return {
         "status": "OK",
@@ -173,11 +179,17 @@ def _scan(conn: sqlite3.Connection, workspace_root: Path, store_selection: dict[
     }
 
 
-def _settled_signature(db: Path) -> tuple[int, int, int, int]:
+def settled_signature(db: Path, *, lock_journal_mode: str | None = None) -> tuple[int, int, int, int]:
+    empty_lock_sidecar = {"wal": "-wal", "delete": "-journal", "truncate": "-journal", "persist": "-journal"}.get(
+        lock_journal_mode or ""
+    )
     for suffix in ("-wal", "-shm", "-journal"):
         try:
-            db.with_name(db.name + suffix).lstat()
+            sidecar = db.with_name(db.name + suffix).lstat()
         except FileNotFoundError:
+            continue
+        # An exclusive connection can open its own journal before the first update.
+        if suffix == empty_lock_sidecar and stat.S_ISREG(sidecar.st_mode) and sidecar.st_size == 0:
             continue
         raise OSError("Store has SQLite sidecars. Select a settled store or a consistent offline copy.")
     info = db.stat()
@@ -205,12 +217,12 @@ def run_stale_roots(db_path: str, workspace: Path | None, *, source: str, json_o
         if workspace_root is None:
             workspace_root = db.parent.parent if db.parent == db.parent.parent / ".peerhub" else Path.cwd()
         workspace_root = workspace_root.resolve()
-        before = _settled_signature(db)
+        before = settled_signature(db)
         # mode=ro alone can create WAL sidecars. Only read a settled file, and
         # discard the result if a concurrent writer touched it during the scan.
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
             report = _scan(conn, workspace_root, {"path": str(db), "source": source})
-        if _settled_signature(db) != before:
+        if settled_signature(db) != before:
             raise OSError("Store changed during the read. Rerun the report on a settled store.")
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
         status = "SCHEMA_VERSION" if isinstance(exc, SchemaVersionError) else "FAILED"

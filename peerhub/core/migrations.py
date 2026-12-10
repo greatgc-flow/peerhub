@@ -140,6 +140,11 @@ def _guard_v3(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+
+def core_schema_statements() -> list[str]:
+    """The core schema and guard-trigger statements in creation order (#842 store retarget checks its guards)."""
+    return split_statements(_BASELINE + _GUARD_V2 + _GUARD_V3)
+
 @dataclass(frozen=True)
 class MigrationStep:
     version: int

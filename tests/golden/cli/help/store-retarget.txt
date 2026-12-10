@@ -1,0 +1,11 @@
+usage: peerhub store retarget [-h] --from OLD --to NEW [--apply] [--json]
+
+Preview stored path changes after a workspace move. With --apply, update a settled store after
+verifying a backup.
+
+options:
+  -h, --help  show this help message and exit
+  --from OLD  Previous absolute workspace root
+  --to NEW    New absolute workspace root
+  --apply     Write changes after verifying a backup
+  --json      Machine-readable JSON output

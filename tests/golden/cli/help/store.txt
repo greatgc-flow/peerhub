@@ -1,0 +1,9 @@
+usage: peerhub store [-h] [--json] {retarget} ...
+
+positional arguments:
+  {retarget}
+    retarget  Preview or apply a workspace root move
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output
