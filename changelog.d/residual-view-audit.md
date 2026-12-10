@@ -1,1 +1,0 @@
-- Add offline audit tooling to seal synthetic CLI cases, capture versioned view evidence, stage reader packets, and validate attributed audit replies.

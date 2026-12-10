@@ -1,2 +1,0 @@
-- `diag --plan` explains scoped quota failures and shows the last same-scope reserve, age and reset for reference (#852).
-- The monitor marks same-scope fallback readings as aged and hides reserves from a confirmed different scope.

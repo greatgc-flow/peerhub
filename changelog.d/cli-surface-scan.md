@@ -1,1 +1,0 @@
-- Add help-only provider CLI scans for Codex, Antigravity and Claude Code, with version checks and drift reports that point to affected adapter and model-default references.
