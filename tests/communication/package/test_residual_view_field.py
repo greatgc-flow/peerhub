@@ -100,7 +100,7 @@ def _a_capture(memory, path, sha, late=False):
 
 @pytest.fixture
 def packet_ingest(memory, monkeypatch):
-    def ingest(path, capture, lane, keys=None):
+    def ingest(path, capture, lane, keys=None, *, defects=None):
         packet = path.with_name(f"{path.name}-packet")
         assignments, reply, receipt = map(Path, ("assignments.json", "reply.jsonl", "receipt.json"))
         spool = {assignments: audit.json_bytes(keys)}
@@ -114,7 +114,11 @@ def packet_ingest(memory, monkeypatch):
             if lane.startswith("A"):
                 rows = [[key, entry["sources"][0], "r1", entry["evidence"]] for key, entry in entries.items()]
             else:
-                rows = [[key, "pass", entry["evidence"], None] for key, entry in entries.items()]
+                rows = []
+                for key, entry in entries.items():
+                    finding = ({"id": defects[key], "detail": "Visible layout defect"}
+                               if defects and key in defects else None)
+                    rows.append([key, "defect" if finding else "pass", entry["evidence"], finding])
             spool[reply] = audit.json_lines([header, *rows])
             spool[receipt] = audit.json_bytes({"packet_sha256": result["digest"], "rc": 0,
                                              "reply_sha256": audit.digest(spool[reply]), "request_id": "request-1",
@@ -329,12 +333,12 @@ def _b_capture(memory, path, sha, topics, **kwargs):
     return field._capture(path, Path("git"), {"B"}, BUNDLE)
 
 
-def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False):
+def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False, defects=None):
     _, trees, _ = memory
     if same_tree:
         trees[NEW] = trees[OLD]
     reviewed = _b_capture(memory, Path.cwd(), OLD, ["old"])
-    verdict = packet_ingest(Path("IB3"), reviewed.root, "B3")
+    verdict = packet_ingest(Path("IB3"), reviewed.root, "B3", defects=defects)
     receipt = {"reviewed_sha": OLD, "reviewed_tree": trees[OLD], "merged_sha": NEW, "merged_tree": trees[NEW]}
     monkeypatch.setattr(field, "_json", lambda _: receipt)
     return BUNDLE, reviewed.root, [verdict], Path("merge-receipt.json"), Path("git"), NEW
@@ -374,6 +378,99 @@ def test_merged_b_accepts_real_ingests_from_pending_native_baseline(memory, monk
     entries["capture"] = baseline.name
     with pytest.raises(ValueError, match="does not cover the bundle's scenario inventory"):
         field.merged_b(BUNDLE, index, [exact], receipt, Path("git"), NEW, Path("incomplete-review"))
+
+
+def test_merged_b_uses_latest_matching_ingest_in_index_order(memory, monkeypatch, packet_ingest):
+    reviewed, baseline, index, receipt, entries = _indexed_review(memory, monkeypatch, [], [])
+    case = "B:default"
+    first = packet_ingest(Path.cwd() / "I3", baseline, "B1a", defects={case: "layout"})
+    fixed = packet_ingest(Path.cwd() / "IB3", reviewed.root, "B3", [case])
+    stale = _b_capture(memory, Path.cwd() / "stale", NEW, ["old"], formatter="stale layout\n", native=True)
+    stale_ingest = packet_ingest(Path.cwd() / "IB3-stale", stale.root, "B3", [case], defects={case: "other"})
+    entries["annotation_captures"].append(stale.root.name)
+    entries["verdicts"] = [first.name, fixed.name, stale_ingest.name]
+    out = Path("clean")
+    assert field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, out)["status"] == "pass"
+    files = memory[0][out][2]
+    rows = {row["id"]: row for row in audit.load_lines(files["cases.jsonl"])}
+    assert rows[case]["verdict"]["ingest_sha256"] == memory[0][fixed][1]
+    assert audit.load_lines(files["superseded.jsonl"]) == [
+        {"case": case, "capture_sha256": memory[0][baseline][1], "ingest_sha256": memory[0][first][1],
+         "source_sha": OLD, "verdict": "defect", "defect": "layout", "superseded_by_ingest_sha256": memory[0][fixed][1]}
+    ]
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    with pytest.raises(ValueError, match="unused visual waivers"):
+        field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, Path("superseded"), waivers=waivers)
+    entries["verdicts"] = [fixed.name, stale_ingest.name, first.name]
+    with pytest.raises(ValueError, match="missing clean reviewed visual verdicts.*B:default"):
+        field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, Path("reversed"))
+
+
+def test_merged_b_rejects_duplicate_cases_within_ingest(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True)
+    manifest, _, files = audit.read_seal(args[2][0], "ingest")
+    rows = audit.load_lines(files["annotations.jsonl"])
+    rows.append(rows[0])
+    duplicate = Path("duplicate")
+    audit._publish(duplicate, "ingest", {**manifest, "count": len(rows)},
+                   {**files, "annotations.jsonl": audit.json_lines(rows)})
+    bundle, review, _, merge, git, sha = args
+    with pytest.raises(ValueError, match="duplicate audit identity"):
+        field.merged_b(bundle, review, [duplicate], merge, git, sha, Path("invalid"))
+
+
+LAYOUT_WAIVER = {"case": "B:default", "defect": "layout", "issue": "#877", "reason": "Tracked for repair"}
+
+
+def _waiver_file(monkeypatch, *rows):
+    raw = audit.json_bytes(list(rows)) + b"\n"
+    monkeypatch.setattr(audit, "_checked_path", lambda path, *, directory: SimpleNamespace(read_bytes=lambda: raw))
+    return Path("waivers.json"), audit.digest(raw)
+
+
+def test_merged_b_waives_exact_reviewed_defect_in_cli_proof(memory, monkeypatch, packet_ingest, capsys):
+    bundle, review, verdicts, receipt, git, sha = _merge_args(
+        memory, monkeypatch, packet_ingest, same_tree=True, defects={"B:default": "layout"})
+    waivers, digest = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    out = Path("clean")
+    assert field.main(["merged-b", "--bundle", str(bundle), "--review", str(review), "--verdict", str(verdicts[0]),
+                       "--merge", str(receipt), "--candidate", str(git), "--expect-sha", sha,
+                       "--out", str(out), "--waivers", str(waivers)]) == 0
+    proof = audit.load_json(capsys.readouterr().out)
+    assert proof["status"] == "pass" and proof["waivers_sha256"] == digest
+    manifest, _, files = memory[0][out]
+    assert manifest["waivers_sha256"] == digest
+    assert audit.digest(files["waivers.json"]) == digest
+    assert audit.load_json(files["waivers.json"]) == [LAYOUT_WAIVER]
+    rows = {row["id"]: row for row in audit.load_lines(files["cases.jsonl"])}
+    assert rows["B:default"]["verdict"]["waiver"] == LAYOUT_WAIVER
+    assert "waiver" not in rows["B:explain:old"]["verdict"]
+
+
+@pytest.mark.parametrize(("change", "error"), [
+    ({"case": "B:explain:old"}, "missing clean reviewed visual verdicts"),
+    ({"defect": "another-layout"}, "missing clean reviewed visual verdicts"),
+    ({"reason": " "}, "invalid visual waiver"),
+    ({"issue": "877"}, "invalid visual waiver"),
+], ids=["wrong-case", "wrong-defect", "blank-reason", "invalid-issue"])
+def test_merged_b_rejects_invalid_or_mismatched_waiver(memory, monkeypatch, packet_ingest, change, error):
+    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True, defects={"B:default": "layout"})
+    waivers, _ = _waiver_file(monkeypatch, {**LAYOUT_WAIVER, **change})
+    with pytest.raises(ValueError, match=error):
+        field.merged_b(*args, Path("invalid"), waivers=waivers)
+
+
+def test_merged_b_rejects_unused_waiver_for_passing_case(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True)
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    with pytest.raises(ValueError, match="unused visual waivers.*B:default.*layout"):
+        field.merged_b(*args, Path("invalid"), waivers=waivers)
+
+
+def test_merged_b_requires_waiver_for_reviewed_defect(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True, defects={"B:default": "layout"})
+    with pytest.raises(ValueError, match="missing clean reviewed visual verdicts.*B:default"):
+        field.merged_b(*args, Path("invalid"))
 
 
 @pytest.mark.parametrize(("omitted", "pending"), [
@@ -419,6 +516,20 @@ def test_behind_main_added_explain_holds_a6_until_merged_verdict(memory, monkeyp
     proof = field.merged_b(*args, Path("clean"), merged_capture=capture_path, delta_verdicts=[read])
     assert proof["status"] == "pass"
     assert field._verified_visual(Path("clean"), capture) == proof["digest"]
+
+
+def test_merged_b_waives_only_a_reviewed_merged_delta_defect(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest)
+    current = _b_capture(memory, Path("merged-capture"), NEW, ["old"], formatter="different layout\n")
+    fresh = packet_ingest(Path("IB3m"), current.root, "Bm", ["B:default"], defects={"B:default": "layout"})
+    assert field.merged_b(*args, Path("held"), merged_capture=current.root, delta_verdicts=[fresh])["status"] == "hold"
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    with pytest.raises(ValueError, match="unused visual waivers"):
+        field.merged_b(*args, Path("unreviewed"), merged_capture=current.root, waivers=waivers)
+    out = Path("clean")
+    proof = field.merged_b(*args, out, merged_capture=current.root, delta_verdicts=[fresh], waivers=waivers)
+    assert proof["status"] == "pass"
+    assert field._verified_visual(out, current) == proof["digest"]
 
 
 def test_tree_equal_squash_carries_visual_verdicts_to_new_sha(memory, monkeypatch, packet_ingest):
