@@ -120,7 +120,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Update --check returns 0. Update --plan returns 0 when ready, 1 for possible active asks, and 4/5/6 for an unreadable/missing/incompatible store.
   - Explain exits 0 on match, 2 for invalid topics or profiles. Invalid profile TOML exits 1.
   - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh, and diag store codes. Monitor open and outcome return 1 for an unknown ask (ask_not_found).
-  - Observation refresh returns 0 for OK or 1 otherwise. Shared store errors use diag store codes.
+  - Observation refresh returns 0 for OK or 1 otherwise. Store errors use diag codes.
   - Invalid arguments exit 2. Coded errors appear on stderr as [code] message; next: ... With --json, ask errors and invalid manifests can include code and message on stdout. See peerhub explain CODE.
 - Issue: #446
 

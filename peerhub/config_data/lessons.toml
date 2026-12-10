@@ -279,7 +279,7 @@ and {diag[FAILED]}/{diag[UNAVAILABLE]}/{diag[SCHEMA_VERSION]} for an unreadable/
 - Explain exits 0 on match, 2 for invalid topics or profiles. Invalid profile TOML exits 1.
 - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh, and diag store codes. \
 Monitor open and outcome return 1 for an unknown ask (ask_not_found).
-- Observation refresh returns 0 for OK or 1 otherwise. Shared store errors use diag store codes.
+- Observation refresh returns 0 for OK or 1 otherwise. Store errors use diag codes.
 - Invalid arguments exit 2. Coded errors appear on stderr as [code] message; next: ... \
 With --json, ask errors and invalid manifests can include code and message on stdout. See peerhub explain CODE."""
 issue = "#446"
