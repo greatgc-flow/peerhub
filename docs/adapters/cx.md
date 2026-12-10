@@ -64,6 +64,8 @@ In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
 
+In the unelevated Windows sandbox, PowerShell pipelines that collect native-command output (`python ... | ForEach-Object`, `whoami | Select-String`) and CIM queries fail with access denied on a `\.\pipe\LOCAL\dotnet_*` named pipe (#913). The cx brief tells the model to run native commands alone, via `cmd /c`, or with output redirected to a file.
+
 Before launching writable Windows cx asks, set `PEERHUB_TEST_SCRATCH_PARENT` in
 the lead's environment to an approved existing absolute directory outside the
 source checkout and its worktrees. Use a directory with inheritable permissions

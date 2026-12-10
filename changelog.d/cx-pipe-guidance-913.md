@@ -1,0 +1,1 @@
+- cx brief: on Windows, run native commands alone, via `cmd /c` or with file redirection instead of PowerShell pipelines, which fail on the sandbox's dotnet named pipe (#913).
