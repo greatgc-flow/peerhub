@@ -8,6 +8,7 @@ import string
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
 from peerhub.extensions.adapters import common
@@ -19,6 +20,10 @@ from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetErro
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
+# Windows command limits are measured in UTF-16 code units. Leave room for the NUL and cmd.exe wrapper syntax.
+_WINDOWS_ARGV_LIMIT = 32_767
+_CMD_ARGV_LIMIT = 8191
+_WINDOWS_ARGV_SLACK = 64
 _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # Arguments are bare words or double-quoted strings (#746: `rg -n "a|b"` and `"def f\("` ended writable asks empty).
 # Inside double quotes cmd and PowerShell treat | ; & < > ( ) ^ literally; $, backtick, % and ! still expand there,
@@ -218,9 +223,12 @@ def _reject_settings_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
-def _user_deny_rules() -> list[str]:
-    # Match the agy user settings location documented in docs/permissions.md (GEMINI_DIR is ignored).
-    path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+def _user_settings_path() -> Path:
+    # Match agy's user settings location (GEMINI_DIR is ignored).
+    return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+def _user_deny_rules(path: Path) -> list[str]:
     try:
         settings: object = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object,
                                       parse_constant=_reject_settings_constant)
@@ -240,6 +248,20 @@ def _user_deny_rules() -> list[str]:
     if not isinstance(deny, list) or not all(isinstance(rule, str) for rule in cast(list[object], deny)):
         raise PrespawnError(f"permissions.deny in agy user settings file {path} must be an array of strings")
     return cast(list[str], deny)
+
+
+def check_windows_argv(argv: list[str], *, stream: bool) -> None:
+    if sys.platform != "win32":
+        return
+    limit = _CMD_ARGV_LIMIT if Path(argv[0]).suffix.lower() in {".cmd", ".bat"} else _WINDOWS_ARGV_LIMIT
+    if len(list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 <= limit - _WINDOWS_ARGV_SLACK:
+        return
+    # _turn_argv puts the settings value last, followed only by -p= for the stream transport.
+    settings = json.loads(argv[-2 if stream else -1])
+    if settings["permissions"].get("deny"):
+        raise PrespawnError(
+            f"deny list in agy user settings file {_user_settings_path()} is too large for the Windows command line"
+        )
 
 
 class AgSpec(common.ProviderSpec):
@@ -319,21 +341,22 @@ class AgSpec(common.ProviderSpec):
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         prompt = "\n" + prompt if prompt.startswith("-") else prompt
-        return ["-p", prompt, "--output-format", "json",
-                *self._turn_options(model, effort, writable, vendor_session_id, options, add_dirs, web)]
+        return self._turn_argv(model, effort, writable, vendor_session_id, options, add_dirs, web, prompt=prompt)
 
     @classmethod
     def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
                     vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
                     add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
-        return ["--input-format", "stream-json", "--output-format", "stream-json",
-                *cls._turn_options(model, effort, writable, vendor_session_id, options, add_dirs, web), "-p="]
+        return cls._turn_argv(model, effort, writable, vendor_session_id, options, add_dirs, web, prompt=None)
 
     @classmethod
-    def _turn_options(cls, model: str | None, effort: str | None, writable: bool,
-                      vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...], web: bool) -> list[str]:
-        a = cls.model_turn_args(options)
+    def _turn_argv(cls, model: str | None, effort: str | None, writable: bool,
+                   vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...], web: bool,
+                   *, prompt: str | None) -> list[str]:
+        a = (["--input-format", "stream-json", "--output-format", "stream-json"] if prompt is None
+             else ["-p", prompt, "--output-format", "json"])
+        a += cls.model_turn_args(options)
         if model:
             a += ["--model", model]
         if effort:
@@ -345,9 +368,11 @@ class AgSpec(common.ProviderSpec):
             a += ["--add-dir", directory]
         allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
         permissions = {"allow": allow}
-        if deny := _user_deny_rules():
+        if deny := _user_deny_rules(_user_settings_path()):
             permissions["deny"] = deny
         a += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
+        if prompt is None:
+            a += ["-p="]
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
