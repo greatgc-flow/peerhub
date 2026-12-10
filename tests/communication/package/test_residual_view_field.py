@@ -99,20 +99,22 @@ def _a_capture(memory, path, sha, late=False):
 
 
 @pytest.fixture
-def field_ingest(memory, monkeypatch):
+def packet_ingest(memory, monkeypatch):
     def ingest(path, capture, lane, keys=None):
         packet = path.with_name(f"{path.name}-packet")
         assignments, reply, receipt = map(Path, ("assignments.json", "reply.jsonl", "receipt.json"))
-        spool = {assignments: audit.json_bytes([f"k{i}" for i, key in enumerate(capture.fields, 1)
-                                                if keys is not None and key in keys])}
+        spool = {assignments: audit.json_bytes(keys)}
         with monkeypatch.context() as reader:
             reader.setattr(audit, "_checked_path", lambda path, *, directory:
                            SimpleNamespace(read_bytes=lambda: spool[path]))
-            result = audit.packet(capture.root, packet, lane, "batch1", assignments if keys is not None else None)
+            result = audit.packet(capture, packet, lane, "batch1", assignments if keys is not None else None)
             packet_files = memory[0][packet][2]
             header = audit.load_json(packet_files["header.json"])
             entries = audit.load_json(packet_files["assignment.json"])["entries"]
-            rows = [[key, entry["sources"][0], "r1", entry["evidence"]] for key, entry in entries.items()]
+            if lane.startswith("A"):
+                rows = [[key, entry["sources"][0], "r1", entry["evidence"]] for key, entry in entries.items()]
+            else:
+                rows = [[key, "pass", entry["evidence"], None] for key, entry in entries.items()]
             spool[reply] = audit.json_lines([header, *rows])
             spool[receipt] = audit.json_bytes({"packet_sha256": result["digest"], "rc": 0,
                                              "reply_sha256": audit.digest(spool[reply]), "request_id": "request-1",
@@ -124,22 +126,13 @@ def field_ingest(memory, monkeypatch):
     return ingest
 
 
-def _visual_ingest(path, capture, cases, lane):
-    rows = []
-    for case_id in cases:
-        line = list(capture.cases).index(case_id) + 1
-        evidence = {"path": "clips.jsonl", "line": len(rows) + 1, "original_line": line,
-                    "source_sha": capture.meta["source_sha"], "capture_sha256": capture.seal}
-        case = capture.cases[case_id]
-        value = {"case": case, "sources": case["sources"], "verdict": "pass", "finding": None}
-        rows.append({**value, "evidence": evidence, "line": line})
-    header = {"schema_version": 1, "columns": audit.B_COLUMNS, "source_sha": capture.meta["source_sha"],
-              "capture_sha256": capture.seal, "manifest_sha256": capture.meta["bundle_sha256"],
-              "lane": lane, "batch": "batch1"}
-    audit._publish(path, "ingest", {"count": len(rows), "packet_sha256": "4" * 64, "reply_sha256": "5" * 64,
-                                    "defects": []},
-                   {"header.json": audit.json_bytes(header), "annotations.jsonl": audit.json_lines(rows)})
-    return path
+@pytest.fixture
+def field_ingest(packet_ingest):
+    def ingest(path, capture, lane, keys=None):
+        ids = None if keys is None else [f"k{i}" for i, key in enumerate(capture.fields, 1) if key in keys]
+        return packet_ingest(path, capture.root, lane, ids)
+
+    return ingest
 
 
 def _bindings(key):
@@ -302,34 +295,116 @@ def _matrix():
          "task": {"decision": "unknown", "optional_reads": [], "cutoff": "one call"}} for task in audit.TASKS]}
 
 
-def _b_capture(memory, path, sha, topics, formatter="visible output\n"):
+NATIVE_CASE = "B:native"
+
+
+def _publish_b_capture(memory, path, sha, topics, formatter="visible output\n", *, native=False,
+                       omitted=(), pending_native=()):
     artifacts, trees, blobs = memory
     inventory = {"help": [""], "explain": topics}
     matrix = _matrix()
-    cases = audit._select(audit.commands(matrix, inventory), "B")
+    if native:
+        matrix["cases"].append({"id": NATIVE_CASE, "command": "", "argv": [], "tty": True,
+                                "sources": [SOURCE, CALLEE]})
+    cases = [case for case in audit._select(audit.commands(matrix, inventory), "B") if case["id"] not in omitted]
     if BUNDLE not in artifacts:
         audit._publish(BUNDLE, "bundle", {"clock": CLOCK}, {"cases.json": audit.json_bytes(matrix)})
     clips = [_clip(case, formatter if case["id"] == "B:default" else case["id"] + "\n") for case in cases]
+    for case, clip in zip(cases, clips, strict=True):
+        if case["tty"]:
+            clip["renderer"].update(tty=True, mode="tty")
+            clip.update(frame="visible native frame\n", real_peer_starts=0)
     sources = dict.fromkeys({source for case in cases for source in case["sources"]}, b"VALUE = 1\n")
     blobs[sha].update(sources)
-    files = _files(cases, clips, sha, sources, **{"inventory.json": audit.json_bytes(inventory)})
-    audit._publish(path, "capture", _meta(sha, trees[sha], "B", artifacts[BUNDLE][1]), files)
+    files = _files(cases, clips, sha, sources, **{"inventory.json": audit.json_bytes(inventory),
+                                                "rules.json": audit.json_bytes(matrix.get("rules", {}))})
+    meta = _meta(sha, trees[sha], "B", artifacts[BUNDLE][1])
+    if pending_native:
+        meta["pending_native"] = list(pending_native)
+    audit._publish(path, "capture", meta, files)
+
+
+def _b_capture(memory, path, sha, topics, **kwargs):
+    _publish_b_capture(memory, path, sha, topics, **kwargs)
     return field._capture(path, Path("git"), {"B"}, BUNDLE)
 
 
-def _merge_args(memory, monkeypatch, *, same_tree=False):
+def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False):
     _, trees, _ = memory
     if same_tree:
         trees[NEW] = trees[OLD]
     reviewed = _b_capture(memory, Path.cwd(), OLD, ["old"])
-    verdict = _visual_ingest(Path("IB3"), reviewed, reviewed.cases, "B3")
+    verdict = packet_ingest(Path("IB3"), reviewed.root, "B3")
     receipt = {"reviewed_sha": OLD, "reviewed_tree": trees[OLD], "merged_sha": NEW, "merged_tree": trees[NEW]}
     monkeypatch.setattr(field, "_json", lambda _: receipt)
     return BUNDLE, reviewed.root, [verdict], Path("merge-receipt.json"), Path("git"), NEW
 
 
-def test_behind_main_added_explain_holds_a6_until_merged_verdict(memory, monkeypatch):
-    args = _merge_args(memory, monkeypatch)
+def _indexed_review(memory, monkeypatch, omitted, pending):
+    memory[1][NEW] = OLD_TREE
+    reviewed = _b_capture(memory, Path.cwd() / "reviewed", OLD, ["old"], native=True)
+    baseline = Path.cwd() / "baseline"
+    _publish_b_capture(memory, baseline, OLD, ["old"], native=True, omitted=omitted, pending_native=pending)
+    index, receipt = Path("review-index.json"), Path("merge-receipt.json")
+    entries = {"capture": reviewed.root.name, "annotation_captures": [baseline.name]}
+    inputs = {index: entries,
+              receipt: {"reviewed_sha": OLD, "reviewed_tree": OLD_TREE, "merged_sha": NEW, "merged_tree": OLD_TREE}}
+    monkeypatch.setattr(field, "_json", inputs.__getitem__)
+    return reviewed, baseline, index, receipt, entries
+
+
+def test_merged_b_accepts_real_ingests_from_pending_native_baseline(memory, monkeypatch, packet_ingest):
+    reviewed, baseline, index, receipt, entries = _indexed_review(memory, monkeypatch, [NATIVE_CASE], [NATIVE_CASE])
+    inherited = packet_ingest(Path.cwd() / "I3", baseline, "B1a")
+    exact = packet_ingest(Path("IB3"), reviewed.root, "B3", [NATIVE_CASE])
+    _, exact_seal, files = audit.read_seal(exact, "ingest")
+    (row,) = audit.load_lines(files["annotations.jsonl"])
+    assert "line" not in row and row["sources"] == ["s2", "s1"]
+    assert (row["evidence"]["line"], row["evidence"]["original_line"]) == (1, reviewed.case_lines[NATIVE_CASE])
+    assert row["evidence"]["original_line"] > 1
+
+    entries["verdicts"] = [inherited.name]
+    out = Path("clean")
+    proof = field.merged_b(BUNDLE, index, [exact], receipt, Path("git"), NEW, out)
+    assert proof["status"] == "pass" and proof["count"] == len(reviewed.cases)
+    rows = {item["id"]: item for item in audit.load_lines(memory[0][out][2]["cases.jsonl"])}
+    assert rows["B:default"]["verdict"]["ingest_sha256"] == memory[0][inherited][1]
+    assert rows[NATIVE_CASE]["verdict"]["ingest_sha256"] == exact_seal
+
+    entries["capture"] = baseline.name
+    with pytest.raises(ValueError, match="does not cover the bundle's scenario inventory"):
+        field.merged_b(BUNDLE, index, [exact], receipt, Path("git"), NEW, Path("incomplete-review"))
+
+
+@pytest.mark.parametrize(("omitted", "pending"), [
+    ([NATIVE_CASE], []),
+    ([NATIVE_CASE, "B:default"], [NATIVE_CASE]),
+    ([NATIVE_CASE, "B:default"], ["B:default", NATIVE_CASE]),
+], ids=["unrecorded-native", "unrecorded-pipe", "recorded-pipe"])
+def test_merged_b_rejects_invalid_baseline_coverage(memory, monkeypatch, omitted, pending):
+    _, _, index, receipt, _ = _indexed_review(memory, monkeypatch, omitted, pending)
+    with pytest.raises(ValueError, match="does not cover the bundle's scenario inventory"):
+        field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, Path("invalid-baseline"))
+
+
+@pytest.mark.parametrize("locator", ["sources", "clip_line"])
+def test_visual_ingest_rejects_changed_packet_locators(memory, packet_ingest, locator):
+    capture = _b_capture(memory, Path("reviewed"), OLD, ["old"], native=True)
+    ingest = packet_ingest(Path("IB3"), capture.root, "B3", [NATIVE_CASE])
+    manifest, _, files = audit.read_seal(ingest, "ingest")
+    rows = audit.load_lines(files["annotations.jsonl"])
+    if locator == "sources":
+        rows[0]["sources"].reverse()
+    else:
+        rows[0]["evidence"]["line"] = rows[0]["evidence"]["original_line"]
+    changed = Path("changed")
+    audit._publish(changed, "ingest", manifest, {**files, "annotations.jsonl": audit.json_lines(rows)})
+    with pytest.raises(ValueError, match="invalid visual annotation provenance"):
+        field._visual_notes([changed], [capture])
+
+
+def test_behind_main_added_explain_holds_a6_until_merged_verdict(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest)
     capture_path = Path("merged-capture")
     capture = _b_capture(memory, capture_path, NEW, ["old", "late-topic"])
     out = Path("held")
@@ -340,14 +415,14 @@ def test_behind_main_added_explain_holds_a6_until_merged_verdict(memory, monkeyp
         field._verified_visual(out, capture)
     with pytest.raises(ValueError, match="annotation capture"):
         field.merged_b(*args, Path("stale"), merged_capture=capture_path, delta_verdicts=args[2])
-    read = _visual_ingest(Path("IB3m"), capture, ["B:explain:late-topic"], "Bm")
+    read = packet_ingest(Path("IB3m"), capture.root, "Bm", ["B:explain:late-topic"])
     proof = field.merged_b(*args, Path("clean"), merged_capture=capture_path, delta_verdicts=[read])
     assert proof["status"] == "pass"
     assert field._verified_visual(Path("clean"), capture) == proof["digest"]
 
 
-def test_tree_equal_squash_carries_visual_verdicts_to_new_sha(memory, monkeypatch):
-    args = _merge_args(memory, monkeypatch, same_tree=True)
+def test_tree_equal_squash_carries_visual_verdicts_to_new_sha(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True)
     monkeypatch.setattr(audit, "capture", lambda *a, **kw: pytest.fail("equal tree should carry clean verdicts"))
     proof = field.merged_b(*args, Path("clean"))
     assert proof["status"] == "pass" and proof["pending"] == 0
@@ -355,16 +430,16 @@ def test_tree_equal_squash_carries_visual_verdicts_to_new_sha(memory, monkeypatc
     assert proof["reviewed_sha"] == OLD and proof["merged_sha"] == NEW and proof["capture_source_sha"] == OLD
 
 
-def test_same_inventory_with_changed_formatter_requires_reread(memory, monkeypatch):
-    args = _merge_args(memory, monkeypatch)
+def test_same_inventory_with_changed_formatter_requires_reread(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest)
     new = _b_capture(memory, Path("merged-capture"), NEW, ["old"], formatter="different layout\n")
     proof = field.merged_b(*args, Path("held"), merged_capture=new.root)
     assert proof["status"] == "hold"
     assert audit.load_json(memory[0][Path("held")][2]["assignments.json"]) == ["B:default"]
 
 
-def test_forged_tree_and_wrong_merged_capture_fail(memory, monkeypatch):
-    args = _merge_args(memory, monkeypatch)
+def test_forged_tree_and_wrong_merged_capture_fail(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest)
     with pytest.raises(ValueError, match="recapture does not match"):
         field.merged_b(*args, Path("wrong"), merged_capture=args[1])
     receipt = field._json(Path("merge-receipt.json"))
