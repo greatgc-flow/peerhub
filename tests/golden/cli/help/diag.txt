@@ -4,8 +4,8 @@ usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--cc-acco
                     [--peer PEER] [--observation-db PATH]
                     [ACTION] ...
 
-Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel
-work. Humans use `peerhub monitor`.
+Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per session to size parallel
+work. Reread only if a launch depends on a stale pool. Humans use `peerhub monitor`.
 
 positional arguments:
   [ACTION]
@@ -25,14 +25,14 @@ options:
   --cc-account PEER     Use this account-bound Claude peer for instruction files
   --cx-account PEER     Use this account-bound Codex peer for instruction files
   --plan                Decision facts from stored observations, in pool group, then profile id
-                        order. Target to reset (%/h) is JSON target_pct_per_hour. PACE(pp) is JSON
-                        pace_pt.
+                        order. PACE(pp) is JSON pace_pt. The target to reset (%/h) appears only in
+                        JSON as target_pct_per_hour.
   --monitor [VIEW]      With --plan --json, include the read-only monitor snapshot (VIEW all, the
                         bare flag), one monitor group, or print only the decision summary (VIEW
                         summary)
   --pick                With --plan, print one eligible profile, pool and reason
   --tier {top}          With --plan, also consider top-tier profiles for PICK
-  --all                 With --plan text, print the full plan, n/a pools included
+  --all                 With --plan text, print a compact pool summary including n/a pools
   --brief               With --plan, print only usable and blocked pools
   --class {vote,review,lookup,plan,implement,other}
                         With --plan, show usable reply rates for this class at 5 or more finished

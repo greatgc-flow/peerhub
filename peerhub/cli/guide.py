@@ -34,9 +34,9 @@ def render_guide() -> str:
         "Read the plan once per session. Refresh and reread only if a launch depends on a stale pool.",
         "Votes: `peerhub batch run --to <peer1>:<profile1> --to <peer2>:<profile2>\n"
         "       --prompt-file F --batch-id ID --max-parallel n --responses`",
-        f"See `peerhub explain {vote['id']}`. Use the --response-out path you supplied.",
-        "Batch: --max-parallel n = up to n at once. See parallel-quota. Launch one host background batch:",
-        "`peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
+        f"See `peerhub explain {vote['id']}`. For peerhub ask, read the --response-out file.",
+        "Batch: --max-parallel n. See parallel-quota. Read --responses or use receipt locators.",
+        "A background batch: `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
         "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
         "OK% is an upper bound on usefulness and cannot establish correctness.",
         "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",

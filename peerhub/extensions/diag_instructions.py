@@ -201,7 +201,7 @@ def instruction_report(cwd: Path, root: Path, home: Path, observations: tuple[Ev
 
 
 def format_instructions(report: Report) -> str:
-    lines = [f"Instruction files   cwd={report['display_cwd']}   scope=startup"]
+    lines = [f"Instruction files   cwd={clean_text(report['cwd'])}   scope=startup"]
     for peer in report["peers"]:
         collected_at = peer["collected_at"]
         candidate_scan = peer["method"] in (AG_METHOD, AG_OBSERVED_METHOD)

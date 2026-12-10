@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
@@ -480,7 +481,11 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
         for i in g["items"]:
             age = "-" if i["age_seconds"] is None else human_duration(i["age_seconds"])
             meas = " ".join(f"{k}={v:.15g}" if isinstance(v, float) else f"{k}={v}" for k, v in i["measurements"].items()) or "(no measurement)"
-            der = " ".join(f"{k}={v:.15g} (derived)" for k, v in i["derived"].items())
+            # Derive the display from the same precision used for remaining_fraction.
+            der = ""
+            if "used_fraction" in i["derived"]:
+                remaining = Decimal(str(i["measurements"]["remaining_fraction"]))
+                der = f" used_fraction={1 - remaining:.15g} (derived)"
             eff = i.get("effective")
             limit = f" effective={format_left_percent(eff['remaining_fraction'])} (limited by {eff['limited_by']})" if eff else ""
             state = QUOTA_PROBE_LOAD_LABEL if i.get("reason") == QUOTA_PROBE_LOAD_DELAY else i["state"]
@@ -491,11 +496,14 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
             elif i.get("reason") and state == "ABSENT":
                 meas = clean_text(i["reason"])
             if state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
-                meas += f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
+                refresh = f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
+            else:
+                refresh = ""
             verdict = f" | quota={i['quota_state']}" if i.get("account_scope") and "quota_state" in i else ""
             if verdict and i.get("quota_reason"):
                 verdict += f" ({i['quota_reason']})"
-            lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  {meas} {der}{limit}{verdict}".rstrip())
+            lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  "
+                         f"{meas}{der}{limit}{verdict}{refresh}")
     lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (read-only; durations computed at read time)", "  "))
     return "\n".join(lines)
 

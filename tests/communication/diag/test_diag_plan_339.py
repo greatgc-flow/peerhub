@@ -390,6 +390,17 @@ def test_cli_brief_plan_prints_usable_rows_and_one_blocked_line(monkeypatch, cap
     assert captured.err == ""
 
 
+def test_cli_brief_plan_empty_filter_keeps_existing_evidence(monkeypatch, capsys):
+    from peerhub.extensions import diag_quota
+
+    report = _report(_item("cc", "C-7D", .9, span=7 * DAY, elapsed=3.5 * DAY, state="STALE", age=3600))
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
+    assert main(["--db", "unused.db", "diag", "--plan", "--brief"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "no usable or blocked pools (run peerhub diag --plan to inspect quota evidence)", "blocked: -"]
+
+
 @pytest.mark.parametrize("status,error,code", [("PARTIAL", None, 4), ("FAILED", "SchemaVersionError: v99", 6)])
 def test_cli_plan_exit_codes(plan_store, capsys, monkeypatch, status, error, code):
     from peerhub.extensions.diag import ReadonlyDiag

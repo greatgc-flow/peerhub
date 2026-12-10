@@ -10,11 +10,12 @@ from typing import Any, cast
 
 from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.scalars import finite_number
+from peerhub.core.text import clean_text
 from peerhub.extensions.adapters.api import API_TARGETS
 from peerhub.extensions.adapters.common import classify_refusal_text
 from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
 from peerhub.extensions.diag import ReadonlyDiag
-from peerhub.extensions.observation_model import instant_us
+from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_observation_order, quota_scope_reason
 from peerhub.extensions.quota_projection import limit_by_parent, scoped_parent_ref
 from peerhub.extensions.quota_windows import quota_reset_at
 
@@ -29,7 +30,8 @@ def readiness_report(db_path: str | Path, *, read_at: float | None = None,
     except (ValueError, OSError) as exc:
         return dict(schema_version="1.0", read_at=now, status="FAILED", basis="cached",
                     pools={}, profiles=[], error=f"{type(exc).__name__}: {exc}")
-    snapshot = (reader or ReadonlyDiag(db)).readiness([p["id"] for p in profiles], read_at=now)
+    snapshot = (reader or ReadonlyDiag(db, quota_scope=probe_quota_scope)).readiness(
+        [p["id"] for p in profiles], read_at=now)
     if snapshot["status"] != "OK":
         return {key: snapshot[key] for key in ("schema_version", "read_at", "status", "basis", "error")} | {"pools": {}, "profiles": []}
     return compose(profiles, snapshot["observations"], snapshot["deliveries"], snapshot["read_at"], complete=snapshot["complete"])
@@ -73,22 +75,43 @@ def _matches_binding(recorded: str, configured: str) -> bool:
 def compose(profiles: list[dict[str, Any]], observations: list[dict[str, Any]],
             deliveries: list[dict[str, Any]], now: float, *, complete: bool) -> dict[str, Any]:
     pools: dict[str, Any] = {}
+    scopes: dict[str, str | None] = {}
     for ref in sorted({ref for profile in profiles for ref in profile["pools"]}):
         items = [o for o in observations if o["resource_pool_ref"] == ref and o["kind"] in ("quota", "rate_limit")]
-        item = max(items, key=lambda o: (instant_us(o["captured_at"] if o["captured_at"] is not None
-                                                   else o["observed_at"]), o["capture_seq"]), default=None)
+        local: list[dict[str, Any]] = []
+        legacy: list[dict[str, Any]] = []
+        for item in items:
+            subject, payload = item.get("subject_ref"), item["payload"]
+            if item["kind"] != "quota" or not payload.get("account_scope"):
+                local.append(item)
+                continue
+            if not subject:
+                continue
+            if subject not in scopes:
+                scopes[subject] = probe_quota_scope(subject)
+            scope = scopes[subject]
+            if not foreign_scope(payload, scope):
+                local.append(item)
+            elif quota_scope_reason(payload.get("account_scope"), scope) == "legacy_scope":
+                legacy.append({**item, "state": "STALE" if item["state"] == "MEASURED" else item["state"]})
+        item = max(local or legacy, key=quota_observation_order, default=None)
         view: dict[str, Any] = dict(state="UNKNOWN", remaining=None, reset_in=None, age=None, evidence=None)
         if item:
             view.update(state=item["state"], age=item["age_seconds"], evidence=f"observation:{item['observation_id']}")
-            if item["state"] == "MEASURED":
+            if item["state"] in ("MEASURED", "STALE"):
                 payload = item["payload"]
                 remaining = finite_number(payload.get("remaining_fraction"), overflow_is_missing=True)
                 reset = quota_reset_at(item, payload, now)
-                # Evidence can outlive its quota window, even within its freshness TTL.
-                if remaining is not None and 0 <= remaining <= 1 and (reset is None or reset > now):
-                    view["remaining"] = remaining
-                if reset is not None:
-                    view["reset_in"] = max(0, reset - now)
+                valid = remaining is not None and 0 <= remaining <= 1
+                if item["state"] == "STALE":
+                    if valid:
+                        view["last_remaining"] = remaining
+                else:
+                    # Evidence can outlive its quota window, even within its freshness TTL.
+                    if valid and (reset is None or reset > now):
+                        view["remaining"] = remaining
+                    if reset is not None:
+                        view["reset_in"] = max(0, reset - now)
         pools[ref] = view
     # A scoped weekly pool (cc F-7D) is limited by its parent (C-7D) as the monitor's POOLS shows it: both configured, the
     # child's profiles a strict subset of the parent's, both MEASURED, the parent with less left (#394).
@@ -167,14 +190,12 @@ def compose(profiles: list[dict[str, Any]], observations: list[dict[str, Any]],
         action = ("ask_uncertain" if last["outcome"] == "uncertain" else
                   "ask_refusal" if refusal else
                   "wait_reset" if exhausted and any(p["remaining"] == 0 and p["reset_in"] is not None for p in required) else
-                  "ask_delivery_failed" if profile["policy"] else "inspect_facts" if state != "READY" else None)
+                  "ask_delivery_failed" if profile["policy"] else
+                  "inspect_mapping" if not known else
+                  "inspect_facts" if not satisfied or corrupt else
+                  "verify_delivery" if state == "UNVERIFIED" else None)
         profile.update(state=state, last=last, next=None, action=action, stream_id=row["stream_id"] if row else None)
         del profile["binding"]
-    if corrupt:
-        for profile in profiles:
-            profile["state"] = "UNKNOWN"
-            if profile["action"] is None:
-                profile["action"] = "inspect_facts"
     return {"schema_version": "1.0", "read_at": now, "status": "OK", "basis": "cached",
             "pools": pools, "profiles": profiles, "error": None}
 
@@ -186,7 +207,8 @@ def format_readiness(report: dict[str, Any]) -> str:
     lines = [
         f"cache read {report['status']} | READY {sum(p['state'] == 'READY' for p in report['profiles'])}",
         "STATE: READY=cached checks ok | UNVERIFIED=no cached ask | UNKNOWN=stale/missing cache | EXHAUSTED=0% left",
-        "NEXT: ok=ready | facts->`peerhub observation refresh` | health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | consent=inspect execution policy | wait=until reset",
+        "NEXT: ok=ready | facts->`peerhub observation refresh` | mapping->`peerhub profile show PROFILE` | delivery->`peerhub explain ask-basics`",
+        "      health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | consent=inspect execution policy | wait=until reset",
         "PROFILE POOLS STATE LAST NEXT",
     ]
     aliases = {ref: str(n) for n, ref in enumerate(report["pools"], 1)}
@@ -194,18 +216,26 @@ def format_readiness(report: dict[str, Any]) -> str:
         last = p["last"]
         age = "?" if last["age"] is None else human_duration(last["age"])
         action = {"ask_uncertain": "health", "ask_refusal": "refusal", "ask_delivery_failed": "consent",
-                  "wait_reset": "wait", "inspect_facts": "facts"}.get(p["next"]["code"], "facts") if p["next"] else "ok"
+                  "wait_reset": "wait", "inspect_facts": "facts", "inspect_mapping": "mapping",
+                  "verify_delivery": "delivery"}.get(p["next"]["code"], "facts") if p["next"] else "ok"
+        if action == "health":
+            argv = p["next"]["argv"]
+            if "--stream" in argv:
+                action += f" stream={clean_text(argv[argv.index('--stream') + 1])}"
         label = last["error_class"] if last["error_class"] != "UNKNOWN" else last["outcome"]
         outcome = "-" if last["age"] is None and "evidence" not in last else f"{label}@{age}"
         lines.append(f"{p['id']} {','.join(aliases[r] for r in p['pools']) or '?'} {p['state']} {outcome} {action}")
     if len(report["profiles"]) > READINESS_ROWS:
         lines.append(f"+{len(report['profiles']) - READINESS_ROWS} profiles, see --json")
     for ref, pool in report["pools"].items():
-        rem = "?" if pool["remaining"] is None else format_left_percent(pool["remaining"])
+        own = pool.get("own_remaining", pool["remaining"])
+        rem = "?" if own is None else format_left_percent(own)
         reset = "?" if pool["reset_in"] is None else human_duration(pool["reset_in"])
         age = "?" if pool["age"] is None else human_duration(pool["age"])
-        limit = f" limited_by={aliases[pool['limited_by']]}" if pool.get("limited_by") in aliases else ""
-        lines.append(f"{aliases[ref]}={ref} REM={rem} reset={reset} age={age} {pool['state']}{limit}")
+        limit = (f" effective={format_left_percent(pool['remaining'])} limited_by={aliases[pool['limited_by']]}"
+                 if pool.get("limited_by") in aliases else "")
+        last_rem = f" last_REM={format_left_percent(pool['last_remaining'])}" if "last_remaining" in pool else ""
+        lines.append(f"{aliases[ref]}={ref} REM={rem} reset={reset} age={age} {pool['state']}{limit}{last_rem}")
     if report["error"]:
         lines.append(report["error"])
     return "\n".join(lines)

@@ -23,7 +23,8 @@ def register_core_parser(subparsers: Subparsers) -> None:
     peer_parser = subparsers.add_parser("peer", help="Peer commands")
     peer_sub = peer_parser.add_subparsers(dest="action", required=True, metavar="{register,get,show,list}")
 
-    p_reg = peer_sub.add_parser("register", help="Register a peer")
+    p_reg = peer_sub.add_parser("register", help="Register a peer",
+                               epilog="Do not overwrite an account-bound peer. See `peerhub account --help`.")
     p_reg.add_argument("--peer", required=True, dest="peer_id", help="Peer ID to register")
     p_reg.add_argument("--name", dest="display_name", help="Display name for the peer")
     p_reg.add_argument("--adapter", dest="adapter_ref", help=f"Adapter the peer runs on: {BUILTIN_PEER_CHOICES}")

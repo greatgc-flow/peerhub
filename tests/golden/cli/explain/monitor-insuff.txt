@@ -2,15 +2,15 @@ monitor-states: Monitor layout, quota states and alerts
   Symptom: You want to interpret the terminal frame, account rows, quota readings or alerts.
   Fix: Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS disables OSC 8 and prints
        a copyable Guide: line when it fits. See docs/monitor.md for layout and refresh timing.
-       - Pool states: ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | aged stale
-         | reset passed | n/a plan no longer reports it (diag quota may keep an older value) | ?
-         unknown | blocked child pool whose parent is out. Check the reading's age before acting on
-         LEFT or PACE; a reset short window under a weekly parent shows `reset · refresh pending`.
-         Both monitor views hide unavailable pools. Peerhub diag --plan lists them as n/a. For
-         aged/reset evidence or a failed probe, run peerhub observation refresh --peers PEER; if
-         refresh fails again, check authentication and the installed CLI. For a6 facts drift (such
-         as `<peer>: version_drift` or `ag: unknown_pool`; expanded footer `DRIFT:<peers>`), refresh
-         the packaged model facts or upgrade PeerHub. See docs/monitor.md#pools and
+       - Pool states: ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | blocked
+         parent pool out | aged stale | reset passed | n/a plan no longer reports it (diag quota may
+         keep an older value) | ? unknown. Check the reading's age before acting on LEFT or PACE; a
+         reset short window under a weekly parent shows `reset · refresh pending`. Both monitor
+         views hide unavailable pools. Peerhub diag --plan --all lists them as n/a. For aged/reset
+         evidence or a failed probe, run peerhub observation refresh --peers PEER; if refresh fails
+         again, check authentication and the installed CLI. For a6 facts drift (such as `<peer>:
+         version_drift` or `ag: unknown_pool`; expanded footer `DRIFT:<peers>`), refresh the
+         packaged model facts or upgrade PeerHub. See docs/monitor.md#pools and
          docs/model-profiles/README.md#refresh-from-installed-clis.
        - Read ACCOUNTS in --expand or JSON capacity.accounts for the plan, login and token expiry.
          See docs/monitor.md#accounts.

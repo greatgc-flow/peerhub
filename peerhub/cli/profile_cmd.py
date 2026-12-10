@@ -55,14 +55,14 @@ def _card_value(value: object) -> str:
 
 
 def _profile_notes(fields: dict[str, Any], excluded: bool) -> str:
-    """`profile list` NOTES: a deprecated alias or an unmeasured model ID; `-` when none."""
+    """`profile list` NOTES: profile policy, aliases and packaged model measurements."""
     notes = ["excluded (workspace policy)"] if excluded else []
     alias = fields["alias_of"]["value"]
     if alias:
         override = fields["effort_override"]["value"]
         notes.append(f"same model as {alias}, effort override {override}" if override else f"same model as {alias}")
     if fields["measurement"]["value"] == "unmeasured":
-        notes.append("unmeasured")
+        notes.append("no model measurement")
     return "; ".join(notes) or "-"
 
 
@@ -168,7 +168,7 @@ def run_profile(args: argparse.Namespace) -> int:
                  "unavailable" if profile["stats"]["n"] is None else
                  str(profile["stats"]["n"]) + (" stale" if profile["stats"]["stale"] else ""),
                  _use_for_cell(profile.get("card"))] for profile in payload["profiles"]]
-        columns = ["PROFILE", "MODEL", "EFFORT", "NOTES", "STATS", "USE FOR (profile show ID)"]
+        columns = ["PROFILE", "MODEL", "EFFORT", "NOTES", "STATS (asks)", "USE FOR"]
     else:
         card: dict[str, Any] = payload.get("card") or {}
         items = list(payload["fields"].items()) + list(card.items())
@@ -184,6 +184,7 @@ def run_profile(args: argparse.Namespace) -> int:
         terminal_width = FrameOutput.width()
         wrapper = textwrap.TextWrapper(width=terminal_width, subsequent_indent="    " if terminal_width > 4 else "",
                                        break_on_hyphens=False)
+        print(wrapper.fill("Profile details: peerhub profile show ID"))
     else:
         wrapper = None
     if wrapper is not None and sum(widths) + 2 * (len(columns) - 1) > wrapper.width:

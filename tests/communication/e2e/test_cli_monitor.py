@@ -1144,7 +1144,8 @@ def test_monitor_expand_help_wording(capsys):
     assert "--compact" in out
     assert "quota notes" in out
     clean_out = " ".join(out.split())
-    assert "Show ATTN and DB details" in clean_out and "Use Guide for pool help" in clean_out
+    assert "Show ATTN and DB details" in clean_out and "Use peerhub guide for pool help" in clean_out
+    assert "blocked parent pool out" in clean_out and "token count in thousands" in clean_out
 
 
 # ---- P6 (#376 s3): a store that never had a quota refresh is not an error for the human monitor ---------------------

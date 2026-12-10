@@ -1,0 +1,3 @@
+- Clarify CLI planning, readiness and handoff guidance. Show when quota readings are aged, give actionable next commands, and keep legacy account readings from certifying readiness (#897).
+- When no profile is usable, `diag --plan` shows the earliest reset that clears every quota blocker for a profile.
+- Keep unscoped observations usable in `diag readiness` when the subject is missing. Account-scoped observations require a subject for that check.

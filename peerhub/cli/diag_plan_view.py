@@ -10,6 +10,7 @@ from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
 from peerhub.core.quota_policy import format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
+from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
 from peerhub.extensions.quota_windows import pool_family
 
@@ -59,6 +60,16 @@ def _pick_pool_blocker(row: Mapping[str, Any]) -> str:
             or _PICK_POOL_BLOCKERS.get(row["group"], "unmeasured pool"))
 
 
+def _profile_blocker(facts: Mapping[str, Any], *, deferred: bool, include_top: bool) -> str | None:
+    return ("deferred" if deferred else "excluded" if facts.get("excluded")
+            else "unverified mapping" if facts.get("mapping") != "verified"
+            else "top tier" if facts.get("tier") == "top" and not include_top else None)
+
+
+def _profile_refs(peer: str, facts: Mapping[str, Any]) -> list[str]:
+    return [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
+
+
 def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
                    include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Eligible profiles in --pick order (fresh evidence first, then highest usable rate, most left, the dispatch peer
@@ -71,14 +82,12 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
     skipped: dict[str, int] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
-        refs = [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
+        refs = _profile_refs(peer, facts)
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
         unready = [row for row in readings if not _pick_ready(row)]
-        reason = ("deferred" if peer in deferred_kinds else "excluded" if facts.get("excluded")
-                  else "unverified mapping" if facts.get("mapping") != "verified"
-                  else "top tier" if facts.get("tier") == "top" and not include_top
-                  else "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
-                  else _pick_pool_blocker(unready[0]) if unready else None)
+        reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) or (
+            "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
+            else _pick_pool_blocker(unready[0]) if unready else None)
         if reason is not None:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
@@ -136,7 +145,11 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
-            "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"),
+            "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
+            "pick_ready": _pick_ready(plan),
+            "binding_ref": f"{row['pool_ref'].rpartition(':')[0]}:{plan['binding']}",
+            "own_blocked": plan_action(plan["left_pct"], plan.get("pace_pt"), plan.get("forecast"))[0]
+            in {"blocked", "rest"},
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
                if plan.get("quota_reason") else {})}
 
@@ -144,6 +157,8 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
 def _alert_action(alert: Mapping[str, Any]) -> str:
     ask = alert.get("ask")
     if isinstance(ask, str) and ask:
+        if alert.get("code") == "a1" and alert.get("kind") == "empty":
+            return f"peerhub result {clean_text(ask)}"
         return f"peerhub monitor open {clean_text(ask)}"
     return f"peerhub explain {clean_text(alert.get('code') or 'monitor-states')}"
 
@@ -186,6 +201,14 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     usable = {entry["profile"] for entry in candidates}
+    reset_profiles: list[list[str]] = []
+    if not candidates:
+        na_refs = {row["resource_pool_ref"] for row in cast(list[dict[str, Any]], data["pools"])
+                   if row["group"] == "n/a"}
+        for name, facts in profiles.items():
+            peer = name.partition(".")[0]
+            if _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) is None:
+                reset_profiles.append([ref for ref in _profile_refs(peer, facts) if ref not in na_refs])
     raw_alerts = (frame or {}).get("alerts")
     alerts = None if not isinstance(raw_alerts, list) else [
         {"code": alert.get("code"), "subject": alert.get("subject"), "kind": alert.get("kind"),
@@ -213,6 +236,8 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "pick": None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
                                              "reason": "eligible", "aged": candidates[0]["aged"]},
         "no_pick_reason": None if candidates else no_pick_reason(skipped),
+        "pick_blockers": skipped,
+        "reset_profiles": reset_profiles,
         "candidates": candidates,
         "usable": [entry["profile"] for entry in candidates],
         "omitted": {"na_pools": na},
@@ -294,10 +319,15 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
         pace = "?" if finite_number(pool["pace_pp"]) is None else format_pace(pool["pace_pp"])
         reset = ("passed" if pool["resets_in_s"] is None and pool["resets_at"] is not None
                  else _reset_text(read_at, pool["resets_in_s"]))
+        action = pool["action"]
+        if pool["group"] == "stale" and action == "ok":
+            action = "hold"
+        refresh = (f" | peerhub observation refresh --peers {clean_text(pool['peer'])}"
+                   if pool["group"] == "stale" else "")
         lines.append(f"{label:<{width}}  {state:<{state_width}}  "
                      f"{'?' if left is None else format_left_percent(left / 100):>7}  "
-                     f"{pace:>8}  {reset:<22}  {pool['action']}"
-                     f"{_pool_evidence_text(pool)}")
+                     f"{pace:>8}  {reset:<22}  {action}"
+                     f"{_pool_evidence_text(pool)}{refresh}")
     return lines
 
 
@@ -325,13 +355,34 @@ def _cap_alerts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
              "severity": "high", "action": action} for row in full]
 
 
+def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dict[str, Any] | None:
+    blockers: set[str] = set()
+    for ref in refs:
+        pool = by_ref.get(ref)
+        if pool is None:
+            return None
+        if pool["pick_ready"]:
+            continue
+        if pool["group"] not in {"blocked", "rest"}:
+            return None
+        blockers.add(pool["binding_ref"])
+        if pool["own_blocked"]:
+            blockers.add(ref)
+    timed = [by_ref[ref] for ref in blockers if ref in by_ref and by_ref[ref]["resets_in_s"] is not None
+             and by_ref[ref]["group"] in {"blocked", "rest"}]
+    if len(timed) != len(blockers):
+        return None
+    return min(timed, key=lambda pool: (-pool["resets_in_s"], pool["ref"]), default=None)
+
+
 def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:
     names = cast(list[str], decision["usable"])
     count = f"USABLE {len(names)}/{len(decision['profiles'])} profiles"
     if names:
         shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
         return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
-    timed = [pool for pool in pools if pool["resets_in_s"] is not None]
+    by_ref = {pool["ref"]: pool for pool in pools}
+    timed = [pool for refs in decision["reset_profiles"] if (pool := _profile_reset(refs, by_ref)) is not None]
     if not timed:
         return f"{count}; next: unknown"
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
@@ -364,6 +415,13 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
                      f"left={format_left_percent(best['left_pct'] / 100)}{pace}"
                      + ("  aged; refresh" if best.get("aged") else ""))
     else:
-        lines.append(f"PICK  -  {decision.get('no_pick_reason') or NO_PICK_REASON}")
+        blockers = decision["pick_blockers"]
+        hints: list[str] = []
+        if "top tier" in blockers:
+            hints.append("peerhub diag --plan --pick --tier top")
+        if "unverified mapping" in blockers:
+            hints.append("pool mappings: peerhub explain parallel-quota")
+        suffix = " | " + " | ".join(hints) if hints else ""
+        lines.append(f"PICK  -  {decision.get('no_pick_reason') or NO_PICK_REASON}{suffix}")
     lines.append(_usable_line(decision, pools))
     return "\n".join(lines)
