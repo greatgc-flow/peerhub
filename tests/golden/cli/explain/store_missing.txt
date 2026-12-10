@@ -1,10 +1,12 @@
 Guidance Code: store_missing
 Meaning:       The selected database does not exist.
-Why:           A Git worktree may have no local store while the database lives in the main checkout; see lesson store-missing.
+Why:           A Git worktree may have no local store while the database lives in the main checkout;
+               see lesson store-missing.
 Exit Code:     5
 Avoid:         Do not create a substitute store when you intend to use existing data.
 Recovery Steps:
   1. Command: peerhub explain store-missing
-     Purpose: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe
+     Purpose: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing
+              lesson for the recipe
      Prereqs: Identify the intended store before selecting it or explicitly creating a new one.
 Documentation: docs/config-hierarchy.md#store

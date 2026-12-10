@@ -1,8 +1,14 @@
 Guidance Code: ask_uncertain
-Meaning:       Request started execution on the peer adapter but ended without terminal certainty (e.g. timeout or abort).
-Why:           The provider or process exceeded timeout or was interrupted before producing terminal truth. Execution state remains uncertain.
+Meaning:       Request started execution on the peer adapter but ended without terminal certainty
+               (e.g. timeout or abort).
+Why:           The provider or process exceeded timeout or was interrupted before producing terminal
+               truth. Execution state remains uncertain.
 Exit Code:     1
-Avoid:         Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Continuing work on this stream is blocked to prevent split-brain execution; start a new stream for subsequent work. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more).
+Avoid:         Do not retry the prompt under a new request-id, do not pass --fresh, and do not
+               delete claims. Continuing work on this stream is blocked to prevent split-brain
+               execution; start a new stream for subsequent work. If the ask used the default
+               timeout, do not retry on the same stream; start a new stream with explicit
+               --timeout-seconds (long reviews: 1800 or more).
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM_ID
      Purpose: Inspect stream health and check for uncommitted or partial activity

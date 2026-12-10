@@ -1,8 +1,11 @@
 Guidance Code: ask_launch_failed
-Meaning:       Provider CLI executable could not be found or failed to spawn before execution started.
-Why:           The configured provider binary (codex, claude, or agy) is missing from PATH or the OS rejected process creation before any turn started.
+Meaning:       Provider CLI executable could not be found or failed to spawn before execution
+               started.
+Why:           The configured provider binary (codex, claude, or agy) is missing from PATH or the OS
+               rejected process creation before any turn started.
 Exit Code:     1
-Avoid:         Do not loop retries or pass --fresh until the provider CLI executable is installed and reachable on PATH.
+Avoid:         Do not loop retries or pass --fresh until the provider CLI executable is installed
+               and reachable on PATH.
 Recovery Steps:
   1. Command: peerhub diag health
      Purpose: Inspect peer adapter availability and PATH configuration

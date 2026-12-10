@@ -1,6 +1,7 @@
 Guidance Code: stream_claimed
 Meaning:       Queued follow-ups wait because a running ask holds the stream claim.
-Why:           A live claim means the newest turn is still running; it is not treated as a failed predecessor.
+Why:           A live claim means the newest turn is still running; it is not treated as a failed
+               predecessor.
 Exit Code:     0
 Avoid:         Do not bypass the claim or queue duplicates; run the drain after the turn ends.
 Recovery Steps:

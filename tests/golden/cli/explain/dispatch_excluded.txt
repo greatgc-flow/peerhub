@@ -1,6 +1,7 @@
 Guidance Code: dispatch_excluded
 Meaning:       Owner policy excluded the resolved adapter kind before dispatch.
-Why:           A models.toml named in the error lists this adapter kind under dispatch.exclude_peers.
+Why:           A models.toml named in the error lists this adapter kind under
+               dispatch.exclude_peers.
 Exit Code:     2
 Avoid:         Retrying another profile of the excluded peer applies the same exclusion.
 Recovery Steps:

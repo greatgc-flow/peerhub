@@ -1,4 +1,6 @@
 batch-shell-crlf: Shell batching on Windows (CRLF, last line)
   Symptom: A shell loop passes a profile with a trailing carriage return, drops the final line, or prints ALL_DONE despite failures. A Windows Bash runner passed a doubled backslash through a quoted heredoc as a single backslash.
-  Fix: Validate with peerhub batch run --dry-run. Stage scripts that contain escapes in a file and use newline="\n" for Python text writes that require LF. See docs/windows.md#job-lists and docs/windows.md#script-files-and-escapes.
+  Fix: Validate with peerhub batch run --dry-run. Stage scripts that contain escapes in a file and
+       use newline="\n" for Python text writes that require LF. See docs/windows.md#job-lists and
+       docs/windows.md#script-files-and-escapes.
   Issue: #289 and Windows shell check, <DATE>

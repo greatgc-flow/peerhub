@@ -38,7 +38,7 @@ class _BatchRunParser(ArgumentParser):
 
 def register_batch_parser(subparsers: Subparsers) -> None:
     batch_parser = subparsers.add_parser("batch", help="Flat bounded-parallel asks")
-    batch_sub = batch_parser.add_subparsers(dest="action", required=True, parser_class=_BatchRunParser)
+    batch_sub = batch_parser.add_subparsers(dest="action", required=True, metavar="{run}", parser_class=_BatchRunParser)
     batch_run = batch_sub.add_parser("run", help="Run a validated task manifest",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     batch_run.add_argument("manifest", nargs="?", help="Path to the JSON manifest (see the example below); or use --prompt-file with --to")

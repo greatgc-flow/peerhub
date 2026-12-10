@@ -1,7 +1,7 @@
 Profile: cc.effort (claude-sonnet-5-5 / medium)
-use_for:       daily implementation, multi-file edits in the -w workspace  [packaged]
-avoid_for:     final design arbitration (use deepthink)  [packaged]
-traits:        no gh/git or reads outside -w; Bash allow rules match exact strings; stage 1: medium 95.7, high 100  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/model-profiles.json; docs/adapters/peer-cli-reference.md; cc-allow-rules; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         daily implementation, multi-file edits in the -w workspace  [packaged]
+avoid_for:       final design arbitration (use deepthink)  [packaged]
+traits:          no gh/git or reads outside -w; Bash allow rules match exact strings; stage 1: medium 95.7, high 100  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/model-profiles.json; docs/adapters/peer-cli-reference.md; cc-allow-rules; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 18/18 at medium in stage 1  [packaged]

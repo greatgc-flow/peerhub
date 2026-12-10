@@ -1,6 +1,7 @@
 Guidance Code: queued_worker_unavailable
 Meaning:       The follow-up is durably queued, but no worker is running to deliver it.
-Why:           Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.
+Why:           Detached delivery stays off pending host qualification; only a foreground drain
+               delivers queued entries.
 Exit Code:     0
 Avoid:         Do not resend the prompt with ask; the queued entry is delivered by the drain.
 Recovery Steps:

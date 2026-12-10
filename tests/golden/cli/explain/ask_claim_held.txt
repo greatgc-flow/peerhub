@@ -1,10 +1,19 @@
 Guidance Code: ask_claim_held
-Meaning:       A concurrent ask operation or active lease currently holds the delivery claim for this peer and stream.
-Why:           Only one caller can execute an ask turn per peer and stream at a time to prevent concurrent dispatch races. Wait for the active turn to finish, or use a distinct --stream for genuinely separate parallel work. If your own earlier ask looked cut off because your tool stopped waiting, it may still be running: wait for the claim to end, then rerun the identical command with the same --request-id; a completed turn replays its stored reply; otherwise follow the returned uncertainty guidance (ask_uncertain or ask_blocked_uncertain) (lesson caller-timeout-claim-held).
+Meaning:       A concurrent ask operation or active lease currently holds the delivery claim for
+               this peer and stream.
+Why:           Only one caller can execute an ask turn per peer and stream at a time to prevent
+               concurrent dispatch races. Wait for the active turn to finish, or use a distinct
+               --stream for genuinely separate parallel work. If your own earlier ask looked cut off
+               because your tool stopped waiting, it may still be running: wait for the claim to
+               end, then rerun the identical command with the same --request-id; a completed turn
+               replays its stored reply; otherwise follow the returned uncertainty guidance
+               (ask_uncertain or ask_blocked_uncertain) (lesson caller-timeout-claim-held).
 Exit Code:     1
-Avoid:         Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs.
+Avoid:         Do not delete claim tables or database files, do not force --fresh, and do not bypass
+               claim contention with duplicate request IDs.
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM_ID
-     Purpose: Inspect store connectivity and stream activity (note: diag health checks store and stream records, not active in-memory leases or claims)
+     Purpose: Inspect store connectivity and stream activity (note: diag health checks store and
+              stream records, not active in-memory leases or claims)
      Prereqs: Wait for the active turn or lease timeout to expire.
 Documentation: docs/design/a2a-inbound-server.md

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 def register_run_parser(subparsers: Subparsers) -> None:
     run = subparsers.add_parser("run", help="Submit detached runs and read the completion inbox (disabled by default)")
-    actions = run.add_subparsers(dest="run_action", required=True)
+    actions = run.add_subparsers(dest="run_action", required=True, metavar="{submit,inbox,await,ack,work}")
     submit = actions.add_parser("submit", help="Commit an ask snapshot and print its run ID")
     submit.add_argument("stream", help="Stream the run belongs to")
     submit.add_argument("--request-key", required=True, help="Idempotency key; a retry returns the same run ID")
@@ -31,7 +31,9 @@ def register_run_parser(subparsers: Subparsers) -> None:
     wait.add_argument("--timeout", type=float, default=0, help="Seconds to wait (default %(default)s)")
     ack = actions.add_parser("ack", help="Advance the durable inbox cursor")
     ack.add_argument("cursor", help="Cursor from the last inbox row read")
-    actions.add_parser("work", help="Deliver this caller's pending runs and queued follow-ups in the foreground, then exit")
+    actions.add_parser("work", help="Deliver this caller's pending runs and queued follow-ups in the foreground, then exit",
+                       description="Deliver this caller's pending runs and queued follow-ups in the foreground, then exit. "
+                                   "Set PEERHUB_RUN_WORKER=1 to enable delivery.")
 
 
 def run_run(args: argparse.Namespace) -> int:

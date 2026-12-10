@@ -1,7 +1,7 @@
 Profile: ag.hydrogen (gemini-4-hydrogen-high / provider default)
-use_for:       opt-in, one seat for hard read-only analysis, design or review at escalation  [packaged]
-avoid_for:     routine work or operations outside the qualified grant  [packaged]
-traits:        hard <DATE>: 100/100, ~1 min (1 run); top regex 18/115 (<DATE>, 1 run); pool mapping unverified  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         opt-in, one seat for hard read-only analysis, design or review at escalation  [packaged]
+avoid_for:       routine work or operations outside the qualified grant  [packaged]
+traits:          hard <DATE>: 100/100, ~1 min (1 run); top regex 18/115 (<DATE>, 1 run); pool mapping unverified  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): high scored 100/100 on hard task  [packaged]

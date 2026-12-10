@@ -1,4 +1,5 @@
-usage: peerhub followup STREAM --prompt-file F --request-id ID | peerhub followup {enqueue,list,show,revise,cancel,import} ...
+usage: peerhub followup {enqueue,list,show,revise,cancel,import} ...
+       peerhub followup STREAM --prompt-file F --request-id ID
 
 positional arguments:
   {enqueue,list,show,revise,cancel,import}

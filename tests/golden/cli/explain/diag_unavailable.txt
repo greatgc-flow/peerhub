@@ -1,6 +1,7 @@
 Guidance Code: diag_unavailable
 Meaning:       Diagnostic evidence is unavailable or incomplete.
-Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Why:           The selected store, command arguments or persisted state did not satisfy the
+               operation's requirements.
 Exit Codes:    Context-dependent:
   - 4: Diagnostic evidence is unavailable or incomplete.
   - 5: Diagnostic evidence is unavailable or incomplete.

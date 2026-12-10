@@ -1,7 +1,7 @@
 Profile: cx.standard (gpt-6-luna / low)
-use_for:       cheap triage, text edits, simple checks  [packaged]
-avoid_for:     code writing (hard 34/100); arithmetic or exact computed output  [packaged]
-traits:        failed both arithmetic tasks (0/4); fast (~5s); hard 34/100, regex 110/115  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/cx-terra-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         cheap triage, text edits, simple checks  [packaged]
+avoid_for:       code writing (hard 34/100); arithmetic or exact computed output  [packaged]
+traits:          failed both arithmetic tasks (0/4); fast (~5s); hard 34/100, regex 110/115  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/cx-terra-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): low for short triage  [packaged]

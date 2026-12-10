@@ -99,7 +99,7 @@ def register_outcome_parser(subparsers: Subparsers) -> None:
     outcome = subparsers.add_parser("outcome", help="Append an outcome correction to a stored ask")
     outcome.add_argument("ask_id", help="Ask ID from the receipt or requested_record_id in ask JSON")
     outcome_meanings = {"accepted": "used the result", "rejected": "declined the result", "retried": "attempted the ask again"}
-    outcome.add_argument("outcome", choices=list(outcome_meanings),
+    outcome.add_argument("outcome", choices=list(outcome_meanings), metavar="{" + ",".join(outcome_meanings) + "}",
                          help="Record how you handled the ask. "
                               + ", ".join(f"{choice} ({meaning})" for choice, meaning in outcome_meanings.items()))
 

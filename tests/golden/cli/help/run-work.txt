@@ -1,5 +1,8 @@
 usage: peerhub run work [-h] [--json]
 
+Deliver this caller's pending runs and queued follow-ups in the foreground, then exit. Set
+PEERHUB_RUN_WORKER=1 to enable delivery.
+
 options:
   -h, --help  show this help message and exit
   --json      Machine-readable JSON output

@@ -1,13 +1,21 @@
 Guidance Code: ask_blocked_uncertain
-Meaning:       New request on this stream is blocked because an earlier record on the stream ended in an uncertain state.
-Why:           Stream ordering requires resolving or abandoning uncertain prior work before appending new turns on the stream. Inspect stream health and uncommitted evidence before deciding whether to retry or start a new stream.
+Meaning:       New request on this stream is blocked because an earlier record on the stream ended
+               in an uncertain state.
+Why:           Stream ordering requires resolving or abandoning uncertain prior work before
+               appending new turns on the stream. Inspect stream health and uncommitted evidence
+               before deciding whether to retry or start a new stream.
 Exit Code:     1
-Avoid:         Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. For the stranded STARTED ask, review the closure preview before deciding how to continue. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more).
+Avoid:         Do not retry the prompt under a new request-id, do not pass --fresh, and do not
+               delete claims. For the stranded STARTED ask, review the closure preview before
+               deciding how to continue. If the ask used the default timeout, do not retry on the
+               same stream; start a new stream with explicit --timeout-seconds for new work (long
+               reviews: 1800 or more).
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM_ID
      Purpose: Inspect the blocked stream and review uncommitted evidence
      Prereqs: Provide the affected stream identifier.
   2. Command: peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID
      Purpose: Preview the stranded STARTED ask and queued prompts
-     Prereqs: Use the record ID from stream health. Applying requires --apply, --cause TEXT and --queue keep or cancel.
+     Prereqs: Use the record ID from stream health. Applying requires --apply, --cause TEXT and
+              --queue keep or cancel.
 Documentation: docs/remote-ask.md

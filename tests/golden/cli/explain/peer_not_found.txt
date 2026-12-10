@@ -1,6 +1,8 @@
 Guidance Code: peer_not_found
-Meaning:       The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter).
-Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Meaning:       The selected peer does not exist in this store, or ask was given a peer with no
+               adapter (register it with --adapter).
+Why:           The selected store, command arguments or persisted state did not satisfy the
+               operation's requirements.
 Exit Code:     1
 Avoid:         Do not blindly replay provider work whose execution may already have begun.
 Recovery Steps:

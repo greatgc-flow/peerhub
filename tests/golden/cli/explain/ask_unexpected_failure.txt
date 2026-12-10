@@ -3,7 +3,8 @@ Meaning:       An unclassified or unexpected error occurred during ask dispatch.
 Why:           An unhandled exception or internal error interrupted the ask command.
 Exit Codes:    Context-dependent:
   - 1: Unhandled exception or unexpected runtime error during ask dispatch.
-  - 2: Invalid CLI arguments or unrecognized ask options (ValueError other than selector/session errors and an unregistered peer).
+  - 2: Invalid CLI arguments or unrecognized ask options (ValueError other than selector/session
+       errors and an unregistered peer).
 Avoid:         Do not retry destructive actions or invent unverified recovery commands.
 Recovery Steps:
   1. Command: peerhub diag health

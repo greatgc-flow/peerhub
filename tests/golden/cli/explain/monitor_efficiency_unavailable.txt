@@ -1,6 +1,7 @@
 Guidance Code: monitor_efficiency_unavailable
 Meaning:       The actor reference could not be resolved in the current monitor sample.
-Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Why:           The selected store, command arguments or persisted state did not satisfy the
+               operation's requirements.
 Exit Code:     1
 Avoid:         Do not blindly replay provider work whose execution may already have begun.
 Recovery Steps:

@@ -1,7 +1,7 @@
 Profile: cc.deepthink (claude-opus-5-5 / medium)
-use_for:       design review, hard debugging  [packaged]
-avoid_for:     bulk or repetitive work (scarce, slower)  [packaged]
-traits:        patch review: medium cost 20% less; stage 1 medium/high: 93.0/93.3; 1.52k / 1.85k output tokens per run  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         design review, hard debugging  [packaged]
+avoid_for:       bulk or repetitive work (scarce, slower)  [packaged]
+traits:          patch review: medium cost 20% less; stage 1 medium/high: 93.0/93.3; 1.52k / 1.85k output tokens per run  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 18/18 at 1.52k vs 1.85k output  [packaged]

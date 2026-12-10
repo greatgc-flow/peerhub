@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import shlex
+import textwrap
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -17,29 +18,34 @@ if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
 
 
+def _guidance_line(label: str, value: str) -> str:
+    return textwrap.fill(value, width=100, initial_indent=label, subsequent_indent=" " * len(label),
+                         break_long_words=False, break_on_hyphens=False)
+
+
 def render_explain(entry: GuidanceEntry) -> str:
     """Format human output for peerhub explain CODE."""
     lines = [
         f"Guidance Code: {entry.code}",
-        f"Meaning:       {entry.meaning}",
-        f"Why:           {entry.why}",
+        _guidance_line("Meaning:       ", entry.meaning),
+        _guidance_line("Why:           ", entry.why),
     ]
     if entry.exit_code is not None:
         lines.append(f"Exit Code:     {entry.exit_code}")
     elif entry.exits:
         lines.append("Exit Codes:    Context-dependent:")
         for exit_info in entry.exits:
-            lines.append(f"  - {exit_info['code']}: {exit_info['context']}")
+            lines.append(_guidance_line(f"  - {exit_info['code']}: ", exit_info["context"]))
     lines.extend([
-        f"Avoid:         {entry.avoid}",
+        _guidance_line("Avoid:         ", entry.avoid),
         "Recovery Steps:",
     ])
     for idx, step in enumerate(entry.recover, 1):
         rendered_cmd = shlex.join(step["argv"])
         lines.append(f"  {idx}. Command: {rendered_cmd}")
-        lines.append(f"     Purpose: {step['purpose']}")
+        lines.append(_guidance_line("     Purpose: ", step["purpose"]))
         if step.get("prereqs"):
-            lines.append(f"     Prereqs: {step['prereqs']}")
+            lines.append(_guidance_line("     Prereqs: ", step["prereqs"]))
     lines.append(f"Documentation: {entry.docs}")
     return "\n".join(lines)
 
@@ -69,10 +75,11 @@ def _explain_profile(profile: str, *, json_output: bool) -> int:
     lines = [f"Profile: {profile} ({fields['model']['value'] or 'CLI default'} / {fields['effort']['value'] or 'provider default'})"]
     if not card:
         lines.append("No card (none packaged, or an overlay changed the model binding).")
+    label_width = max(14, max((len(key) + 1 for key in card), default=0))
     for key, item in card.items():
         value: object = item["value"]
         text = "; ".join(str(v) for v in cast("list[object]", value)) if isinstance(value, list) else str(value)
-        lines.append(f"{key + ':':<14} {text}  [{item['source']}]")
+        lines.append(f"{key + ':':<{label_width}} {text}  [{item['source']}]")
     print("\n".join(lines))
     return 0
 

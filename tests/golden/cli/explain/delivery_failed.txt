@@ -1,10 +1,15 @@
 Guidance Code: ask_delivery_failed
-Meaning:       Adapter invocation failed before execution started or failed critically during delivery.
+Meaning:       Adapter invocation failed before execution started or failed critically during
+               delivery.
 Why:           The adapter failed pre-spawn validation or encountered a storage/delivery error.
 Exit Codes:    Context-dependent:
-  - 1: Adapter invocation failure, rejected pre-spawn execution policy, or general execution error (failed_not_started status or adapter exception).
+  - 1: Adapter invocation failure, rejected pre-spawn execution policy, or general execution error
+       (failed_not_started status or adapter exception).
   - 4: Storage layer failure (StorageReadOnlyError, StorageFullError, StorageCorruptError).
-Avoid:         Do not loop blind retries or pass --fresh without verifying adapter flags and availability. After a proven pre-spawn failure, retry unchanged binding with the same request-id; a corrected binding requires a new request-id and supersedes the failed request. Uncertain execution still requires stopping that stream.
+Avoid:         Do not loop blind retries or pass --fresh without verifying adapter flags and
+               availability. After a proven pre-spawn failure, retry unchanged binding with the same
+               request-id; a corrected binding requires a new request-id and supersedes the failed
+               request. Uncertain execution still requires stopping that stream.
 Recovery Steps:
   1. Command: peerhub diag health
      Purpose: Inspect peer adapter status and diagnostic health

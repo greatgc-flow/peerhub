@@ -1,8 +1,10 @@
 Guidance Code: ask_stream_peer_mismatch
 Meaning:       The target stream is already bound to a different ask target peer.
-Why:           Each ask stream maintains ordered single-peer session continuity and cannot be retargeted to another peer mid-stream.
+Why:           Each ask stream maintains ordered single-peer session continuity and cannot be
+               retargeted to another peer mid-stream.
 Exit Code:     2
-Avoid:         Do not mix multiple target peers on the same ask stream or force --fresh to override stream peer binding.
+Avoid:         Do not mix multiple target peers on the same ask stream or force --fresh to override
+               stream peer binding.
 Recovery Steps:
   1. Command: peerhub stream list
      Purpose: Inspect existing streams and select or create a stream for this peer

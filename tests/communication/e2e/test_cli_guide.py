@@ -1,7 +1,7 @@
 """`peerhub guide` (0.25.0 plan D5/D6/A5): decisions only, <= 1600 bytes; the rest moved to `peerhub explain <topic>`.
 
 Tests:
-- size cap, one pointer line, every pointer topic resolves
+- size and width caps, every pointer topic resolves
 - caller-chosen parallelism and shared resource thresholds
 - the vote policy and the verdict template (D6/A5)
 - every fact of the former guide is still reachable through `explain`
@@ -54,6 +54,7 @@ def test_guide_is_at_most_1600_bytes_of_lf_text(capsys):
     assert len(out.encode("utf-8")) <= GUIDE_MAX_BYTES, f"{len(out.encode('utf-8'))} bytes"
     assert "\r" not in out and out.isascii()
     assert len(out.splitlines()) <= 14
+    assert all(len(line) <= 96 for line in out.splitlines() if not line.startswith("More: "))
 
 
 def test_guide_does_not_read_profiles_and_ignores_a_hostile_overlay(capsys, monkeypatch, tmp_path):
@@ -116,17 +117,16 @@ def test_documented_quota_peers_match_the_cli_defaults(capsys):
 
 def test_guide_states_the_decision_order_and_points_to_operational_details(capsys):
     out = _guide(capsys)
-    routing = next(line for line in out.splitlines() if line.startswith("Among peers permitted by this workspace"))
-    order = [routing.index(term) for term in ("freshness", "capability and minimum tier", "PACE among comparable pools")]
-    assert order == sorted(order) and "profile cards" in routing
+    routing = next(line for line in out.splitlines() if line.startswith("Eligible peers: "))
+    order = [routing.index(term) for term in ("freshness", "capability and minimum tier", "PACE for similar pools")]
+    assert order == sorted(order)
     assert {"ask-basics", "ask-timeouts", "writes-and-uncertain", "independent-peer-votes"} <= set(_topics_named_by(out))
     assert "Stop the stream" in out
 
 
 def test_guide_votes_point_to_the_policy_and_verdict_template(capsys):
     out = _guide(capsys)
-    votes = next(line for line in out.splitlines() if line.startswith("Votes: "))
-    assert "peerhub explain independent-peer-votes" in votes
+    assert "peerhub explain independent-peer-votes" in out
     assert "VERDICT / BLOCKERS / NITS" not in out
 
 
@@ -142,7 +142,7 @@ def test_guide_example_commands_parse_via_real_argparse(capsys):
     out = _guide(capsys)
     parser = build_parser()
     found = 0
-    for match in re.finditer(r"(?m)^Votes: .*?`(peerhub batch run [^`]+)`", out):
+    for match in re.finditer(r"(?m)^Votes: `(peerhub batch run [^`]+)`", out):
         command = shlex.split(match.group(1))[1:]
         position = command.index("--max-parallel") + 1
         assert command[position] == "n"
@@ -191,11 +191,9 @@ def test_topic_ids_do_not_shadow_guidance_codes_or_profile_ids():
 
 
 def test_every_topic_is_one_short_explain_entry(capsys):
-    from peerhub.cli.lessons import render_lesson
-
     for topic in TOPICS:
         (lesson,) = lesson_by_id(topic)
-        assert len(render_lesson(lesson).splitlines()) <= 5 and lesson["keywords"] and lesson["issue"], topic
+        assert len(lesson["fix"].splitlines()) <= 2 and lesson["keywords"] and lesson["issue"], topic
 
 
 def test_guide_points_to_batch_validation_and_load_rules(capsys):

@@ -1,8 +1,19 @@
 independent-peer-votes: Independent review votes
   Symptom: You need an independent review on a fixed diff.
-  Fix: Run an independent review in a fresh session. Choose a different model family when available. Assign a reviewer who did not author the change, with repository access or an inline packet and read-only permissions. Use a new stream: --fresh on a used stream can still include up to 100 earlier records (24 KB).
-       - Report VERDICT / BLOCKERS / NITS within 1.5 KB. Classify findings as SAFETY or EDGE and report unrun checks as NOT RUN. See docs/collaboration.md#reviews-and-votes.
-       - Routine code and docs PRs need CI only. Also require one independent review at PR time for release tooling, safety or data-loss paths. Resolve open SAFETY findings before merge.
-       - Independent review happens only at PR time. Require a passing `python -m tools.cli_snapshot --check` and read only changed golden CLI outputs. Automated shipped-artifact checks run in publish.yml. See CONTRIBUTING.md#releasing.
-       - Batch multiple votes with `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses`. There is no `vote` command. Use a manifest for different prompts or repository access. In a manifest, cc/cx can use the repository workspace, not writable. An inline ag ask can use a private empty directory as workspace in plan mode.
+  Fix: Run an independent review in a fresh session. Choose a different model family when available.
+       Assign a reviewer who did not author the change, with repository access or an inline packet
+       and read-only permissions. Use a new stream: --fresh on a used stream can still include up to
+       100 earlier records (24 KB).
+       - Report VERDICT / BLOCKERS / NITS within 1.5 KB. Classify findings as SAFETY or EDGE and
+         report unrun checks as NOT RUN. See docs/collaboration.md#reviews-and-votes.
+       - Routine code and docs PRs need CI only. Also require one independent review at PR time for
+         release tooling, safety or data-loss paths. Resolve open SAFETY findings before merge.
+       - Independent review happens only at PR time. Require a passing `python -m tools.cli_snapshot
+         --check` and read only changed golden CLI outputs. Automated shipped-artifact checks run in
+         publish.yml. See CONTRIBUTING.md#releasing.
+       - Batch multiple votes with `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to
+         <peer2>:<profile2> --batch-id ID --max-parallel n --responses`. There is no `vote` command.
+         Use a manifest for different prompts or repository access. In a manifest, cc/cx can use the
+         repository workspace, not writable. An inline ag ask can use a private empty directory as
+         workspace in plan mode.
   Issue: #297, #298, #345, #366, <VERSION> plan D6; downstream lessons <DATE>; owner decision <DATE>

@@ -1,8 +1,11 @@
 Guidance Code: prompt_appended_unreserved
-Meaning:       A claimed follow-up batch holds: its prompt was stored but no invocation was reserved.
-Why:           The worker stopped between storing the batch prompt and reserving the invocation; a later ask may deliver it.
+Meaning:       A claimed follow-up batch holds: its prompt was stored but no invocation was
+               reserved.
+Why:           The worker stopped between storing the batch prompt and reserving the invocation; a
+               later ask may deliver it.
 Exit Code:     0
-Avoid:         The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+Avoid:         The batch may have reached the provider; it is never replayed automatically. Do not
+               queue the same text again until the stream shows it did not run.
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM
      Purpose: Check whether the stream's newest turn already carries the batch prompt or reply

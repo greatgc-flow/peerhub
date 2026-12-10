@@ -1,7 +1,7 @@
 Profile: ga.effort (gemini-3.6-flash / provider default)
-use_for:       inline the text; ga reads no file; text reviews and votes  [packaged]
-avoid_for:     tools, files, multi-turn work (one ask per stream)  [packaged]
-traits:        4 of 4 calls answered; no API benchmark; 32,000 output tokens incl. thinking; needs GEMINI_API_KEY; no proxy  [packaged]
-evidence:      docs/model-profiles/live-check-<DATE>.md; #381  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         inline the text; ga reads no file; text reviews and votes  [packaged]
+avoid_for:       tools, files, multi-turn work (one ask per stream)  [packaged]
+traits:          4 of 4 calls answered; no API benchmark; 32,000 output tokens incl. thinking; needs GEMINI_API_KEY; no proxy  [packaged]
+evidence:        docs/model-profiles/live-check-<DATE>.md; #381  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: Unmeasured. Uses the provider default.  [packaged]
