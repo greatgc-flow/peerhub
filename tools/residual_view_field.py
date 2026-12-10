@@ -788,6 +788,9 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
     used_waivers: set[WaiverKey] = set()
     accepted, superseded = _reviewed_coverage(reviewed, verdicts, [reviewed, *partitions], baseline,
                                              waiver_rows, used_waivers)
+    ingest_paths = [path.absolute() for path in (*verdicts, *baseline)]
+    if len(set(ingest_paths)) != len(ingest_paths):
+        raise ValueError("the same visual verdict ingest is listed more than once")
     roots = [git, bundle, review_path, *verdicts, *baseline, *delta_verdicts, *(c.root for c in partitions)]
     if merged_capture is not None:
         roots.append(merged_capture)
@@ -813,6 +816,9 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
             raise ValueError("recapture does not match the expected squash SHA and tree")
         fresh = _visual_notes(delta_verdicts, [current])
         delta = _visual_delta(reviewed, current, accepted, fresh, expect_sha, waiver_rows, used_waivers)
+        # A waiver counts only when the proof row that finally covers the case carries it.
+        used_waivers = {(row["id"], row["verdict"]["defect"]) for row in delta
+                        if isinstance(row.get("verdict"), dict) and "waiver" in row["verdict"]}
         if unused := waiver_rows.keys() - used_waivers:
             raise ValueError(f"unused visual waivers: {sorted(unused)}")
         pending = [row["id"] for row in delta if row["status"] == "pending"]

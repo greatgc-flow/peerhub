@@ -623,3 +623,18 @@ def test_field_check_accepts_a_full_lane_a_annotation_capture(memory, field_inge
     result = field.field_check(NEW_A, ledger, ingests=ingests, annotation_captures=[OLD_A])
     assert result["count"] == len(current.fields)
     assert field._verified_ledger(ledger, current, Path("git")) == result["digest"]
+
+
+def test_merged_b_rejects_waiver_orphaned_by_a_merged_delta(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, defects={"B:default": "layout"})
+    current = _b_capture(memory, Path("merged-capture"), NEW, ["old"], formatter="different layout\n")
+    fresh = packet_ingest(Path("IB3m"), current.root, "Bm", ["B:default"])
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    with pytest.raises(ValueError, match="unused visual waivers"):
+        field.merged_b(*args, Path("orphan"), merged_capture=current.root, delta_verdicts=[fresh], waivers=waivers)
+
+
+def test_merged_b_rejects_a_verdict_ingest_listed_twice(memory, monkeypatch, packet_ingest):
+    bundle, review, verdicts, receipt, git, sha = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True)
+    with pytest.raises(ValueError, match="listed more than once"):
+        field.merged_b(bundle, review, [*verdicts, *verdicts], receipt, git, sha, Path("twice"))
