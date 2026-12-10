@@ -412,6 +412,13 @@ def _annotation_paths(paths: Sequence[Path], captures: list[Capture], columns: l
                 or not rows or len(rows) != meta["count"] or not _sha256(meta["packet_sha256"])
                 or not _sha256(meta["reply_sha256"])):
             raise ValueError("annotation capture, schema or ingest receipt mismatch")
+        # Ingest preserves every assignment, so the capture can reconstruct the
+        # packet's batch-local source IDs and clip lines from those assignments.
+        fields = [capture.fields[_key(row)] for row in rows] if columns == audit.A_COLUMNS else []
+        sources = sorted({source for field in fields for source in field["sources"]})
+        lines = sorted({field["evidence"]["line"] for field in fields})
+        packet_sources = {source: f"s{i}" for i, source in enumerate(sources, 1)}
+        packet_lines = {line: i for i, line in enumerate(lines, 1)}
         for row in rows:
             case_id = _key(row)[2] if columns == audit.A_COLUMNS else row["case"]["id"]
             case = capture.cases[case_id]
@@ -423,8 +430,10 @@ def _annotation_paths(paths: Sequence[Path], captures: list[Capture], columns: l
             if columns == audit.A_COLUMNS:
                 field = capture.fields[_key(row)]
                 source = row["source"]["original_path"]
-                if (case["lane"] != header["lane"] or row["line"] != field["evidence"]["line"]
-                        or row["instances"] != field["instances"] or row["sources"] != field["sources"]
+                line = field["evidence"]["line"]
+                if (case["lane"] != header["lane"] or evidence["original_line"] != line
+                        or evidence["line"] != packet_lines[line] or row["instances"] != field["instances"]
+                        or row["sources"] != [packet_sources[path] for path in field["sources"]]
                         or source not in field["sources"] or row["source"] != capture.sources[source]
                         or meta["defects"]):
                     raise ValueError("field annotation source or instance provenance mismatch")

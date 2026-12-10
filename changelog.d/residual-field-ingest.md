@@ -1,0 +1,1 @@
+- Fix `field-check` to verify packet-local evidence and source IDs in existing sealed field ingests (#871).
