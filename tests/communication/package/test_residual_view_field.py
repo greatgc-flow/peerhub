@@ -385,13 +385,14 @@ def test_native_db_paths_are_normalized_only_in_comparison(memory):
         audit._frame_fixture_db(r"D:\scratch\..\fixture.sqlite")
 
 
-def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False, defects=None):
+def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False, defects=None, reviewed_sha=OLD):
     _, trees, _ = memory
     if same_tree:
         trees[NEW] = trees[OLD]
-    reviewed = _b_capture(memory, Path.cwd(), OLD, ["old"])
+    reviewed = _b_capture(memory, Path.cwd(), reviewed_sha, ["old"])
     verdict = packet_ingest(Path("IB3"), reviewed.root, "B3", defects=defects)
-    receipt = {"reviewed_sha": OLD, "reviewed_tree": trees[OLD], "merged_sha": NEW, "merged_tree": trees[NEW]}
+    receipt = {"reviewed_sha": reviewed_sha, "reviewed_tree": trees[reviewed_sha],
+               "merged_sha": NEW, "merged_tree": trees[NEW]}
     monkeypatch.setattr(field, "_json", lambda _: receipt)
     return BUNDLE, reviewed.root, [verdict], Path("merge-receipt.json"), Path("git"), NEW
 
@@ -451,8 +452,12 @@ def test_merged_b_uses_latest_matching_ingest_in_index_order(memory, monkeypatch
          "source_sha": OLD, "verdict": "defect", "defect": "layout", "superseded_by_ingest_sha256": memory[0][fixed][1]}
     ]
     waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
-    with pytest.raises(ValueError, match="unused visual waivers"):
-        field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, Path("superseded"), waivers=waivers)
+    out = Path("superseded")
+    proof = field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, out, waivers=waivers)
+    assert proof["status"] == "pass" and proof["retired_waivers"] == 1
+    assert audit.load_lines(memory[0][out][2]["retired_waivers.jsonl"]) == [
+        {"waiver": LAYOUT_WAIVER, "verdict": rows[case]["verdict"]}
+    ]
     entries["verdicts"] = [fixed.name, stale_ingest.name, first.name]
     with pytest.raises(ValueError, match="missing clean reviewed visual verdicts.*B:default"):
         field.merged_b(BUNDLE, index, [], receipt, Path("git"), NEW, Path("reversed"))
@@ -512,10 +517,23 @@ def test_merged_b_rejects_invalid_or_mismatched_waiver(memory, monkeypatch, pack
         field.merged_b(*args, Path("invalid"), waivers=waivers)
 
 
-def test_merged_b_rejects_unused_waiver_for_passing_case(memory, monkeypatch, packet_ingest):
-    args = _merge_args(memory, monkeypatch, packet_ingest, same_tree=True)
+def test_merged_b_retires_waiver_at_release_cut(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
     waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
-    with pytest.raises(ValueError, match="unused visual waivers.*B:default.*layout"):
+    out = Path("retired")
+    proof = field.merged_b(*args, out, waivers=waivers)
+    assert proof["status"] == "pass" and proof["retired_waivers"] == 1
+    files = memory[0][out][2]
+    rows = {row["id"]: row for row in audit.load_lines(files["cases.jsonl"])}
+    verdict = rows["B:default"]["verdict"]
+    assert verdict["verdict"] == "pass" and "waiver" not in verdict
+    assert audit.load_lines(files["retired_waivers.jsonl"]) == [{"waiver": LAYOUT_WAIVER, "verdict": verdict}]
+
+
+def test_merged_b_rejects_waiver_for_never_reviewed_case(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    waivers, _ = _waiver_file(monkeypatch, {**LAYOUT_WAIVER, "case": "B:never-reviewed"})
+    with pytest.raises(ValueError, match="unused visual waivers.*B:never-reviewed"):
         field.merged_b(*args, Path("invalid"), waivers=waivers)
 
 
@@ -591,6 +609,56 @@ def test_tree_equal_squash_carries_visual_verdicts_to_new_sha(memory, monkeypatc
     assert proof["status"] == "pass" and proof["pending"] == 0
     assert proof["reviewed_tree"] == proof["merged_tree"] == OLD_TREE
     assert proof["reviewed_sha"] == OLD and proof["merged_sha"] == NEW and proof["capture_source_sha"] == OLD
+
+
+def test_merged_b_binds_release_cut_to_exact_capture(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    git = field._git
+
+    def no_squash_parent_check(root, *argv):
+        assert argv[0] != "rev-list"
+        return git(root, *argv)
+
+    monkeypatch.setattr(field, "_git", no_squash_parent_check)
+    out = Path("cut")
+    proof = field.merged_b(*args, out)
+    assert proof["status"] == "pass" and proof["binding_kind"] == "release-cut"
+    assert proof["reviewed_sha"] == proof["merged_sha"] == proof["capture_source_sha"] == NEW
+    assert proof["reviewed_tree"] == proof["merged_tree"] == NEW_TREE
+    assert proof["review_capture_sha256"] == proof["capture_sha256"] == memory[0][args[1]][1]
+    capture = field._capture(args[1], args[4], {"B"}, BUNDLE)
+    assert field._verified_visual(out, capture, BUNDLE) == proof["digest"]
+    manifest, _, files = memory[0][out]
+    audit._publish(Path("unmarked-cut"), "merged-b",
+                   {key: value for key, value in manifest.items() if key != "binding_kind"}, files)
+    with pytest.raises(ValueError, match="invalid release-cut visual binding"):
+        field._verified_visual(Path("unmarked-cut"), capture, BUNDLE)
+
+
+def test_merged_b_rejects_release_cut_tree_mismatch(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    field._json(args[3])["reviewed_tree"] = OLD_TREE
+    with pytest.raises(ValueError, match="merge receipt tree mismatch"):
+        field.merged_b(*args, Path("wrong-tree"))
+
+
+def test_merged_b_rejects_release_cut_recapture_with_different_seal(memory, monkeypatch, packet_ingest):
+    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    current = _b_capture(memory, Path("different-capture"), NEW, ["old"], formatter="changed layout\n")
+    with pytest.raises(ValueError, match="same sealed review and merged capture"):
+        field.merged_b(*args, Path("wrong-capture"), merged_capture=current.root)
+
+
+def test_merged_b_rejects_release_cut_verdicts_from_different_capture(memory, monkeypatch, packet_ingest):
+    reviewed, baseline, index, receipt, entries = _indexed_review(memory, monkeypatch, [NATIVE_CASE], [NATIVE_CASE])
+    field._json(receipt)["merged_sha"] = OLD
+    inherited = packet_ingest(Path.cwd() / "I3", baseline, "B1a")
+    entries["verdicts"] = [inherited.name]
+    native = packet_ingest(Path("IB3-native"), reviewed.root, "B3", [NATIVE_CASE])
+    with pytest.raises(ValueError, match="missing clean reviewed visual verdicts.*B:default"):
+        field.merged_b(BUNDLE, index, [native], receipt, Path("git"), OLD, Path("wrong-verdicts"))
+    exact = packet_ingest(Path("IB3-all"), reviewed.root, "B3")
+    assert field.merged_b(BUNDLE, index, [exact], receipt, Path("git"), OLD, Path("cut"))["status"] == "pass"
 
 
 def test_same_inventory_with_changed_formatter_requires_reread(memory, monkeypatch, packet_ingest):
@@ -677,13 +745,18 @@ def test_field_check_accepts_a_full_lane_a_annotation_capture(memory, field_inge
     assert field._verified_ledger(ledger, current, Path("git")) == result["digest"]
 
 
-def test_merged_b_rejects_waiver_orphaned_by_a_merged_delta(memory, monkeypatch, packet_ingest):
+def test_merged_b_retires_waiver_after_merged_delta_pass(memory, monkeypatch, packet_ingest):
     args = _merge_args(memory, monkeypatch, packet_ingest, defects={"B:default": "layout"})
     current = _b_capture(memory, Path("merged-capture"), NEW, ["old"], formatter="different layout\n")
     fresh = packet_ingest(Path("IB3m"), current.root, "Bm", ["B:default"])
     waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
-    with pytest.raises(ValueError, match="unused visual waivers"):
-        field.merged_b(*args, Path("orphan"), merged_capture=current.root, delta_verdicts=[fresh], waivers=waivers)
+    out = Path("retired")
+    proof = field.merged_b(*args, out, merged_capture=current.root, delta_verdicts=[fresh], waivers=waivers)
+    assert proof["status"] == "pass" and proof["retired_waivers"] == 1
+    [retired] = audit.load_lines(memory[0][out][2]["retired_waivers.jsonl"])
+    assert retired["waiver"] == LAYOUT_WAIVER
+    assert retired["verdict"]["verdict"] == "pass"
+    assert retired["verdict"]["ingest_sha256"] == memory[0][fresh][1]
 
 
 def test_merged_b_rejects_a_verdict_ingest_listed_twice(memory, monkeypatch, packet_ingest):
