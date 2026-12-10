@@ -67,12 +67,27 @@ an empty reply with denials is reported as `denied_empty`.
 See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)
 for refresh commands, usage report rendering and vendor limitations.
 
+If Claude Code refuses a moved or newly installed executable, check
+`denied_actions` and the provider error for the affected command. In the lead's
+shell, `claude accept-program` lists program changes. Verify the executable's
+path and provenance before accepting it with `claude accept-program PATH`, then
+retry the ask. An allow rule and program acceptance are separate checks.
+
+Claude Code can silently ignore an invalid settings file. Run
+`peerhub diag permissions --json` from the affected checkout to check for
+unreadable or malformed files. If a rule is still missing, inspect
+`.claude/settings.json`, `.claude/settings.local.json`, and the user
+`settings.json` under `CLAUDE_CONFIG_DIR` (default `~/.claude`). Check that the
+root and `permissions` are JSON objects and that `permissions.allow` and
+`permissions.deny`, when present, are arrays of strings. `claude doctor` can also
+inspect settings from the affected checkout.
+
 ## Headless cc peers: read/test allow rules
 
 PeerHub supplies the same [Bash rules](../permissions.md#cc-claude-code) on
 each fresh and resumed ask. The grant covers search, Git display, read-only
 GitHub CLI, pytest and Pyright. Writable asks also enable workspace edits.
-The shipped grant uses argv and requires no per-checkout settings file.
+The shipped grant uses the temporary `--settings` file described above.
 Commands that need approval are denied in headless mode. Use one plain
 command per call and report unavailable checks as NOT RUN. Claude Code
 evaluates the parts of a compound Bash command separately.

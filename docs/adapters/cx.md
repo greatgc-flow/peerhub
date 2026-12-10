@@ -44,6 +44,15 @@ resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
 See [tool permissions and web access](../permissions.md#web-access).
 
+Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
+checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and
+for the chain approval policy (`approval_policy`). `--ask-for-approval` appears
+in root help, outside the `exec` and `exec resume` option lists. Those execution
+commands use `-c` for reasoning effort (`model_reasoning_effort`), live web
+search (`web_search`), and the workspace network override
+(`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
+mode and additional writable roots (`sandbox_workspace_write.writable_roots`).
+
 A nonzero exit with the provider's cybersecurity content-filter refusal and
 complete stdout showing only thread setup or no events settles as `not_executed`
 with reason `content_filter`. The batch cause names the provider's filter. A turn
@@ -71,8 +80,12 @@ after the Windows Job Object confirms that the worker and its descendants have
 exited. The lead can inventory retained `peerhub-cx-ask-*` children under the
 parent after an uncertain exit or cleanup failure.
 
-PeerHub reports scratch unavailable if allocation or the restricted-token
-probe fails. Tests that use `tmp_path` cannot run on a restricted grant
+The Windows `codex sandbox` command in 0.175.0 exposes `-c`, with no dedicated
+workspace-write mode or writable-root flag. The probe passes `sandbox_mode`
+and `sandbox_workspace_write.writable_roots` through `-c`. It requires a
+successful exit and a matching nonce from the child. If allocation or the
+probe fails, including when the CLI rejects the overrides, PeerHub withholds
+the grant and reports scratch unavailable. Tests that use `tmp_path` cannot run on a restricted grant
 without usable scratch when native pytest creates directories with an
 owner-only ACL. The restricted token cannot enter those directories, including
 with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,
