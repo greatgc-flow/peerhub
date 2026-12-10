@@ -8,6 +8,29 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-10
+
+- Clarify that either the ag user deny list or the prompt can make a Windows command line too large, and pin the argv and stream launch limits (#904).
+- Refuse ag asks before launch when the user deny list makes inline settings exceed the Windows command-line budget (#902).
+- ag grant: allow a final `.` path on rg searches, because a pathless rg reads the open stdin pipe under agy and hangs until the ask times out; the brief now tells ag to end every rg with `.` (#875).
+- Preserve user deny rules in agy per-ask settings, keep PeerHub's allow grant, and refuse asks when the user settings cannot be read or parsed (#884).
+- Clarify quota planning, batch votes, receipt lookup and interrupted asks in the CLI guide and lessons. Add runnable follow-up and run worker examples, and show why an empty brief plan has no eligible or blocked pools.
+- Clarify that callers choose batch concurrency with `--max-parallel` and that clone-dependent checks stay UNKNOWN in the Windows cx sandbox.
+- Add an ordered guide and worked examples for briefs, evidence, review, writing lanes and handoffs (#792).
+- cx brief: on Windows, run native commands alone, via `cmd /c` or with file redirection instead of PowerShell pipelines, which fail on the sandbox's dotnet named pipe (#913).
+- Clarify CLI planning, readiness and handoff guidance. Show when quota readings are aged, give actionable next commands, and keep legacy account readings from certifying readiness (#897).
+- When no profile is usable, `diag --plan` shows the earliest reset that clears every quota blocker for a profile.
+- Keep unscoped observations usable in `diag readiness` when the subject is missing. Account-scoped observations require a subject for that check.
+- When the brief plan has no eligible or blocked pools, explain why and point to the full plan.
+- Add `peerhub diag --stale-roots` to report obsolete workspace paths in a read-only dry run. Store retargeting remains open (#842).
+- Bind merged B visual proof directly to a release cut when both sides name the same commit and tree and the verdicts cover its exact sealed capture. Retire a waiver when the final verdict passes and an earlier verdict recorded the waived defect on that case.
+- Clarify where to find ag command denial details and match the monitor guide to the CLI's multiline pool legend.
+- `peerhub profile stats` reports legacy unverified replies separately from failures (#910).
+- Pin the Codex scratch probe's fail-closed behavior and legacy configuration arguments. Document how to diagnose Claude Code program refusals and ignored settings files (#884).
+- Test harness: per-test scratch children step out of a still-active working directory before removal, so `tmp_path` tests that `chdir` pass under the Windows cx sandbox (#759).
+- Add `peerhub store retarget` to preview stored path changes after a workspace move and apply them to a settled store after verifying a backup (#842).
+- Improve CLI help, recovery and lesson formatting, and align GPU columns and wrapped profile rows (#877). The guide retains its topic index and parallel batch instructions.
+
 ## [0.38.0] - 2026-12-10
 
 - Add cross-view checks for the sealed audit fixture and regressions that reject unledgered fields and incorrect workflow SHAs.

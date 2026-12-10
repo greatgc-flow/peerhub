@@ -1,1 +1,0 @@
-- `peerhub profile stats` reports legacy unverified replies separately from failures (#910).
