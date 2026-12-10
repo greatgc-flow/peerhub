@@ -31,6 +31,7 @@ CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "
     "Use git status and the named python -m pytest node within the workspace. "
     "Run python -m pyright only when granted. "
+    "On Windows, pipe no native-command output in PowerShell; run the command alone, via cmd /c, or redirect it to a file. "
     "Use web tools when the ask grants them. Report any unavailable operation."
 )
 
