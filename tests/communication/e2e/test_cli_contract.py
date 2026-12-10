@@ -590,7 +590,7 @@ def _review_effect(e, field):
     b.write_text(_review(91), encoding="utf-8", newline="\n")
     code, out, err = e.run("unused.db", "review", "summary", str(b), str(a))
     assert code == 0 and not err
-    assert out.splitlines() == [f"{b} SCORE 91 SAFETY 0 PRE 0 EDGE 0", f"{a} SCORE 95 SAFETY 0 PRE 0 EDGE 0"]
+    assert out.splitlines() == [f"{b} VERDICT AGREE SCORE 91 SAFETY 0 PRE 0 EDGE 0", f"{a} VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0"]
     if field == "group":
         code, out, err = e.run("unused.db", "review", "--json", "summary", str(b), str(a))
     elif field == "summary":
@@ -598,7 +598,8 @@ def _review_effect(e, field):
     else:
         return
     assert code == 0 and not err
-    assert json.loads(out) == [dict(path=str(path), score=score, safety=0, pre=0, edge=0)
+    assert json.loads(out) == [dict(path=str(path), score=score, safety=0, pre=0, edge=0,
+                                    verdict="AGREE", reviewed_sha=None)
                                for path, score in [(b, 91), (a, 95)]]
 
 

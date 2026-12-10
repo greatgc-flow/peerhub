@@ -27,7 +27,7 @@ def _summarize(monkeypatch, capsys, **reviews: str):
 
 def test_two_files_two_lines(monkeypatch, capsys):
     assert _summarize(monkeypatch, capsys, a=_review(95), b=_review(91)) == (
-        0, "a SCORE 95 SAFETY 0 PRE 0 EDGE 0\nb SCORE 91 SAFETY 0 PRE 0 EDGE 0\n", "",
+        0, "a VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\nb VERDICT AGREE SCORE 91 SAFETY 0 PRE 0 EDGE 0\n", "",
     )
 
 
@@ -39,7 +39,7 @@ def test_second_review_invalid(monkeypatch, capsys):
 
 def test_empty_findings(monkeypatch, capsys):
     assert _summarize(monkeypatch, capsys, r=_review(95) + "\n") == (
-        0, "r SCORE 95 SAFETY 0 PRE 0 EDGE 0\n", "",
+        0, "r VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\n", "",
     )
 
 
@@ -47,8 +47,23 @@ def test_mixed_findings(monkeypatch, capsys):
     body = "SAFETY:\n1. defect\n  - continuation\nPRE-EXISTING:\n- prior defect\nEDGE:\n- edge"
     review = _review(89, body).replace("AGREE", "OBJECT").replace("\n", "\r\n")
     assert _summarize(monkeypatch, capsys, r=review) == (
-        0, "r SCORE 89 SAFETY 1 PRE 1 EDGE 1\n", "",
+        0, "r VERDICT OBJECT SCORE 89 SAFETY 1 PRE 1 EDGE 1\n", "",
     )
+
+
+def test_verdict_and_reviewed_sha_in_text_and_json(monkeypatch, capsys):
+    sha = "a1b2c3d4e5f6789012345678901234567890abcd"
+    content = _review(95).replace("AGREE", "OBJECT").replace("EDGE: none", f"EDGE: none\nReviewed-SHA: {sha}")
+    def read_text(path: Path, *, encoding: str) -> str:
+        assert encoding == "utf-8"
+        return content
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert run_review_summary(["review.txt"]) == 0
+    assert capsys.readouterr().out == f"review.txt VERDICT OBJECT SCORE 95 SAFETY 0 PRE 0 EDGE 0 SHA {sha}\n"
+    assert run_review_summary(["review.txt"], json_output=True) == 0
+    row, = __import__("json").loads(capsys.readouterr().out)
+    assert row["verdict"] == "OBJECT" and row["reviewed_sha"] == sha
 
 
 def test_review_score_out_of_range(monkeypatch, capsys):
