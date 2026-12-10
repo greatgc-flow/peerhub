@@ -5,7 +5,7 @@ approved scenario matrix, `capture` publishes evidence, and `packet` stages one
 batch in its own approved read root. The operator keeps replies and attribution
 receipts outside the read root. `check` verifies the contents of a sealed root.
 
-Use `header.json` as the first reply line. A reader returns assigned source,
+Use `header.json` as the first JSONL line. A reader returns assigned source,
 rule and evidence IDs. B readers return pass/null or defect/{id, detail}.
 An operator receipt binds packet_sha256, reply_sha256, rc, request_id, scope,
 prompt_id, response_record_id and locator. Hash the UTF-8 response body in the
@@ -16,6 +16,8 @@ binding (source_sha, tree, bundle_sha256, fixture_sha256, protocol_sha256, clock
 and frames keyed by case ID. Each frame includes id, rc, stdout, stderr, the
 visible frame text, real_peer_starts and renderer (platform, mode, tty, width,
 height). Supply evidence from the approved Windows runner for those cases.
+Set the optional fixture_db string to the runner's absolute Windows database
+path when it uses a custom scratch location. Visual comparison masks that path.
 An approved --fixture directory may also supply workspace.generation, a framed
 review.txt and arguments.json for {name} substitutions. Seed scoped fixture
 records under the synthetic reader owner residual-audit.
@@ -38,8 +40,9 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from functools import partial
+from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
@@ -60,6 +63,15 @@ REVIEW = b"VERDICT: AGREE\nSCORE: 100/100\nREPORT\nSAFETY: none\nPRE-EXISTING: n
 TASKS = ("choose-peer", "retrieve-disputed-result", "triage-stalled-writer", "transfer-work")
 A_COLUMNS = ["key", "source", "rule", "evidence"]
 B_COLUMNS = ["case", "verdict", "evidence", "finding"]
+PLAN_SOURCES = (
+    "peerhub/cli/diag_cmd.py", "peerhub/cli/diag_plan_view.py", "peerhub/cli/monitor_format.py",
+    "peerhub/cli/monitor_legend.py", "peerhub/cli/quota_format.py", "peerhub/cli/view.py",
+    "peerhub/_console.py", "peerhub/_version.py", "peerhub/core/load_limits.py", "peerhub/core/peer_kinds.py",
+    "peerhub/core/quota_policy.py", "peerhub/core/scalars.py", "peerhub/core/text.py", "peerhub/extensions/diag_quota.py",
+    "peerhub/extensions/diag_read_model.py", "peerhub/extensions/diag_running.py", "peerhub/extensions/dispatch_policy.py",
+    "peerhub/extensions/observation_model.py", "peerhub/extensions/pool_health.py", "peerhub/extensions/quota_projection.py",
+    "peerhub/extensions/quota_read_model.py", "peerhub/extensions/quota_restarts.py", "peerhub/extensions/quota_windows.py",
+)
 RULE_PROPERTIES = {"transform", "scope", "age", "unit", "unknown", "redaction", "comparator"}
 START_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
                 "os.forkpty", "os.startfile", "os.startfile/2", "_winapi.CreateProcess"}
@@ -108,12 +120,19 @@ def _relative(name: str) -> tuple[str, ...]:
     return parts
 
 
-def _checked_path(path: Path, *, directory: bool) -> Path:
+def _checked_path(path: Path, *, directory: bool, allow_missing: bool = False) -> Path:
     path = path.absolute()
     if ".." in path.parts:
         raise ValueError("path contains a parent traversal")
     for part in (*reversed(path.parents), path):
-        info = part.lstat()
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            if not allow_missing or part == part.parent:
+                raise
+            remaining = path.relative_to(part.parent)
+            _relative(remaining.as_posix())
+            return part.parent.resolve(strict=True) / remaining
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("symlink or reparse point in audit path")
         if part != path or directory:
@@ -159,14 +178,32 @@ def read_seal(root: Path, kind: str | None = None) -> tuple[dict[str, Any], str,
     return manifest, digest(raw), files
 
 
-def _outside(path: Path, *roots: Path) -> Path:
-    target = _checked_path(path.absolute().parent, directory=True) / path.name
+def _outside(path: Path, *roots: Path, create_parents: bool = False) -> Path:
+    target = _checked_path(path.absolute().parent, directory=True, allow_missing=create_parents) / path.name
     for root in roots:
         root = _checked_path(root, directory=True)
         if target.is_relative_to(root) or root.is_relative_to(target):
             raise ValueError("audit output or spool overlaps an input root")
     _relative(target.name)
+    if create_parents:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _checked_path(target.parent, directory=True)
     return target
+
+
+def _require_same_directory(path: Path, expected: os.stat_result) -> None:
+    current = _checked_path(path, directory=True).lstat()
+    if not os.path.samestat(current, expected):
+        raise ValueError("audit directory was replaced")
+
+
+def _discard_owned_directory(path: Path, expected: os.stat_result) -> None:
+    try:
+        _require_same_directory(path, expected)
+    except (OSError, ValueError):
+        # A moved or replaced entry is outside this cleanup's authority.
+        return
+    shutil.rmtree(path)
 
 
 def _publish(out: Path, kind: str, meta: dict[str, Any], files: dict[str, bytes]) -> str:
@@ -177,17 +214,47 @@ def _publish(out: Path, kind: str, meta: dict[str, Any], files: dict[str, bytes]
         raise ValueError("duplicate case-insensitive file locator")
     hashes = {name: digest(data) for name, data in files.items()}
     raw = json_bytes({**meta, "schema_version": VERSION, "kind": kind, "files": hashes})
+    seal = digest(raw)
+    parent = _checked_path(out.parent, directory=True)
+    parent_info = parent.lstat()
+    out = parent / out.name
     if os.path.lexists(out):
         raise FileExistsError("audit output already exists")
-    with TemporaryDirectory(prefix=".residual-", dir=out.parent) as staging:
-        payload = Path(staging) / "sealed"
-        payload.mkdir()
+    staging = Path(mkdtemp(prefix=".residual-", dir=parent))
+    staging_info = staging.lstat()
+    try:
+        payload = staging / "sealed"
+        # Keep the payload's owner-only Windows ACL through the rename.
+        payload.mkdir(mode=0o700 if os.name == "nt" else 0o777)
+        payload_info = payload.lstat()
         for name, data in {**files, MANIFEST: raw}.items():
             path = payload.joinpath(*_relative(name))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        if os.path.lexists(out):
+            raise FileExistsError("audit output already exists")
+        _require_same_directory(parent, parent_info)
         payload.rename(out)
-    return digest(raw)
+        try:
+            _require_same_directory(out, payload_info)
+            if read_seal(out, kind)[1] != seal:
+                raise ValueError("published audit manifest digest mismatch")
+            _require_same_directory(parent, parent_info)
+            _require_same_directory(out, payload_info)
+            if os.name == "nt":
+                # Restore the root's inheritance before resetting any children against it.
+                subprocess.run(["icacls", str(out), "/reset", "/L", "/Q"],
+                               check=True, capture_output=True, timeout=30)
+                _require_same_directory(parent, parent_info)
+                _require_same_directory(out, payload_info)
+                subprocess.run(["icacls", str(out / "*"), "/reset", "/T", "/L", "/Q"],
+                               check=True, capture_output=True, timeout=30)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            _discard_owned_directory(out, payload_info)
+            raise
+    finally:
+        _discard_owned_directory(staging, staging_info)
+    return seal
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -413,9 +480,14 @@ class _Stream(io.StringIO):
         return "utf-8"
 
 
-def _invoke(main: Any, argv: list[str]) -> tuple[int, str, str]:
+def _invoke(main: Any, argv: list[str], clock: float) -> tuple[int, str, str]:
+    from peerhub.cli import core_cmd
+
+    # Peer uses a Pydantic default factory that reads datetime.now(), so
+    # patching time.time() alone leaves peer register output nondeterministic.
+    peer = partial(core_cmd.Peer, created_at=datetime.fromtimestamp(clock, timezone.utc).isoformat())
     stdout, stderr = _Stream(), _Stream()
-    with redirect_stdout(stdout), redirect_stderr(stderr):
+    with patch.object(core_cmd, "Peer", peer), redirect_stdout(stdout), redirect_stderr(stderr):
         try:
             rc = main(argv)
         except SystemExit as exc:
@@ -477,7 +549,7 @@ def _run_case(case: dict[str, Any], main: Any, fixture: Path, workspace: Path, r
     with (_cwd(workspace), patch.object(time, "time", return_value=case["clock"]),
           patch.dict(os.environ, {"COLUMNS": str(width), "LINES": str(height)})):
         start = time.perf_counter_ns()
-        rc, stdout, stderr = _invoke(main, argv)
+        rc, stdout, stderr = _invoke(main, argv, case["clock"])
         elapsed = time.perf_counter_ns() - start
     rules = [(cli_snapshot.path_pattern(workspace, workspace.resolve(), serialized=True), "<fixture>"),
              (cli_snapshot.path_pattern(root, serialized=True), "<checkout>"),
@@ -600,6 +672,36 @@ def _frames(data: dict[str, Any] | None, binding: dict[str, Any], cases: list[di
     return data["frames"]
 
 
+def _frame_fixture_db(value: Any) -> PureWindowsPath:
+    if not isinstance(value, str):
+        raise ValueError("native fixture_db must be an absolute Windows database path")
+    path = PureWindowsPath(value)
+    if not path.is_absolute() or path.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}:
+        raise ValueError("native fixture_db must be an absolute Windows database path")
+    _relative("/".join(path.parts[1:]))
+    return path
+
+
+def _normalize_native_db(text: str, fixture_db: PureWindowsPath | None) -> str:
+    if fixture_db is None:
+        # Old runner output has no path declaration. Only recognize DB display
+        # rows under a Windows temp directory, never other paths in the frame.
+        return re.sub(r"(?im)^([ \t]*(?:DB:[\w-]+[ \t]+\(|path[ \t]+))"
+                      r"[a-z]:[/\\](?:[^\r\n()]*[/\\])?(?:temp|tmp)[/\\][^\r\n()/\\]+[/\\]"
+                      rf"{re.escape(DB)}(?=\)|[ \t]*$)", r"\g<1><fixture-db>", text)
+    spellings = {str(fixture_db), fixture_db.as_posix(), json.dumps(str(fixture_db))[1:-1]}
+    wrap = r"(?:[ \t]*\r?\n[ \t]*)?"
+    paths = "|".join(wrap.join(map(re.escape, path)) for path in sorted(spellings, key=len, reverse=True))
+    return re.sub(rf"(?i)(?<![\w./\\-])(?:{paths})(?![\w./\\-])",
+                  lambda match: "<fixture-db>" + "".join(re.findall(r"\r?\n", match[0])), text)
+
+
+def _plan_source_map(case: dict[str, Any]) -> dict[str, Any]:
+    if case["lane"] == "A1" and case["argv"][:1] == ["diag"] and "--plan" in case["argv"]:
+        return {**case, "sources": list(dict.fromkeys([*case["sources"], *PLAN_SOURCES]))}
+    return case
+
+
 def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_sha: str | None = None,
             role: str = "candidate", frames: Path | None = None) -> dict[str, Any]:
     sealed, bundle_sha, inputs = read_seal(bundle, "bundle")
@@ -607,7 +709,7 @@ def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_s
     root, sha, tree = _checkout(candidate, expect_sha)
     if role not in {"release", "candidate"} or (role == "release") != (sha == RELEASE_SHA):
         raise ValueError("capture role does not match the pinned release or candidate SHA")
-    out = _outside(out, root, bundle)
+    out = _outside(out, root, bundle, create_parents=True)
     matrix = load_json(inputs["cases.json"])
     binding = {"source_sha": sha, "tree": tree, "bundle_sha256": bundle_sha,
                "fixture_sha256": sealed["fixture_sha256"], "protocol_sha256": digest(KIT.read_bytes()),
@@ -617,12 +719,13 @@ def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_s
         inventory_dir = scratch / "inventory"
         inventory_dir.mkdir()
         inventory = _worker(root, {"op": "inventory"}, inventory_dir)
-        selected = _select(commands(matrix, inventory), lane)
+        selected = [_plan_source_map(case) for case in _select(commands(matrix, inventory), lane)]
         if not selected:
             raise ValueError("empty capture lane")
         native = load_json(_checked_path(frames, directory=False).read_bytes()) if frames is not None else None
         # Without frames, native TTY cases stay pending; they are never synthesized.
         windows = _frames(native, binding, selected) if native is not None else {}
+        fixture_db = _frame_fixture_db(native["fixture_db"]) if native is not None and "fixture_db" in native else None
         pending = sorted(case["id"] for case in selected if case["tty"] and native is None)
         selected = [case for case in selected if case["id"] not in pending]
         pipe = [case for case in selected if not case["tty"]]
@@ -678,6 +781,8 @@ def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_s
         files["measurements.jsonl"] = json_lines(measurements)
     tasks = [case for case in selected if case["lane"] == "workflow"]
     seal = _publish(out, "capture", {**binding, "lane": lane, "role": role, "real_peer_starts": 0,
+                                    "plan_source_map": True,
+                                    **({"native_fixture_db": str(fixture_db)} if fixture_db is not None else {}),
                                     **({"pending_native": pending} if pending else {}),
                                     "tasks_sha256": digest(json_lines(tasks)) if tasks else None}, files)
     return {"digest": seal, "count": len(clips), "fields": len(fields), **({"pending_native": pending} if pending else {})}
@@ -727,8 +832,10 @@ def packet(captured: Path, read_root: Path, lane: str, batch: str, assignments: 
     data = {excerpt["path"]: files[excerpt["path"]] for excerpt in excerpts.values()}
     data["clips.jsonl"] = json_lines([clips[line - 1] for line in used_lines])
     data["assignment.json"] = json_bytes({"entries": entries, "sources": excerpts, "rules": rules, "evidence": evidence})
-    reader_task = ("Trace each assigned field to its source and evidence. Use an assigned source ID and a rule ID "
-                   "or an object containing transform, scope, age, unit, unknown, redaction and comparator."
+    reader_task = ("Trace each assigned field. Return `[\"field ID\", \"source ID\", \"rule ID\", \"evidence ID\"]`. "
+                   "Copy the field ID (such as `k1`), an assigned source ID (such as `s1`), and the exact string "
+                   "from the entry's `evidence` property (such as `e4`). Use the evidence ID itself in the row. "
+                   "Use a rule ID or an object containing transform, scope, age, unit, unknown, redaction and comparator."
                    if columns == A_COLUMNS else
                    "Inspect every assigned case. Return pass with null, or defect with a finding object containing id and detail.")
     data["CARD.md"] = (f"# {lane} audit batch {batch}\n\n{reader_task}\n\n"
@@ -778,9 +885,24 @@ def _reader_assignment(header: dict[str, Any], files: dict[str, bytes]) -> dict[
     return assignment
 
 
+def _reply_rows(data: bytes) -> list[Any]:
+    lines = data.decode("utf-8").split("\n")
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped in {"```", "```json", "```jsonl"}:
+            body = "\n".join(lines[i + 1:]).rstrip("\r\n")
+            body, closing, end = body.rpartition("\n```")
+            if not closing or end.strip():
+                raise ValueError("reply JSONL fence must enclose the header and rows")
+            return load_lines(body.encode("utf-8"))
+        if stripped.startswith(("{", "[", "```")):
+            return load_lines("\n".join(lines[i:]).encode("utf-8"))
+    raise ValueError("missing reply header")
+
+
 def annotations(data: bytes, header: dict[str, Any], files: dict[str, bytes]) -> tuple[list[Any], list[str]]:
-    rows = load_lines(data)
-    if rows[0] != header or type(rows[0].get("schema_version")) is not int:
+    rows = _reply_rows(data)
+    if not isinstance(rows[0], dict) or rows[0] != header or type(rows[0].get("schema_version")) is not int:
         raise ValueError("reply header schema, scope or digest mismatch")
     assignment = _reader_assignment(header, files)
     entries, sources, rules, evidence = (assignment[name] for name in ("entries", "sources", "rules", "evidence"))
@@ -846,7 +968,7 @@ def ingest(read_root: Path, lane: str, batch: str, reply: Path, receipt: Path, o
     receipt = _outside(receipt, *root_inputs)
     header = load_json(files["header.json"])
     if (header["lane"], header["batch"]) != (lane, batch) or any(manifest.get(k) != v for k, v in header.items()):
-        raise ValueError("wrong packet lane, batch or header")
+        raise ValueError(f"wrong packet lane, batch or header (expected {lane} batch {batch})")
     operator = load_json(_checked_path(receipt, directory=False).read_bytes())
     raw = _reply_bytes(_checked_path(reply, directory=False).read_bytes(), operator, packet_sha, reply_format)
     rows, defects = annotations(raw, header, files)

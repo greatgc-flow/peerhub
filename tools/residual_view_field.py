@@ -132,11 +132,16 @@ class Capture:
                 for case_id, case in self.cases.items() for channel in ("stdout", "stderr")
                 if case[f"{channel}_kind"] == "json"}
 
-    def evidence(self, case: str) -> dict[str, Any]:
+    def evidence(self, case: str, *, normalize_native_db: bool = True) -> dict[str, Any]:
         clip = self.clips[case]
         witness = {name: clip[name] for name in ("rc", "stdout", "stderr", "renderer")}
         if self.cases[case]["tty"]:
             witness["frame"] = clip["frame"]
+        if "frame" in witness and normalize_native_db:
+            fixture_db = (audit._frame_fixture_db(self.meta["native_fixture_db"])
+                          if "native_fixture_db" in self.meta else None)
+            for name in ("stdout", "stderr", "frame"):
+                witness[name] = audit._normalize_native_db(clip[name], fixture_db)
         return witness
 
 
@@ -158,6 +163,8 @@ def _capture(path: Path, git: Path, lanes: set[str], bundle: Path | None = None,
         matrix = audit.load_json(inputs["cases.json"])
         inventory = audit.load_json(files["inventory.json"])
         expected = audit._select(audit.commands(matrix, inventory), meta["lane"])
+        if meta.get("plan_source_map") is True:
+            expected = [audit._plan_source_map(case) for case in expected]
         pending = meta.get("pending_native", [])
         missing_native = {case["id"] for case in expected
                           if allow_pending_native and case["tty"] and case["id"] not in cases}
@@ -171,6 +178,8 @@ def _capture(path: Path, git: Path, lanes: set[str], bundle: Path | None = None,
     audit._frames({"binding": {name: meta[name] for name in BINDING},
                    "frames": {key: clips[key] for key, case in cases.items() if case["tty"]}},
                   {name: meta[name] for name in BINDING}, list(cases.values()))
+    if "native_fixture_db" in meta:
+        audit._frame_fixture_db(meta["native_fixture_db"])
     sources = audit.load_json(files["sources.json"])
     if sources.keys() != {source for case in cases.values() for source in case["sources"]}:
         raise ValueError("capture source inventory mismatch")
@@ -650,7 +659,7 @@ def _visual_identity(capture: Capture, case_id: str) -> str:
 def _sha_sensitive(capture: Capture, case_id: str) -> bool:
     sha = capture.meta["source_sha"]
     return (bool(capture.cases[case_id].get("sha_derived"))
-            or sha[:7] in audit.json_bytes(capture.evidence(case_id)).decode().lower())
+            or sha[:7] in audit.json_bytes(capture.evidence(case_id, normalize_native_db=False)).decode().lower())
 
 
 VisualNote = tuple[Capture, str, dict[str, Any]]
