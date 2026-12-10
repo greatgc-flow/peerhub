@@ -2525,6 +2525,16 @@
           "takes_value": false
         },
         {
+          "default": false,
+          "dest": "stale_roots",
+          "flags": [
+            "--stale-roots"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "tier",
           "flags": [

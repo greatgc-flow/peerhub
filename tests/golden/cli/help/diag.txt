@@ -1,7 +1,8 @@
-usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--cc-account PEER]
-                    [--cx-account PEER] [--plan] [--monitor [VIEW]] [--pick] [--tier {top}]
-                    [--all] [--brief] [--class {vote,review,lookup,plan,implement,other}]
-                    [--peer PEER] [--observation-db PATH]
+usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--stale-roots]
+                    [--cc-account PEER] [--cx-account PEER] [--plan] [--monitor [VIEW]] [--pick]
+                    [--tier {top}] [--all] [--brief]
+                    [--class {vote,review,lookup,plan,implement,other}] [--peer PEER]
+                    [--observation-db PATH]
                     [ACTION] ...
 
 Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel
@@ -21,7 +22,10 @@ options:
   -h, --help            show this help message and exit
   --json                Machine-readable JSON output
   --instructions        Show only startup instruction files, without a store
-  --workspace PATH      Working directory for instruction files (default: caller's cwd)
+  --workspace PATH      Working directory for instruction files or current root for --stale-roots.
+                        The default is the caller's working directory. With --stale-roots and a
+                        .peerhub store, it is the directory containing .peerhub.
+  --stale-roots         Report stored paths under missing workspace roots (read-only)
   --cc-account PEER     Use this account-bound Claude peer for instruction files
   --cx-account PEER     Use this account-bound Codex peer for instruction files
   --plan                Decision facts from stored observations, in pool group, then profile id

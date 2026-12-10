@@ -75,7 +75,12 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                "Humans use `peerhub monitor`.")
     diag_parser.add_argument("--json", action="store_true")
     diag_parser.add_argument("--instructions", action="store_true", help="Show only startup instruction files, without a store")
-    diag_parser.add_argument("--workspace", type=Path, metavar="PATH", help="Working directory for instruction files (default: caller's cwd)")
+    diag_parser.add_argument("--workspace", type=Path, metavar="PATH",
+                             help="Working directory for instruction files or current root for --stale-roots. "
+                                  "The default is the caller's working directory. With --stale-roots and a "
+                                  ".peerhub store, it is the directory containing .peerhub.")
+    diag_parser.add_argument("--stale-roots", action="store_true",
+                             help="Report stored paths under missing workspace roots (read-only)")
     diag_parser.add_argument("--cc-account", metavar="PEER", help="Use this account-bound Claude peer for instruction files")
     diag_parser.add_argument("--cx-account", metavar="PEER", help="Use this account-bound Codex peer for instruction files")
     diag_parser.add_argument("--plan", action="store_true",
@@ -341,6 +346,14 @@ def _stream_summary(data: dict[str, object]) -> dict[str, object]:
 
 
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.stale_roots:
+        if (args.action or args.instructions or args.cc_account or args.cx_account or args.plan or args.monitor
+                or args.pick or args.tier or args.show_all or args.brief or args.plan_class or args.plan_peers
+                or args.plan_obs_db):
+            parser.error("--stale-roots can be combined with --workspace and --json")
+        from peerhub.cli.diag_roots import run_stale_roots
+
+        return run_stale_roots(args.db, args.workspace, source=args.db_source, json_output=args.json)
     if (args.instructions or args.workspace is not None or args.cc_account or args.cx_account) and (args.action is not None or args.plan):
         parser.error("instruction report options apply to the dashboard or diag --instructions")
     if args.plan and args.action is not None:

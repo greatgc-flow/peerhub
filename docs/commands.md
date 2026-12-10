@@ -124,6 +124,10 @@ A pending entry reports `queued_worker_unavailable` until `PEERHUB_RUN_WORKER=1 
 | `diag running` | Lease-active asks, with caller relation `mine`, `other` or `unknown`. The peer filter applies before the limit. A lease can outlast the process. See [caller ownership](lessons.md#identify-your-sessions-running-asks-caller-ownership). |
 | `diag integrity` | Full SQLite integrity check, which may take time. |
 
+`peerhub diag --stale-roots` counts current, stale and foreign stored paths by field and lists the ten most frequent missing root prefixes. Add `--json` for structured output.
+The current root is the workspace containing the selected `.peerhub` directory, or the caller's working directory for other store locations. Override it with `--workspace PATH`.
+The dry run reads a settled store or a consistent offline copy and exits 0 when it finds stale paths.
+
 The dashboard's **Instruction files** section shows startup path evidence for the caller's working directory. Use `peerhub diag --instructions` for just that section or when there is no store. Use `--workspace PATH` to select another working directory and `--json` for the `instruction_files` object. `--cc-account PEER` and `--cx-account PEER` select an account-bound peer from the selected store.
 
 Codex reports exact paths from a local ephemeral app-server handshake with no model turn. Claude reports paths captured by the `InstructionsLoaded` hook on a matching fresh ask. Its coverage is partial because the hook can miss direct AGENTS.md loads. Later Claude loads are shown separately. PeerHub reuses path metadata from its local probe cache for up to five minutes. Antigravity scans documented candidate locations each time and labels the results unverified. The diagnostic leaves dispatch decisions to the lead. [Codex protocol change](https://github.com/openai/codex/pull/17506), [Claude hook reference](https://code.claude.com/docs/en/hooks#instructionsloaded), [Antigravity CLI discovery](https://antigravity.google/docs/rules#antigravity-cli)

@@ -296,6 +296,28 @@ def dh_touches(e):
     }
 
 
+def diag_stale_roots_effect(e):
+    from peerhub.core.store import CoreStore
+
+    db = e.fresh()
+    workspace = (e.tmp / "relocated").resolve()
+    workspace.mkdir()
+    recorded = workspace / "old-ask"
+    CoreStore(db).append_record(stream_id="s", author_peer_id="a", kind="prompt", body="fixture",
+                                metadata={"ask_workspace": str(recorded)}, idempotency_key="stale", created_at=CT)
+    command = ("diag", "--stale-roots")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(db.parent)
+        default = e.j(db, *command)
+        overridden = e.j(db, *command, "--workspace", str(workspace))
+
+    assert default["workspace_root"] == str(db.parent.resolve())
+    assert default["stale_prefixes"] == [{"root": str(recorded), "count": 1}]
+    assert overridden["workspace_root"] == str(workspace)
+    assert overridden["columns"]["records.metadata_json.ask_workspace"] == {"CURRENT": 1, "STALE": 0, "FOREIGN": 0}
+    assert overridden["stale_prefixes"] == []
+
+
 def dq_obsdb(e):
     db, q = e.fresh(), _quota_world(e)
     assert e.j(db, "diag", "quota", "--json", code=5)["status"] == "UNAVAILABLE"
@@ -361,6 +383,7 @@ EFFECT = {
     "record read --stream": rr_stream, "record read --after": rr_after, "record read --limit": rr_limit,
     "offset get --peer": og_peer, "offset get --stream": og_stream, "offset advance --peer": oa_peer, "offset advance --stream": oa_stream,
     "offset advance --position": oa_position, "offset advance --revision": oa_revision,
+    "diag --stale-roots": diag_stale_roots_effect,
     "diag health --stream": dh_stream, "diag health --observation-db": dh_obsdb, "diag health --touches": dh_touches,
     "diag quota --observation-db": dq_obsdb, "diag quota --peer": dq_peer, "diag quota --pool": dq_pool, "diag quota --json": dq_json,
     "update --check": lambda e: update_effect(e, "--check"),
