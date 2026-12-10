@@ -134,7 +134,8 @@ class Capture:
         return witness
 
 
-def _capture(path: Path, git: Path, lanes: set[str], bundle: Path | None = None) -> Capture:
+def _capture(path: Path, git: Path, lanes: set[str], bundle: Path | None = None, *,
+             allow_pending_native: bool = False) -> Capture:
     meta, seal, files = audit.read_seal(path, "capture")
     sha = meta["source_sha"]
     if (meta["lane"] not in lanes or type(meta["real_peer_starts"]) is not int or meta["real_peer_starts"] != 0
@@ -151,9 +152,13 @@ def _capture(path: Path, git: Path, lanes: set[str], bundle: Path | None = None)
         matrix = audit.load_json(inputs["cases.json"])
         inventory = audit.load_json(files["inventory.json"])
         expected = audit._select(audit.commands(matrix, inventory), meta["lane"])
+        pending = meta.get("pending_native", [])
+        missing_native = {case["id"] for case in expected
+                          if allow_pending_native and case["tty"] and case["id"] not in cases}
         if (checksum != meta["bundle_sha256"] or audit._fixture_digest(inputs) != meta["fixture_sha256"]
                 or sealed["clock"] != matrix["clock"] or sealed["clock"] != meta["clock"]
-                or expected != list(cases.values())):
+                or not isinstance(pending, list) or len(pending) != len(missing_native) or set(pending) != missing_native
+                or [case for case in expected if case["id"] not in missing_native] != list(cases.values())):
             raise ValueError("capture does not cover the bundle's scenario inventory")
     if any(case["clock"] != meta["clock"] for case in cases.values()):
         raise ValueError("capture clock mismatch")
@@ -400,6 +405,7 @@ def _same_contract(left: Capture, right: Capture) -> bool:
 
 def _annotation_paths(paths: Sequence[Path], captures: list[Capture], columns: list[str]) -> Iterator[tuple[Capture, str, dict[str, Any]]]:
     by_seal = {capture.seal: capture for capture in captures}
+    is_field = columns == audit.A_COLUMNS
     for path in paths:
         meta, seal, files = audit.read_seal(path, "ingest")
         header = audit.load_json(files["header.json"])
@@ -408,38 +414,38 @@ def _annotation_paths(paths: Sequence[Path], captures: list[Capture], columns: l
         if (capture is None or header["columns"] != columns or header["schema_version"] != audit.VERSION
                 or header["source_sha"] != capture.meta["source_sha"]
                 or header["manifest_sha256"] != capture.meta["bundle_sha256"]
-                or not header["lane"].startswith("A" if columns == audit.A_COLUMNS else "B")
+                or not header["lane"].startswith("A" if is_field else "B")
                 or not rows or len(rows) != meta["count"] or not _sha256(meta["packet_sha256"])
                 or not _sha256(meta["reply_sha256"])):
             raise ValueError("annotation capture, schema or ingest receipt mismatch")
         # Ingest preserves every assignment, so the capture can reconstruct the
         # packet's batch-local source IDs and clip lines from those assignments.
-        fields = [capture.fields[_key(row)] for row in rows] if columns == audit.A_COLUMNS else []
-        sources = sorted({source for field in fields for source in field["sources"]})
-        lines = sorted({field["evidence"]["line"] for field in fields})
+        case_ids = [_key(row)[2] if is_field else row["case"]["id"] for row in rows]
+        sources = sorted({source for case_id in case_ids for source in capture.cases[case_id]["sources"]})
+        lines = sorted({capture.case_lines[case_id] for case_id in case_ids})
         packet_sources = {source: f"s{i}" for i, source in enumerate(sources, 1)}
         packet_lines = {line: i for i, line in enumerate(lines, 1)}
-        for row in rows:
-            case_id = _key(row)[2] if columns == audit.A_COLUMNS else row["case"]["id"]
+        for row, case_id in zip(rows, case_ids, strict=True):
             case = capture.cases[case_id]
+            line = capture.case_lines[case_id]
             evidence = row["evidence"]
             if (evidence["source_sha"] != header["source_sha"] or evidence["capture_sha256"] != capture.seal
                     or evidence["path"] != "clips.jsonl" or type(evidence["line"]) is not int or evidence["line"] < 1
-                    or evidence["original_line"] != capture.case_lines[case_id]):
+                    or evidence["original_line"] != line):
                 raise ValueError("annotation evidence does not identify the captured case")
-            if columns == audit.A_COLUMNS:
+            expected_sources = [packet_sources[path] for path in case["sources"]]
+            if is_field:
                 field = capture.fields[_key(row)]
                 source = row["source"]["original_path"]
-                line = field["evidence"]["line"]
-                if (case["lane"] != header["lane"] or evidence["original_line"] != line
+                if (case["lane"] != header["lane"] or field["evidence"]["line"] != line
                         or evidence["line"] != packet_lines[line] or row["instances"] != field["instances"]
-                        or row["sources"] != [packet_sources[path] for path in field["sources"]]
+                        or row["sources"] != expected_sources
                         or source not in field["sources"] or row["source"] != capture.sources[source]
                         or meta["defects"]):
                     raise ValueError("field annotation source or instance provenance mismatch")
                 audit._rule(row["rule"])
-            elif (row["case"] != case or row["sources"] != case["sources"]
-                  or row["line"] != evidence["original_line"] or row["verdict"] not in {"pass", "defect"}
+            elif (row["case"] != case or row["sources"] != expected_sources
+                  or evidence["line"] != packet_lines[line] or row["verdict"] not in {"pass", "defect"}
                   or (row["verdict"] == "pass") != (row["finding"] is None)):
                 raise ValueError("invalid visual annotation provenance")
             yield capture, seal, row
@@ -708,7 +714,8 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
     if not review.is_dir():
         index = _json(review)
         review_path = _indexed_path(review, index["capture"])
-        partitions = [_capture(_indexed_path(review, name), git, {"B", "B1a", "B1b", "B1b1", "B1b2"}, bundle)
+        partitions = [_capture(_indexed_path(review, name), git, {"B", "B1a", "B1b", "B1b1", "B1b2"}, bundle,
+                               allow_pending_native=True)
                       for name in index.get("annotation_captures", [])]
         baseline = [_indexed_path(review, name) for name in index.get("verdicts", [])]
     reviewed = _capture(review_path, git, {"B"}, bundle)
