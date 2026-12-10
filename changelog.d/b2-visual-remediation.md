@@ -1,0 +1,1 @@
+- Tighten CLI help wording: short root and diag/monitor usage lines, named subcommand lists in missing-subcommand errors, clearer cursor, offset and actor-reference text, separate example lines in `diag quota --help`, ASCII-safe `monitor --view` help, and non-empty `diag --plan --brief` and `result` lookup messages.

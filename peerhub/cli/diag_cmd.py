@@ -5,6 +5,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import textwrap
 from copy import copy
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
@@ -39,6 +40,14 @@ class _DiagRunningHelpFormatter(argparse.HelpFormatter):
                 action = copy(action)
                 action.help = f"{action.help} By default, read up to {MAX_ROWS} rows."
         super().add_argument(action)
+
+
+class _LineHelpFormatter(argparse.HelpFormatter):
+    """Wrap each description or epilog line separately so example commands keep their own lines."""
+
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        return "\n".join(textwrap.fill(line, width, initial_indent=indent, subsequent_indent=indent)
+                         for line in text.splitlines())
 
 
 def _touch_paths(value: str) -> list[str]:
@@ -87,7 +96,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                   "Load still comes from the selected store.")
     diag_parser.epilog = ("Examples: peerhub diag --plan | peerhub diag --json | peerhub monitor. "
                           "Refresh a pool with peerhub observation refresh --peers <peer>.")
-    diag_sub = diag_parser.add_subparsers(dest="action", required=False)
+    diag_sub = diag_parser.add_subparsers(dest="action", required=False, metavar="[ACTION]")
 
     d_health = diag_sub.add_parser("health", help="Inspect stream or store health (read-only)")
     d_health.add_argument("--stream", default=None, dest="stream_id",
@@ -102,6 +111,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     d_health.epilog = "examples: peerhub diag health | peerhub diag health --stream s1"
 
     d_quota = diag_sub.add_parser("quota", help="Show current quota/rate-limit evidence (read-only, never refreshes)",
+                                  formatter_class=_LineHelpFormatter,
                                   description="Latest quota/rate_limit observation per peer/pool as Diag evaluates it "
                                               "(MEASURED/STALE/ABSENT/ERROR/UNKNOWN/UNAVAILABLE). Missing evidence is UNKNOWN, never unlimited. "
                                               "Exit: 0 ok, 4 storage fault/corrupt evidence, 5 database or observation tables unavailable, 6 schema version.")
@@ -112,7 +122,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     d_quota.add_argument("--max-age-seconds", type=_nonnegative_seconds, metavar="N",
                          help="Show quota and rate-limit observations at most N seconds old (default: any age)")
     d_quota.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    d_quota.epilog = "examples: peerhub --db ws.db diag quota --json | peerhub --db ws.db diag quota --pool P --observation-db other_ws.db"
+    d_quota.epilog = ("examples:\n  peerhub --db ws.db diag quota --json\n"
+                      "  peerhub --db ws.db diag quota --pool P --observation-db other_ws.db")
     d_readiness = diag_sub.add_parser(
         "readiness",
         help="Cached profile readiness (read-only; never probes)",
@@ -270,6 +281,8 @@ def render_plan_brief(data: dict[str, object]) -> str:
             lines.append(f"{label} LEFT {left} {row['action']}")
         elif row["group"] == "blocked":
             blocked.append(label)
+    if not lines and not blocked:
+        lines.append("no pools to show: quota evidence is missing (run peerhub observation refresh)")
     return "\n".join([*lines[:4], "blocked: " + (", ".join(blocked) or "-")])
 
 

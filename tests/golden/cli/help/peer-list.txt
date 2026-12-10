@@ -3,5 +3,5 @@ usage: peerhub peer list [-h] [--limit LIMIT] [--cursor CURSOR] [--json]
 options:
   -h, --help       show this help message and exit
   --limit LIMIT    Maximum peers per page (default 50)
-  --cursor CURSOR  Continue after the next_cursor of the previous page
+  --cursor CURSOR  Pass the previous page's next_cursor value to read the next page
   --json           Machine-readable JSON output

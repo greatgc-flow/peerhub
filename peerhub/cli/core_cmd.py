@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 def register_core_parser(subparsers: Subparsers) -> None:
     # peer
     peer_parser = subparsers.add_parser("peer", help="Peer commands")
-    peer_sub = peer_parser.add_subparsers(dest="action", required=True)
+    peer_sub = peer_parser.add_subparsers(dest="action", required=True, metavar="{register,get,show,list}")
 
     p_reg = peer_sub.add_parser("register", help="Register a peer")
     p_reg.add_argument("--peer", required=True, dest="peer_id", help="Peer ID to register")
@@ -38,12 +38,12 @@ def register_core_parser(subparsers: Subparsers) -> None:
 
     p_list = peer_sub.add_parser("list", help="List peers (read-only, bounded)")
     p_list.add_argument("--limit", type=_page_limit, default=50, help="Maximum peers per page (default %(default)s)")
-    p_list.add_argument("--cursor", help="Continue after the next_cursor of the previous page")
+    p_list.add_argument("--cursor", help="Pass the previous page's next_cursor value to read the next page")
     p_list.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
 
     # stream
     stream_parser = subparsers.add_parser("stream", help="Stream commands")
-    st_sub = stream_parser.add_subparsers(dest="action", required=True)
+    st_sub = stream_parser.add_subparsers(dest="action", required=True, metavar="{create,show,list}")
 
     s_create = st_sub.add_parser("create", help="Create a stream")
     s_create.add_argument("--stream", required=True, dest="stream_id", help="Stream ID to create")
@@ -55,12 +55,12 @@ def register_core_parser(subparsers: Subparsers) -> None:
 
     s_list = st_sub.add_parser("list", help="List streams (read-only, bounded)")
     s_list.add_argument("--limit", type=_page_limit, default=50, help="Maximum streams per page (default %(default)s)")
-    s_list.add_argument("--cursor", help="Continue after the next_cursor of the previous page")
+    s_list.add_argument("--cursor", help="Pass the previous page's next_cursor value to read the next page")
     s_list.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
 
     # record
     record_parser = subparsers.add_parser("record", help="Record commands")
-    rec_sub = record_parser.add_subparsers(dest="action", required=True)
+    rec_sub = record_parser.add_subparsers(dest="action", required=True, metavar="{append,read}")
 
     r_append = rec_sub.add_parser("append", help="Append a record")
     r_append.add_argument("--stream", required=True, dest="stream_id", help="Stream ID to append to")
@@ -81,13 +81,13 @@ def register_core_parser(subparsers: Subparsers) -> None:
 
     # offset
     offset_parser = subparsers.add_parser("offset", help="Offset commands")
-    off_sub = offset_parser.add_subparsers(dest="action", required=True)
+    off_sub = offset_parser.add_subparsers(dest="action", required=True, metavar="{get,advance}")
 
     o_get = off_sub.add_parser("get", help="Get peer offset")
     o_get.add_argument("--peer", required=True, dest="peer_id", help="Peer ID")
     o_get.add_argument("--stream", required=True, dest="stream_id", help="Stream ID")
 
-    o_adv = off_sub.add_parser("advance", help="Advance peer offset with CAS")
+    o_adv = off_sub.add_parser("advance", help="Advance a peer offset if its revision still matches --revision")
     o_adv.add_argument("--peer", required=True, dest="peer_id", help="Peer ID")
     o_adv.add_argument("--stream", required=True, dest="stream_id", help="Stream ID")
     o_adv.add_argument("--position", required=True, type=int, dest="new_position", help="New offset position")

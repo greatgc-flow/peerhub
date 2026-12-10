@@ -1,36 +1,34 @@
-usage: peerhub [-h] [--version] [--db DB] [--json]
-               {peer,stream,record,offset,ask,account,batch,run,followup,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review} ...
+usage: peerhub [-h] [--version] [--db DB] [--json] COMMAND ...
 
 PeerHub CLI
 
 positional arguments:
-  {peer,stream,record,offset,ask,account,batch,run,followup,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review}
-    peer                Peer commands
-    ask                 Deliver one prompt through the durable Session Bridge
-    account             Manage account-bound cc/cx peers
-    batch               Flat bounded-parallel asks
-    run                 Submit detached runs and read the completion inbox (disabled by default)
-    followup            Queue follow-up prompts behind a stream's newest turn (never starts a
-                        provider)
-    profile             Inspect effective local model profiles (read-only)
-    outcome             Append an outcome correction to a stored ask
-    session             Inspect retained sessions (read-only)
-    observation         Explicit observation collection (mutating)
-    monitor             Watch committed quota evidence and diagnostics
-    diag                Read-only, low-token diagnostics for AI agents (humans use `peerhub
-                        monitor`)
-    update              Check versions or print an upgrade plan (read-only)
-    explain             Explain outcome codes or look up operational lessons
-    guide               Print the offline quick reference
-    show                Show retained job evidence
-    result              Read a verified ask result
-    review              Inspect framed scoring reviews
+  COMMAND
+    peer             Peer commands
+    ask              Deliver one prompt through the durable Session Bridge
+    account          Manage account-bound cc/cx peers
+    batch            Flat bounded-parallel asks
+    run              Submit detached runs and read the completion inbox (disabled by default)
+    followup         Queue follow-up prompts behind a stream's newest turn (never starts a
+                     provider)
+    profile          Inspect effective local model profiles (read-only)
+    outcome          Append an outcome correction to a stored ask
+    session          Inspect retained sessions (read-only)
+    observation      Explicit observation collection (mutating)
+    monitor          Watch committed quota evidence and diagnostics
+    diag             Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)
+    update           Check versions or print an upgrade plan (read-only)
+    explain          Explain outcome codes or look up operational lessons
+    guide            Print the offline quick reference
+    show             Show retained job evidence
+    result           Read a verified ask result
+    review           Inspect framed scoring reviews
 
 options:
-  -h, --help            show this help message and exit
-  --version, -v, -V     show program's version number and exit
-  --db DB               Path to SQLite database
-  --json                Machine-readable JSON output
+  -h, --help         show this help message and exit
+  --version, -v, -V  show program's version number and exit
+  --db DB            Path to SQLite database
+  --json             Machine-readable JSON output
 
 Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. First ask:
 peerhub --db DB ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 --verbose

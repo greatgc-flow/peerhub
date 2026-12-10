@@ -17,5 +17,6 @@ options:
                         age)
   --json                Machine-readable JSON output
 
-examples: peerhub --db ws.db diag quota --json | peerhub --db ws.db diag quota --pool P
---observation-db other_ws.db
+examples:
+  peerhub --db ws.db diag quota --json
+  peerhub --db ws.db diag quota --pool P --observation-db other_ws.db
