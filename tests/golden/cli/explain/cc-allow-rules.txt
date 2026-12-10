@@ -11,8 +11,8 @@ cc-allow-rules: cc and cx permissions, sandbox limits and long asks
          docs/adapters/cx.md#windows-sandbox-workflow.
        - Shell and clone: Git Bash can fail to map shared memory in the sandbox. Use a .cmd entry
          that skips Bash. `git clone` can fail with exit 128 and `CreateFileMapping ... access
-         denied`, even through a Python subprocess. Clone, installer and hook checks that need a
-         clone stay UNKNOWN until run on a host where it works (#547).
+         denied`, even through a Python subprocess. Checks that need a clone (including installer
+         drills and hooks) stay UNKNOWN in cx until run where cloning works (#547).
        - Store access: When cx sandbox lanes cannot open the peerhub store, reader asks must be
          launched by the orchestrator. Give the lane its task in the query file to avoid forwarding
          it as another ask.

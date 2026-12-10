@@ -33,7 +33,7 @@ def render_guide() -> str:
         "Votes: `peerhub batch run --to <peer1>:<profile1> --to <peer2>:<profile2>\n"
         "       --prompt-file F --batch-id ID --max-parallel n --class vote --responses`",
         "For up to 8 tasks: `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
-        "Larger batch? Omit --receipt-only for summary or use --responses. --max-parallel n = n at once.",
+        "Batch: Larger batch? Omit --receipt-only or use --responses. --max-parallel n = up to n at once.",
         "Wait for the host job receipt. Notices vary. Lost caller? `peerhub diag running` (same store).",
         "Ask --response-out FILE? Read FILE. `peerhub result ID --full` uses receipt response_record_id.",
         "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
