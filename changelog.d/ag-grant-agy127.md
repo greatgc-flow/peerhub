@@ -1,0 +1,1 @@
+- Both ag modes grant the exact `gh --version` command and tell the model to search with `rg` without a path argument, using `-g GLOB` to narrow the search.
