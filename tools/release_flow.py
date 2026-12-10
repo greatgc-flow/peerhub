@@ -568,17 +568,24 @@ class ReleaseFlow:
         ref = f"refs/heads/{branch}"
         title = f"chore(release): prepare {self.tag}"
         owner = self.repo.split("/")[0]
-        pulls = self.api(f"pulls?state=all&base={BRANCH}&head={quote(f'{owner}:{branch}', safe='')}")
-        if len(pulls) > 1:
+        # The list endpoint reports merged PRs as closed without `merged`, so read each PR.
+        pulls = [self.pr(row["number"]) for row in
+                 self.api(f"pulls?state=all&base={BRANCH}&head={quote(f'{owner}:{branch}', safe='')}")]
+        live = [row for row in pulls if row.get("merged") is True or row.get("state") == "open"]
+        if len(live) > 1:
             raise FlowError("multiple preparation PRs for this version")
-        pr = self.pr(pulls[0]["number"]) if pulls else None
+        pr = live[0] if live else None
+        closed_pulls = len(pulls) > len(live)
         if pr is not None and pr.get("merged") is True:
             self.update_to_prepared_cut(pr)
             return
-        if pr is not None and pr.get("state") != "open":
-            raise FlowError("the preparation PR was closed before merge")
         rows = self.api(f"git/matching-refs/heads/{branch}")
         refs = [row for row in rows if row["ref"] == ref]
+        if pr is None and closed_pulls:
+            if not abandon_stale:
+                raise FlowError("the preparation PR was closed before merge; use --abandon-stale to re-cut")
+            if refs:
+                raise FlowError("the closed preparation PR's branch still exists; refusing to re-cut")
         date = datetime.now(timezone.utc).date().isoformat()
         if refs:
             head = refs[0]["object"]["sha"]

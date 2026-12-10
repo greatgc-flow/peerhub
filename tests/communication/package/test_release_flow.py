@@ -1678,6 +1678,53 @@ def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):
     assert merged == [pr]
 
 
+class Reached(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("has_open", "branch_exists", "abandon", "outcome"), [
+    (False, False, False, "--abandon-stale"),
+    (False, False, True, "create"),
+    (False, True, True, "still exists"),
+    (True, True, False, "wait #9"),
+])
+def test_release_preparation_recuts_closed_pr_only_when_branch_is_gone(
+        monkeypatch, has_open, branch_exists, abandon, outcome):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    ref = f"refs/heads/rel/{VERSION}-prepare"
+    # List rows lack `merged`; the flow must read each PR to tell closed from merged.
+    rows = [{"number": 8, "state": "closed"}] + ([{"number": 9, "state": "open"}] if has_open else [])
+    full = {8: {"number": 8, "state": "closed", "merged": False},
+            9: {"number": 9, "state": "open", "merged": False, "head": {"sha": OTHER_SHA}, "auto_merge": {"merge_method": "squash"}}}
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "check_main", Mock(side_effect=Reached("create")))
+    monkeypatch.setattr(flow, "git", lambda *_: "")
+    monkeypatch.setattr(flow, "verify_cut_commit", lambda *_: None)
+    monkeypatch.setattr(flow, "pr", full.__getitem__)
+    monkeypatch.setattr(flow, "sleep", Mock(side_effect=Reached("wait #9")))
+    monkeypatch.setattr(flow, "api", lambda endpoint: rows if endpoint.startswith("pulls?") else
+                        ([{"ref": ref, "object": {"sha": OTHER_SHA}}] if branch_exists else []))
+    expected = Reached if outcome in ("create", "wait #9") else release_flow.FlowError
+    with pytest.raises(expected, match=outcome):
+        flow.prepare_cut(abandon_stale=abandon)
+
+
+def test_release_preparation_resumes_a_merged_pr_listed_as_closed(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    merged = {"number": 7, "state": "closed", "merged": True}
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "api", lambda _: [{"number": 7, "state": "closed"}])
+    monkeypatch.setattr(flow, "pr", lambda _: merged)
+    update = Mock()
+    monkeypatch.setattr(flow, "update_to_prepared_cut", update)
+    flow.prepare_cut()
+    update.assert_called_once_with(merged)
+
+
 def mock_stale_files(flow, state):
     archive = MagicMock(spec=Path)
     archive.__truediv__.side_effect = (flow.state_path.parent / "archive").joinpath
