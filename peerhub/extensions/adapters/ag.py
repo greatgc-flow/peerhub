@@ -135,9 +135,9 @@ def _relative_path() -> str:
 # Without a path operand it walks the working directory and skips links (measured with a Windows junction), so the
 # search takes no path operand and narrows with -g. findstr /S follows junctions, so it is outside the grant.
 # #875: without a path rg searches stdin when stdin is a pipe, and agy leaves it open, so a pathless search hangs until
-# the ask times out. The working directory `.` is the one path allowed after the pattern.
+# the ask times out. The working directory `.` is the one path allowed after the pattern (among the later flags).
 def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, listing: str = "") -> str:
-    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags or `.`; no other path."""
+    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags or the path `.`; no other path."""
     pattern = f"{_operand(bare_excluded, lead, value_flag)}{listing}"
     return rf"( +({flags}))* +({pattern})( +({flags}|\.))* *"
 
