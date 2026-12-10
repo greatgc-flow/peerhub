@@ -33,10 +33,10 @@ DEFAULT_SHARD_PLAN = Path(release_ci.SHARD_PLAN_REL)
 REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_ag_grant_link_effects.py::test_granted_searches_never_read_through_a_link": (
-        "needs ripgrep"
+        "requires ripgrep on PATH"
     ),
     "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant": (
-        "needs ripgrep"
+        "requires ripgrep on PATH"
     ),
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
         "needs a Korean OEM code page host"
