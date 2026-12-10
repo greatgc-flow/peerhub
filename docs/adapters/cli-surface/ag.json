@@ -3,7 +3,7 @@
     "": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "135a4a64cb7c814b22f84daa7af82f4b031b7ded0248677627eb1ce59559d828"
+      "help_sha256": "3b021e6e021b0694af2202493e7d8e1ba880806293e1e3666da6c7fca709830c"
     },
     "acp": {
       "env_vars": [
@@ -116,6 +116,24 @@
         "-h": null
       },
       "help_sha256": "7dfdd55b3b3af19b78d80c5d6ac2cf0a15c1bb558f9cce49edddc6a037dea413"
+    },
+    "login": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--no-browser": null,
+        "--status": null,
+        "-h": null
+      },
+      "help_sha256": "58fb78e7a08acb40e8eb5242dd6198cd9abc525699d0f6f2817c61e52ada68d3"
+    },
+    "logout": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "35df6f1476d501d7eed5ce41a57ecb5587248fb1ad74c956d42751413094cba3"
     },
     "mcp": {
       "env_vars": [],
@@ -334,5 +352,5 @@
       "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
     }
   },
-  "version": "1.5.27"
+  "version": "1.5.28"
 }
