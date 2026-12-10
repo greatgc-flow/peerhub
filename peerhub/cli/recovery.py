@@ -465,7 +465,13 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "ask_denied_empty": GuidanceEntry(
         code="ask_denied_empty",
         meaning="The turn ended with an empty response after the provider denied tool action(s); this is not a usable answer.",
-        why="The provider denied tool action(s) (headless cannot prompt), so the turn can end with no reply text. Task effects are unverified. For ag, denied_actions reports tool names. When a stream identifies a denied command, ag_command_denial shows the redacted command (up to 200 characters) and whether it falls outside the PeerHub grant. Otherwise check the user's deny rules or `peerhub explain ag-recipe`. For cc, each entry is `Tool: detail`, or just `Tool` when the detail is absent. Secrets are redacted before the detail is cut to 120 characters with a truncation marker appended.",
+        why=("In headless mode, a tool denial can end the turn with no reply. Task effects are unverified. "
+             "For ag, denied_actions reports tool names. When a stream identifies a denied command, "
+             "ag_command_denial shows the redacted command (up to 200 characters). "
+             "It also says whether the command falls outside the PeerHub grant. "
+             "For other causes, check the user's deny rules or `peerhub explain ag-recipe`. "
+             "For cc, each entry is `Tool: detail`, or just `Tool` when the detail is absent. "
+             "Secrets are redacted before the detail is cut to 120 characters with a truncation marker appended."),
         recover=[
             {
                 "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],

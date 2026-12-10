@@ -1,0 +1,1 @@
+- Clarify where to find ag command denial details and match the monitor guide to the CLI's multiline pool legend.
