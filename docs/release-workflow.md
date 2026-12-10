@@ -36,7 +36,7 @@ end exclusive). Override it with `PEERHUB_HOST_UPGRADE_BLACKOUT=HH:MM-HH:MM`
 in UTC, or set it to an empty string to disable it. Invalid values refuse the
 upgrade. A wrap-around window, where start is later than end, is invalid and
 refuses the upgrade. The gate refuses when the interval from now through the
-first 300-second pip attempt, or the remaining retry budget on later attempts,
+first 30-second lease check plus 300-second pip attempt, or the remaining retry budget on later attempts,
 overlaps the blackout. When the lease report is clear and the blackout gate
 passes, send the NW session this live checklist:
 

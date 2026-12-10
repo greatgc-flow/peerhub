@@ -270,7 +270,7 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
 @pytest.mark.parametrize(("clock", "override", "message"), [
     ("08:35", None, "UTC blackout window"), ("09:29", None, "UTC blackout window"),
     ("09:30", None, "lease-active asks"), ("09:33", None, "lease-active asks"),
-    ("08:31", None, "UTC blackout window"), ("08:30", None, "UTC blackout window"), ("08:29:59", None, "lease-active asks"),
+    ("08:31", None, "UTC blackout window"), ("08:30", None, "UTC blackout window"), ("08:29:29", None, "lease-active asks"),
     ("12:00", "13:00-14:00", "lease-active asks"), ("12:00", "", "lease-active asks"),
     ("11:59:30", "12:00-12:02", "UTC blackout window"),
     ("12:00", "25:00-26:00", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
@@ -309,6 +309,7 @@ PIN_SUMMARY = f"ERROR: Could not find a version that satisfies the requirement p
 @pytest.fixture
 def fake_host_upgrade(monkeypatch):
     monkeypatch.delenv("PEERHUB_HOST_UPGRADE_BLACKOUT", raising=False)
+    monkeypatch.setattr(release_flow, "_utcnow", lambda: datetime(2026, 1, 1, 12, tzinfo=UTC))
     windows = sys.platform == "win32"
     scripts = Path.cwd() / "host venv" / ("Scripts" if windows else "bin")
     cli = scripts / ("peerhub.exe" if windows else "peerhub")
@@ -355,6 +356,29 @@ def fake_host_upgrade(monkeypatch):
     return SimpleNamespace(python=python, expected=expected, old=old, clear=clear, trace=trace, sleeps=sleeps,
                            pip_timeouts=pip_timeouts, version=version, lease=lease, pip=pip, runner=runner,
                            advance=advance, sleep=sleep, clock=lambda: elapsed)
+
+
+@pytest.mark.parametrize("start_minute,pips,message", [
+    (54, 1, "UTC blackout window"),  # retry budget from 11:58:10 reaches 12:00
+    (50, 2, "retry budget exhausted"),  # budget from 11:54:10 ends before 12:00, so pip retries
+])
+def test_host_upgrade_rechecks_blackout_after_first_pin_lag(monkeypatch, fake_host_upgrade, start_minute, pips, message):
+    host = fake_host_upgrade
+    monkeypatch.setenv("PEERHUB_HOST_UPGRADE_BLACKOUT", "12:00-12:02")
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    now = [datetime(2026, 1, 1, 11, start_minute, tzinfo=UTC)]
+    flow.utc_now = lambda: now[0]
+
+    def pin_lags():
+        now[0] += timedelta(seconds=250)
+        host.advance(250)
+        return 1, b"", PIN_MISSING
+
+    host.pip.side_effect = pin_lags
+    with pytest.raises(release_flow.HostUpgradePending, match=message):
+        flow.upgrade_host()
+    assert host.trace.count("pip") == pips and host.trace[:4] == ["version", "lease", "pip", "version"]
 
 
 def test_host_upgrade_already_current_ignores_invalid_blackout(monkeypatch, fake_host_upgrade, capsys):

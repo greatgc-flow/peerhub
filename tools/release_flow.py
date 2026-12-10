@@ -55,6 +55,8 @@ PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
 HOST_UPGRADE_PENDING_EXIT = 3
 HOST_INSTALL_TIMEOUT_SECONDS = 300
+HOST_INSTALL_LEASE_WAIT_SECONDS = 30
+HOST_INSTALL_FIRST_ATTEMPT_HORIZON_SECONDS = HOST_INSTALL_LEASE_WAIT_SECONDS + HOST_INSTALL_TIMEOUT_SECONDS
 HOST_INSTALL_RETRY_BUDGET_SECONDS = 180
 HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
 HOST_UPGRADE_BLACKOUT = "08:35-09:30"
@@ -1878,10 +1880,10 @@ class ReleaseFlow:
             return min(cap, remaining)
 
         while current != expected:
-            enforce_blackout(HOST_INSTALL_TIMEOUT_SECONDS if attempts == 0 else
+            enforce_blackout(HOST_INSTALL_FIRST_ATTEMPT_HORIZON_SECONDS if attempts == 0 else
                              max(0, int(retry_deadline - self.clock())))
             report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"], cwd=self.root,
-                                                      timeout=install_timeout(30))))
+                                                      timeout=install_timeout(HOST_INSTALL_LEASE_WAIT_SECONDS))))
             if not isinstance(report, dict):
                 raise FlowError("peerhub diag running returned a non-object report")
             if (report.get("status") != "OK" or report.get("basis") != "lease"
