@@ -1,11 +1,13 @@
 """Pin the user deny rules carried in agy's per-ask settings (#884)."""
 import json
 from pathlib import Path
+from subprocess import list2cmdline
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime
+from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime, common
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.runtime_contract import PrespawnError
 
@@ -78,19 +80,68 @@ def test_invalid_settings_refuses_before_launch(
     assert reason in str(error.value)
 
 
-def test_oversized_deny_refuses_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ag, "sys", SimpleNamespace(platform="win32"))
-    deny = ["read_file(" + "é" * 1500 + ")"]
-    settings_path.write_text(json.dumps({"permissions": {"deny": deny}}, ensure_ascii=False), encoding="utf-8")
-
-    def unexpected_launch(*args: object, **kwargs: object) -> None:
-        pytest.fail("agy was launched with an oversized deny list")
-
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", unexpected_launch)
-    target = CliRuntimeTarget("ag", settings_path.parent, command=["fake-agy"])
+@pytest.mark.parametrize(("launcher", "padding"), [("agy.exe", 33_000), ("agy.cmd", 8191), ("agy.BAT", 8191)])
+def test_oversized_deny_refuses_stream_before_launch(
+    settings_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: str, padding: int,
+) -> None:
+    monkeypatch.setattr(ag.sys, "platform", "win32")
+    decision = ag_transport.AgTransport("stream", "help", "1.5.27")
+    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", Mock(return_value=decision))
+    deny = [f"read_file({'x' * padding})"]
+    settings_path.write_text(json.dumps({"permissions": {"deny": deny}}), encoding="utf-8")
+    process = Mock()
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    target = CliRuntimeTarget("ag", settings_path.parent, command=[launcher])
     with pytest.raises(PrespawnError, match="deny list .* is too large") as error:
-        list(target.deliver("session", SimpleNamespace(body="x" * 24_000), []))
+        list(target.deliver("session", SimpleNamespace(body="question"), []))
     assert str(settings_path) in str(error.value)
+    process.assert_not_called()
+
+
+@pytest.mark.parametrize("over_budget", [False, True], ids=["at-limit", "over-limit"])
+def test_deny_argv_budget_boundary(
+    settings_path: Path, monkeypatch: pytest.MonkeyPatch, over_budget: bool,
+) -> None:
+    monkeypatch.setattr(ag.sys, "platform", "win32")
+    monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
+    command = [r"C:\Program Files\Antigravity CLI\agy.exe"]
+    target = CliRuntimeTarget("ag", settings_path.parent, command=command)
+    # JSON escapes the astral character in the deny rule. The same character in the inline prompt consumes two units.
+    record = SimpleNamespace(body="question \U0001f9ea")
+    spec = AgSpec()
+    prompt = common.render_prompt(record, [], tools=spec.brief_tools_for(writable=False))
+
+    def write_deny(padding: int) -> None:
+        deny = [f"read_file(\U0001f9ea{'x' * padding})"]
+        settings_path.write_text(json.dumps({"permissions": {"deny": deny}}, ensure_ascii=False), encoding="utf-8")
+
+    def full_argv() -> list[str]:
+        options = target._launch_options
+        return [*command, *spec.launch_prefix(options=options), *spec.argv(None, None, prompt, options=options)]
+
+    write_deny(0)
+    initial_units = len(list2cmdline(full_argv()).encode("utf-16-le")) // 2
+    expected_units = 32_767 - 64 + int(over_budget)
+    write_deny(expected_units - initial_units)
+    argv = full_argv()
+    assert len(list2cmdline(argv).encode("utf-16-le")) // 2 == expected_units
+
+    class LaunchReached(Exception):
+        pass
+
+    process = Mock()
+    process.return_value.start.side_effect = LaunchReached
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    if over_budget:
+        with pytest.raises(PrespawnError, match="deny list .* is too large") as error:
+            list(target.deliver("session", record, []))
+        assert str(settings_path) in str(error.value)
+        process.assert_not_called()
+    else:
+        with pytest.raises(LaunchReached):
+            list(target.deliver("session", record, []))
+        assert process.call_args.args[0] == argv
+        process.return_value.start.assert_called_once_with(suspended=False)
 
 
 def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

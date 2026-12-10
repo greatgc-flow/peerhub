@@ -390,7 +390,8 @@ class CliRuntimeTarget:
         # ---- genuine pre-spawn failures: nothing was created
         self.validate_execution_policy()
         stream = False
-        if self.runtime_kind == "ag":
+        is_ag = self.runtime_kind == "ag"
+        if is_ag:
             surrogate = next((i for i, ch in enumerate(original_prompt) if "\ud800" <= ch <= "\udfff"), None)
             if surrogate is not None:
                 raise PrespawnError(f"prompt contains a lone surrogate at index {surrogate}")
@@ -459,6 +460,8 @@ class CliRuntimeTarget:
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
                                                 options=self._launch_options, add_dirs=roots, web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
+            if is_ag:
+                ag.check_windows_argv(argv, stream=stream)
             try:
                 check_argv(argv)
             except ValueError as e:

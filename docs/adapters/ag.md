@@ -105,7 +105,9 @@ copies `permissions.deny` unchanged from `~/.gemini/antigravity-cli/settings.jso
 and uses only its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
 On Windows, PeerHub also refuses the ask if the deny list makes the inline
-settings exceed the command-line budget.
+settings exceed the budget for the full command line. The budget uses the
+8,191-character limit for `.cmd` and `.bat` launchers and the 32,767 UTF-16
+code-unit limit for executables, with room for launch overhead.
 An absent file leaves the ask with no extra deny rules.
 [Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
 

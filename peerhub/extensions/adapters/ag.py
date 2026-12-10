@@ -20,8 +20,10 @@ from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetErro
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
-# CreateProcess allows 32,767 UTF-16 code units. Reserve 256 for the executable and launch prefix.
-_WINDOWS_TURN_ARGV_BUDGET = 32_767 - 256
+# Windows command limits are measured in UTF-16 code units. Leave room for the NUL and cmd.exe wrapper syntax.
+_WINDOWS_ARGV_LIMIT = 32_767
+_CMD_ARGV_LIMIT = 8191
+_WINDOWS_ARGV_SLACK = 64
 _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # Arguments are bare words or double-quoted strings (#746: `rg -n "a|b"` and `"def f\("` ended writable asks empty).
 # Inside double quotes cmd and PowerShell treat | ; & < > ( ) ^ literally; $, backtick, % and ! still expand there,
@@ -221,6 +223,11 @@ def _reject_settings_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def _user_settings_path() -> Path:
+    # Match agy's user settings location (GEMINI_DIR is ignored).
+    return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+
+
 def _user_deny_rules(path: Path) -> list[str]:
     try:
         settings: object = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object,
@@ -241,6 +248,20 @@ def _user_deny_rules(path: Path) -> list[str]:
     if not isinstance(deny, list) or not all(isinstance(rule, str) for rule in cast(list[object], deny)):
         raise PrespawnError(f"permissions.deny in agy user settings file {path} must be an array of strings")
     return cast(list[str], deny)
+
+
+def check_windows_argv(argv: list[str], *, stream: bool) -> None:
+    if sys.platform != "win32":
+        return
+    limit = _CMD_ARGV_LIMIT if Path(argv[0]).suffix.lower() in {".cmd", ".bat"} else _WINDOWS_ARGV_LIMIT
+    if len(list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 <= limit - _WINDOWS_ARGV_SLACK:
+        return
+    # _turn_argv puts the settings value last, followed only by -p= for the stream transport.
+    settings = json.loads(argv[-2 if stream else -1])
+    if settings["permissions"].get("deny"):
+        raise PrespawnError(
+            f"deny list in agy user settings file {_user_settings_path()} is too large for the Windows command line"
+        )
 
 
 class AgSpec(common.ProviderSpec):
@@ -347,16 +368,11 @@ class AgSpec(common.ProviderSpec):
             a += ["--add-dir", directory]
         allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
         permissions = {"allow": allow}
-        # Match agy's user settings location (GEMINI_DIR is ignored).
-        path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
-        if deny := _user_deny_rules(path):
+        if deny := _user_deny_rules(_user_settings_path()):
             permissions["deny"] = deny
         a += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
         if prompt is None:
             a += ["-p="]
-        if (deny and sys.platform == "win32"
-                and len(list2cmdline(a).encode("utf-16-le", "surrogatepass")) // 2 > _WINDOWS_TURN_ARGV_BUDGET):
-            raise PrespawnError(f"deny list in agy user settings file {path} is too large for the Windows command line")
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
