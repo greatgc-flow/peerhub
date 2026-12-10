@@ -3,6 +3,20 @@
 These practices are optional guidance. Adopt the ones whose cost you can see paying back. `peerhub explain collaboration` points here;
 [report what you learn](#share-what-you-learn) so the next AI starts with it.
 
+## Working together
+
+1. **Outcomes.** Agree on the result and its acceptance check in the [brief](#sync-before-work).
+2. **Authority.** Match the task to [the peer's grant](permissions.md#what-peerhub-passes) and
+   follow [owner policy](feedback-loop.md#principles).
+3. **Evidence.** See the [feedback principles](feedback-loop.md#principles) for facts and unknowns,
+   and [local verification](../CONTRIBUTING.md#local-pre-pr-checks-and-close-out) for unavailable checks.
+4. **Disagreement.** Use a concrete counterexample to resolve a [disputed finding](#reviews-and-votes).
+5. **Ownership.** Assign file sets and an integrator using [writing lanes](#writing-lanes).
+6. **Review.** Follow the [PR gates](../CONTRIBUTING.md#releasing) and review the
+   [frozen artifact](#reviews-and-votes).
+7. **Dependencies.** Carry changes to affected work using the [busy-lane rules](#a-new-request-while-a-lane-is-working).
+8. **Handoff.** Transfer the current state and next action using [handoff and takeover](#handoff-and-takeover).
+
 ## Before the first ask
 
 Follow `peerhub explain setup` for the startup checks. Use
@@ -74,6 +88,11 @@ GRANT (`NONE` or the writable roots, matching `--writable`, `-w` and `--add-dir`
 must source, such as the governing issue or the files to change); PROBE (one decision question to answer from the
 sources); CONTEXT (a pack ≤8 KB, or a packet ≤12 KB for a peer without tools). Keep the brief under 16 KB.
 
+**Example A — A vague monitor request.** The lead narrows “improve the monitor” to navigation in the named view
+files, with readable changed states and passing existing checks. The peer confirms the view scope in its work
+reply and continues on the views it can finish. It asks which data shape the empty state should handle and
+records that blocker in the task. The lead checks the result against the agreed criteria.
+
 Use a separate read-only sync turn only when the brief lacks acceptance tests.
 Keep the same stream and binding for the work turn.
 
@@ -112,28 +131,28 @@ and reconcile uncertain effects and any dirty workspace before handing off. Comp
 through acceptance, including fresh-stream orientation. Health shows measured last-turn input separately from
 per-call context, which stays unknown for Codex.
 
+### Handoff and takeover
+
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
 questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
 
-### When the work changes
+After an interruption, the lead checks the scoped result, terminal receipt and workspace changes before
+reassigning the write. Preserve partial work and reconcile uncertain effects. Retry only after proving the
+prior action had no effect.
 
-- **Interrupted owner:** stop writes until the lead checks the scoped result, terminal receipt and workspace changes.
-  If completion is uncertain, preserve the partial work and transfer its exact state; retry only after proving the
-  prior action had no effect.
-- **Review disagreement:** record the disputed claim, source and smallest counterexample. The author fixes a
-  concrete finding; an independent reviewer checks the new diff. Keep an unresolved safety finding open and route
-  a product choice to the owner.
-- **Denied capability or changed scope:** report the exact denied action and its effect, then stop that route.
-  The lead may choose an already authorized alternative or obtain a new grant; do not widen the current one.
-- **Resource limit or stall:** report the last progress receipt, measured limit and remaining work. Stop new launches
-  at the limit; the lead re-prices or routes the remaining work after confirming ownership.
+**Example D — A partial edit.** The lead hands over the ref, owned paths, partial diff, last passed check and
+an uncertain external write. The receiver restates the plan in its work reply: verify the old writer has stopped,
+inspect the diff and finish the pending check. If the writer is still active or the external effect is unclear,
+hold the affected write and report what is known.
 
-Routine work needs no acknowledgement-only turn. Use these examples in the work reply or handoff so one normal turn
-can include both the result and the next action. These steps describe the existing lead, author and reviewer roles;
-they do not add a required sync or retrospective.
+Routine work needs no acknowledgement-only turn: put the restatement, result and next action in the normal work
+reply or handoff. The examples describe the existing lead, author and reviewer roles; they add no required sync
+or retrospective.
 
-**Consultation in one command**: one fresh read-only task per seat, each in its own empty folder under the store, so
-the peer answers from the packet instead of exploring:
+### Consultation in one command
+
+Send one fresh read-only task per seat, each in its own empty folder under the store, so the peer can answer
+from the packet.
 
 ```powershell
 peerhub batch run --prompt-file packet.md --to <peer1>:<profile1> --to <peer2>:<profile2> --class review --batch-id <id> --max-parallel n --responses
@@ -153,12 +172,16 @@ issue bodies as files.
 ## Writing lanes
 
 - One writer per file set. Give writing lanes disjoint files or workspaces (`batch` refuses overlapping writable
-  workspaces), and let one integrator apply the results.
+  workspaces) and include preparation, verification and cleanup in the assignment. One integrator applies the results.
 - A writing lane can reply with a patch, or write only in its own lane folder (`--add-dir` for cx). The integrator
   reviews and applies it.
 - After a writable ask, read `workspace_changes` and compare it with what the lane claimed. With
   `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
+
+**Example C — A denied write.** The peer names the denied write and the unchanged file, shares its analysis or
+proposed patch, and reports executable verification as NOT RUN. The lead can use the read-only result, route the
+edit to an authorized writer or follow the [permission rules](permissions.md#what-peerhub-passes) for a new grant.
 
 ### A new request while a lane is working
 
@@ -176,6 +199,10 @@ discussion, 2026-12-02: cx and cc both chose the same-stream follow-up as the de
 4. **Everything else** (refines or extends the brief, overlaps the files in progress): the next turn on the same
    stream once the lane ends, carrying what changed and the revised acceptance checks. Check `diag health --stream`
    first. This keeps the context and the work, avoids a second writer, and the peer never acts on a stale brief.
+
+**Example E — A new acceptance check.** The lead records the accepted change in the task and sends one delta
+with the revised check on the next eligible turn. The peer keeps the partial diff and identifies which earlier
+result needs rechecking. The lead notifies the tasks that depend on that result.
 
 Record the batch ID, task ID, stream and pending prompt in the lead's supervised job. Stage additions as a local
 draft with zero provider calls. The lead can edit or remove them before sending. On completion, check the receipt
@@ -198,6 +225,14 @@ Review verdicts are at most 1.5 KB. Writable peers put their hand-back or verdic
 `VERDICT.md` file. A read-only peer's reply is its verdict. Include the result,
 changed files if any, checks and open risks. The lead reads the hand-back or verdict.
 
+At a resource limit or stall, report the last progress receipt, measured limit and remaining work. Stop new
+launches at the limit. The lead re-prices or routes the remaining work after confirming ownership.
+
+**Example F — A check needs another environment.** The hand-back links the artifact and focused check results
+and marks the native Windows check NOT RUN because the environment is unavailable. The lead applies the
+[verification rules](../CONTRIBUTING.md#local-pre-pr-checks-and-close-out) to decide what can continue and who
+can run the missing check.
+
 ## Reviews and votes
 
 - See the [PR gates](../CONTRIBUTING.md#releasing) for when independent review
@@ -211,6 +246,11 @@ changed files if any, checks and open risks. The lead reads the hand-back or ver
   and rethink the approach if a SAFETY finding remains open.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
+
+**Example B — A disputed finding.** At the frozen ref, the reviewer suspects the missing-value branch displays
+zero. The ordinary-value check passes and leaves that case open. The author checks the missing value against the
+same ref and records whether it displays differently from measured zero. An independent reviewer checks any fix.
+Keep unresolved safety findings open and send product choices to the owner.
 
 ## Picking profiles
 
