@@ -22,7 +22,9 @@ options:
   -h, --help            show this help message and exit
   --json                Machine-readable JSON output
   --instructions        Show only startup instruction files, without a store
-  --workspace PATH      Working directory for instruction files or current root for --stale-roots
+  --workspace PATH      Working directory for instruction files or current root for --stale-roots.
+                        The default is the caller's working directory. With --stale-roots and a
+                        .peerhub store, it is the directory containing .peerhub.
   --stale-roots         Report stored paths under missing workspace roots (read-only)
   --cc-account PEER     Use this account-bound Claude peer for instruction files
   --cx-account PEER     Use this account-bound Codex peer for instruction files

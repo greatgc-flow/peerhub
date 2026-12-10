@@ -76,7 +76,9 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--json", action="store_true")
     diag_parser.add_argument("--instructions", action="store_true", help="Show only startup instruction files, without a store")
     diag_parser.add_argument("--workspace", type=Path, metavar="PATH",
-                             help="Working directory for instruction files or current root for --stale-roots")
+                             help="Working directory for instruction files or current root for --stale-roots. "
+                                  "The default is the caller's working directory. With --stale-roots and a "
+                                  ".peerhub store, it is the directory containing .peerhub.")
     diag_parser.add_argument("--stale-roots", action="store_true",
                              help="Report stored paths under missing workspace roots (read-only)")
     diag_parser.add_argument("--cc-account", metavar="PEER", help="Use this account-bound Claude peer for instruction files")
