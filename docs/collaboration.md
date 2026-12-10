@@ -52,7 +52,7 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 | hard `review`, design opinion | T0 | Technical analysis, `deepthink`. Require repository reads if the packet is insufficient. | inline packet or repository access | fresh one-shot |
 | `lookup`, `plan` | T1 | Bounded file reads, `standard` for mechanical lookup and `effort` for planning | pack (≤8 KB), "open at most N files" | one stream per task |
 | `implement` | T2 | Repository edits and verification, `effort` | brief card, pack, own worktree, `--expect-paths` | one stream per task, resumed for follow-ups |
-| release, owner data | T3 | T2 capabilities and tier. See the [release checklist](../CONTRIBUTING.md#releasing). | brief card | as T2 |
+| release, owner data | T3 | T2 capabilities and tier. See [release gates](../CONTRIBUTING.md#releasing). | brief card | as T2 |
 
 ### Seats by stage (owner, 2026-12-02)
 
@@ -67,7 +67,7 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 | Test | Focused regression and edge-case checks. See [local verification](../CONTRIBUTING.md#development-setup). | `effort` | — |
 | Review | Independent findings on the diff | the design stage's usual tier | the usual tier is insufficient for a hard review: one top-tier seat |
 
-Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557) for 0.31.0.
+Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557); the current release is v0.38.0.
 
 A follow-up keeps its stream only at the stage's tier: a mechanical edit (wording, cards, renames, recorded results)
 goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
@@ -241,8 +241,7 @@ can run the missing check.
 - Freeze the item first (commit, file list, content hash). Review one item at a time.
 - Each vote is AGREE or OBJECT on that hash. It carries its findings and one negative test: an input that would break
   the item, and whether it fails safely.
-- Use at most two review rounds. Tag findings SAFETY if they can attach a wrong fact, hide a real defect or write
-  outside scope. Tag the rest EDGE. Only SAFETY blocks. Use the second round to confirm fixes. Defer EDGE findings
+- Use at most two review rounds. Apply the [reviewer SAFETY definition](roles/reviewer.md#gate-review-or-vote), tag the rest EDGE. Only SAFETY blocks. Use the second round to confirm fixes. Defer EDGE findings
   and rethink the approach if a SAFETY finding remains open.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.

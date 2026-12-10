@@ -141,6 +141,7 @@ Finish related changes and tests locally, then open one focused PR. Repeat the
 closing keyword for each issue the PR resolves. When deferring a proposal,
 record the reason and the condition that would reopen it on its issue.
 Follow the [PR gates](#releasing). For security vulnerabilities, see [SECURITY.md](SECURITY.md).
+<a id="changelog-fragments"></a>
 Record user-facing changes in one new `changelog.d/<short-slug>.md` file per PR, using `- ` bullet lines.
 
 ## Knowledge placement
