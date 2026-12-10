@@ -1,0 +1,1 @@
+- Keep diagnostic monitor snapshots independent across group selections and pin quota absence and retained-reading details in the new monitor frame.

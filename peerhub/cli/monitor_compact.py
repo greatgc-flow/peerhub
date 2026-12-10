@@ -1,19 +1,18 @@
 """Assemble the monitor's shared header and priority sections and fit the compact frame."""
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, cast
 
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
-from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
+from peerhub.cli.monitor_alert_view import alert_section, frame_alerts, group_error, unread_sources
 from peerhub.cli.monitor_format import (
-    limit_pool_families, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key,
+    display_min_quota, is_reset_pending, limit_pool_families, na_reason, ordered_pools, pool_family_ranges, pool_gap,
+    pool_heading,
 )
 from peerhub.cli.monitor_layout import (
     as_dict,
@@ -21,31 +20,39 @@ from peerhub.cli.monitor_layout import (
     cell_width,
     compact_age,
     dict_items,
+    format_bytes,
+    format_count,
     group_data,
     live_quota_status,
     heading_rule,
     paint_role,
+    pack_fields,
+    utc_text,
     wrap_text,
     view_separator,
 )
-from peerhub.cli.monitor_leads_view import SESSIONS_CAP, SessionBlock, session_block
+from peerhub.cli.monitor_leads_view import SessionBlock, session_block
+from peerhub.cli.monitor_legend import QUOTA_NA
 from peerhub.cli.monitor_links import GUIDE_TEXT, location_lines, osc_link
 from peerhub.cli.monitor_quota_view import (
     POOLS_CAP,
     frame_consumers,
     frame_pools,
+    pool_detail_lines,
     pool_section,
+    quota_detail_notes,
     with_quota_verdict,
     selected_quota_readings,
 )
 from peerhub.cli.profile_stats import usable_line, usable_lines
-from peerhub.cli.quota_format import early_restart_lines, format_reset_credits
+from peerhub.cli.quota_format import early_restart_lines, format_left_percent, format_reset_credits
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import billing_summary
-from peerhub.cli.monitor_system_view import ram_state, system_lines
+from peerhub.cli.monitor_system_view import system_lines
 from peerhub.cli.monitor_tokens_view import monitor_token_lines
 from peerhub.extensions.diag_quota import quota_stale_line
+from peerhub.extensions.monitor_view_model import monitor_read_state
 from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, oldest_measured_quota_age
 
 
@@ -53,8 +60,7 @@ COMPACT_WIDTH = 100
 COMPACT_MAX_LINES = 24
 COMPACT_MAX_BYTES = 8192
 # Design 08 D1: the frame's blocks in one order for every view; height is given back from the tail.
-BLOCK_ORDER = ("pools", "running", "actors", "system", "recent", "leads", "tokens")
-SCOPED_BLOCK_ORDER = tuple(key for key in BLOCK_ORDER if key != "system")
+BLOCK_ORDER = ("pools", "running", "actors", "recent", "system", "leads", "tokens")
 
 
 def _safe_refresh_warning_labels(value: object) -> list[str]:
@@ -86,13 +92,13 @@ class CompactFrame:
     """The compact frame before the budget: each section as built, with the totals its overflow line discloses."""
     verdict: str
     header: list[str] = field(default_factory=list[str])  # line 2 only
+    db_source: str = "unknown"
     db_details: list[str] = field(default_factory=list[str])
     alerts: list[str] | None = None
     stopped: bool = False
     system: list[str] = field(default_factory=list[str])
-    actors: list[str] = field(default_factory=list[str])
     tokens: list[str] = field(default_factory=list[str])
-    verdict_without_system: str = ""
+    alert_details: list[str] = field(default_factory=list[str])
     running: list[str] | None = None  # [RUNNING header, *rows]; None when `activity` is not selected
     running_total: int = 0
     leads: list[str] | None = None  # [LEADS header, *rows]; None when there is no lead to show and the read was complete
@@ -100,31 +106,18 @@ class CompactFrame:
     recent: list[str] | None = None  # [RECENT header, *rows]; None when there is no ended ask
     recent_short: list[str] | None = None  # --expand: the rows of `recent` (entries of two lines) as one line each
     usable: list[str] = field(default_factory=list[str])
-    priority_pools: int = 0
+    pools_cap: int = 0
     running_hint: str = ""
     pool_facts: list[str] = field(default_factory=list[str])
+    pool_details: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
     pool_gap: list[str] = field(default_factory=list[str])
     pools: list[str] | None = None  # Heading lines when pool_entries are supplied, otherwise heading and plain notes.
     pools_total: int = 0
     pool_entries: list[list[str]] = field(default_factory=list[list[str]])
     pool_family_sizes: tuple[int, ...] = ()
     pool_ids: list[list[str]] = field(default_factory=list[list[str]])  # the row id of each line of pool_entries
-    sessions: SessionBlock | None = None  # SESSIONS by liveness; `actors` holds the lines the frame lists
-    actors_total: int = 0  # the live SESSIONS rows before the cap
-    session_folds: list[str] = field(default_factory=list[str])  # `+108 retained (3 LOST)`, `+8 unregistered leads`
+    sessions: SessionBlock | None = None
     recent_notes: int = 0  # the USABLE lines right under the RECENT heading
-
-    def hidden_pools(self, visible_families: int) -> tuple[int, int]:
-        if self.pool_family_sizes and self.pools_total:
-            hidden = self.pool_family_sizes[visible_families:]
-            return sum(hidden), len(hidden)
-        return max(0, self.pools_total - visible_families), 0
-
-    def section(self, key: str) -> tuple[list[str], list[list[str]]]:
-        lines = cast(list[str] | None, getattr(self, key)) or []
-        if key == "pools" and self.pool_entries:
-            return lines.copy(), [entry.copy() for entry in self.pool_entries]
-        return lines[:1], [[line] for line in lines[1:]]
 
 
 def frame_bytes(lines: Sequence[str]) -> int:
@@ -152,12 +145,8 @@ class FrameFacts:
 
 def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint: bool, unicode: bool, width: int,
                 height: int | None, keep: str | None, expand: bool, pool_width: int,
-                quota_refresh_peers: Sequence[str],
-                pool_priority: dict[tuple[str, str], int] | None = None, uncapped: bool = False) -> CompactFrame:
-    """Build the priority sections before height fitting. `uncapped` (the document model) lists every pool family,
-    running ask and recent ask; the caller applies the caps."""
-    adaptive = pool_priority is not None
-    focused = rich and not expand
+                adaptive: bool = False) -> CompactFrame:
+    """Build the priority sections before the document applies its height fit."""
     sep = view_separator(unicode, rich)
     groups = facts.groups
     selected = payload.get("selected_groups")
@@ -169,85 +158,99 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     payload = with_quota_verdict(payload, rows)
     store = as_dict(payload.get("store_selection"))
     source = clean_text(store.get("source") or "unknown")
-    try:
-        stamp = datetime.fromtimestamp(now + elapsed, timezone.utc).strftime("%Y-%m-%d %H:%MZ") if read_at is not None else "time unknown"
-    except (ValueError, OverflowError, OSError):
-        stamp = "time unknown"
+    stamp = utc_text(now, "%Y-%m-%d %H:%MZ") if read_at is not None else None
     live_refresh = as_dict(payload.get("_live_refresh"))
     age_readings = dict_items(payload.get("_quota_age_readings", quota))
     if "selected_pools" in live_refresh:
         age_readings = selected_quota_readings(age_readings, live_refresh["selected_pools"])
     oldest = oldest_measured_quota_age(age_readings)
     age = oldest + elapsed if oldest is not None else None
-    guide_url = payload.get("_guide_url")
     refresh_state = clean_text(payload.get("refresh_state") or "")
     next_refresh = finite_number(payload.get("next_refresh_in"))
-    clock = stamp[-6:] if stamp.endswith("Z") else ""
+    decision = as_dict(payload.get("decision"))
+    outcomes = as_dict(as_dict(decision.get("quota_refresh")).get("live"))
+    refresh_reasons: list[str] = []
+    for peer, outcome in outcomes.items():
+        item = as_dict(outcome)
+        if reason := item.get("reason"):
+            state = clean_text(item.get("state") or "unknown").replace("_", " ")
+            outcome_age = finite_number(item.get("age_s"))
+            when = f" {compact_age(outcome_age)} ago" if outcome_age is not None else ""
+            refresh_reasons.append(f"refresh {clean_text(peer)} {state}{when} ({clean_text(reason)})")
+    progress = (live_quota_status({"age": age, **live_refresh}, refresh_state, unicode).partition(" ")[2].split(" | ")
+                if live_refresh else [refresh_state, f"refresh in {max(0, int(next_refresh))}s" if next_refresh is not None else ""])
+    if refresh_reasons:
+        progress = [*refresh_reasons, *(field for field in progress if not field.startswith("refresh failed "))]
+
+    db_read = as_dict(decision.get("db_read")) or monitor_read_state(payload)[0]
+    affected = ", ".join(clean_text(key) for key in cast(list[str], db_read.get("affected", [])))
+    db_state = clean_text(db_read.get("state") or "unknown") + (f" ({affected})" if affected else "")
+    sampled = bool(db_read.get("history_sampled"))
+    db_label = f"DB {source}"
+    db_url = payload.get("_db_url")
+    quota_age = progress.pop() if live_refresh.get("failed_ago") is not None else ""
+    db_line, *overflow_status = pack_fields(
+        [f"{db_label} {db_state}", *(["history sampled"] if sampled else []),
+         *(field for field in progress if field)], width, sep)
+
+    if db_url and db_line.startswith(db_label):
+        db_line = osc_link(db_url, db_label) + db_line[len(db_label):]
+
+    store_data = group_data(groups, "store") or as_dict(payload.get("store"))
+    path = clean_text(store.get("path") or "?")
+    db_details = [*location_lines(f"path    {path}", width, db_url),
+                  f"schema  {format_count(store_data.get('schema_version'))}",
+                  f"size    {format_bytes(store_data.get('database_size_bytes'))}",
+                  f"read    {stamp or '?'}{sep}{db_state}"]
+    if payload.get("_store_note"):
+        db_details.extend(wrap_text(clean_text(payload["_store_note"]), width))
+
     sessions = session_block(group_data(groups, "context"), now + elapsed, width, unicode, keep)
     busy_leads = sessions.leads if sessions else None
-    wide = width >= 79
-    brand = "PeerHub Monitor" if wide else "PeerHub"
-    db_label = f"[DB:{source}]"
-    title = sep.join((brand, db_label))
-    if cell_width(title) > width:
-        title = db_label
-    time_field = clock if not wide and clock else "time unknown" if not clock else ""
-    if time_field:
-        if cell_width(title + sep + time_field) <= width:
-            title += sep + time_field
-        elif clock and cell_width(db_label + sep + time_field) <= width:
-            title = db_label + sep + time_field
-    quota_fields = [f"quota age {compact_age(age)}"]
-    if busy_leads is not None:  # design 08 D2: registered live leads, busy/total
-        quota_fields.insert(0, f"leads {busy_leads[0]}/{busy_leads[1]}")
-    if live_refresh:
-        heartbeat, _, progress = live_quota_status({"age": age, **live_refresh}, refresh_state, unicode).partition(" ")
-        quota_fields = [*quota_fields[:-1], *progress.split(" | ")]
-        if cell_width(heartbeat + " " + title) <= width:
-            title = heartbeat + " " + title
-    else:
-        if next_refresh is not None:
-            quota_fields.insert(0, f"refresh in {max(0, int(next_refresh))}s")
-        if refresh_state:
-            quota_fields.insert(0, refresh_state)
-    guide_width = cell_width(GUIDE_TEXT) + 2
-    title_width = width - guide_width if guide_url and cell_width(title) + guide_width <= width else width
-    overflow_status: list[str] = []
-    for item in quota_fields:
-        if cell_width(title + sep + item) <= title_width:
-            title += sep + item
-        else:
-            overflow_status.append(item)
-    if (db_url := payload.get("_db_url")) and cell_width(title) <= width:
-        title = title.replace(db_label, osc_link(db_url, db_label), 1)
+    counts = as_dict(group_data(groups, "activity").get("counts"))
+    count = format_count(counts.get("running"))
+    lead_tally = as_dict(decision.get("leads"))
+    coverage = lead_tally.get("coverage")
+    leads = "?/?"
+    if coverage in ("complete", "partial"):
+        leads = f"{format_count(lead_tally.get('verified_busy'))}/{format_count(lead_tally.get('verified_live'))}"
+        if coverage == "partial":
+            leads += "+?"
+    elif not lead_tally and busy_leads is not None and (busy_leads[1] or count in {"?", "0"}):
+        leads = f"{busy_leads[0]}/{busy_leads[1]}" + ("+?" if sessions and sessions.partial else "")
+    system = group_data(groups, "system")
+    version = clean_text(system.get("version") or payload.get("_peerhub_version") or "")
+    clock = utc_text(now + elapsed, "%H:%MZ") if read_at is not None else None
+    brand = f"PeerHub {version}" if version else "PeerHub"
+    alerts = frame_alerts(payload)
+    unread = unread_sources(payload)
+    alert_count = f"{len(alerts)} {'alert' if len(alerts) == 1 else 'alerts'}" + ("?" if unread else "")
+    health = f"ATTN {len(alerts)}{'?' if unread else ''}" if alerts else alert_count
+    alert_hint = "(--expand)" if alerts and not (expand or adaptive) else ""
     if paint:
-        before, name, after = title.partition(brand)
-        if name:
-            title = paint_role(before, "dim" if before else None) + paint_role(name, "title") + paint_role(after, "dim")
-    if guide_url:
+        health = paint_role(health, "warn" if alerts else "ok")
+        brand = paint_role(brand, "title")
+    running = f"{count} running"
+    title = sep.join(field for field in (brand, clock, running, f"leads {leads}", health) if field)
+    if cell_width(title) > width:
+        marker = "…" if unicode else "..."
+        for fields in ((brand, clock, running, health), (brand, running, health),
+                       ("PeerHub", running, health), (running, health), (health,)):
+            title = sep.join(field for field in fields if field) + f" {marker}"
+            if cell_width(title) <= width:
+                break
+    alert_note = ""
+    if alert_hint:
+        if cell_width(title) + len(alert_hint) + 1 <= width:
+            title += f" {alert_hint}"
+        else:
+            alert_note = alert_hint
+    if guide_url := payload.get("_guide_url"):
         gap = width - cell_width(title) - cell_width(GUIDE_TEXT)
         if gap >= 2:
             title += " " * gap + osc_link(guide_url, GUIDE_TEXT)
 
-    db_details: list[str] = []
-    errors = as_dict(payload.get("errors"))
-    nearest = payload.get("_nearest_store_path")
-    same_store = bool(nearest and store.get("path") and os.path.normcase(os.path.abspath(str(nearest))) == os.path.normcase(os.path.abspath(str(store["path"]))))
-    read_errors = any(value != "truncated" for value in errors.values())
-    if expand or (store.get("path") and (not same_store or read_errors or payload.get("status") in {"FAILED", "ERROR"})):
-        path = clean_text(store.get("path") or "path unknown")
-        db_details.extend(location_lines(f"DB:{source} ({path})", width, payload.get("_db_url")))
-    if expand:
-        store_data = group_data(groups, "store") or as_dict(payload.get("store"))
-        schema = store_data.get("schema_version")
-        size = store_data.get("database_size_bytes")
-        status = clean_text(payload.get("status") or "unknown")
-        db_details.extend(wrap_text(f"DB read {status}; schema {schema if schema is not None else '?'}; "
-                                    f"size {size if size is not None else '?'} bytes; read {stamp}", width))
-    if payload.get("_store_note"):
-        db_details.extend(wrap_text(clean_text(payload["_store_note"]), width))
-
-    pool_notices: list[str] = []
+    pool_notices = [alert_note] if alert_note else []
     if policy := payload.get("_dispatch_policy"):
         pool_notices.append(clean_text(policy))
     if "peers" in selected_ids:
@@ -255,17 +258,25 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         pool_notices.extend(f"{clean_text(peer['peer_id'])} {summary}"
                             for peer in peers if (summary := billing_summary(peer)))
     quota_selected = bool(selected_ids & {"capacity", "peers"})
-    if (quota_selected or "_quota_age_readings" in payload) and (notice := quota_stale_line(age, age_readings, elapsed=elapsed)):
-        pool_notices.append(notice)
+    stale_notice = (quota_stale_line(age, age_readings, elapsed=elapsed)
+                    if quota_selected or "_quota_age_readings" in payload else "")
+    if stale_notice:
+        pool_notices.append(stale_notice.partition(" -> ")[0])
     if quota_selected or not expand:
         pool_notices.extend(cast(list[str], payload.get("_quota_probe_notes", [])))
-    if refresh_state or live_refresh:
-        pool_notices.extend(overflow_status)
+    pool_notices.extend(overflow_status)
+    if quota_age:
+        pool_notices.append(quota_age)
+    elif not live_refresh and "capacity" in selected_ids and age is not None:
+        pool_notices.append(f"oldest quota age {compact_age(age)}")
+    if "capacity" in selected_ids and (minimum := display_min_quota(rows)):
+        value = format_left_percent(minimum["left_pct"] / 100)
+        aged = " aged" if minimum["aged"] else ""
+        pool_notices.append(f"min quota {minimum['pool']} {value}{aged}")
     warnings = [f"Warning: {warning}" for warning in _safe_refresh_warning_labels(payload.get("refresh_warnings"))]
-    refresh_peers = set(quota_refresh_peers)
+    refresh_peers: set[str] = set()
     if quota_selected:  # #328: a peer's newest quota probe failed before it named a pool
-        if expand:
-            refresh_peers.update(cast(list[str], payload.get("_quota_probe_refresh_peers", [])))
+        refresh_peers.update(cast(list[str], payload.get("_quota_probe_refresh_peers", [])))
         by_peer: dict[str, list[dict[str, Any]]] = {}
         for item in observations:
             if item.get("kind", "quota") == "quota":
@@ -278,39 +289,26 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
                 age = finite_number(latest.get("age_seconds"))
                 failure = QUOTA_PROBE_LOAD_LABEL if latest.get("reason") == QUOTA_PROBE_LOAD_DELAY else "error"
                 pool_notices.append(f"{clean_text(peer)} probe {failure} ({compact_age(age + elapsed if age is not None else None)})")
-                if expand:
-                    refresh_peers.add(clean_text(peer))
+                refresh_peers.add(clean_text(peer))
     evidenced = {f"{row['peer']}:{row['pool']}" for row in rows}
     if quota_selected and (expand or rows or "capacity" not in selected_ids):
-        refresh_peers.update(str(row["peer"]) for row in rows if row["needs_refresh"])
+        refresh_peers.update(str(row["peer"]) for row in rows if row["needs_refresh"] or is_reset_pending(row))
         refresh_peers.update(target.partition(":")[0] for target in set(consumers) - evidenced)
-    if expand:
-        refresh_peers.difference_update({"", "?"})
+    refresh_peers.difference_update({"", "?"})
     if refresh_peers:
         affected = sorted({f"{r['peer']}:{r['pool']}" for r in rows
                            if r["aged"] and r["needs_refresh"] and r["remaining"] is not None})
         pool_notices.append("next: peerhub observation refresh --peers " + " ".join(sorted(refresh_peers))
                             + (sep + "last observed: " + ", ".join(affected) if affected else ""))
-    system = group_data(groups, "system")
-    version = str(system.get("version") or payload.get("_peerhub_version") or "")
-
-    verdict_payload = payload
-    if busy_leads is not None:  # line 2 carries `leads busy/total`; line 1 drops its count of leads
-        activity_group = as_dict(groups.get("activity"))
-        counts = {key: value for key, value in as_dict(group_data(groups, "activity").get("counts")).items() if key != "leads"}
-        verdict_payload = {**payload, "groups": {**groups, "activity": {
-            **activity_group, "data": {**group_data(groups, "activity"), "counts": counts}}}}
-
-    def verdict(ram: str = "") -> str:
-        return frame_verdict(verdict_payload, width, unicode, keep, sep, rich=rich, paint=paint, clock=clock if wide else "",
-                             version=version, prefer_running=focused, ram=ram)
-
-    frame = CompactFrame(verdict=verdict(), header=[title], db_details=db_details, stopped="STOPPED" in refresh_state)
+    elif stale_notice:
+        pool_notices.append("next: peerhub observation refresh")
+    frame = CompactFrame(verdict=title, header=[db_line], db_source=source, db_details=db_details,
+                         stopped="STOPPED" in refresh_state)
     if system:
         frame.system = system_lines(system, width)
-        frame.verdict_without_system = verdict(f"RAM {ram_state(system)}")
-    frame.alerts = alert_section(payload, width, unicode, keep, rich=rich, paint=paint, expand=expand,
-                                 notices=warnings)
+    frame.alerts = alert_section(payload, width, unicode, keep, rich=rich, paint=paint, expand=expand, notices=warnings)
+    frame.alert_details = alert_section(payload, width, unicode, keep, rich=False, paint=False,
+                                        expand=True, notices=warnings, disclose_unread=True) or ["No alerts"]
     activity_data = group_data(groups, "activity")
     running_asks, ended_asks, _ = ask_split(activity_data)
     if any(row.get("_ask_id") for row in running_asks):
@@ -324,21 +322,14 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     activity = activity_sections(payload, groups, now=None if read_at is None else now + elapsed,
                                  width=width, unicode=unicode, keep=keep, rich=rich, paint=paint,
                                  expand=expand, bounded=height is not None, selected="activity" in selected_ids,
-                                 elapsed=elapsed, adaptive=adaptive or uncapped)
+                                 elapsed=elapsed, adaptive=adaptive)
     frame.sessions = sessions
-    if sessions and expand:
-        frame.actors = sessions.lines()
-    elif sessions:
-        frame.actors = [sessions.heading, *(text for _, text in sessions.shown[:SESSIONS_CAP]),
-                        *([sessions.note] if sessions.note else [])]
-        frame.actors_total = len(sessions.shown)
-        frame.session_folds = [fold for fold in (sessions.retained_fold(), sessions.unregistered_fold()) if fold]
     frame.running, frame.running_total = activity.running, activity.running_total
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
-    if frame.actors and not expand:
+    if sessions and not expand:
         frame.leads, frame.leads_total = None, 0
     frame.recent, frame.recent_short = activity.recent, activity.recent_short
-    if frame.running and frame.actors and activity_data:
+    if frame.running and sessions and activity_data:
         counts = as_dict(activity_data.get("counts"))
         work = f"RUNNING {running_total(activity_data, running_asks)}"  # design 08: the block is RUNNING everywhere
         if ended_asks:
@@ -347,7 +338,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
             work += f"  [Inbox {unread}]"
         frame.running[0] = heading_rule(work, width, unicode, paint) if rich else work
     usable = payload.get("_usable_rows")
-    if "usage" in selected_ids and (expand or not frame.actors):
+    if "usage" in selected_ids:
         frame.tokens = monitor_token_lines(dict_items(usable), width, unicode)
     if (frame.recent or adaptive) and isinstance(usable, list) and usable:
         usable_rows = cast(list[dict[str, Any]], usable)
@@ -370,7 +361,20 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         return frame
     capacity = group_data(groups, "capacity")
     frame.pool_facts = [*pool_notices, *early_restart_lines(dict_items(capacity.get("early_restarts")), now + elapsed)]
-    if not expand:
+    if as_dict(groups.get("capacity")).get("status") in {"FAILED", "ERROR"}:
+        frame.pool_facts.insert(0, group_error(payload, "capacity"))
+    if not rows:
+        frame.pool_facts.insert(0, "no quota evidence")
+    omitted_notes = dict.fromkeys(f"{row['peer']} {row['pool']} {na_reason(row, row['reason'])}"
+                                  for row in rows if row["state"] == QUOTA_NA and row["reason"] and not row["retired"])
+    frame.pool_details["head:pools"] = (
+        *dict.fromkeys(frame.pool_facts),
+        *quota_detail_notes(payload, capacity, width=width, read_at=read_at, elapsed=elapsed, sep=sep),
+        *omitted_notes,
+    )
+    if expand:
+        frame.pool_facts = list(frame.pool_details["head:pools"])
+    else:
         frame.pool_facts.extend(
             format_reset_credits(credit.get("peer_id"), credit.get("available_count"),
                                  credit.get("nearest_expires_at"), credit.get("state"))
@@ -379,16 +383,19 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     profile_urls = as_dict(payload.get("_profile_urls"))
     ordered = ordered_pools(rows, pending=True)
     if ordered:
-        shown = ordered if expand or uncapped else limit_pool_families(ordered, POOLS_CAP)
+        capped = limit_pool_families(ordered, POOLS_CAP)
+        frame.pools_cap = len(pool_family_ranges(capped))
+        shown = ordered if expand or adaptive else capped
         families = pool_family_ranges(shown)
-        if pool_priority is not None:
-            frame.priority_pools = max(
-                (index for index, (start, stop) in enumerate(families, 1)
-                 if any(pool_priority.get(pool_key(row), 3) < 3 for row, _ in shown[start:stop])), default=0,
-            )
         frame.pools, pool_rows, notes = pool_section(
-            shown, rows, pool_width, unicode, keep, total=len(ordered), rich=rich, paint=paint,
+            shown, ordered, pool_width, unicode, keep, rich=rich, paint=paint,
             guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
+        for (row, _), entry in zip(shown, pool_rows):
+            row_id = f"pool:{row['peer']}:{row['pool_ref']}"
+            detail = pool_detail_lines(row, now=now + elapsed, unicode=unicode)
+            frame.pool_details[row_id] = tuple(detail)
+            if expand:
+                entry.extend("  " + part for line in detail[1:] for part in wrap_text(line, max(1, pool_width - 2)))
         frame.pool_entries = [[line for entry in pool_rows[start:stop] for line in entry] for start, stop in families]
         frame.pool_ids = [[f"pool:{row['peer']}:{row['pool_ref']}" + (f"#{index}" if index else "")
                            for (row, _), entry in zip(shown[start:stop], pool_rows[start:stop]) for index in range(len(entry))]
@@ -398,14 +405,6 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         if notes:
             frame.pool_gap = pool_gap(rows, width, unicode)
     else:
-        notes = []
-        if not rows:
-            if refresh_peers:
-                notes = ["no quota evidence"]
-            elif height is not None:
-                notes = ["no quota evidence", "next: peerhub observation refresh"]
-            else:
-                notes = wrap_text("no quota evidence; next: peerhub observation refresh", width)
         head = pool_heading(0) + " [?]"
-        frame.pools = [heading_rule(head, width, unicode, paint) if rich else head, *notes]
+        frame.pools = [heading_rule(head, width, unicode, paint) if rich else head]
     return frame

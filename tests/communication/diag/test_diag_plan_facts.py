@@ -113,7 +113,16 @@ def test_reset_short_window_holds_without_gating_and_keeps_a_placeholder_row_in_
     for expand in (False, True):
         lines = render_grouped_frame(payload, expand=expand, **options).splitlines()
         parent = next(i for i, line in enumerate(lines) if " G-7D " in line)
-        assert re.fullmatch(r"\s+└─ G-5H reset · refresh pending", lines[parent + 1])
+        children = [i for i, line in enumerate(lines) if re.fullmatch(r" +└─ G-5H reset · refresh pending", line)]
+        assert len(children) == 1
+        child = children[0]
+        assert parent < child
+        between = lines[parent + 1:child]
+        if expand:
+            assert any(line.lstrip().startswith("reset ") for line in between)
+            assert all(line.startswith("  ") for line in between)
+        else:
+            assert not between
     assert "ag G-5H n/a (quota window expired)" not in render_grouped_frame(payload, expand=True, **options)
 
 

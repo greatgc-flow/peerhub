@@ -51,6 +51,10 @@ def test_owner_requirements_keep_their_wording() -> None:
     rows = {cells[0].strip(): cells[1].strip()
             for line in (ROOT / "docs/requirements.md").read_text(encoding="utf-8").splitlines()
             if line.startswith("| R") and len(cells := line.strip().strip("|").split("|")) == 3}
+    monitor_inventory = ROOT / "docs/design/roadmap-2026-12/10-monitor-requirements.md"
+    rows.update({cells[0].strip(): cells[1].strip()
+                 for line in monitor_inventory.read_text(encoding="utf-8").splitlines()
+                 if line.startswith("| M") and len(cells := line.strip().strip("|").split("|")) >= 3})
     for requirement_id, text in frozen.items():
         assert rows.get(requirement_id) == text, (
             f"{requirement_id} is an owner requirement; keep its wording or get the owner's approval first")

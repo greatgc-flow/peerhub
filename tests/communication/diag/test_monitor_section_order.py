@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS, FRAME_DETAIL_ORDER
+from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.pool_health import PACE_GAP_BASELINE
 from tests.communication.diag.test_monitor_expand_rich import detail_payload, heads
 
 
-_SCOPED_CATALOG = (*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER))
+_SCOPED_CATALOG = (*FRAME_HEADS, "PEERS", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT")
 
 
 def _all_sections_payload():
@@ -56,7 +56,8 @@ def test_height_evicts_sections_from_the_bottom(view: str, expand: bool) -> None
         if any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines):
             assert FRAME_SECTIONS["pools"] in shown
         if height == 4 + FRAME_TRAILING_ROWS:  # the heading, row and gap cannot fit together
-            assert lines[0].startswith("ATTN") and lines[1].startswith("PeerHub Monitor")
+            assert lines[0].startswith("PeerHub") and "ATTN 2" in lines[0]
+            assert lines[1] == "DB env ok"
 
     for key in ("recent", "running"):
         assert smallest_height[FRAME_SECTIONS["pools"]] < smallest_height[FRAME_SECTIONS[key]]

@@ -17,5 +17,12 @@
  "R-plan-omitted-na": "A quota window the account's plan omits (the provider reports it absent) stays `n/a` after its observation ages: `diag --plan`, bare `diag` and both monitor views never show it as blocked, unknown or aged, and it never gates another pool. A window the plan stopped reporting stays retired after the newer report ages.",
  "R-view-only-rounding": "Quota facts keep provider precision from probe to store to JSON; only the view layer rounds or pads. Decisions (exhausted, blocked, PACE bands, reports) use unrounded values; exhaustion means an observed zero reserve.",
  "R-adapter-boundary": "Each AI CLI's peculiarities are handled in its adapter; shared code uses one common adapter interface and names no provider.",
- "R-platform-support": "During the temporary support window, PeerHub supports Windows with Python 3.14 and 3.15. The declared support, candidate CI and installed-distribution matrix match."
+ "R-platform-support": "During the temporary support window, PeerHub supports Windows with Python 3.14 and 3.15. The declared support, candidate CI and installed-distribution matrix match.",
+ "M01": "Count busy and live leads with visible coverage",
+ "M02": "Show store origin once and retain exact path, source, override warning",
+ "M03": "Compact byte size in KB/MB/GB",
+ "M04": "One POOLS section with quota detail on demand",
+ "M05": "Dense, simple quota-first glance with drill-down",
+ "M06": "Explain quota refresh failure separately from read coverage and live runs",
+ "M07": "Human and AI task-fit views share facts, with traceable acceptance"
 }

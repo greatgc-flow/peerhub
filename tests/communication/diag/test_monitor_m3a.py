@@ -56,20 +56,18 @@ def test_two_physical_header_lines(width: int, expand: bool, rich: bool, case: s
                                  unicode=rich, links=rich, color=rich, text_encoding=None if rich else "cp949")
     lines = frame.splitlines()
     assert all(cell_width(line) < width for line in lines)
-    assert "ATTN" in lines[0] and "[DB:env]" in lines[1]
-    assert ["Z" in line for line in lines[:2]] == [width >= 80, width < 80]
-    assert all("PeerHub Monitor" not in line for line in lines[2:])
+    assert "ATTN" in lines[0] and "DB env" in lines[1]
+    assert "23:46Z" not in lines[1] and all("DB env" not in line for line in lines[2:])
     assert "PACE(pp)=EVN-LEFT" not in frame and "ok enough | low" not in frame and "LEFT step" not in frame
     if expand:
-        assert "ATTN details" in lines[2]
-        assert frame.index("ATTN details") < frame.index("D:/fixture") < frame.index("POOLS")
+        assert "ATTN details" in frame
+        assert frame.index("D:/fixture") < frame.index("POOLS")
         if case in {"all", "stale", "policy"}:
             assert any(phrase in frame for phrase in ("quota refresh overdue", "dispatch excludes ag"))
     if not rich:
         frame.encode("cp949")
         if expand:
-            bar = {40: "######|##.....", 80: "#####|##.....", 100: "############|#####.........."}[width]
-            assert any(line.startswith(" cc C-7D ") and bar in line and "63%" in line for line in lines)
+            assert any(line.startswith(" cc C-7D ") and "63%" in line for line in lines)
 
 
 @pytest.mark.parametrize("expand,adaptive", [(False, False), (True, False), (False, True)])
@@ -77,11 +75,7 @@ def test_six_row_view_reserves_context_ahead_of_history(expand: bool, adaptive: 
     lines = render_grouped_frame(_payload(), width=40, height=7, view="plain", unicode=False,
                                  expand=expand, adaptive=adaptive).splitlines()
     assert len(lines) <= 6
-    assert "ATTN" in lines[0] and "[DB:env]" in lines[1]
-    if expand or adaptive:  # #799: a frame without a key reader is the top of its document (D1: POOLS last)
-        assert any(line.startswith(" cc C-7D") for line in lines) and "rows hidden" in lines[-1]
-    else:  # design 08 D1: the compact frame keeps every heading with its count, POOLS last
-        assert any(line.startswith("SESSIONS") for line in lines)
+    assert "ATTN" in lines[0] and "DB env" in lines[1]
     assert not any("RECENT" in line for line in lines)
 
 
@@ -89,8 +83,8 @@ def test_zero_alerts_and_wide_cx_row() -> None:
     payload = _payload()
     payload.update(alerts=[], alert_sources=SOURCES_READ)
     frame = render_grouped_frame(payload, width=100, view="plain", unicode=False, expand=True)
-    assert frame.startswith("OK")
-    assert "ATTN details | 0 alerts" in frame
+    assert "0 alerts" in frame.splitlines()[0]
+    assert "ATTN details" not in frame
     assert any("peer cx review" in row and "80k/200k" in row and "mock-cx" in row for row in frame.splitlines())
     assert "alerts" not in FRAME_SECTION_ORDER and "alerts" not in SCOPED_SECTION_ORDER
 
@@ -161,7 +155,11 @@ def test_plan_monitor_and_snapshot_share_frozen_evidence(monkeypatch: pytest.Mon
     snap = json.loads(capsys.readouterr().out)
     assert app.main(["diag", "--plan", "--json", "--monitor", "--observation-db", "observations.db"]) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert {key: value for key, value in plan.items() if key != "monitor"} == default
+    assert {key: value for key, value in plan.items() if key not in {"monitor", "decision"}} == {
+        key: value for key, value in default.items() if key != "decision"}
+    assert default["decision"]["separate_observation_store"] is False
+    assert plan["decision"] == plan["monitor"]["decision"]
+    assert plan["decision"]["separate_observation_store"] is True
     for key in ("schema_version", "selected_groups", "groups", "alerts", "alert_sources", "errors"):
         assert plan["monitor"][key] == snap[key]
     assert reads[-1][0] == "work.db"

@@ -75,7 +75,7 @@ def test_scripted_monitor_cycle_defaults_and_explicit_zero(tmp_path, monkeypatch
         assert [frame["phase"] for frame in frames] == ["initial"] + ["complete"] * expected
         assert [frame["cycle"] for frame in frames] == [0] + list(range(expected))
     else:
-        assert output.count("PeerHub Monitor") == expected + int(tty)
+        assert sum(line.startswith("PeerHub ") for line in output.splitlines()) == expected + int(tty)
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -100,7 +100,7 @@ def test_non_tty_human_prints_only_completed_frame_and_keeps_diagnostics(tmp_pat
     monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame", render)
     assert main(["--db", str(db), "monitor", "--group", "capacity", "--view", "plain"]) == (4 if failed else 0)
     captured = capsys.readouterr()
-    assert captured.out.count("PeerHub Monitor") == 1
+    assert sum(line.startswith("PeerHub ") for line in captured.out.splitlines()) == 1
     assert calls == ["snapshot"]
     if failed:
         assert "[diag_unavailable]" in captured.err and "peerhub diag health" in captured.err

@@ -1,6 +1,4 @@
-"""P21: the rich compact monitor frame (pill, rules, bars, glyphs, the 256-colour palette; the rich --expand frame is
-pinned in test_monitor_expand_rich.py); P9: line 1 and POOLS of one redraw agree; P6: a store that never had a quota
-refresh is shown as no evidence."""
+"""Rich monitor headers, quota and activity details, colour, and safe text rendering."""
 from __future__ import annotations
 
 import re
@@ -52,7 +50,7 @@ def rule_head(line: str) -> str | None:
 
 
 def row_of(screen: str, needle: str) -> str:
-    """The first line below line 1 that holds `needle` (line 1 names the min-quota pool too)."""
+    """The first line below line 1 that holds `needle`."""
     return next(line for line in screen.splitlines()[1:] if needle in line and "last observed:" not in line)
 
 
@@ -76,7 +74,7 @@ def test_both_views_keep_the_same_section_order(build):
     lines = strip(rich(build())).splitlines()
     heads = [(rule_head(line) or line).split()[0] for line in lines if rule_head(line)]
     assert heads == plain_heads
-    assert lines[1].startswith("PeerHub Monitor · [DB:env]")
+    assert lines[0].startswith("PeerHub · ") and lines[1] == "DB env ok"
 
 
 def row_counts(lines: list[str]) -> dict[str, int]:
@@ -148,8 +146,9 @@ def test_the_pools_rule_keeps_the_word_pools_and_the_column_titles():
     line = row_of(strip(rich(full_payload(), width=width)), f"{POOLS_HEAD} 9")
     assert line.startswith(f"── {POOLS_HEAD} 9") and line.endswith("─") and cell_width(line) == width - 1
     assert monitor_quota_view.POOLS_USE_FIRST_HINT in line
-    titles = [word for word in line.replace(monitor_quota_view.POOLS_USE_FIRST_HINT, "").split() if word in monitor_format._POOL_COLUMNS]
-    assert titles == ["STATE", "LEFT", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"]
+    titles = ["STATE", "LEFT", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"]
+    offsets = [line.index(title) for title in titles]
+    assert offsets == sorted(offsets)
     row = next(text for text in strip(rich(full_payload(), width=width)).splitlines() if text.startswith(" cc C-7D "))
     assert line.index("LEFT") + len("LEFT") == row.index("63%") + len("63%")
 
@@ -212,13 +211,9 @@ def test_one_sgr_span_per_run_of_one_colour():
     assert re.search(rf"\x1b\[[0-9;]+m[█░|]{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}}\x1b\[0m", bar)
 
 
-def test_colour_never_changes_the_text_but_for_the_pill_padding():
-    for build in (full_payload, worst_payload, quiet_payload, empty_payload):
-        painted, bare = strip(rich(build())).splitlines(), rich(build(), color=False).splitlines()
-        assert painted[1:] == bare[1:]
-        head = re.match(r"^(OK\??|ATTN \d+\??)", bare[0])
-        assert head and painted[0].startswith(f" {head[1]} ") and painted[0].split() == bare[0].split()
-
+def test_colour_never_changes_the_visible_text():
+    for payload in (full_payload(), quiet_payload(), empty_payload()):
+        assert strip(rich(payload)) == rich(payload, color=False)
 
 # ---- NO_COLOR, --view plain and the palette (C6) ---------------------------------------------------------------------
 def test_no_color_keeps_the_rich_layout_with_unicode_and_no_sgr(monkeypatch):
@@ -227,7 +222,8 @@ def test_no_color_keeps_the_rich_layout_with_unicode_and_no_sgr(monkeypatch):
     screen = rich(full_payload(), color=True, width=120)
     assert "\x1b" not in screen and screen == bare
     assert f"── {POOLS_HEAD} 9" in screen and "█" in screen and U["ok"] in screen and " · " in screen.splitlines()[0]
-    assert screen.splitlines()[0].startswith("ATTN 2 · gone: cc.fable activity-view 5m · pool_out: cx X-5H")
+    assert screen.splitlines()[0].endswith("· ATTN 2 (--expand)")
+    assert screen.splitlines()[1] == "DB env ok"
 
 
 def test_view_plain_is_ascii_without_sgr_whatever_the_colour_flag(monkeypatch):
@@ -259,50 +255,48 @@ def test_the_palette_has_one_accent_per_meaning():
     assert set(monitor_layout.PILL_SGR) == {"OK", "OK?", "ATTN"} and all("48;5;" in code for code in monitor_layout.PILL_SGR.values())
 
 
-# ---- line 1: the pill, the facts, the time ---------------------------------------------------------------------------
-@pytest.mark.parametrize("sources,alerts,pill,key", [
-    ({}, [], " OK ", "OK"),
-    ({"capacity": "stale"}, [], " OK? ", "OK?"),
-    ({}, [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H", "age_s": None, "severity": "high"}], " ATTN 1 ", "ATTN"),
-    ({"capacity": "stale"}, [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H", "age_s": None, "severity": "high"}],
-     " ATTN 1? ", "ATTN"),
+@pytest.mark.parametrize("unread,alert_count,health,role", [
+    (False, 0, "0 alerts", "ok"),
+    (True, 0, "0 alerts?", "ok"),
+    (False, 1, "ATTN 1", "warn"),
+    (True, 1, "ATTN 1?", "warn"),
 ])
-def test_line_1_starts_with_a_status_pill(sources, alerts, pill, key):
+def test_line_1_ends_with_alert_health(unread, alert_count, health, role):
     payload = quiet_payload()
-    payload["alert_sources"].update(sources)
-    payload["alerts"] = alerts
+    if unread:
+        payload["alert_sources"]["capacity"] = "stale"
+    payload["alerts"] = [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H",
+                          "age_s": None, "severity": "high"}] * alert_count
     line = rich(payload).splitlines()[0]
-    assert line.startswith(f"\x1b[{monitor_layout.PILL_SGR[key]}m{pill}\x1b[0m")
-    assert strip(line).startswith(pill + (" (quota stale)" if sources and not alerts else "") + " · ")
+    hint = " (--expand)" if alert_count else ""
+    assert line.endswith(f"\x1b[{monitor_layout.RICH_SGR[role]}m{health}\x1b[0m{hint}")
+    assert strip(line).startswith("PeerHub · 23:46Z · 0 running · leads ?/? · ")
 
-
-def test_line_1_facts_are_separated_by_a_dim_dot_and_the_time_is_right_aligned():
-    line = rich(quiet_payload()).splitlines()[0]
-    dim = monitor_layout.RICH_SGR["dim"]
-    assert strip(line) == " OK  · 0 running · 0 leads · min quota 63% cc C-7D ok".ljust(93) + "23:46Z"
-    assert line.count(f"\x1b[{dim}m · \x1b[0m") == 3 and line.endswith(f"\x1b[{dim}m23:46Z\x1b[0m")
-    assert rich(quiet_payload(), unicode=False, color=False).splitlines()[0].startswith("OK | 0 running | 0 leads | min")
-
-
-def test_the_time_gives_way_before_any_fact_of_line_1():
-    for width in range(30, 101):
-        lines = strip(rich(full_payload(), width=width, color=False)).splitlines()
-        if width >= 80:
-            assert lines[0].endswith("23:46Z") and cell_width(lines[0]) == width - 1
-        else:
-            assert "23:46Z" not in lines[0]
-            if width >= 40:
-                assert lines[1].endswith("23:46Z") or "23:46Z · " in lines[1]
+def test_line_1_places_the_clock_between_brand_and_activity():
     payload = quiet_payload()
+    assert strip(rich(payload)).splitlines()[0] == "PeerHub · 23:46Z · 0 running · leads ?/? · 0 alerts"
+    assert rich(payload, unicode=False, color=False).splitlines()[0] == "PeerHub | 23:46Z | 0 running | leads ?/? | 0 alerts"
+
+def test_narrow_header_drops_lead_count_then_clock_before_running_or_alerts():
+    payload = full_payload()
+    wide, medium, narrow = [rich(payload, width=width, color=False).splitlines()[0]
+                            for width in (80, 40, 30)]
+    assert wide == "PeerHub · 23:46Z · 4 running · leads ?/? · ATTN 2 (--expand)"
+    assert medium == "PeerHub · 23:46Z · 4 running · ATTN 2 …"
+    assert narrow == "4 running · ATTN 2 …"
     payload.pop("read_at")
-    assert "Z" not in rich(payload, color=False).splitlines()[0]  # no time is invented
+    assert "23:46Z" not in rich(payload, color=False).splitlines()[0]
 
-
-def test_line_2_highlights_the_title_and_dims_snapshot_details():
-    line = rich(quiet_payload()).splitlines()[1]
-    dim, title = (monitor_layout.RICH_SGR[key] for key in ("dim", "title"))
-    assert line == f"\x1b[{title}mPeerHub Monitor\x1b[0m\x1b[{dim}m · [DB:env] · quota age 10s\x1b[0m"
-
+def test_store_origin_has_one_header_row_and_the_path_is_expanded_detail():
+    payload = quiet_payload()
+    compact = rich(payload, color=False).splitlines()
+    expanded = rich(payload, color=False, expand=True).splitlines()
+    for lines in (compact, expanded):
+        assert lines[1] == "DB env ok"
+        assert sum(line.startswith("DB env") for line in lines) == 1
+    path = payload["store_selection"]["path"]
+    assert all(path not in line for line in compact)
+    assert expanded[2] == f"path {path}"
 
 # ---- POOLS rows: bar, glyph and state word, the row's one colour ------------------------------------------------------
 def pools_payload(*rows: dict[str, Any]) -> dict[str, Any]:
@@ -347,7 +341,7 @@ def test_an_aged_or_unknown_pool_is_dim_never_green():
     screen = rich(pools_payload(aged, unknown))
     dim = monitor_layout.RICH_SGR["dim"]
     aged_line, unknown_line = row_of(screen, "C-7D"), row_of(screen, "X-7D")
-    assert monitor_layout.RICH_SGR["ok"] not in screen
+    assert all(f"\x1b[{monitor_layout.RICH_SGR['ok']}m" not in line for line in (aged_line, unknown_line))
     bar = re.search(rf"\x1b\[{dim}m({U['none']}{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}})\x1b\[0m", unknown_line)
     assert bar and "%" not in strip(unknown_line)
     faded = monitor_format._bar_quota(.9, len(bar[1]), fine=True)[1:-1]  # fill and track are both dim: one span
@@ -413,6 +407,7 @@ def test_running_rows_start_with_their_state_glyph_and_word():
 ])
 def test_the_context_meter_has_five_cells_and_is_defined_for_every_ctx_form(over, cell, colour):
     payload = quiet_payload()
+    payload["selected_groups"] = ["activity"]
     payload["groups"]["activity"]["data"]["leads"] = [lead("docs-site", session=sess(**over))]
     line = row_of(rich(payload), "docs-site")
     assert f"  {cell}  " in strip(line)
@@ -426,6 +421,7 @@ def test_the_context_meter_has_five_cells_and_is_defined_for_every_ctx_form(over
 def test_context_meter_marks_and_colours_at_lead_threshold(offset, mark, colour):
     pct = LEAD_CONTEXT_MARK_PCT + offset
     payload = quiet_payload()
+    payload["selected_groups"] = ["activity"]
     payload["groups"]["activity"]["data"]["leads"] = [lead("docs-site", session=sess(context_pct=pct))]
     line = row_of(rich(payload), "docs-site")
     match = re.search(rf"ctx ([■□]{{5}}) {pct}%{mark}  ", strip(line))
@@ -435,6 +431,7 @@ def test_context_meter_marks_and_colours_at_lead_threshold(offset, mark, colour)
 
 def test_the_meter_goes_before_a_leads_column_drops(monkeypatch):
     payload = quiet_payload()
+    payload["selected_groups"] = ["activity"]
     payload["groups"]["activity"]["data"]["leads"] = [
         lead("l" * 14, session=sess(alive=None, active_at=NOW - 720, context_pct=100, title=None))]
     for width in range(100, 30, -1):
@@ -452,6 +449,7 @@ def test_the_meter_goes_before_a_leads_column_drops(monkeypatch):
 @pytest.mark.parametrize("state,colour", [("ok", "ok"), ("error", "bad"), ("empty", "bad"), ("unsure", "warn")])
 def test_recent_rows_have_a_state_dot_in_the_state_colour(state, colour):
     payload = quiet_payload()
+    payload["selected_groups"] = ["activity"]
     payload["groups"]["activity"]["data"] = activity_data([ask(state, name="done-1", age=120, exact=True, reply_line="r")])
     line = row_of(rich(payload), "done-1")
     assert line.startswith(f" \x1b[{monitor_layout.RICH_SGR[colour]}m{U['dot']} {state}\x1b[0m  ")
@@ -476,7 +474,7 @@ def test_the_rich_view_without_unicode_is_ascii_decoration():
     assert screen.isascii()
     assert re.search(rf"-- {POOLS_HEAD} 2\s+STATE", screen) and f"{A['ok']} ok" in screen
     assert re.search(rf"(?<![#.|])[#.|]{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}}(?![#.|])", row_of(screen, "C-7D"))
-    assert "-- RUNNING 0 -" in screen and screen.splitlines()[0].startswith("OK | 0 running | 0 leads | min quota")
+    assert "-- RUNNING 0 -" in screen and screen.splitlines()[0] == "PeerHub | 23:46Z | 0 running | leads ?/? | 0 alerts"
     painted = rich(quiet_payload(), unicode=False)
     assert strip(painted).isascii() and strip(painted).splitlines()[1:] == screen.splitlines()[1:]
 
@@ -518,11 +516,14 @@ def test_no_escape_from_a_text_cell_reaches_the_rich_output(where, dirty):
         payload["groups"]["capacity"]["data"]["observations"][1]["pool_ref"] = f"quota:cx:{text}"
     else:
         data["leads"][0]["session"]["model"] = text
+    if where not in {"pool", "alert_subject"}:
+        payload["selected_groups"] = ["activity"]
     for width in (100, 60):
         for expand in (False, True):
             screen = render_grouped_frame(deepcopy(payload), view="rich", color=True, unicode=True, width=width,
                                           expand=expand)
-            assert "be" in screen or width < 100  # the cell is printed (a narrow frame may drop its column)
+            if width == 100 and (where != "alert_subject" or expand):
+                assert re.search(r"be.{0,12}fore", strip(screen)), (where, expand)
             for raw in ("\x1b[35m", "\x1b[2J", "\x1b]", "\x07", "\x9b", "\u202e", "\x08", "\x7f"):
                 assert raw not in screen, (where, width, expand, raw)
             assert "\x1b" not in strip(screen)
@@ -543,7 +544,7 @@ def test_plain_expand_is_never_painted_and_the_rich_one_uses_the_palette_only(bu
     assert all(cell_width(line) <= 119 for line in painted.splitlines())
 
 
-# ---- P9: line 1 and POOLS of one redraw come from the same rows ------------------------------------------------------
+# ---- Quota rows and legacy verdict facts across redraws ------------------------------------------------------------
 def human_payload(*rows: dict[str, Any], min_quota: dict[str, Any] | None) -> dict[str, Any]:
     """What the read model gives the human monitor: its observations for the frame and `min_quota` as of the read."""
     payload = pools_payload(*rows)
@@ -552,99 +553,73 @@ def human_payload(*rows: dict[str, Any], min_quota: dict[str, Any] | None) -> di
     return payload
 
 
-def verdict(payload: dict[str, Any], **kw: Any) -> str:
-    return re.sub(r" +\d\d:\d\dZ$", "", plain(payload, **kw).splitlines()[0])
-
-
-def test_at_the_read_line_1_says_what_the_read_model_says():
+def test_at_the_read_quota_rows_show_reported_left_and_state():
     payload = human_payload(pool("cc", "C-7D", .12), pool("cx", "X-7D", .89),
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
-    assert verdict(payload).endswith("| min quota 12% cc C-7D ok")
-    assert " ok " in row_of(plain(payload), " cc C-7D")
+    screen = plain(payload)
+    assert {"ok", "12%"} <= set(row_of(screen, " cc C-7D").split())
+    assert {"ok", "89%"} <= set(row_of(screen, " cx X-7D").split())
+    assert "min quota" not in screen.splitlines()[0]
 
 
-def test_a_redraw_after_the_ttl_shows_the_same_aged_state_on_line_1_and_in_pools():
-    payload = human_payload(pool("cc", "C-7D", .12), pool("cx", "X-7D", .89),
-                            min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
-    payload["display_elapsed_seconds"] = 300  # age 10 s + 300 s passes the TTL of 300 s during the countdown
-    assert " aged " in row_of(plain(payload), " cc C-7D")
-    assert verdict(payload).endswith("| min quota 12% cc C-7D aged")
-    low = human_payload(pool("cc", "C-7D", .05), min_quota={"pool": "cc C-7D", "left_pct": 5, "state": "low", "aged": False})
-    low["display_elapsed_seconds"] = 300
-    assert " low " in row_of(plain(low), " cc C-7D") and verdict(low).endswith("| min quota 5% cc C-7D low (aged)")
-
-
-def test_a_redraw_after_the_reset_moves_min_quota_to_the_lowest_pool_that_still_has_a_value():
-    payload = human_payload(pool("cc", "C-7D", .12, reset=30.0), pool("cx", "X-7D", .89),
+def test_a_redraw_retires_expired_quota_without_rewriting_the_payload():
+    expired = pool("cc", "C-7D", .12, reset=30)
+    surviving = pool("cx", "X-7D", .89)
+    payload = human_payload(expired, surviving,
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     payload["display_elapsed_seconds"] = 60
-    assert "C-7D" not in plain(payload) and "12%" not in plain(payload)
-    assert verdict(payload).endswith("| min quota 89% cx X-7D ok")
-    only = human_payload(pool("cc", "C-7D", .12, reset=30.0),
-                         min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
+    before = deepcopy(payload)
+    for expand in (False, True):
+        screen = plain(payload, expand=expand)
+        assert "C-7D" not in screen and "12%" not in screen
+        assert {"ok", "89%"} <= set(row_of(screen, " cx X-7D").split())
+    assert payload == before
+
+    only = human_payload(expired, min_quota=payload["min_quota"])
     only["display_elapsed_seconds"] = 60
-    assert "min quota" not in verdict(only)
+    assert "POOLS 0" in plain(only)
+    assert "POOLS 0" in plain(only, expand=True)
 
 
-def test_min_quota_of_the_rows_mirrors_the_read_model_rule():
+def test_legacy_min_quota_counts_only_weekly_rows_and_breaks_ties_by_name():
     from peerhub.extensions import monitor_quota
 
     rows = [pool("ag", "G-5H", .01), pool("ag", "G-7D", .40), pool("cc", "C-7D", .40), pool("cx", "X-7D", .07),
             pool("zz", "Q-30D", .02)]
-    payload = human_payload(*rows, min_quota=None)
-    assert verdict(payload).endswith("| min quota 7% cx X-7D low")  # 7-day pools only; the 5-hour and 30-day rows do not count
-    states = monitor_quota.pool_states([{**row, "kind": "quota", "reset_in_seconds": 86400.0} for row in rows], {}, NOW, {})
-    assert monitor_quota.min_quota(states) == {"pool": "cx X-7D", "left_pct": .07 * 100, "state": "low", "aged": False}
-    tie = human_payload(pool("cx", "X-7D", .40), pool("ag", "G-7D", .40), min_quota=None)
-    assert verdict(tie).endswith("| min quota 40% ag G-7D ok")  # a tie goes to the first name, as in the read model
+
+    def summary(items):
+        states = monitor_quota.pool_states(
+            [{**row, "kind": "quota", "reset_in_seconds": 86400.0} for row in items], {}, NOW, {})
+        return monitor_quota.min_quota(states)
+
+    assert summary(rows) == {"pool": "cx X-7D", "left_pct": .07 * 100, "state": "low", "aged": False}
+    assert summary([rows[2], rows[1]]) == {"pool": "ag G-7D", "left_pct": 40, "state": "ok", "aged": False}
 
 
-def test_a_payload_without_human_observations_keeps_the_min_quota_of_the_read_model():
-    payload = pools_payload(pool("cc", "C-7D", .12))
-    payload["min_quota"] = {"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": True}
-    payload["display_elapsed_seconds"] = 300
-    assert verdict(payload).endswith("| min quota 1% ag 3P-7D low (aged)")
-    expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
-    assert "| min quota 1% ag 3P-7D low (aged)" in expanded.splitlines()[0]  # the same rule in --expand
-
-
-@pytest.mark.parametrize("elapsed,expected", [(0, "min quota 12% cc C-7D ok"), (300, "min quota 12% cc C-7D aged")])
+@pytest.mark.parametrize("elapsed,expected", [(0, "ok"), (300, "aged")])
 @pytest.mark.parametrize("view", ["plain", "rich"])
-def test_expand_line_1_takes_min_quota_from_the_aged_rows_as_the_compact_frame_does(elapsed, expected, view):
-    # One rule in both frames (P9): with the human observations, line 1 names the pool as the rows are at this redraw.
-    # (Until 0.24.18's last follow-up --expand kept the read model's `min_quota`, frozen at the read.)
+def test_compact_and_expanded_pools_show_the_same_state_at_each_redraw(elapsed, expected, view):
     payload = human_payload(pool("cc", "C-7D", .12), pool("cx", "X-7D", .89),
                             min_quota={"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": True})
     payload["display_elapsed_seconds"] = elapsed
     before = deepcopy(payload)
-    sep = " | " if view == "plain" else " · "
-    for height in (None, 40):
-        expanded = render_grouped_frame(payload, view=view, color=False, unicode=view == "rich", width=120, height=height,
-                                        expand=True).splitlines()
-        line_1 = re.sub(r" +\d\d:\d\dZ$", "", expanded[0])  # the rich view sets the time at the right edge
-        assert line_1.endswith(sep + expected), (height, expanded[0])
-        compact = render_grouped_frame(payload, view="plain", unicode=False, width=120, height=height).splitlines()
-        assert re.sub(r" +\d\d:\d\dZ$", "", compact[0]).split(" | ")[-1] == line_1.split(sep)[-1] == expected  # line 1 agrees in both frames
+    options = dict(view=view, width=120, unicode=view == "rich")
+    for expand, height in ((False, None), (True, None), (True, 40)):
+        screen = render_grouped_frame(payload, expand=expand, height=height, **options)
+        row = row_of(screen, " cc C-7D")
+        assert {expected, "12%"} <= set(row.split())
+        if view == "rich":
+            assert U[expected] in row
+        assert "3P-7D" not in screen
     assert payload == before
 
 
-def test_expand_line_1_moves_min_quota_after_a_reset_and_drops_it_without_a_value():
-    payload = human_payload(pool("cc", "C-7D", .12, reset=30.0), pool("cx", "X-7D", .89),
-                            min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
-    payload["display_elapsed_seconds"] = 60
-    expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True).splitlines()
-    assert re.sub(r" +\d\d:\d\dZ$", "", expanded[0]).endswith("| min quota 89% cx X-7D ok")
-    payload["_human_observations"] = payload["groups"]["capacity"]["data"]["observations"] = [pool("cc", "C-7D", .12, reset=30.0)]
-    expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True).splitlines()
-    assert "min quota" not in expanded[0]
-
-
-def test_the_rich_view_takes_line_1_and_pools_from_the_same_rows_too():
-    payload = human_payload(pool("cc", "C-7D", .12), pool("cx", "X-7D", .89),
-                            min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
+def test_low_pool_stays_low_when_aged_and_retains_its_last_observation():
+    payload = human_payload(pool("cc", "C-7D", .05), min_quota=None)
     payload["display_elapsed_seconds"] = 300
-    screen = strip(rich(payload))
-    assert "min quota 12% cc C-7D aged" in screen.splitlines()[0] and f"{U['aged']} aged" in row_of(screen, " cc C-7D")
+    screen = plain(payload)
+    assert {"low", "5%!", "~5m"} <= set(row_of(screen, " cc C-7D").split())
+    assert "last observed: cc:C-7D" in screen
 
 
 # ---- P6: a store that never had a quota refresh ----------------------------------------------------------------------
@@ -664,16 +639,17 @@ def test_a_never_refreshed_store_shows_the_no_evidence_wording_not_a_read_error(
     payload = never_refreshed()
     before = deepcopy(payload)
     lines = plain(payload).splitlines()
-    assert lines[0].startswith("OK? (quota, accounts, facts not read) | 1 running | 1 lead")
+    assert lines[0].endswith("| 0 alerts?") and "1 running" in lines[0]
     start = lines.index(f"{POOLS_HEAD} 0 [?]")
-    assert "quota: no reading -> peerhub observation refresh" in lines[start + 1:]
-    assert "no quota evidence; next: peerhub observation refresh" in lines[start + 1:]
-    assert not any(line.startswith("DB:") for line in lines)  # the store path is printed for a read error only
+    assert "quota: no reading" in lines[start + 1:]
+    assert "no quota evidence" in lines[start + 1:]
+    assert any(line.startswith("next: peerhub observation refresh") for line in lines[start + 1:])
+    assert lines[1] == "DB env ok" and "/w/.peerhub/core.db" not in "\n".join(lines)
     assert payload == before
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
-    assert "source capacity: no quota evidence" in expanded.splitlines()
-    assert "-- QUOTA [OK] | measured remaining -" in expanded and "Quota capacity: no observations" in expanded
-    assert "PeerHub Monitor | [DB:env] | quota age ?" in expanded  # #412: the compact title
+    assert "no quota evidence" in expanded.splitlines()
+    assert "POOLS 0 [?]" in expanded.splitlines() and "QUOTA [" not in expanded
+    assert "ATTN details" not in expanded
     for height in (30, 60):
         bounded = render_grouped_frame(payload, view="plain", unicode=False, width=120, height=height, expand=True)
         assert "database read failed" not in bounded and "data unavailable" not in bounded
@@ -691,9 +667,10 @@ def test_a_capacity_read_error_stays_an_error(sources):
     payload["alerts"] = [{"code": "a6", "kind": "store", "subject": "capacity: OperationalError", "age_s": None,
                           "severity": "high"}]
     lines = plain(payload).splitlines()
-    assert lines[0].startswith("ATTN 1? | store: capacity: OperationalError") and "DB:env (/w/.peerhub/core.db)" in lines
+    assert lines[0].endswith("| ATTN 1? (--expand)") and lines[1] == "DB env partial (capacity)"
+    assert "/w/.peerhub/core.db" not in "\n".join(lines)
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
-    assert "QUOTA [ERROR] | measured remaining" in expanded
+    assert "store: capacity: OperationalError" in expanded and "path /w/.peerhub/core.db" in expanded
     bounded = render_grouped_frame(payload, view="plain", unicode=False, width=120, height=60, expand=True)
     assert "OperationalError: database read failed" in bounded
 
@@ -708,21 +685,23 @@ def test_quota_first_rich_frame_keeps_quota_and_live_activity_within_24_rows():
     assert "PACE(pp)" in screen and "EXH/RESET" in screen and "peerhub monitor open ID" in screen
     assert all(cell_width(line) < 100 for line in screen.splitlines()) and screen.count("\n") < 24
     expanded = render_grouped_frame(payload, view="rich", expand=True, width=100)
-    assert "QUOTA [OK]" in expanded and monitor_legend.POOL_LEGEND not in " ".join(expanded.split())
+    assert expanded.count("POOLS 9") == 1 and "QUOTA [" not in expanded
+    assert "ok · 63% left, pace -20.00 pp" in expanded
+    assert monitor_legend.POOL_LEGEND not in " ".join(expanded.split())
     assert payload == before
 
 
 def test_narrow_quota_first_header_shows_running_even_when_alert_labels_compete():
     screen = rich(full_payload(), color=False, width=64, height=23)
     verdict = screen.splitlines()[0]
-    assert verdict.startswith("ATTN 2")
-    assert "gone:" in verdict and "4 running" in verdict and "+1" in verdict
+    assert verdict.startswith("PeerHub") and "ATTN 2" in verdict
+    assert "4 running" in verdict and "gone:" not in verdict
     assert cell_width(verdict) < 64
 
 
 def test_quota_first_rendering_emphasizes_labels_and_quota_amounts():
     screen = rich(full_payload(), width=120, height=26)
-    assert span(screen.splitlines()[1], "PeerHub Monitor") == monitor_layout.RICH_SGR["title"]
+    assert span(screen.splitlines()[0], "PeerHub") == monitor_layout.RICH_SGR["title"]
     assert span(row_of(screen, "POOLS 9"), "POOLS 9") == monitor_layout.RICH_SGR["spend"]
     assert span(row_of(screen, "C-7D"), "63%") == monitor_layout.RICH_SGR["title"]
     assert "ALERTS 2" not in screen

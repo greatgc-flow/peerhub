@@ -23,7 +23,7 @@ GIB = 1024 ** 3
 WEEK = 7 * DAY
 # Baseline on b433262f, measured on this fixture before the change: --plan text 976 bytes, --plan --json 15,157,
 # --plan --json --monitor 16,035 (stub monitor snapshot), bare --json 27,017.
-TEXT_BYTES, JSON_BYTES, SUMMARY_BYTES, BARE_BYTES = 2400, 6000, 2000, 4000
+TEXT_BYTES, SUMMARY_BYTES = 2400, 2000
 # 12 pools in 5 families (X, C, F, G, 3P); X-1D and G-1D are n/a.
 POOLS = [("cx", "X-7D", .624, WEEK, 3 * DAY), ("cx", "X-5H", .81, 5 * HOUR, 2 * HOUR),
          ("cc", "C-7D", .215, WEEK, 5 * DAY), ("cc", "C-5H", .9, 5 * HOUR, HOUR),
@@ -44,7 +44,7 @@ GPUS = [{"index": 0, "name": "gpu", "utilization_pct": 72, "vram_used_mib": 8192
 DESIGN_KEYS = {"schema_version", "read_at", "host", "running", "peers", "start_admission", "alerts", "pools",
                "profiles", "pick", "usable", "omitted"}
 SUMMARY_KEYS = {"v", "at", "run", "peers", "leads", "start_deferred", "alerts", "pool_cols", "pools",
-                "pools_omitted", "pick", "usable", "more"}
+                "pools_omitted", "pick", "usable", "more", "run_open", "lead_coverage", "db_read", "capacity"}
 
 
 def _observations() -> list[dict[str, object]]:
@@ -118,9 +118,17 @@ def diag_plan_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(diag_cmd, "_instruction_section", lambda args: ({"instruction_files": {"status": "OK"}}, ""))
     system = {"version": __version__, "ram_free_gb": 16.0, "ram_total_gb": 32.0, "cpu_busy_pct": 33.0,
               "gpu_status": "ok", "gpu_observed_at": NOW, "gpu_reason": None, "gpus": [dict(gpu) for gpu in GPUS]}
+    observations = [{**row, "peer_id": row["subject_ref"], "pool_ref": row["resource_pool_ref"],
+                     "stored_state": row["state"], "reason": row["payload"].get("reason"),
+                     "last_measurements": row["payload"]} for row in _observations()]
+    profiles = [{"profile": name, "fields": {"pools": {"value": pools}}} for name, pools in PROFILES.items()]
+    monkeypatch.setattr("peerhub.cli.monitor._cached_profiles", lambda *a: profiles)
     monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame", lambda *a, **k: {
         "schema_version": "2.0", "status": "OK", "read_at": NOW, "errors": {}, "alerts": list(ALERTS),
-        "groups": {"system": {"status": "OK", "data": system}}})
+        "_human_observations": observations,
+        "groups": {"system": {"status": "OK", "data": system},
+                   "capacity": {"status": "OK", "data": {"observations": observations}},
+                   "activity": {"status": "OK", "data": {"counts": {"running": 4}}}}})
     return db
 
 
@@ -150,7 +158,7 @@ def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, caps
 
 
 # Lead decision 2026-12-08: --plan --json and bare --json keep every existing key and shape, so the design
-# budgets (JSON_BYTES, BARE_BYTES) wait on retiring them (#796). Until then these ceilings stop further growth.
+# budgets (6,000 bytes for plan, 4,000 for bare) wait on retiring them (#796).
 LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
 
 
@@ -182,14 +190,15 @@ def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):
     summary = json.loads(out)
     assert set(summary) == SUMMARY_KEYS
     assert summary["run"] == [4, None] and summary["pools_omitted"] == 0
-    assert summary["pool_cols"] == ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action"]
+    assert summary["pool_cols"] == ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action", "parent"]
     assert [row[0] for row in summary["pools"][-2:]] == ["quota:ag:3P-7D", "quota:ag:3P-5H"]  # the out family last
     assert summary["pick"][0] == summary["usable"][0]
     refs = [row[0] for row in summary["pools"]]
     assert len(refs) == len(set(refs)) == len(POOLS)  # each pool once, n/a pools dropped
     stored = {f"quota:{peer}:{pool}": left * 100 for peer, pool, left, _, _ in POOLS}
-    for ref, _, left, _, _, resets_at, action in summary["pools"]:
-        assert left == stored[ref] and action in {"use", "ok", "rest", "wait"}
+    for ref, _, left, _, _, resets_at, action, parent in summary["pools"]:
+        assert left == (min(stored[ref], stored[parent]) if parent else stored[ref])
+        assert action in {"use", "ok", "rest", "wait"}
         assert datetime.fromisoformat(resets_at).utcoffset().total_seconds() == 0
     full = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "all"))
     assert "selected_groups" in full["monitor"]

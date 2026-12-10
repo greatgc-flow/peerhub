@@ -151,7 +151,9 @@ class ViewState:
             return
         if row.kind == "fold" or (row.kind == "heading" and row.fold == "closed"):
             self._set_fold(row.group, True)
-        elif row.id == "head:status" and "[DB:" in row.text:
+        elif row.details:
+            self._open_pane(list(row.details))
+        elif row.id == "head:status":
             self._open_pane(list(self._detail("db", row)))
         elif row.kind == "heading" and "[Tokens]" in row.text:
             self._open_pane(list(self._detail("tokens", row)))
@@ -262,7 +264,7 @@ class ViewState:
         label = (focus.group.upper() if focus else "")
         first, last = self.top + 1, min(len(self.rows), self.top + self.body)
         return (f"{label} {at}/{len(groups)} · rows {first}–{last}/{len(self.rows)} · "
-                "↑↓ PgUp PgDn Home End · ? help · q quit")
+                "Tab focus · Enter open · ↑↓ scroll · ? help")
 
     def paint(self) -> str:
         if self.pane is not None:

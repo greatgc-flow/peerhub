@@ -41,7 +41,7 @@ def test_billing_header_shows_only_informative_peers(expand: bool, view: str, wi
     header_end = next(i for i, line in enumerate(lines) if "POOLS " in line)
     billing = [line for line in lines if " billing " in line]
     assert "billing unknown" not in "\n".join(lines)
-    assert "[DB:env]" in lines[1]
+    assert lines[1] == "DB env ok"
     assert not any(" billing " in line for line in lines[:header_end])
     expected = ["oa billing evidence", "ca billing unreconciled", "ga billing read error"]
     assert billing[:3] == (expected if with_evidence else [])
@@ -67,7 +67,6 @@ def _link_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_title_reserves_guide_at_right_edge(width: int, expand: bool, style: str, live: bool) -> None:
     payload = _payload([], [])
     payload["store_selection"] = {"source": "workspace-discovered-with-a-long-source-name"}
-    payload["min_quota"] = {"left_pct": 68, "pool": "C-7D", "state": "ok"}
     if live:
         payload["_live_refresh"] = {"heartbeat": 0, "failed_ago": 180, "retry_in": 45, "next_in": 65, "age": 959}
     options = {"view": style, "unicode": style == "rich", "width": width, "expand": expand, "tty": True}
@@ -76,10 +75,11 @@ def test_title_reserves_guide_at_right_edge(width: int, expand: bool, style: str
     if style == "plain":
         assert linked == base and all("\x1b" not in line for line in linked)
         return
-    assert _console.ANSI_ESCAPE.sub("", linked[0]) == base[0]
-    assert OSC_LINK.findall(linked[1]) == [(DOC_URL, monitor_links.GUIDE_TEXT)]
-    assert _console.visible_len(linked[1]) == width - 1
-    assert "[DB:workspace-discovered-with-a-long-source-name]" in linked[1]
+    visible = _console.ANSI_ESCAPE.sub("", linked[0])
+    assert visible.removesuffix(monitor_links.GUIDE_TEXT).rstrip() == base[0]
+    assert OSC_LINK.findall(linked[0]) == [(DOC_URL, monitor_links.GUIDE_TEXT)]
+    assert _console.visible_len(linked[0]) == width - 1
+    assert linked[1] == base[1] and "DB workspace-discovered-with-a-long-source-name" in linked[1]
     if live:
         assert any("refresh failed" in line for line in linked)
     else:
@@ -110,24 +110,14 @@ def test_existing_db_path_has_a_link_with_unchanged_visible_text(monkeypatch: py
     if style == "plain":
         assert linked == disabled and "\x1b" not in linked
         return
-    assert (db.as_uri(), "[DB:env]") in OSC_LINK.findall(linked.splitlines()[1])
+    assert (db.as_uri(), "DB env") in OSC_LINK.findall(linked.splitlines()[1])
     linked_path_lines = [_console.ANSI_ESCAPE.sub("", line) for line in linked.splitlines()[2:] if db.as_uri() in line]
-    assert linked_path_lines and all(line in disabled.splitlines() for line in linked_path_lines)
+    assert bool(linked_path_lines) is expand
+    assert all(line in disabled.splitlines() for line in linked_path_lines)
     assert all(_console.visible_len(line) < 80 for line in linked_path_lines)
     missing = db.with_name("missing.db")
     payload["store_selection"]["path"] = str(missing)
     assert all(url != missing.as_uri() for url, _ in OSC_LINK.findall(snapshot(tty=True)))
-
-
-@pytest.mark.parametrize("expand", [False, True])
-def test_header_quota_state_links_to_its_documented_vocabulary(expand: bool) -> None:
-    payload = _payload([], [])
-    payload["min_quota"] = {"left_pct": 68, "pool": "C-7D", "state": "ok"}
-    linked = monitor_view.render_grouped_frame(payload, links=True, expand=expand)
-    [(url, label)] = OSC_LINK.findall(linked.splitlines()[0])
-    base, anchor = url.split("#")
-    assert (base, label) == (monitor_links.guide_link_url({}), payload["min_quota"]["state"])
-    assert f'id="{anchor}"' in MONITOR_DOC.read_text(encoding="utf-8")
 
 
 def test_human_monitor_uses_store_selection_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,7 +164,7 @@ def test_pool_state_links_preserve_visible_table_cells(monkeypatch: pytest.Monke
     disabled = monitor_view.render_grouped_frame(data, links=True, **options)
     linked_rows = [line for line in linked.splitlines() if f"{pool}  " in line]
     disabled_rows = [line for line in disabled.splitlines() if f"{pool}  " in line]
-    assert len(linked_rows) == (2 if expand else 1)
+    assert len(linked_rows) == 1
     base = monitor_links.guide_link_url({})
     assert base is not None
     target = monitor_links.link_pool_state(base, state)
@@ -202,9 +192,9 @@ def test_displayed_profile_links_to_its_config_file(monkeypatch: pytest.MonkeyPa
     options = {"view": "rich", "width": 120, "height": None, "color": False, "expand": expand}
     linked = monitor._render_human_frame(payload, links=True, **options)
     plain = monitor._render_human_frame(payload, **options)
-    assert OSC_LINK.findall(linked).count((config.as_uri(), profile)) == (3 if expand else 1)
+    assert OSC_LINK.findall(linked).count((config.as_uri(), profile)) == (2 if expand else 1)
     linked_rows = [line for line in linked.splitlines() if f"claude: {monitor_links.osc_link(config.as_uri(), profile)}" in line]
-    assert len(linked_rows) == (2 if expand else 1)
+    assert len(linked_rows) == 1
     assert all(_console.ANSI_ESCAPE.sub("", line) in plain.splitlines() for line in linked_rows)
 
 
@@ -363,11 +353,18 @@ def test_live_activity_refresh_updates_alerts_sources_and_recovers(monkeypatch: 
             "capacity": "read", "accounts": "read", "facts": "read"}
         assert payload["read_at"] == NOW and payload["display_elapsed_seconds"] == at
         assert payload["groups"]["capacity"] == snapshots[0]["groups"]["capacity"]
-        if not retained_alerts:
-            expected = "ATTN 1" if added else "OK?" if at in (30, 40) else "OK"
-            assert frames[at].startswith(expected)
-    assert "gone" in frames[5] and "overdue" in frames[10] and "empty" in frames[15]
-    assert "activity: OperationalError" in frames[25]
+        header, db = frames[at].splitlines()[:2]
+        count = len(persistent) + len(added)
+        expected = f"ATTN {count}" if count else "0 alerts"
+        incomplete = at in (25, 30, 40)
+        assert header.endswith(expected + ("?" if incomplete else ""))
+        rows = monitor_view.document_rows(payload, view="plain", unicode=False, width=160)
+        alerts = next(row.details for row in rows if row.id == "head:attn")
+        for kind in kinds:
+            assert any(line.startswith(f"{kind}: ") for line in alerts)
+        if at == 25:
+            assert "partial (activity" in db
+            assert any("activity: OperationalError" in line for line in alerts)
 
 
 @pytest.mark.parametrize("expand", [False, True])

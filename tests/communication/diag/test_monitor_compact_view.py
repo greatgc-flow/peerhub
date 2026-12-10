@@ -19,7 +19,7 @@ from peerhub.cli.monitor_legend import (
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_USE_FIRST_HINT
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import decision_payload, render_grouped_frame
 from peerhub.cli.quota_format import format_left_percent as left
 from tests.communication.diag.test_monitor_activity_view import anchor_pool
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION
@@ -82,12 +82,24 @@ def _solo(frame, drop=":G-7D", **kw):
     return render_grouped_frame(frame, **kw)
 
 
+@pytest.mark.parametrize(("coverage", "label"), [("complete", "1/2"), ("partial", "1/2+?")])
+def test_header_uses_shared_lead_tally(compact_frame, coverage, label):
+    compact_frame["groups"]["activity"] = {"status": "OK", "data": {
+        "counts": {"running": 4},
+        "_lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage},
+    }}
+
+    title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100).splitlines()[0]
+    assert f" | leads {label} | " in title
+
+
 def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
     # G4: POOLS uses the shared columns and includes the nonbinding short window. 0.29.2: FAMILY needs the 24-cell bar.
     screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=120)
-    assert screen.splitlines()[1] == "PeerHub Monitor | [DB:discovered] | quota age 9m"
+    assert screen.splitlines()[1] == "DB discovered ok"
     assert "/work/.peerhub/core.db" not in screen
     assert "next: peerhub observation refresh" in screen
+    assert "min quota ag 3P-7D 0% aged" in screen
     assert _header(screen).replace("[?]", "").split() == ["POOLS", "6", *COMPACT_COLUMNS, *POOLS_USE_FIRST_HINT.split()]
     for name, state, value in (("3P-5H", "low", left(.01)), ("3P-7D", "aged", left(0) + "!"),
                                 ("A-7D", "aged", left(.55)), ("F-7D", "?", None),
@@ -283,21 +295,39 @@ def test_ttl_boundary_and_next_absent_when_fresh(compact_frame):
     assert "next: peerhub observation refresh" in screen
 
 
-@pytest.mark.parametrize("source", ["discovered", "explicit", "env", "default"])
-@pytest.mark.parametrize("same,status", [(True, "OK"), (False, "OK"), (True, "FAILED"), (True, "ERROR")])
-def test_database_path_selection(compact_frame, source, same, status):
-    compact_frame.update(status=status, store_selection={"path": "/work/.peerhub/core.db", "source": source},
-                         _nearest_store_path="/work/.peerhub/core.db" if same else "/other/.peerhub/core.db")
-    screen = render_grouped_frame(compact_frame, width=100)
-    assert ("/work/.peerhub/core.db" in screen) == (not same or status != "OK")
-
-
 @pytest.mark.parametrize("errors,show_path", [({"scope_cap": "truncated"}, False),
     ({"capacity": "OperationalError"}, True)])
 def test_database_path_ignores_sampling_caps_but_shows_read_errors(compact_frame, errors, show_path):
     compact_frame["errors"] = errors
     screen = render_grouped_frame(compact_frame, view="plain")
-    assert ("/work/.peerhub/core.db" in screen) == show_path
+    assert "/work/.peerhub/core.db" not in screen
+    assert ("partial (capacity)" in screen.splitlines()[1]) == show_path
+
+
+def test_header_uses_db_read_state_for_a_per_group_sample_cap(compact_frame):
+    compact_frame["groups"]["sessions"]["coverage"] = {"truncated": True}
+    wire = decision_payload(compact_frame, compact_frame["configured_profiles"])
+    assert wire["decision"]["db_read"] == {"state": "ok", "affected": [], "history_sampled": True}
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False)
+    assert screen.splitlines()[1] == "DB discovered ok | history sampled"
+
+
+def test_narrow_title_marks_omitted_fields(compact_frame):
+    compact_frame["_peerhub_version"] = "0.38.0"
+    title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=25).splitlines()[0]
+    assert title.endswith(" ...") and "leads" not in title and "0.38.0" not in title and "10:48Z" not in title
+    assert cell_width(title) < 25
+
+
+def test_pipe_alert_count_points_to_expand(compact_frame):
+    compact_frame["alerts"] = [
+        {"code": "a6", "kind": "store", "subject": "capacity"},
+        {"code": "a5", "kind": "quota", "subject": "ag 3P-7D"},
+    ]
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False)
+    assert "ATTN 2? (--expand)" in screen.splitlines()[0]
+    expanded = render_grouped_frame(compact_frame, view="plain", unicode=False, expand=True)
+    assert "store: capacity" in expanded and "quota: ag 3P-7D" in expanded
 
 
 @pytest.mark.parametrize("width", [20, 32, 47, 48, 64, 80, 100])
@@ -309,7 +339,7 @@ def test_width_and_narrow_path_never_cut_numbers(compact_frame, width):
     # the narrowest terminals POOLS keeps the pool name and the bar whole; LEFT drops as a column, never as a cut number.
     head = re.escape(FRAME_SECTIONS["pools"])
     pools = re.split(rf"\n(?:-- )?{head} ", screen, maxsplit=1)[1]  # P21: rich with ASCII glyphs draws a rule
-    pools = pools.split("\nPACE(pp)=", 1)[0]
+    pools = re.split(r"\n(?:PACE\(pp\)=|oldest quota age)", pools, maxsplit=1)[0]
     hidden = re.search(r"(?m)^\+(\d+) pools", pools)
     if "LEFT" in pools.splitlines()[0].split():
         assert left(.55) in pools and (left(.89) in pools or hidden)  # G4: LEFT stays whole.
@@ -372,7 +402,9 @@ def test_human_only_last_measurements_are_read_only_and_json_bytes_unchanged(tmp
     for _ in range(2):
         assert main(["--db", str(h.db_path), "monitor", "--snapshot", "--group", "capacity", "--json"]) == 0
         wire = capsys.readouterr().out
-        assert wire == expected_wire
+        decision = json.loads(wire)["decision"]
+        additive = ',"decision":' + json.dumps(decision, ensure_ascii=True, separators=(",", ":"))
+        assert wire.replace(additive, "", 1) == expected_wire
     assert main(["--db", str(h.db_path), "monitor", "--snapshot", "--group", "capacity", "--view", "plain"]) == 0
     assert left(.55) in capsys.readouterr().out
     assert h.db_path.read_bytes() == baseline
@@ -440,13 +472,14 @@ def test_projection_samples_only_count_the_current_window(tmp_path):
 
 def test_unknown_frame_time_is_not_fabricated(compact_frame):
     compact_frame.pop("read_at")
-    assert "time unknown" in render_grouped_frame(compact_frame)
+    assert not re.search(r"\b\d{2}:\d{2}Z\b", render_grouped_frame(compact_frame).splitlines()[0])
 
 
 def test_tick_advances_header_age_and_ttl_without_mutation(compact_frame):
     compact_frame["display_elapsed_seconds"] = 60
     screen = render_grouped_frame(compact_frame, view="plain")
-    assert "10:49Z" in screen and "quota age 10m" in screen
+    assert "10:49Z" in screen and "~10m" in screen
+    assert "oldest quota age 10m" in screen.splitlines()[2:]
     assert compact_frame["read_at"] == NOW
 
 
@@ -466,21 +499,23 @@ def test_poolless_probe_does_not_poison_quota_age_or_refresh(compact_frame):
     rows[:] = [rows[3], {"peer_id": "ag", "pool_ref": None, "state": "ERROR",
                          "age_seconds": 86400 * 8}]
     screen = render_grouped_frame(compact_frame, view="plain")
-    assert "quota age 1m" in screen and "next:" not in screen
+    assert "next:" not in screen
     assert "probe error" not in screen  # later successful pool evidence supersedes this failed attempt
+    assert "oldest quota age 1m" in screen.splitlines()[2:]
     assert len([line for line in screen.splitlines() if line.startswith(" ag ")]) == 1  # #374: one POOLS row, no PEERS line
     rows[1]["age_seconds"] = 30
     screen = render_grouped_frame(compact_frame, view="plain")
     assert screen.count("probe error (last observed 1m ago)") == 1
-    assert "quota age 1m" in screen and "next:" not in screen
+    assert screen.count("next: peerhub observation refresh --peers ag") == 1
 
 
 def test_missing_configured_pool_requests_refresh(compact_frame):
     compact_frame["groups"]["capacity"]["data"]["observations"] = []
     screen = render_grouped_frame(compact_frame, view="plain", tty=True)
-    assert "POOLS 0 [?]" in screen.splitlines() and "no quota evidence; next: peerhub observation refresh" in screen
+    assert "POOLS 0 [?]" in screen.splitlines() and "no quota evidence" in screen
+    assert screen.count("peerhub observation refresh") == 1
     rich = render_grouped_frame(compact_frame).splitlines()  # P21: the head is a rule; the notes are the same lines
-    stale = "quota: no reading -> peerhub observation refresh"
+    stale = "quota: no reading"
     assert stale in rich[3:] and stale in screen.splitlines()[3:]
     assert rich[2].startswith("── POOLS 0 [?]") and rich[3:] == screen.splitlines()[3:]
     assert screen.splitlines()[-1].startswith("Guide: ")
@@ -525,7 +560,7 @@ def test_peers_only_uses_snapshot_capacity_support(compact_frame):
     # #374: `peers` owns no compact section any more (its summaries are --expand only): lines 1-2 and the refresh hint.
     assert "POOLS" not in screen and "suggest:" not in screen and "argon" not in screen
     lines = screen.splitlines()
-    assert lines[1].startswith("PeerHub Monitor") and len(lines[:-1]) <= 3
+    assert lines[1].startswith("DB discovered ") and not any(line.startswith("POOLS") for line in lines)
     assert lines[-1].startswith("Guide: ")
 
 
@@ -565,21 +600,6 @@ def test_compact_frame_has_no_footer_counts(compact_frame):
         assert gone not in screen
 
 
-def _pool_order(screen):
-    """The pools of the QUOTA details of an --expand frame (below the compact POOLS block, #412), in their order."""
-    order = []
-    peer = ""
-    lines = screen.splitlines()
-    for line in lines[next((i for i, text in enumerate(lines) if "QUOTA [" in text), 0):]:
-        if re.match(r"^(ag|cc|cx) \S+ (n/a|\?) ", line):
-            continue  # reason notes have single-spaced peer/pool/state prefixes
-        match = re.match(r"^(?:(ag|cc|cx)\s+|\s+)(?:[|`]-\s+)?((?:3P|[ACGFX])-\d+[HD])\s", line)
-        if match:
-            peer = match[1] or peer
-            order.append(f"{peer} {match[2]}")
-    return order
-
-
 def _compact_pool_order(screen):
     order = []
     peer = ""
@@ -594,7 +614,7 @@ def _compact_pool_order(screen):
 def test_compact_and_expand_each_keep_their_pool_order(compact_frame):
     # Unknown-PACE roots tie by peer and name in POOLS and QUOTA uses that rank within peer groups.
     compact = _compact_pool_order(render_grouped_frame(compact_frame, view="plain", unicode=False, width=100))
-    expanded = _pool_order(render_grouped_frame(compact_frame, view="plain", unicode=False, width=120, expand=True))
+    expanded = _compact_pool_order(render_grouped_frame(compact_frame, view="plain", unicode=False, width=120, expand=True))
     assert compact == ["ag 3P-7D", "ag 3P-5H", "ag A-7D", "ag G-5H", "cc F-7D", "cx X-7D"]
     assert expanded == compact
 
@@ -640,7 +660,7 @@ def test_compact_state_uses_evidence_colours_only_when_colour_is_on(compact_fram
     assert "\x1b" not in plain
     bare = re.sub(r"\x1b\[[0-9;]*m", "", colored).splitlines()
     assert bare[1:] == plain.splitlines()[1:]  # colour never changes the text or the widths
-    assert bare[0].split() == plain.splitlines()[0].split() and bare[0].startswith(" OK? ")  # line 1: the pill's padding
+    assert bare[0] == plain.splitlines()[0] and "0 alerts?" in bare[0]
     # C1/M1: the state uses its own colour and the bar/pace use the shared band's colour.
     for pool, state, colour in (("3P-5H", "▼ low", "warn"), ("3P-7D", "○ aged", "dim"),
                                 ("A-7D", "○ aged", "dim"), ("G-5H", "▲ fast", "warn"), ("X-7D", "● ok", "ok")):
@@ -654,8 +674,8 @@ def test_compact_state_uses_evidence_colours_only_when_colour_is_on(compact_fram
 
 def test_expand_and_compact_keep_the_column_priority_order(compact_frame):
     expanded = render_grouped_frame(compact_frame, view="plain", unicode=False, width=140, expand=True)
-    header = next(line for line in expanded.splitlines() if line.startswith("PEER "))
-    assert header.split()[2:2 + len(COMPACT_COLUMNS)] == COMPACT_COLUMNS  # G4
+    header = next(line for line in expanded.splitlines() if line.startswith("POOLS "))
+    assert [cell for cell in header.split() if cell in COMPACT_COLUMNS] == COMPACT_COLUMNS
     compact = _header(render_grouped_frame(compact_frame, view="plain", unicode=False, width=120))
     assert compact.partition("STATE")[2].removesuffix(POOLS_USE_FIRST_HINT).split() == COMPACT_COLUMNS[1:]  # STATE directly after POOL (#374 F5)
 

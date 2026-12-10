@@ -107,10 +107,10 @@ def first_seen(lines: list[str], pattern: str) -> list[str]:
 def test_quota_details_keep_the_best_ranked_peer_first(view):
     frame = eight_pools_payload()
     lines = render(frame, view).splitlines()
-    quota = re.escape(monitor_legend.FRAME_SECTIONS["capacity"])
-    start = next(i for i, line in enumerate(lines) if re.match(rf"(?:--|──) {quota}(?= |$)", line))
+    quota = re.escape(monitor_legend.FRAME_SECTIONS["pools"])
+    start = next(i for i, line in enumerate(lines) if re.match(rf"(?:(?:--|──) )?{quota}(?= |$)", line))
     end = next((i for i in range(start + 1, len(lines)) if re.match(r"(?:--|──) ", lines[i])), len(lines))
-    assert first_seen(lines[start + 2:end], r"\s*(ag|cc|cx) ") == ["cc", "ag", "cx"]  # X-5H puts CX last
+    assert first_seen(lines[start + 1:end], r" (ag|cc|cx) ") == ["cc", "ag", "cx"]  # X-5H puts CX last
 
 
 # ---- 5: two dates, two labels --------------------------------------------------------------------------------------
@@ -156,14 +156,12 @@ def test_parent_lower_the_child_shows_the_parent_left_the_nearer_reset_and_the_w
     frame = scoped(.08, .26, parent_reset=19680, child_reset=90000)  # C-7D 8% (low) resets first; F-7D 26% (ok) later
     screen = strip(mv.render_grouped_frame(frame, view=view, expand=expand, unicode=False, width=160))
     rows = cells(screen, "F-7D")
-    pools_shown = True  # #412: --expand (plain too) has POOLS on top of the QUOTA details
-    assert len(rows) == (2 if expand else 1)
+    assert len(rows) == 1
     for row in rows:
         assert f"{format_left_percent(.08)}!" in row and format_left_percent(.26) not in row  # effective left = the lower of the two
         assert any(cell.rstrip("!").endswith("/5h28m") for cell in row) and not {"1d1h", "1d01h"} & set(row)  # the nearer reset: the parent's
         assert "low" in [word.lower() for word in row]  # the worse state of the two
-    if pools_shown:
-        assert "own 26%" in screen  # the pool's own number stays visible
+    assert "own 26%" in screen
     for row in cells(screen, "C-7D"):
         assert f"{format_left_percent(.08)}!" in row
 
@@ -188,10 +186,12 @@ def test_parent_higher_the_child_keeps_its_own_left_reset_and_state(view, expand
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_both_views_show_the_same_tree_parent_then_child(view):
     for frame in (scoped(.08, .26), scoped(.80, .26)):
-        screen = strip(mv.render_grouped_frame(frame, view=view, expand=True, unicode=False, width=160))
-        quota = screen[screen.index("QUOTA"):]
-        assert quota.index("C-7D") < quota.index("F-7D")
-        assert re.search(r"(`-|\|-) F-7D", quota)
+        for expand in (False, True):
+            rows = mv.document_rows(frame, view=view, expand=expand, unicode=False, width=160)
+            pools = [row for row in rows if row.group == "pools" and row.kind == "row"]
+            parent, child = pools
+            assert parent.id.endswith(":C-7D") and child.id.endswith(":F-7D")
+            assert re.search(r"(`-|\|-) F-7D", child.text)
 
 
 def test_an_aged_parent_never_limits_the_child():

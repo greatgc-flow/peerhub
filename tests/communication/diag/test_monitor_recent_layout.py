@@ -10,7 +10,7 @@ import pytest
 
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_links import GUIDE_TEXT, osc_open
-from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, FRAME_HEADS, FRAME_SECTIONS
+from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_recent_view import RECENT_CAP, RECENT_EXPAND
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.caller import host_id
@@ -62,7 +62,8 @@ def test_query_file_osc_is_gated_and_closed_at_narrow_widths(frame, monkeypatch,
     file_osc = re.compile(r"\x1b\]8;id=[^;]*;file:[^\x1b]*\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
     options = {"view": style, "unicode": style == "rich", "expand": expand, "color": style == "rich", "links": True}
     screen = render_grouped_frame(payload, width=100, **options)
-    assert screen.count(open_file) == (2 if style == "rich" else 0)
+    expected_links = (2 if expand else 1) if style == "rich" else 0
+    assert screen.count(open_file) == expected_links
     if style == "plain":
         assert "\x1b" not in screen
     for width in range(16, 60):
@@ -91,7 +92,7 @@ def lines(screen: str) -> list[str]:
     return screen.splitlines()
 
 
-SPEC_ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER)]
+SPEC_ORDER = [*FRAME_HEADS, "PEERS", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT"]
 _HEAD = re.compile(r"(?:ATTN|OK\??|PeerHub|" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?![A-Za-z])")
 _GUIDE_TRAILER = f"{GUIDE_TEXT}:"
 
@@ -132,8 +133,8 @@ def recent_rows(screen: str) -> list[str]:
 def test_compact_order_puts_running_ahead_of_recent(busy, view, unicode_mode):
     screen = render_grouped_frame(busy, view=view, unicode=unicode_mode, width=100)
     names = [name for name in head_names(screen) if name in FRAME_HEADS]
-    omitted = set()
-    assert names == [head for head in FRAME_HEADS if head not in omitted]
+    assert names == list(FRAME_HEADS)
+    assert recent_rows(screen) == []  # the overview folds history beneath RUNNING
 
 
 def detailed(busy: dict[str, Any]) -> dict[str, Any]:
@@ -153,10 +154,11 @@ def test_expand_has_the_one_order_of_the_spec_in_both_views(busy, view, unicode_
     detailed(busy)
     screen = render_grouped_frame(busy, view=view, unicode=unicode_mode, width=120, expand=True)
     out = lines(screen)
-    assert re.match(r"^\W*(OK|ATTN)", out[0]) and out[1].startswith("PeerHub Monitor") and "DB:env" in out[1]
+    assert out[0].startswith("PeerHub") and "ATTN 1" in out[0]
+    assert out[1] == "DB env ok"
     names = [n for n in head_names(screen) if n in SPEC_ORDER]
     assert names == SPEC_ORDER, names
-    db = next(i for i, line in enumerate(out) if line.startswith("DB:env ("))
+    db = next(i for i, line in enumerate(out) if line.startswith("path "))
     assert db < next(i for i, line in enumerate(out) if _head(line) in FRAME_HEADS)
     compact = [n for n in head_names(render_grouped_frame(busy, view=view, unicode=unicode_mode, width=120))
                if n in SPEC_ORDER]
@@ -172,22 +174,26 @@ def test_recent_header_counts_finished_asks_and_running_ones(busy):
 
 
 def test_recent_never_lists_a_running_ask(busy):
+    busy["selected_groups"] = ["activity"]
     screen = render_grouped_frame(busy, view="plain", unicode=False, width=100)
-    assert not any("running-a" in row or "running-b" in row for row in recent_rows(screen))
     expanded = render_grouped_frame(busy, view="rich", unicode=True, width=120, expand=True)
-    assert not any("running-a" in row or "running-b" in row for row in recent_rows(expanded))
+    for output in (screen, expanded):
+        rows = recent_rows(output)
+        assert rows and not any("running-a" in row or "running-b" in row for row in rows)
     assert "RUNNING 2" in " ".join(lines(expanded))  # RUNNING keeps them
 
 
 # ---- rows --------------------------------------------------------------------------------------------------------
 
 def test_compact_rows_are_newest_first_and_five(busy):
+    busy["selected_groups"] = ["activity"]
     busy["groups"]["activity"]["data"]["asks"].reverse()  # the read model's order never decides
     rows = recent_rows(render_grouped_frame(busy, view="plain", unicode=False, width=100))
     assert [re.search(r"done-(\d+)", row)[1] for row in rows] == [str(i) for i in range(RECENT_CAP)]
 
 
 def test_compact_row_has_state_age_profile_lead_name_mode_uses_ctx_cache_reply(busy):
+    busy["selected_groups"] = ["activity"]
     row = recent_rows(render_grouped_frame(busy, view="plain", unicode=False, width=100))[0]
     assert re.fullmatch(r' ok +1m +cc\.effort +lead7 +done-0 +R +u3 +62k/6% +c93% +"VERDICT: OK"', row), row
 
@@ -205,6 +211,7 @@ def test_unbounded_expand_rows_show_the_sample_and_two_lines_when_they_fit(busy,
 
 
 def test_cx_and_ag_context_stays_unknown_without_evidence(busy):
+    busy["selected_groups"] = ["activity"]
     rows = [ended("cx-row", 60, peer="cx", sess=session(pct=None), tokens=TOKENS),
             ended("ag-row", 120, peer="ag", sess=session(pct=None), tokens=TOKENS)]
     payload = build(rows, busy)
@@ -214,6 +221,7 @@ def test_cx_and_ag_context_stays_unknown_without_evidence(busy):
             assert "62k" not in row and "6%" not in row
 
 def test_the_leads_context_never_leaks_into_a_recent_row(busy):
+    busy["selected_groups"] = ["activity"]
     frame = deepcopy(busy)
     for lead in frame["groups"]["activity"]["data"]["leads"]:
         lead["session"] = {"state": "busy", "alive": True, "context_pct": 88, "context_tokens": 880_000,
@@ -230,6 +238,7 @@ def test_the_leads_context_never_leaks_into_a_recent_row(busy):
 @pytest.mark.parametrize("sess", [None, {}, session(mode=None, uses=None, generation=None, pct=None, tokens=None, window=None)])
 @pytest.mark.parametrize("tty", [False, True])
 def test_missing_join_shows_dashes_never_zero_or_a_crash(busy, sess, tty):
+    busy["selected_groups"] = ["activity"]
     frame = build([ended("lonely", 60, sess=sess, tokens=None)], busy)
     compact = recent_rows(render_grouped_frame(frame, view="plain", unicode=False, width=100, tty=tty))
     assert len(compact) == 1 and re.fullmatch(r' ok +1m +cc\.effort +lead7 +lonely +- +- +- +- +"VERDICT: OK"', compact[0]), compact
@@ -240,6 +249,7 @@ def test_missing_join_shows_dashes_never_zero_or_a_crash(busy, sess, tty):
 
 @pytest.mark.parametrize("tty", [False, True])
 def test_a_row_without_any_session_key_still_renders(busy, tty):
+    busy["selected_groups"] = ["activity"]
     rows = [ended("old-payload", 60)]
     for row in rows:
         row.pop("session")
@@ -249,6 +259,7 @@ def test_a_row_without_any_session_key_still_renders(busy, tty):
 
 
 def test_narrow_widths_drop_cache_then_lead_then_mode_then_context(busy):
+    busy["selected_groups"] = ["activity"]
     """As the width shrinks the columns go in one order; the name and the reply stay, and every line fits."""
     frame = build([ended("done-0", 60, sess=session(), tokens=TOKENS, reply="VERDICT: ok")], busy)
     stages = []
@@ -270,6 +281,7 @@ def test_narrow_widths_drop_cache_then_lead_then_mode_then_context(busy):
 
 @pytest.mark.parametrize("width", [40, 44, 50, 60])
 def test_the_name_and_the_reply_stay_when_the_name_and_profile_are_long(busy, width):
+    busy["selected_groups"] = ["activity"]
     frame = build([ended("denied-postinstall-with-a-long-name", 60, peer="ag", profile="ag.standard-long-profile",
                          sess=session(), tokens=TOKENS, reply="VERDICT: ok")], busy)
     screen = render_grouped_frame(frame, view="plain", unicode=False, width=width)
@@ -296,11 +308,12 @@ def test_heights_stay_within_the_bound_and_keep_the_top(busy, height, width, vie
     screen = render_grouped_frame(busy, view=view, unicode=unicode_mode, width=width, height=height, expand=expand)
     out = lines(screen)
     assert len(out) <= height - 1, (height, len(out), screen)
-    assert re.match(r"^\W*(OK|ATTN)", out[0]) and "PeerHub" in head_names(screen)
+    assert out[0].startswith("PeerHub") and "2 running" in out[0]
+    assert out[1] == "DB env ok"
     names = [name for name in head_names(screen) if name in SPEC_ORDER]
     assert names == SPEC_ORDER[:len(names)]
     if height > 20:  # M9/G8: notes consume space in the tightest viewport.
-        assert "ATTN" in screen.splitlines()[0]
+        assert "ATTN 1" in out[0]
 
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True)])
 def test_the_expand_ladder_drops_the_sections_from_the_bottom(busy, view, unicode_mode):
@@ -340,6 +353,7 @@ def section_rows(screen: str, head: str) -> int:
 @pytest.mark.parametrize("height", [14, 16, 18, 20, 22, 24, 30, 50])
 @pytest.mark.parametrize("tty", [False, True])
 def test_rows_shrink_before_lower_sections_go(busy, height, tty):
+    busy["selected_groups"] = ["activity"]
     screen = render_grouped_frame(busy, view="plain", unicode=False, width=100, height=height, tty=tty)
     recent = section_rows(screen, "RECENT")
     assert 0 <= recent <= RECENT_CAP and len(lines(screen)) <= height - 1

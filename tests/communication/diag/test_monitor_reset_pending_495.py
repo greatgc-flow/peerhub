@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.cli.quota_format import format_left_percent
 from tests.communication.diag.test_monitor_activity_view import pool
 from tests.communication.diag.test_monitor_expand_rich import strip
@@ -32,19 +32,18 @@ def test_placeholder_row_follows_its_weekly_parent_without_bar_or_pace(view, uni
     lines = lines_of(screen)
     (index,) = [i for i, line in enumerate(lines) if "refresh pending" in line]
     assert re.fullmatch(rf"\s+{re.escape(branch)} G-5H reset {re.escape(dot)} refresh pending", lines[index])
-    parent = next(i for i, line in enumerate(lines) if re.search(r"\bag\s+G-7D\b", line))
-    assert index == parent + 1
-    assert format_left_percent(.5) in lines[parent] and "G-5H" not in lines[parent] and "limited by" not in lines[parent]
+    rows = document_rows(frame(reset=reset), view=view, unicode=unicode, width=120, expand=expand)
+    parent, child = [row for row in rows if row.group == "pools" and row.kind == "row"]
+    assert parent.id.endswith(":G-7D") and child.id.endswith(":G-5H")
+    assert format_left_percent(.5) in parent.text and "G-5H" not in parent.text and "limited by" not in parent.text
     assert re.search(r"POOLS 2\b", screen)
     assert screen.count("G-5H") == 1
 
 
 def test_expand_shows_the_placeholder_only_in_pools():
     screen = render_grouped_frame(frame(), view="plain", width=120, expand=True)
-    pools, quota = screen.split("QUOTA [", 1)
-    assert "(G-5H n/a)" not in pools and pools.count("refresh pending") == 1
-    assert "refresh pending" not in quota
-    assert "G-5H" not in quota
+    assert "QUOTA [" not in screen and "(G-5H n/a)" not in screen
+    assert screen.count("refresh pending") == 1 and screen.count("G-5H") == 1
 
 
 def test_placeholder_survives_a_narrow_terminal():
@@ -76,9 +75,11 @@ def test_reset_placeholder_matches_the_weekly_parents_account(expand):
     assert "refresh pending" not in screen
 
     payload = _payload([], [child, other_parent, own_parent], selected_groups=["capacity"])
-    lines = render_grouped_frame(payload, **options).splitlines()
-    (index,) = [i for i, line in enumerate(lines) if "refresh pending" in line]
-    assert format_left_percent(.8) in lines[index - 2] and format_left_percent(.5) in lines[index - 1]
+    rows = document_rows(payload, **options)
+    first, parent, pending = [row for row in rows if row.group == "pools" and row.kind == "row"]
+    assert first.id.endswith(":account-b:G-7D") and format_left_percent(.8) in first.text
+    assert parent.id.endswith(":account-a:G-7D") and format_left_percent(.5) in parent.text
+    assert pending.id.endswith(":account-a:G-5H") and "refresh pending" in pending.text
 
 
 @pytest.mark.parametrize("expand", [False, True])

@@ -140,8 +140,9 @@ def test_inconclusive_probe_keeps_the_last_conclusive_pool_reading(tmp_path, cap
     raw = frame["groups"]["capacity"]["data"]["observations"]
     assert next(o for o in raw if o["pool_ref"] == "quota:cx:X-5H")["state"] == "UNKNOWN"  # the snapshot keeps the attempt
     assert next(o for o in frame["_human_observations"] if o["pool_ref"] == "quota:cx:X-5H")["state"] == "ABSENT"
-    for expand in (False, True):
-        assert "X-5H" not in render_grouped_frame(frame, view="plain", width=120, expand=expand)
+    assert "X-5H" not in render_grouped_frame(frame, view="plain", width=120)
+    expanded = render_grouped_frame(frame, view="plain", width=120, expand=True)
+    assert [line for line in expanded.splitlines() if "X-5H" in line] == ["cx X-5H not reported (plan prolite)"]
     assert main(["--db", str(db), "diag", "--plan", "--json"]) == 0
     pools = {row["pool"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
     assert pools["X-5H"]["action"] == "n/a" and pools["X-7D"]["gates"] == []
@@ -217,6 +218,8 @@ def test_a_disabled_bucket_never_brings_back_an_older_measurement(tmp_path):
         frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=read_at)
         return render_grouped_frame(frame, view="plain", width=120, expand=True)
 
-    # Within the disabled bucket's TTL it stays n/a (hidden); afterwards it is unknown, never the old 40%.
-    assert not any("X-7D" in line for line in screen(1710).splitlines())
+    # Within the TTL, the expanded explanation is its only mention.
+    assert [line for line in screen(1710).splitlines() if "X-7D" in line] == [
+        "cx X-7D disabled by provider: paused",
+    ]
     assert not any("X-7D" in line and "40%" in line for line in screen(1600 + 400).splitlines())

@@ -309,13 +309,17 @@ def _instruction_section(args: argparse.Namespace) -> tuple[dict[str, object], s
 
 
 def _plan_frame(db: str, groups: list[str], *, read_at: float, observation_db: str | None,
-                load: dict[str, Any] | None) -> dict[str, Any]:
-    from peerhub.cli.monitor import _lead_reader  # pyright: ignore[reportPrivateUsage]
+                load: dict[str, Any] | None, store: dict[str, str]) -> dict[str, Any]:
+    from peerhub.cli.monitor import _lead_reader, monitor_json_payload  # pyright: ignore[reportPrivateUsage]
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
     try:
-        return render_monitor_frame(db, groups, read_at=read_at, observation_db=observation_db,
-                                    load=load, lead_reader=_lead_reader)
+        frame = render_monitor_frame(db, groups, read_at=read_at, observation_db=observation_db,
+                                     load=load, lead_reader=_lead_reader, decision_evidence=True)
+        return monitor_json_payload({
+            **frame, "store_selection": {"path": db, **store}, "selected_groups": groups,
+            **({"observation_store": {"path": observation_db}} if observation_db is not None else {}),
+        })
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
         return {"schema_version": "2.0", "status": "FAILED", "errors": {"store": type(exc).__name__}}
 
@@ -326,7 +330,7 @@ def _plan_monitor(args: argparse.Namespace, store: dict[str, str], *, read_at: f
 
     view = getattr(args, "monitor", None)
     groups = list(DEFAULT_GROUPS) if view in (None, "all") else [view]
-    monitor = _plan_frame(args.db, groups, read_at=read_at, observation_db=observation_db, load=load)
+    monitor = _plan_frame(args.db, groups, read_at=read_at, observation_db=observation_db, load=load, store=store)
     return {**monitor, "selected_groups": groups, "available_groups": list(GROUP_IDS),
             "preference": {"status": "OK", "source": "packaged", "reason": None},
             "store_selection": store,
@@ -463,9 +467,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
                 # One monitor read gives HOST (SYSTEM), the alerts and the leads; --monitor all already holds it.
                 frame = monitor if monitor is not None and set(DECISION_GROUPS) <= set(monitor["selected_groups"]) else (
-                    _plan_frame(args.db, list(DECISION_GROUPS), read_at=rep.read_at, observation_db=obs_db, load=load))
+                    _plan_frame(args.db, list(DECISION_GROUPS), read_at=rep.read_at, observation_db=obs_db,
+                                load=load, store=store))
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
-                                         include_top=args.tier == "top", caps=pact.caps() if pact is not None else None)
+                                         include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
+                                         pool_filter=bool(peers))
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":

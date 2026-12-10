@@ -58,8 +58,10 @@ def test_no_probe_title_uses_plan_retirement_and_selected_peers(monkeypatch, exp
         "capacity": {"status": "OK", "data": {"observations": [older, current],
             "accounts": payload["groups"]["capacity"]["data"]["accounts"]}},
     })
-    snapshot_title = monitor_view.render_grouped_frame(single_peer, view="plain", expand=expanded).splitlines()[1]
-    assert "quota age 10s" in snapshot_title
+    snapshot = monitor_view.render_grouped_frame(single_peer, view="plain", expand=expanded)
+    assert "X-7D" in snapshot and "X-30D" not in snapshot
+    if expanded:
+        assert re.search(r"  age 10s [·|] captured", snapshot)
 
     from peerhub.cli import monitor_refresh
 
@@ -187,7 +189,7 @@ def test_live_title_status_and_truncation(expand, style):
     first = title(18)
     status["heartbeat"] = 1
     second = title(18)
-    assert "[DB:env]" in first and first == second
+    assert first == second == "DB env ok"
     assert _console.visible_len(first) < 18 and _console.visible_len(second) < 18
 
 
@@ -418,7 +420,7 @@ def test_watch_ticks_while_probe_runs_and_reads_once_at_completion(monkeypatch):
     assert len(reads) == 2
     assert len(geometries) == len(frames) >= 4 and all(thread == ui_thread for thread, _ in frames)
     titles = [frame.splitlines()[1] for _, frame in frames]
-    assert all(left[0] != right[0] for left, right in zip(titles, titles[1:]))
+    assert all(left != right for left, right in zip(titles, titles[1:]))
     assert any("refreshing cc 1s" in title for title in titles)
     assert "next refresh" in titles[-1]
 
@@ -561,12 +563,13 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     args.db, args.db_source = db, "explicit"
     assert monitor.run_monitor(args, parser) == 0
 
-    # Redirected frames keep the fixed read time, store selection and plain Guide.
     frame = (
-        (b"OK? (alerts not read)".ljust(93) + b"08:00Z\n")
-        + b"PeerHub Monitor | [DB:explicit] | quota age ?\n"
-        b"POOLS 0 [?]\nno quota evidence; next: peerhub observation refresh\n"
-        b"quota: no reading -> peerhub observation refresh\n"
+        b"PeerHub | 08:00Z | ? running | leads ?/? | 0 alerts?\n"
+        b"DB explicit ok\n"
+        b"POOLS 0 [?]\n"
+        b"no quota evidence\n"
+        b"quota: no reading\n"
+        b"next: peerhub observation refresh\n"
     )
     snapshot = (
         b'{"schema_version":"2.0","status":"OK","read_at":1800000000,"groups":{},"selected_groups":["capacity"],'
@@ -575,22 +578,28 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
         b'"store_selection":{"path":"README.md","source":"explicit"}}'
     )
     terminal_frame = frame + f"{monitor_links.GUIDE_TEXT}: {GOLDEN_GUIDE_URL}\n".encode("utf-8")
-    adaptive_frame = (
-        (b"OK? (alerts not read)".ljust(93) + b"08:00Z\n")
-        + b"PeerHub Monitor | [DB:explicit] | quota age ?\n"
-        b"POOLS 0 [?]\nno quota evidence\nnext: peerhub observation refresh\n"
-        b"quota: no reading -> peerhub observation refresh\n"  # #799: the adaptive document; no room for coverage
-    )
     expected = {
         "snapshot": terminal_frame,
         "redirected": terminal_frame + b"\n",
-        "finite": (adaptive_frame + b"\n") * 2,
+        "finite": (frame + b"\n") * 2,
         "json": b'{"schema_version":"2.0","cycle":0,"phase":"initial","refresh":{"status":"NOT_STARTED"},"snapshot":'
                 + snapshot + b'}\n{"schema_version":"2.0","cycle":0,"phase":"complete","refresh":{"skipped":true},"snapshot":'
                 + snapshot + b"}\n",
     }
     captured = capsys.readouterr()
-    assert captured.out.encode("utf-8") == expected[mode]
+    output = captured.out
+    if mode == "json":
+        # Remove only the appended decision member so the legacy bytes still compare verbatim.
+        legacy_lines = []
+        for line in output.splitlines(keepends=True):
+            prefix, key, rest = line.partition(',"decision":')
+            assert key
+            decision, end = json.JSONDecoder().raw_decode(rest)
+            assert decision["coverage"]["capacity"] == "unknown" and decision["pools"] == []
+            assert decision["leads"] is None and decision["runs"]["open"] is None
+            legacy_lines.append(prefix + rest[end:])
+        output = "".join(legacy_lines)
+    assert output.encode("utf-8") == expected[mode]
     assert captured.err == ""
 
 
@@ -608,6 +617,33 @@ def test_human_monitor_render_caches_nearest_store_selection(monkeypatch):
                                          nearest_store="/w/.peerhub/core.db")
     assert first == second
     assert calls == []
+
+
+def test_scripted_json_keeps_the_per_peer_refresh_outcome(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: {
+        "schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
+    })
+    monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["G-7D"])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
+    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *a: {
+        "status": "FAILED", "observations": [{"kind": "quota", "subject_ref": "ag", "state": "ERROR",
+                                             "payload": {"reason": "quota_probe_delayed_by_load"}}],
+    })
+    assert main(["--db", __file__, "monitor", "--json", "--cycles", "1", "--peers", "ag",
+                 "--group", "capacity"]) == 1
+    initial, complete = map(json.loads, capsys.readouterr().out.splitlines())
+    assert initial["snapshot"]["decision"]["quota_refresh"]["live"] is None
+    assert complete["refresh"] == {"status": "FAILED", "warnings": [], "observations": 1}
+    snapshot = complete["snapshot"]
+    assert "_refresh_outcomes" not in snapshot
+    assert snapshot["decision"]["quota_refresh"]["live"] == {
+        "ag": {"state": "delayed_by_load", "reason": "quota_probe_delayed_by_load",
+               "age_s": 0, "retry_in_s": None},
+    }
 
 
 def test_a_deferred_peer_that_another_process_refreshed_is_not_due_again_at_the_cooldown():
@@ -694,7 +730,12 @@ def test_live_loop_db_detail_shows_path_source_and_schema(monkeypatch, tmp_path)
                         lambda *a, **kw: {**full_payload(), "store": {"schema_version": 4, "database_size_bytes": 0}})
     assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
     pane = writes[1]
-    assert str(tmp_path.resolve()) in pane and "explicit" in pane and "schema  version 4" in pane
+    lines = pane.splitlines()
+    assert lines[:2] == ["DB detail", "source  explicit"]
+    path_end = lines.index("schema  4")
+    assert lines[2:path_end] == monitor_layout.wrap_text(f"path    {args.db}", 99)
+    assert "size    0 B" in lines
+    assert args.db not in writes[0]
     assert "\x1b[7m" in writes[-1] and "pane" not in writes[-1]
 
 

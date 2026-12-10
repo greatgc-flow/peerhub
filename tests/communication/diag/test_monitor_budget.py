@@ -36,8 +36,8 @@ def test_unbounded_frame_keeps_every_section_within_24_lines():
     lines = fitted(None)
     assert len(lines) <= COMPACT_MAX_LINES
     assert "+2 pools (2 families) (--expand)" in lines and "+4 more (--expand)" in lines
-    assert [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)] == ["POOLS", "RUNNING", "RECENT"]
-    assert sum(line.startswith("RECENT 2") for line in lines) == 1 and sum("done-" in line for line in lines) == 2
+    assert [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)] == ["POOLS", "RUNNING", "RECENT", "LEADS"]
+    assert sum(line.startswith("RECENT 2") for line in lines) == 1 and not any("done-" in line for line in lines)
 
 
 @pytest.mark.parametrize("height", range(9))
@@ -45,7 +45,8 @@ def test_small_heights_keep_the_header_and_pools_last(height):
     lines = fitted(height)
     assert len(lines) <= max(0, height - FRAME_TRAILING_ROWS)
     if height >= 2 + FRAME_TRAILING_ROWS:
-        assert lines[0].startswith("OK | 9 running") and lines[1].startswith("PeerHub Monitor")
+        assert lines[0].startswith("PeerHub") and "9 running" in lines[0]
+        assert lines[1] == "DB env ok"
     if len(lines) > 2:  # past the floors a block keeps its heading with its count; POOLS goes last
         assert lines[2].startswith("POOLS")
     assert not any("done-" in line for line in lines)
@@ -91,7 +92,7 @@ def test_first_cut_above_the_floor_keeps_the_overflow_count(key, total):
     base: dict[str, Any] = (dict(pools=0, running=total, ended=0, groups=["activity"], lead=None) if key == "running"
                             else dict(pools=total, running=0, ended=0, groups=["capacity"]))
     full = fitted(None, **base)
-    notes = sum(line.startswith("next: ") for line in full)
+    notes = sum(line.startswith(("next: ", "oldest quota age ", "min quota ")) for line in full)
     lines = fitted(len(full) - notes, **base)
     noun = "more" if key == "running" else "pools (2 families)"
     rows = sum(("task-" if key == "running" else " cc P") in line for line in lines)
@@ -122,16 +123,17 @@ def test_an_updated_overflow_line_is_refitted_to_the_width():
 def test_wide_and_zero_width_characters_fit_the_width():
     wide = "가" * 70
     zero = "e" + "\u0301" * 40
-    lines = fitted(None, width=80, running=2, name=wide, ask_line=f"{wide} {zero * 3}", lead=(wide, "cc", "1a2b3c4d"))
+    lines = fitted(None, width=80, running=2, groups=["activity"], name=wide, ask_line=f"{wide} {zero * 3}",
+                   lead=(wide, "cc", "1a2b3c4d"))
     assert all(cell_width(line) <= 79 for line in lines)
-    assert any(line.startswith(" 가") and "…" in line for line in lines)  # the LEADS row cuts the lead label
+    assert any(line.startswith(" 가") and "…" in line for line in lines)  # the activity-only frame still fits the lead label
 
 
 def test_byte_ceiling_closes_rows_in_the_shrink_order():
     heavy = "a" + "\u0301" * 300  # one column, 601 bytes
     lines = fitted(None, pools=2, running=1, ended=0, name=heavy * 20)
     assert len("\n".join(lines).encode("utf-8")) + 1 <= 8192
-    assert lines[0].startswith("OK |") and lines[2].startswith("POOLS") and "RUNNING 1 | cc 1" in lines
+    assert lines[0].startswith("PeerHub") and lines[2].startswith("POOLS") and "RUNNING 1 | cc 1" in lines
     assert not any(heavy in line for line in lines)  # the heavy RUNNING row closed; its heading stays
 
 
@@ -144,9 +146,8 @@ def test_rendered_frame_with_10_pools_and_9_running_asks_at_small_heights(frame,
     lines = screen.splitlines()
     assert len(lines) <= max(0, height - FRAME_TRAILING_ROWS)
     if height >= 3:
-        assert lines[0].startswith("OK | 9 running")
-    if height >= 3:
-        assert lines[1].startswith("PeerHub Monitor")
+        assert lines[0].startswith("PeerHub") and "9 running" in lines[0]
+        assert lines[1].startswith("DB ")
     assert not any(line.startswith("RECENT") for line in lines)
 
 
@@ -235,10 +236,11 @@ def body_groups(rows: list[Any]) -> list[str]:
 
 def test_blocks_claim_height_in_owner_order():
     rows = document(doc_payload(running=2, ended=2, actors=[actor("one", "active"), actor("two")]), height=30)
-    assert body_groups(rows) == ["pools", "running", "sessions", "system", "recent"]
+    assert body_groups(rows) == ["pools", "running", "sessions", "recent", "system"]
 
 
 def test_recent_and_retained_shrink_first():
+    """Dense history starts folded before the adaptive layout shrinks sessions and runs."""
     payload = doc_payload(pools=(2, 2, 2), running=5, ended=5,
                           actors=[actor(f"s{i}", "active" if i < 2 else "idle") for i in range(6)])
 
@@ -255,7 +257,8 @@ def test_recent_and_retained_shrink_first():
         lost = counts(rows)
         first_loss.extend(group for group in SHRINK_ORDER if lost[group] < full[group] and group not in first_loss)
     assert first_loss == sorted(first_loss, key=SHRINK_ORDER.index)
-    assert first_loss[:2] == ["recent", "system"]
+    assert full["recent"] == full["system"] == 0
+    assert first_loss[:2] == ["sessions", "running"]
     assert "pools" in first_loss
 
 

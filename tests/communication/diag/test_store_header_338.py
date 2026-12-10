@@ -107,11 +107,19 @@ def test_cli_monitor_snapshot_prints_note_and_path(tmp_path, capsys, monkeypatch
     a, b = _store(tmp_path / "wsA"), _store(tmp_path / "wsB")
     capsys.readouterr()
     monkeypatch.setenv("PEERHUB_DB", str(b))
-    main(["--db", str(a), "monitor", "--snapshot", "--view", "plain"])
+    args = ["--db", str(a), "monitor", "--snapshot", "--view", "plain"]
+    assert main(args) == 0
+    compact = capsys.readouterr().out
+    assert compact.splitlines()[1].startswith("DB explicit ")
+    assert compact.count("DB explicit ") == 1
+    assert "note:" not in compact and str(a) not in compact and str(b) not in compact
+    assert main([*args, "--expand", "--group", "store"]) == 0
     out = capsys.readouterr().out
+    assert out.count("DB explicit ") == 1
     assert sum(line.startswith("note:") for line in out.splitlines()) == 1
-    flat = "".join(out[out.index("note:"):].split())  # compact monitor caps width at 99 and wraps long tmp paths
+    flat = "".join(out[out.index("note:"):].split())
     assert str(a) in flat and str(b) in flat
+    assert str(a) in "".join(out[:out.index("note:")].split())
 
 
 def test_cli_diag_relative_db_shows_resolved_path(tmp_path, capsys, monkeypatch):

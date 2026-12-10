@@ -15,7 +15,7 @@ from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_legend import MONITOR_LEGEND
 from peerhub.cli.monitor_compact import COMPACT_MAX_LINES
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 from tests.communication.diag.test_monitor_activity import db  # noqa: F401  (a fixture: a store with the Bridge tables)
 from tests.communication.diag.test_monitor_activity_view import NOW, activity_data, ask, frame, section  # noqa: F401
@@ -214,7 +214,7 @@ def test_the_unbounded_frame_with_leads_keeps_24_lines():
     lines = fitted(leads_payload(), None)
     assert len(lines) <= COMPACT_MAX_LINES
     heads = [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)]
-    assert heads == ["POOLS", "RUNNING", "RECENT"]  # LEADS gives way first
+    assert heads == ["POOLS", "RUNNING", "RECENT", "LEADS"]
     assert "+4 more (--expand)" in lines and "RECENT 2 (9 running)" in lines
 
 
@@ -245,26 +245,33 @@ def test_the_removal_that_creates_the_leads_overflow_line_removes_two_rows():
     assert lines[-2].startswith(" lead-0") and lines[-1] == "+2 leads (--expand)" and len(lines) == len(full) - 1
 
 
-def test_two_lead_rows_give_way_before_recent():
-    lines = fitted(leads_payload(2), None)
-    assert not any(line.startswith("LEADS") for line in lines) and sum("done-" in line for line in lines) == 2
+def test_history_and_lead_rows_stay_folded_at_default_height():
+    payload = leads_payload(2)
+    lines = fitted(payload, None)
     assert sum("task-" in line for line in lines) == 5
+    assert not any("done-" in line or line.startswith(" lead-") for line in lines)
+    rows = document_rows(payload, view="plain", unicode=False, width=100,
+                                      folds={"recent": True, "leads": True})
+    assert sum("done-" in row.text for row in rows) == 2
+    assert sum(row.text.startswith(" lead-") for row in rows) == 2
 
 
-def test_two_lead_rows_leave_with_their_header(tall):
+def test_no_lead_rows_appear_under_a_folded_leads_heading(tall):
     for height in range(2, 30):
         lines = fitted(leads_payload(2), height)
-        rows = sum(line.startswith(" lead-") for line in lines)
-        assert rows in ((1, 2) if any(line.startswith("LEADS") for line in lines) else (0,)), (height, lines)
+        assert not any(line.startswith(" lead-") for line in lines)
+        if any(line.startswith("LEADS") for line in lines):
+            assert any(line.startswith("RUNNING") for line in lines)
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 5])
-def test_no_height_shows_a_leads_header_without_a_row(frame, count):
+def test_dense_compact_leads_heading_is_folded(frame, count):
     with_leads(frame, [lead(f"l{i}", session=sess()) for i in range(count)])
     for height in range(2, 30):
-        lines = render_grouped_frame(deepcopy(frame), view="plain", unicode=False, width=100, height=height).splitlines()
-        heads = [i for i, line in enumerate(lines) if line.startswith("LEADS")]
-        assert all(i + 1 < len(lines) and lines[i + 1].startswith(" ") for i in heads), (count, height, lines)
+        rows = document_rows(deepcopy(frame), view="plain", unicode=False, width=100,
+                             height=height, adaptive=False)
+        assert all(row.fold == "closed" for row in rows if row.id == "head:leads")
+        assert not any(row.group == "leads" and row.kind == "row" for row in rows)
 
 
 def test_running_steps_are_unchanged_by_the_leads_rule():
@@ -295,7 +302,7 @@ def test_the_worst_case_frame_with_leads_stays_within_the_bounds(frame, width, u
     assert all(cell_width(line) <= min(100, width) - 1 for line in lines)
     head = ("── LEADS 12 entries · partial (9 unreadable, 99 not read)" if unicode else
             "LEADS 12 entries | partial (9 unreadable, 99 not read)")
-    assert lines[0].startswith("ATTN 5") and any("POOLS " in line for line in lines)  # M9/G8 compete for rows.
+    assert "ATTN 5" in lines[0] and any("POOLS " in line for line in lines)  # M9/G8 compete for rows.
     if any("LEADS " in line for line in lines):
         assert any(line.startswith(head) for line in lines)
 
@@ -399,7 +406,7 @@ def test_entry_count_and_found_sessions_explain_the_open_ask_lead_count_without_
     for expand, entries in ((False, "1 entry"), (True, "2 entries")):
         output = render_grouped_frame(frame, view=view, expand=expand, unicode=False, width=200)
         lines = output.splitlines()
-        assert re.search(r"\b1 lead\b", lines[0]) and "2 leads" not in lines[0]
+        assert "1 running" in lines[0] and "leads ?/?" in lines[0]
         header = next(line for line in lines if _LEADS_HEAD.search(line))
         assert f"LEADS {entries} | 1 session found" in header
         assert ("history-only" in output) == expand

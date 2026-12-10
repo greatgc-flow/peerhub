@@ -135,7 +135,8 @@ def test_d4_snapshot_tty_is_bounded_pipe_is_unbounded(
     monkeypatch.setattr(FrameOutput, "width", staticmethod(lambda: 120))
     _print_grouped_snapshot(frame, "plain", expand=True)
     screen = capsys.readouterr().out
-    assert screen.startswith("OK") and screen.splitlines()[1].startswith("PeerHub Monitor")  # #374: verdict first
+    assert screen.startswith("PeerHub") and screen.splitlines()[1].startswith("DB ")
+    assert screen.count("POOLS ") == 1 and "QUOTA [" not in screen
     if tty:
         assert len(screen.splitlines()) < 40
         assert "rows hidden" in screen and "all rows" in screen
@@ -160,7 +161,7 @@ def test_d5_successful_probe_retires_omitted_window_at_read_time(frame: dict[str
     assert "X-30D" not in screen
     assert "next:" not in screen and "6h" not in screen
     if not expand:
-        assert "quota age 8s" in screen
+        assert "X-7D" in screen and "quota 1h old" not in screen
     assert frame == before
 
 
@@ -184,7 +185,7 @@ def test_d7_expanded_profiles_fit_at_120_columns(frame: dict[str, Any]) -> None:
     for suffix in ("effort", "deepthink"):
         frame["configured_profiles"].append({"profile": f"ag.{suffix}", "fields": {"pools": {"value": ["3P-7D"]}}})
     screen = render_grouped_frame(frame, width=120, height=40, view="plain", expand=True, unicode=False)
-    header = next(line for line in screen.splitlines() if line.startswith("PEER "))
+    header = next(line for line in screen.splitlines() if re.match(r"^(?:-- )?POOLS \d", line))
     assert "EXH/RESET" in header and "FAMILY" in header, screen
     assert "ag.standard" in screen and all(cell_width(line) < 120 for line in screen.splitlines())
 
@@ -213,8 +214,8 @@ def test_d5_does_not_infer_omission_without_successful_current_evidence(
         old["effective_at_us"] = current["effective_at_us"]
     frame["selected_groups"] = ["capacity"]
     screen = render_grouped_frame(frame, width=120, height=40, view=_view(expand), expand=expand, unicode=False)
-    row = next(line for line in screen.splitlines() if "X-30D" in line and "last observed" not in line and not (expand and line.startswith(" ")))
-    assert "aged" in row  # C1 unifies both state words.  # --expand: the QUOTA row (a POOLS row starts with a space)
+    row = next(line for line in screen.splitlines() if re.match(r"^ +cx X-30D\s{2,}", line))
+    assert "aged" in row
     assert "not reported by plan" not in screen and "next:" in screen
 
 
@@ -245,7 +246,7 @@ def test_d5_omission_is_scoped_to_the_peer_when_pools_are_shared(frame: dict[str
     cap["observations"].append({**old, "peer_id": "other"})
     cap["accounts"] = [{"peer_id": "cx", "plan": "pro", "state": "MEASURED"}]
     screen = render_grouped_frame(frame, width=120, view="plain", expand=True, unicode=False)
-    other_row = next(line for line in screen.splitlines() if line.startswith("other ") and "X-30D" in line)
+    other_row = next(line for line in screen.splitlines() if re.match(r"^ +other X-30D\s{2,}", line))
     assert "aged" in other_row and "n/a" not in other_row  # C1
 
 
@@ -254,8 +255,8 @@ def test_d5_omission_is_scoped_to_the_peer_when_pools_are_shared(frame: dict[str
 def test_all_measured_viewports_preserve_bounds_and_disclose_cuts(
         frame: dict[str, Any], width: int, height: int, expand: bool) -> None:
     screen = render_grouped_frame(frame, width=width, height=height, view=_view(expand), expand=expand, unicode=False)
-    assert screen.startswith("OK")  # #374: line 1 is the verdict; the `PeerHub Monitor` header is line 2
-    assert "[DB:" in screen.splitlines()[1]
+    assert screen.startswith("PeerHub")
+    assert screen.splitlines()[1] == "DB unknown ok"
     assert len(screen.splitlines()) < height
     assert all(cell_width(line) < width for line in screen.splitlines())
     if expand:  # a cut is disclosed; a viewport tall enough for the whole frame (0.29.2: top three sessions) has none
@@ -302,7 +303,7 @@ def test_peer_separators_at_100x40_and_data_priority_at_80x24(
     lines = spacious.splitlines()
     tight = render_grouped_frame(round2_frame, width=80, height=24, view=_view(expand), expand=expand, unicode=unicode_mode)
     assert "\n\n" not in tight
-    if expand:  # #412: POOLS (every pool) is the top of the frame at any height; the QUOTA details follow while they fit
+    if expand:  # A short frame prefers pool rows to their inline details.
         for pool in ("3P-5H", "3P-7D", "A-7D", "G-5H", "G-7D", "C-7D", "F-7D", "X-7D"):  # C-5H and X-5H are n/a (#400)
             assert pool in tight
         assert "rows hidden" in tight
@@ -323,7 +324,7 @@ def test_e1_e2_e4_e5_priority_and_whole_fields_at_fixed_viewports(
         round2_frame: dict[str, Any], width: int, height: int, expand: bool, unicode_mode: bool) -> None:
     screen = render_grouped_frame(round2_frame, width=width, height=height, view=_view(expand), expand=expand, unicode=unicode_mode)
     lines = screen.splitlines()
-    assert lines[0].startswith("OK") and "[DB:env]" in lines[1], screen
+    assert lines[0].startswith("PeerHub") and lines[1].startswith("DB env ok"), screen
     assert len(lines) < height and all(cell_width(line) < width for line in lines)
     if not expand:  # #374: the compact frame names each peer in its POOLS rows; PEERS is --expand only
         assert "PEERS" not in screen
@@ -357,17 +358,19 @@ def test_e3_legend_pointer_target_prints_the_complete_legend(
 
 
 @pytest.mark.parametrize("width", [60, 80, 120])
-def test_e2_accounts_drop_complete_fields(round2_frame: dict[str, Any], width: int) -> None:
+def test_e2_accounts_wrap_complete_fields(round2_frame: dict[str, Any], width: int) -> None:
     round2_frame["selected_groups"] = ["capacity"]
+    accounts = round2_frame["groups"]["capacity"]["data"]["accounts"]
+    accounts.append(dict(accounts[0]))  # An exact duplicate should appear only once.
     screen = render_grouped_frame(round2_frame, width=width, height=200, view="plain", expand=True)
-    rows = [line for line in screen.splitlines() if "login ok" in line]
+    section = screen.split("ACCOUNTS", 1)[1]
+    rows = [row for row in re.split(r"(?m)^(?:cc|cx|ag) login ok", section)[1:]]
     assert len(rows) == 3
     for row in rows:
         assert "…" not in row and "~" not in row
-        assert all(field in {"plan pro", "login token expiry n/a", "auth chatgpt", "age 4h26m [MEASURED]", "fields hidden"}
-                   for field in row.split(" | ")[1:])
-        if width < 120:
-            assert "fields hidden" in row
+        for field in ("plan pro", "login token expiry n/a", "auth chatgpt", "age 4h26m [MEASURED]"):
+            assert field in row, row
+    assert all(cell_width(line) < width for line in screen.splitlines())
 
 
 @pytest.mark.parametrize("width", [20, 32, 34, 35, 36, 60, 80])
@@ -391,9 +394,9 @@ def test_e2_field_omissions_are_announced_even_when_height_is_available(round2_f
     peer_line = next(line for line in screen.split("PEERS", 1)[1].splitlines() if line.startswith("cx "))
     assert "…" not in peer_line
     compact = render_grouped_frame(round2_frame, width=60, height=60, view="plain", unicode=False)
-    assert "[DB:" in compact.splitlines()[1] and "Fields hidden" not in compact
+    assert compact.splitlines()[1].startswith("DB env ok") and "Fields hidden" not in compact
     rich = render_grouped_frame(round2_frame, width=60, height=60)  # P21: the rich view's separator
-    assert "[DB:" in rich.splitlines()[1] and "Fields hidden" not in rich
+    assert rich.splitlines()[1].startswith("DB env ok") and "Fields hidden" not in rich
 
 
 def test_e4_80_columns_keep_plain_counts_and_the_complete_command(round2_frame: dict[str, Any]) -> None:
@@ -402,11 +405,11 @@ def test_e4_80_columns_keep_plain_counts_and_the_complete_command(round2_frame: 
     assert "all rows" in screen and "peerhub monitor --snapshot --group all --expand | more" in screen
 
 
-def test_e1_peer_summaries_precede_accounts_without_quota_evidence(round2_frame: dict[str, Any]) -> None:
+def test_e1_accounts_stay_under_pools_without_quota_evidence(round2_frame: dict[str, Any]) -> None:
     round2_frame["groups"]["capacity"]["data"]["observations"] = []
     screen = render_grouped_frame(round2_frame, width=80, height=200, view="plain", expand=True)
     peers = [screen.index(f"{peer}  quota:") for peer in ("ag", "cc", "cx")]
-    assert screen.index("ACCOUNTS") < min(peers), screen  # #412: the QUOTA section (its accounts too) precedes PEERS
+    assert screen.index("POOLS 0") < screen.index("ACCOUNTS") < min(peers), screen
 
 
 def test_r3_bounded_latest_session_rows_name_their_peer(round2_frame: dict[str, Any]) -> None:
@@ -458,7 +461,7 @@ def _data_rows(screen: str) -> Counter[str]:
     rows = []
     for raw in screen.splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
-        if (not line or line.startswith(("PeerHub Monitor", "DB:", "Coverage:", "STATE:", "── ", "-- ", "peerhub monitor",
+        if (not line or line.startswith(("PeerHub", "DB ", "Coverage:", "STATE:", "── ", "-- ", "peerhub monitor",
                                          f"{GUIDE_TEXT}: "))
                 or re.match(r"^\+\d+ (?:more|rows hidden|--expand|pools)", line)):
             continue
@@ -519,7 +522,7 @@ def test_r3_colour_keeps_bounds_content_and_disclosures(
     coloured = render_grouped_frame(round2_frame, width=width, height=40, view="plain", expand=True, color=True)
     plain = render_grouped_frame(round2_frame, width=width, height=40, view="plain", expand=True, color=False)
     assert "\x1b[" not in coloured and coloured == plain
-    assert plain.splitlines()[0].split() == ["OK", "22:25Z"]
+    assert plain.splitlines()[0] == "PeerHub | 22:25Z | ? running | leads ?/? | 0 alerts"
     assert all(cell_width(line) < width for line in coloured.splitlines())
     assert "all rows" in coloured and "--expand | more" in coloured
 
@@ -528,17 +531,27 @@ def test_r3_colour_keeps_bounds_content_and_disclosures(
 @pytest.mark.parametrize("expand", [False, True])
 @pytest.mark.parametrize("seconds", [1, 589])
 @pytest.mark.parametrize("refresh_state", ["REFRESH OK", "REFRESH WARN"])
-def test_live_title_keeps_refresh_and_countdown_before_lower_priority_fields(
+def test_live_status_packs_refresh_and_countdown_after_store_origin(
         round2_frame: dict[str, Any], width: int, expand: bool, seconds: int, refresh_state: str) -> None:
     round2_frame["next_refresh_in"] = seconds
     round2_frame["refresh_state"] = refresh_state
     round2_frame["store_selection"]["source"] = "long-source-label"
     round2_frame["selected_groups"] = ["capacity"]
     screen = render_grouped_frame(round2_frame, width=width, view=_view(expand), expand=expand)
-    verdict, title, *body = screen.splitlines()
-    assert "[DB:long-source-label]" in title
-    assert "22:25Z" in (verdict if width == 80 else title)
-    assert refresh_state in screen and f"refresh in {seconds}s" in screen
+    title, status, *body = screen.splitlines()
+    assert status.startswith("DB long-source-label ok")
+    if width == 40:
+        assert title.endswith(" …")
+    else:
+        assert "22:25Z" in title
+    assert refresh_state in status
+    countdown = f"refresh in {seconds}s"
+    assert screen.count(countdown) == 1
+    prefix = f"DB long-source-label ok | {refresh_state}"
+    if cell_width(prefix + " | " + countdown) < width:
+        assert countdown in status
+    else:
+        assert countdown in body
     assert all("Fields hidden" not in line for line in body)
     assert all(cell_width(line) < width for line in screen.splitlines())
 
@@ -561,21 +574,23 @@ def test_usage_fields_wrap_whole_instead_of_being_cut(frame: dict[str, Any], wid
 
 
 @pytest.mark.parametrize("view,unicode_mode,sep", [("plain", False, " | "), ("rich", True, " · ")])  # P21: the separator
-def test_compact_title_uses_frame_disclosure_to_keep_timestamp(
+def test_compact_title_keeps_timestamp_separate_from_db_status(
         round2_frame: dict[str, Any], view: str, unicode_mode: bool, sep: str) -> None:
     round2_frame["next_refresh_in"] = None
     screen = render_grouped_frame(round2_frame, width=60, height=40, view=view, unicode=unicode_mode)
-    title = screen.splitlines()[1]  # #374: line 1 is the verdict
-    assert f"[DB:env]{sep}22:25Z" in title, screen
-    assert "fields hidden" not in title
-    assert "Fields hidden" not in screen
+    title, status, *_ = screen.splitlines()
+    assert title.startswith(f"PeerHub{sep}22:25Z")
+    assert status == f"DB env ok{sep}REFRESH OK"
+    assert round2_frame["store_selection"]["path"] not in screen
+    assert "fields hidden" not in screen.lower()
 
 
 @pytest.mark.parametrize("width", [20, 28, 35])
-def test_live_title_falls_back_to_complete_countdown(round2_frame: dict[str, Any], width: int) -> None:
+def test_narrow_live_status_uses_a_complete_countdown_note(round2_frame: dict[str, Any], width: int) -> None:
     round2_frame["refresh_state"] = "REFRESH WARN"
-    title = render_grouped_frame(round2_frame, width=width, height=40).splitlines()[1]  # #374: line 2
-    assert "[DB:" in title and "refresh in 589s" not in title
+    lines = render_grouped_frame(round2_frame, width=width, height=40).splitlines()
+    assert lines[1].startswith("DB env ok") and "refresh in" not in lines[1]
+    assert lines.count("refresh in 589s") == 1
 
 
 @pytest.mark.parametrize("width", [8, 12, 14])
@@ -595,11 +610,12 @@ def test_compact_small_heights_follow_the_single_removal_order(frame: dict[str, 
         assert any(line.startswith("POOLS ") for line in lines)
 
 
-def test_compact_frame_at_80x24_discloses_line_2_cuts_and_keeps_every_pool(round2_frame: dict[str, Any]) -> None:
+def test_compact_frame_at_80x24_has_two_line_header_and_keeps_every_pool(round2_frame: dict[str, Any]) -> None:
     screen = render_grouped_frame(round2_frame, width=80, height=24, view="plain", unicode=False)
     lines = screen.splitlines()
-    assert lines[0].startswith("OK") and lines[1].startswith("PeerHub Monitor")
-    assert "[DB:" in lines[1] and "Fields hidden" not in screen
+    assert lines[0].startswith("PeerHub") and lines[1] == "DB env ok | REFRESH OK | refresh in 589s"
+    assert round2_frame["store_selection"]["path"] not in screen
+    assert "ATTN" not in screen and "Fields hidden" not in screen
     pools = next(i for i, line in enumerate(lines) if line.startswith("POOLS "))
     # every 7-day pool; with its short windows
     assert lines[pools].startswith("POOLS 8")
@@ -667,10 +683,7 @@ def test_no_quota_guidance_never_loses_command_silently(
     if height == 8:  # #374 H2: the POOLS rows go before the header; `POOLS 0` still says there is no quota evidence
         assert any("POOLS 0 [?]" in line for line in lines) and "rows hidden" not in screen, screen
         return
-    row_index = next(i for i, line in enumerate(lines) if "no quota evidence".startswith(line.rstrip("…~")) and line)
-    command = "next: peerhub observation refresh"
-    guidance = lines[row_index + 1]
-    if width >= 34:
-        assert guidance == command, screen
-    else:
-        assert "next: peerhub observation refresh".startswith(guidance[:-1]) and guidance.endswith("…" if unicode_mode else "~"), screen
+    assert "POOLS 0 [?]" in screen
+    notes = " ".join(screen.split())
+    assert "no quota evidence" in notes
+    assert "next: peerhub observation refresh" in notes

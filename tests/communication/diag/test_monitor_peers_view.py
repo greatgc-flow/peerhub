@@ -6,6 +6,7 @@ Tests renderer fixtures and group selection without provider calls.
 from __future__ import annotations
 
 import re
+from contextlib import closing
 from typing import Any
 
 import pytest
@@ -334,9 +335,11 @@ def test_7_height_limited_tty_cuts_from_the_bottom_and_names_the_count(peers_fra
     peers_frame["groups"]["peers"]["status"] = "ERROR"
 
     tall = render_grouped_frame(peers_frame, view="plain", width=80, height=80)
-    assert tall.startswith("OK") and "PEERS [ERROR]" in tall and "[unrecognized group]" not in tall
+    assert tall.startswith("PeerHub") and tall.splitlines()[1] == "DB unknown partial (peers)"
+    assert tall.index("PEERS [ERROR]") < tall.index("EXECUTION [OK]")
+    assert "database read failed" in tall and "[unrecognized group]" not in tall
     short = render_grouped_frame(peers_frame, view="plain", width=80, height=7)
-    assert short.startswith("OK") and len(short.splitlines()) <= 6 and "rows hidden" in short
+    assert short.startswith("PeerHub") and len(short.splitlines()) <= 6 and "rows hidden" in short
     assert "[unrecognized group]" not in short and short.count("Coverage:") <= 1
 
 
@@ -416,7 +419,7 @@ def test_rework_2_read_model_peers_chooses_latest_session_by_recorded_activity_n
     bseed(harness, peers=("a", "cx"), stream="s")
 
     # Insert two sessions for 'cx': sess-1 (older rowid, reused later) and sess-2 (newer rowid)
-    with sqlite3.connect(harness.db_path) as conn:
+    with closing(sqlite3.connect(harness.db_path)) as conn:
         conn.execute(
             "INSERT INTO bridge_session_history("
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
@@ -488,7 +491,7 @@ def test_rework_4_peers_discloses_truncation_when_sessions_capped(tmp_path):
     bseed(harness, peers=("a", *(f"p{n}" for n in range(1, 10))), stream="s")
 
     # Insert 105 session rows for peer 'a' (>100 session rows), leaving p1 and p2 with no session in sample
-    with sqlite3.connect(harness.db_path) as conn:
+    with closing(sqlite3.connect(harness.db_path)) as conn:
         history = [
             (
                 f"sess-{i:03d}", "s", "a", "codex", f"ext-{i}", i + 1,
@@ -688,7 +691,7 @@ def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_p
     bseed(harness, peers=("a", "ag"), stream="s")
     obs = ObservationStore(harness.db_path, clock=harness.clock.now)
 
-    with sqlite3.connect(harness.db_path) as conn:
+    with closing(sqlite3.connect(harness.db_path)) as conn:
         conn.execute(
             "INSERT INTO bridge_session_history("
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
@@ -743,7 +746,7 @@ def test_peers_view_mapped_model_missing_or_stale_pool_renders_incomplete(tmp_pa
     bseed(harness, peers=("a", "ag"), stream="s")
     obs = ObservationStore(harness.db_path, clock=harness.clock.now)
 
-    with sqlite3.connect(harness.db_path) as conn:
+    with closing(sqlite3.connect(harness.db_path)) as conn:
         conn.execute(
             "INSERT INTO bridge_session_history("
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
@@ -810,7 +813,7 @@ def test_peers_view_unmapped_model_or_override_uses_lowest_pool_labelled_unmappe
     bseed(harness, peers=("a", "ag"), stream="s")
     obs = ObservationStore(harness.db_path, clock=harness.clock.now)
 
-    with sqlite3.connect(harness.db_path) as conn:
+    with closing(sqlite3.connect(harness.db_path)) as conn:
         conn.execute(
             "INSERT INTO bridge_session_history("
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"

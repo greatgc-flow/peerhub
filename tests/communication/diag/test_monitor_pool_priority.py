@@ -66,13 +66,15 @@ def test_narrowing_drops_static_facts_first_and_keeps_the_bar(view: str) -> None
 
 
 def test_quota_table_follows_the_same_priority_and_discloses_drops_in_that_order() -> None:
+    """The unified POOLS table uses the same priority with inline quota detail."""
     data = _data()
-    screen = ANSI_ESCAPE.sub("", mv.render_grouped_frame(data, view="plain", width=60, unicode=False, expand=True))
-    omitted = next(line for line in screen.splitlines() if line.startswith("Columns omitted:"))
-    names = omitted.removeprefix("Columns omitted:").split()
-    assert names[:3] == ["family", "age", "margin"]
-    compact = mv.render_grouped_frame(data, view="plain", width=60, unicode=False, expand=False)
-    assert pool_cells(compact, "C-7D")[0] == pool_cells(screen, "C-7D")[0]  # one layout for POOLS and QUOTA
+    compact = mv.render_grouped_frame(data, view="plain", width=60, unicode=False)
+    expanded = mv.render_grouped_frame(data, view="plain", width=60, unicode=False, expand=True)
+    assert _shown(expanded) == _shown(compact) == ["EXH/RESET", "PACE(pp)", "STATE", "LEFT"]
+    assert len(re.findall(r"^POOLS \d", expanded, re.MULTILINE)) == 1
+    assert "QUOTA [" not in expanded
+    assert pool_cells(compact, "C-7D") == pool_cells(expanded, "C-7D")
+    assert re.search(r"^ cc C-7D .*\n  .* left, pace ", expanded, re.MULTILINE)
 
 
 def test_family_names_take_what_is_left_once_the_bar_has_its_middle_stage() -> None:

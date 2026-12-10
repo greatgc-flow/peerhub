@@ -161,9 +161,10 @@ def test_resize_relayouts_grouped_frame_and_erases_shrunken_frame(monkeypatch):
     finally:
         sink.close()
     _, full, resized = output.getvalue().split("\x1b[H")
-    assert "DB read OK; schema 7; size 10 bytes" in full
+    assert "DB unknown ok" in full and "DB unknown ok" in resized
+    assert "schema  7" in full and "size    10 B" in full
     assert "rows hidden" in resized
-    assert "DB read OK" not in resized
+    assert "schema  7" not in resized and "size    10 B" not in resized
     assert resized.endswith("\x1b[K\x1b[J\x1b[0m\x1b[?25h")
 
 

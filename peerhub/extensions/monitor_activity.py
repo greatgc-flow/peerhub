@@ -242,9 +242,10 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
     open_row = state in ("run", ORPHAN_RUNNING) or (state == "overdue" and expires_at >= now - ALERT_WINDOW_S)
     peer = display_text(r["peer_id"], 64, secrets) or "?"
     lead = _lead(caller, secrets) if caller is not None and r["wsgen_match"] else None
-    local_lead = state == "run" and caller is not None and _local_process_domain(caller)
+    local_lead = caller is not None and _local_process_domain(caller)
     if not r["is_detail"]:
         return {"state": state, "peer": peer, "lead": lead,
+                "alive": _liveness_of(caller, liveness or ask_alive, probe)[0] if caller is not None and local_lead and state == "run" else None,
                 "_local_lead": local_lead, "_delivery": r["delivery_id"] if r["wsgen_match"] else None} if open_row else None
 
     try:
@@ -396,6 +397,7 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
     additional_running: list[dict[str, Any]] = []
     session_claims: dict[str, str] = {}
     running_leads: dict[str, bool | None] = {}
+    local_callers: set[str] = set()
     tick = time.monotonic()
     for r in rows:
         if r["seq"] is None:  # scope coverage without a delivery
@@ -407,6 +409,8 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
             local_lead = ask.pop("_local_lead")
             (built if r["is_detail"] else additional_running).append(ask)
             if gen_reason is None and r["wsgen_match"] and not r["sup"] and r["claim_generation"] == r["c_generation"]:
+                if local_lead and ask["lead"] is not None:
+                    local_callers.add(ask["lead"]["key"])
                 if ask["state"] == "run":
                     session_claims[str(r["delivery_id"])] = "active"
                     if local_lead and ask["lead"] is not None:
@@ -452,6 +456,13 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
         "_active_deliveries": [did for did in active_deliveries if did is not None],
         "_session_claims": session_claims,
         "_running_leads": running_leads,
+        "_local_callers": local_callers,
+        "_run_health": {"run": sum(a["state"] == "run" for a in all_running),
+                        "overdue": sum(a["state"] == "overdue" for a in all_running),
+                        "orphan": sum(a["state"] == ORPHAN_RUNNING for a in all_running),
+                        "stalled": sum(a.get("stall") is True for a in all_running),
+                        "stall_unknown": sum(a["state"] == "run" and a.get("stall") is None for a in all_running),
+                        "caller_unknown": sum(a["lead"] is None for a in all_running)},
         "leads": list(leads.values()),  # still keyed: `_merge_leads` merges, orders and removes the digest
         "counts": {"running": len(all_running), "overdue": sum(1 for a in all_running if a["state"] == "overdue"),
                    "by_peer": dict(sorted(Counter(a["peer"] for a in all_running).items())),
@@ -495,7 +506,9 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
     A lead gets `session` (or None); a session without caller rows is a lead of its own, labelled by its name, else its
     folder, else `?`. Order: a session at LEAD_CONTEXT_MARK_PCT or more that is alive; leads with a session; more running
     asks; the newer of the last activity and the last ask; the id."""
-    by_key = {item["key"]: {k: v for k, v in item.items() if k != "key"} for item in sessions}
+    local_callers = data.pop("_local_callers", set())
+    by_key = {item["key"]: {k: v for k, v in item.items() if k not in {"key", "_requires_caller"}}
+              if not item.get("_requires_caller") or item["key"] in local_callers else None for item in sessions}
     leads: list[dict[str, Any]] = data["leads"]
     for lead in leads:
         lead["_key"] = lead.pop("key")
@@ -503,7 +516,7 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
         if "_codex_registration" in lead and lead["session"] is None:
             lead["registration_reason"] = "no_registered_session"
         lead.pop("_codex_registration", None)
-    leads += [{"label": item.get("name") or item.get("folder") or "?", "tool": "cc", "id": key[:8], "_key": key, "running": 0,
+    leads += [{"label": (item or {}).get("name") or (item or {}).get("folder") or "?", "tool": "cc", "id": key[:8], "_key": key, "running": 0,
                "asks_24h": 0, "last_ask_at": None, "session": item} for key, item in by_key.items()]
 
     def rank(lead: dict[str, Any]) -> tuple[int, int, int, float, str]:

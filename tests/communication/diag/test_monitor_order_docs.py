@@ -14,13 +14,13 @@ MONITOR_DOC = "docs/monitor.md"
 def test_docs_list_the_frame_sections_in_the_code_order() -> None:
     text = (ROOT / MONITOR_DOC).read_text(encoding="utf-8")
     flat = " ".join(text.split())
-    expected = "POOLS, RUNNING, SESSIONS, SYSTEM and RECENT below the header"
+    expected = "POOLS and RUNNING before live SESSIONS"
     assert expected in flat, f"{MONITOR_DOC}: {expected} not found"
 
 
 def test_monitor_docs_list_expanded_details_in_catalog_order() -> None:
     text = (ROOT / MONITOR_DOC).read_text(encoding="utf-8")
-    expected = "opens ATTN and DB details, lists every loaded pool and adds quota, peer, execution, session, usage and context details"
+    expected = "opens DB detail, any alerts, and every loaded pool. Peer, execution, session, usage and context details follow"
     assert expected in " ".join(text.split())
 
 
@@ -38,12 +38,9 @@ def _flat(path: str) -> str:
 
 
 def test_docs_name_the_height_order_and_shrink_order_of_the_document() -> None:
-    from peerhub.cli.monitor_document import SHRINK_ORDER
-
     text = _flat(MONITOR_DOC)
-    assert "POOLS, RUNNING, SESSIONS, SYSTEM and RECENT below the header" in text
-    assert "POOLS_CAP counts rows and admits whole families" in text
-    assert f"Blocks shrink in this order: {', '.join(SHRINK_ORDER)}." in text
+    assert "Whole pool families count toward the eight-row pool cap" in text
+    assert "gives up notes and history before prioritizing complete pool families and running work" in text
 
 
 def test_docs_list_every_viewport_key_of_the_live_watch() -> None:

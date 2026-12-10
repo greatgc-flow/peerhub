@@ -30,69 +30,47 @@ def frame_for(members: dict[str, list[str]]) -> dict[str, Any]:
 
 
 def pool_lines(screen: str) -> list[str]:
-    """The pool lines of a frame; in an --expand frame the QUOTA details (below the compact POOLS block, #412)."""
-    lines = screen.splitlines()
-    start = next((i for i, line in enumerate(lines) if "QUOTA [" in line), 0)
-    return [line for line in lines[start:] if re.search(r"^\s*(?:\w+ +)?(?:[└├]─ |[`|]- )?(?:[\w:-]+:)?(?:C|F|X)-\d+[HD] {2,}", ANSI_ESCAPE.sub("", line))  # a same-named row of another account reads `acct:C-7D`
-            and not line.lstrip().startswith(("Columns", "STATE", "cc STALE"))]
+    """Select table rows, excluding the inline evidence and POOLS notes."""
+    return [line for line in screen.splitlines() if re.search(
+        r"^ (?:\w+ +| +)?(?:[└├]─ |[\x60|]- )?(?:[\w:-]+:)?(?:C|F|X)-\d+[HD] {2,}",
+        ANSI_ESCAPE.sub("", line))]
 
 
 def _view(expand: bool) -> str:
-    """The view of a pin that does not name one: the grouped --expand layout (the profile tree, the 8-cell bar) is the
-    plain view's; a compact frame keeps the default rich view. The rich --expand frame starts with the compact POOLS
-    block and has its own pins here and in test_monitor_expand_rich.py."""
     return "plain" if expand else "rich"
 
 
-def detail_lines(screen: str) -> list[str]:
-    """The pool lines of the QUOTA details of a rich --expand frame (the lines below its `QUOTA [` rule)."""
-    lines = screen.splitlines()
-    start = next(i for i, line in enumerate(lines) if "QUOTA [" in line)
-    return pool_lines("\n".join(lines[start + 1:]))
-
-
-# #374 F5: the profile-containment tree, folded n/a suffixes and blank lines between peers stay in --expand. The compact
-# POOLS shows a 5-hour row under its 7-day pool in compact mode when it binds (test_monitor_activity_view.py).
-# The QUOTA tree pins below run for --expand only.
 EXPAND_ONLY = pytest.mark.parametrize("expand", [True])
 
 
 @EXPAND_ONLY
 @pytest.mark.parametrize("unicode", [False, True])
-def test_equal_sets_three_windows_and_equal_window_containment(expand: bool, unicode: bool) -> None:
+def test_weekly_family_nests_short_window_and_limited_pool(expand: bool, unicode: bool) -> None:
     frame = frame_for({"cc.effort": ["C-5H", "C-7D", "C-30D"],
                        "cc.fable": ["C-5H", "C-7D", "C-30D", "F-7D"]})
     screen = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=180, expand=expand)
     rows = pool_lines(screen)
     assert len(rows) == 4
-    assert [re.search(r"[CF]-\d+[HD]", row)[0] for row in rows] == ["C-30D", "C-7D", "F-7D", "C-5H"]  # type: ignore[index]
+    assert [re.search(r"[CF]-\d+[HD]", row)[0] for row in rows] == ["C-30D", "C-7D", "C-5H", "F-7D"]  # type: ignore[index]
     tee, end = ("├─", "└─") if unicode else ("|-", "`-")
-    assert end + " C-7D" in rows[1] and "   " + tee + " F-7D" in rows[2]
-    assert "   " + end + " C-5H" in rows[3]
-    assert rows[0].startswith("cc ") and all(not row.startswith("cc ") for row in rows[1:])
-    # Independent rule oracle: the shown F-7D parent must be C-7D, not its sibling C-5H.
-    assert rows[2].index("F-7D") == rows[3].index("C-5H") > rows[1].index("C-7D")
-    expected_parent = {"C-30D": None, "C-7D": "C-30D", "F-7D": "C-7D", "C-5H": "C-7D"}
-    stack: list[str] = []
-    root_column = rows[0].index("C-30D")
-    for row in rows:
-        match = re.search(r"[CF]-\d+[HD]", row)
-        assert match is not None
-        depth = (match.start() - root_column) // 3
-        assert (stack[depth - 1] if depth else None) == expected_parent[match[0]]
-        stack[depth:] = [match[0]]
+    assert rows[0].startswith(" cc C-30D") and rows[1].startswith(" cc C-7D")
+    assert tee + " C-5H" in rows[2] and end + " F-7D" in rows[3]
+    assert rows[2].index("C-5H") == rows[3].index("F-7D") > rows[1].index("C-7D")
+    assert "limited by C-7D (own 40%)" in rows[3]
+    assert re.search(r"  parent C-7D [·|] own 40% left", screen)
 
 
 @pytest.mark.parametrize("members,expected", [
     ({"cc.a": ["C-7D", "C-5H"], "cc.b": ["C-7D", "F-7D"], "cc.c": ["F-7D"]}, ["C-7D", "C-5H", "F-7D"]),
     ({"cc.a": ["C-7D", "C-5H"], "cc.b": ["C-30D", "C-5H"]}, ["C-30D", "C-7D", "C-5H"]),
 ])
-def test_crossing_or_ambiguous_peer_is_flat(members: dict[str, list[str]], expected: list[str]) -> None:
+def test_crossing_profiles_keep_short_windows_with_their_weekly_family(members: dict[str, list[str]], expected: list[str]) -> None:
     frame = frame_for(members)
-    for expand in (True,):  # the tree is --expand only (#374 F5)
+    for expand in (False, True):
         screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=180, expand=expand)
         rows = pool_lines(screen)
-        assert not any("|-" in row or "`-" in row for row in rows)
+        assert any("\x60- C-5H" in row for row in rows)
+        assert all(row.startswith(" cc ") for row in rows if "C-5H" not in row)
         assert [re.search(r"[CF]-\d+[HD]", row)[0] for row in rows] == expected  # type: ignore[index]
 
 
@@ -104,22 +82,23 @@ def test_equal_sets_equal_windows_are_roots_without_name_tiebreak(expand: bool) 
 
 
 @EXPAND_ONLY
-def test_tied_shortest_parents_make_the_whole_peer_flat(expand: bool) -> None:
+def test_short_window_uses_its_weekly_family_when_profiles_are_tied(expand: bool) -> None:
     frame = frame_for({"cc.a": ["C-5H", "C-7D", "F-7D"]})
     rows = pool_lines(mv.render_grouped_frame(frame, view=_view(expand), unicode=False, expand=expand, width=180))
-    assert len(rows) == 3 and all("|-" not in row and "`-" not in row for row in rows)
+    assert len(rows) == 3
+    assert " cc C-7D" in rows[0] and "\x60- C-5H" in rows[1] and " cc F-7D" in rows[2]
 
 
 @EXPAND_ONLY
-def test_minimal_profile_superset_wins_before_shorter_window(expand: bool) -> None:
+def test_short_window_without_a_weekly_family_stays_a_root(expand: bool) -> None:
     frame = frame_for({"cc.a": ["C-5H", "C-30D", "F-7D"], "cc.b": ["F-7D"]})
     rows = pool_lines(mv.render_grouped_frame(frame, view=_view(expand), unicode=False, expand=expand, width=180))
     assert [re.search(r"[CF]-\d+[HD]", row)[0] for row in rows] == ["C-30D", "C-5H", "F-7D"]  # type: ignore[index]
-    assert "`- C-5H" in rows[1] and "`- F-7D" not in rows[2]
+    assert all(row.startswith(" cc ") for row in rows)
 
 
 @EXPAND_ONLY
-def test_g_flat_fallback_uses_shared_cells(expand: bool) -> None:
+def test_weekly_family_rows_use_shared_cells(expand: bool) -> None:
     frame = frame_for({"cc.a": ["C-7D", "C-5H"], "cc.b": ["C-7D", "F-7D"], "cc.c": ["F-7D"]})
     rows = pool_lines(mv.render_grouped_frame(frame, view="plain", unicode=False, width=180, expand=expand))
     # C1/G: the unanchored fixture has reserve and reset. M5 lists configured profiles.
@@ -173,7 +152,9 @@ def test_hidden_unavailable_children_preserve_quota_numbers(expand: bool, width:
             item.update(state="ABSENT", reason="not reported by provider", measurements=None)
     before = json.dumps(frame, sort_keys=True)
     screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=width, expand=expand)
-    assert "C-5H" not in screen and "F-7D" not in screen
+    for pool in ("C-5H", "F-7D"):
+        assert all(pool not in row for row in pool_lines(screen))
+        assert pool in screen  # the absent-window reason is available under POOLS
     assert "30%" in screen if width >= 60 else True  # narrower expanded tables may drop REM whole
     assert all(monitor_layout.cell_width(line) < width for line in screen.splitlines())
     assert json.dumps(frame, sort_keys=True) == before
@@ -181,7 +162,7 @@ def test_hidden_unavailable_children_preserve_quota_numbers(expand: bool, width:
 
 @EXPAND_ONLY
 @pytest.mark.parametrize("with_peers", [False, True])
-def test_peer_spacing_yields_before_data_and_labels_only_first_row(expand: bool, with_peers: bool) -> None:
+def test_expanded_pools_stay_dense_and_label_each_family_root(expand: bool, with_peers: bool) -> None:
     frame = frame_for({"cc.a": ["C-5H", "C-7D"]})
     rows = frame["groups"]["capacity"]["data"]["observations"]
     rows.extend([{**item, "peer_id": "cx", "pool_ref": item["pool_ref"].replace("cc:C", "cx:X")} for item in rows[:]])
@@ -190,33 +171,36 @@ def test_peer_spacing_yields_before_data_and_labels_only_first_row(expand: bool,
         frame["selected_groups"].append("peers")
         frame["groups"]["peers"] = {"status": "OK", "data": {"peers": [
             {"peer_id": peer} for peer in ("cc", "cx")]}}
-    # #412: the blank line between peers belongs to the QUOTA details; POOLS (the compact block above) has none, and a
-    # bounded height cuts the frame from the bottom, never a separator out of the middle of a table
     full = mv.render_grouped_frame(frame, view="plain", unicode=False, width=100, height=200, expand=expand)
     lines = [line for line in full.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
-    cx_index = next(i for i, row in enumerate(lines) if row.startswith("cx "))
-    assert lines[cx_index - 1] == "" and "\n\n" not in "\n".join(lines[:next(i for i, l in enumerate(lines) if "QUOTA [" in l)])
+    pools = pool_lines(full)
+    assert len(pools) == 4 and "\n\n" not in full
+    assert pools[0].startswith(" cc C-7D") and pools[2].startswith(" cx X-7D")
+    assert all("\x60-" in pools[i] for i in (1, 3))
     for height in range(len(lines) + 2, 3, -1):
         screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=100, height=height, expand=expand)
         assert len(screen.splitlines()) < height
-        if 5 + monitor_layout.FRAME_TRAILING_ROWS < height <= len(lines):
+        kept = [line for line in screen.splitlines()
+                if not line.startswith(("+", "Coverage:", f"{monitor_links.GUIDE_TEXT}: "))]
+        body = [line for line in lines if not line.startswith("Coverage:")]
+        if 9 + monitor_layout.FRAME_TRAILING_ROWS < height and kept != body:
             assert "rows hidden" in screen
-        kept = [line for line in screen.splitlines() if not line.startswith(("+", "Coverage:", f"{monitor_links.GUIDE_TEXT}: "))]
-        original = iter(lines)
-        assert all(line in original for line in kept if line)  # optional top rows can shrink
+        original = iter(body)
+        assert all(line in original for line in kept)
 
 
 @pytest.mark.parametrize("reason,detail", [
     ("disabled by provider", "disabled by provider"),
     ("not reported by provider; plan=pro", "not reported (plan pro)"),
 ])
-def test_expanded_unavailable_child_is_hidden(reason: str, detail: str) -> None:
+def test_expanded_unavailable_child_has_a_note_without_a_table_row(reason: str, detail: str) -> None:
     frame = frame_for({"cc.a": ["C-7D", "C-5H"], "cc.b": ["C-7D", "C-5H", "F-7D"]})
     item = next(item for item in frame["groups"]["capacity"]["data"]["observations"]
                 if item["pool_ref"].endswith("F-7D"))
     item.update(state="ABSENT", reason=reason, measurements=None)
     screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=180, expand=True)
-    assert "F-7D" not in screen and detail not in screen
+    assert all("F-7D" not in row for row in pool_lines(screen))
+    assert f"cc F-7D {detail}" in screen
 
 
 @pytest.mark.parametrize("state", ["mystery", "UNAVAILABLE"])
@@ -226,7 +210,7 @@ def test_c1_unmeasured_zero_uses_unknown_state_and_dim_colour(state: str, monkey
     frame["groups"]["capacity"]["data"]["observations"][0].update(
         state=state, last_measurements={"remaining_fraction": 0})
     screen = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=True)
-    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ ?\x1b[0m") == 2
+    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ ?\x1b[0m") == 1
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -237,9 +221,9 @@ def test_c1_explicit_stale_without_ttl_keeps_the_stale_reserve(expand: bool, mon
     item.update(state="STALE", ttl_seconds=None, last_measurements={"remaining_fraction": 0})
     screen = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=expand)
     assert f"\x1b[{monitor_layout.RICH_SGR['out']}m" not in screen
-    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ aged\x1b[0m") == (2 if expand else 1)
+    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ aged\x1b[0m") == 1
     if expand:
-        assert "cc last observed C-5H; STALE:window" in screen
+        assert "last observed: cc:C-5H" in screen
         assert screen.count("next: peerhub observation refresh") == 1
         assert "next: peerhub observation refresh --peers cc" in screen
 
@@ -265,7 +249,8 @@ def test_unavailable_root_has_no_marker(expand: bool, monkeypatch: pytest.Monkey
     frame["groups"]["capacity"]["data"]["observations"][0].update(
         state="ABSENT", reason="not reported by provider", measurements=None)
     screen = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=expand)
-    assert "POOLS 0" in ANSI_ESCAPE.sub("", screen) and "C-5H" not in screen
+    assert "POOLS 0" in ANSI_ESCAPE.sub("", screen) and not pool_lines(screen)
+    assert ("C-5H" in screen) == expand
 
 
 def parse_monitor(argv: list[str]) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
@@ -316,10 +301,9 @@ def test_tree_height_sweep_keeps_bounds_and_never_shows_child_without_parent(exp
             screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=width, height=height, expand=expand)
             assert len(screen.splitlines()) < height
             assert all(monitor_layout.cell_width(line) < width for line in screen.splitlines())
-            pools, _, quota = screen.partition("QUOTA [")
-            assert "C-7D" not in quota or "C-30D" in quota
+            pools = "\n".join(pool_lines(screen))
+            assert "\x60- C-7D" not in pools or "C-30D" in pools
             assert "C-5H" not in pools or "C-7D" in pools
-            assert "C-5H" not in quota or "C-7D" in quota
     assert frame == before
 
 
@@ -345,7 +329,7 @@ def test_duplicate_pool_names_keep_each_observations_capacity(expand: bool, monk
     compact = mv.render_grouped_frame(frame, view="plain", unicode=False, width=180)  # each keeps its own value
     assert " 5%" in compact and "87%" in compact and "10%" in compact
     rich = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=expand)
-    quota_rows = [row for row in detail_lines(rich) if "C-7D" in row]
+    quota_rows = [row for row in pool_lines(rich) if "C-7D" in row]
     assert len(quota_rows) == 2
     for row, state, left, colour in zip(quota_rows, ("▼ low", "● ok"), ("5%", "87%"), ("warn", "ok")):
         assert re.search(rf"{state}.*{left}", ANSI_ESCAPE.sub("", row))
@@ -367,15 +351,15 @@ def test_error_evidence_keeps_alarm_colour(expand: bool, monkeypatch: pytest.Mon
     frame = frame_for({"cc.a": ["C-5H"]})
     frame["groups"]["capacity"]["data"]["observations"][0].update(state="ERROR", measurements=None)
     screen = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=expand)
-    cell = f"\x1b[{monitor_layout.RICH_SGR['bad']}m○ ?\x1b[0m"  # P21: the palette's bad, in POOLS and in the QUOTA details
-    assert screen.count(cell) == (2 if expand else 1)
+    cell = f"\x1b[{monitor_layout.RICH_SGR['bad']}m○ ?\x1b[0m"
+    assert screen.count(cell) == 1
     if expand:  # the compact state word hides the evidence state: a note names it
-        assert "cc C-5H evidence ERROR" in ANSI_ESCAPE.sub("", screen)
+        assert re.search(r"^ cc C-5H .*\n(?:  .*\n)*?  evidence ERROR$", ANSI_ESCAPE.sub("", screen), re.MULTILINE)
         assert screen.count("next: peerhub observation refresh") == 1
         assert "next: peerhub observation refresh --peers cc" in screen
         plain = mv.render_grouped_frame(frame, view="plain", color=True, unicode=False, width=180, expand=True)
         assert "\x1b" not in plain
-        assert "cc C-5H evidence ERROR" in plain  # C1 keeps the evidence in the QUOTA notes.
+        assert re.search(r"^ cc C-5H .*\n(?:  .*\n)*?  evidence ERROR$", plain, re.MULTILINE)
 
 
 @pytest.mark.parametrize("remaining,low", [(.05, True), (LOW_QUOTA_FRACTION, True), (LOW_QUOTA_FRACTION + .01, False)])
@@ -406,7 +390,7 @@ def test_deep_tree_two_column_fallback_stays_in_public_viewport(expand: bool, un
 
 @pytest.mark.parametrize("width", [82, 83])
 @pytest.mark.parametrize("unicode", [False, True])
-def test_expanded_separators_show_at_exact_full_fit_and_yield_below_it(width: int, unicode: bool) -> None:
+def test_expanded_table_is_dense_at_and_below_exact_full_fit(width: int, unicode: bool) -> None:
     frame = frame_for({"cc.a": ["C-5H", "C-7D"]})
     observations = frame["groups"]["capacity"]["data"]["observations"]
     observations.extend({**item, "peer_id": "cx", "pool_ref": item["pool_ref"].replace("cc:C", "cx:X")}
@@ -416,7 +400,7 @@ def test_expanded_separators_show_at_exact_full_fit_and_yield_below_it(width: in
     frame["groups"]["peers"] = {"status": "OK", "data": {"peers": [{"peer_id": p} for p in ("cc", "cx")]}}
     before = deepcopy(frame)
     roomy = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=200, expand=True)
-    assert "\n\n" in roomy and "rows hidden" not in roomy
+    assert "\n\n" not in roomy and "rows hidden" not in roomy
     data_lines = [line for line in roomy.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
     exact_height = len(data_lines) + monitor_layout.FRAME_TRAILING_ROWS
     exact = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=exact_height, expand=True)
@@ -424,15 +408,16 @@ def test_expanded_separators_show_at_exact_full_fit_and_yield_below_it(width: in
     for height in range(exact_height - 2, exact_height):  # below it the bottom goes, with a count (#412)
         screen = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=height, expand=True)
         assert len(screen.splitlines()) < height and "rows hidden" in screen
-        assert "\n\n" in screen  # the separators of the QUOTA details stay
+        assert "\n\n" not in screen
     assert frame == before
 
 
 @pytest.mark.parametrize("height", [1, 2, 3])
-def test_tiny_heights_keep_the_verdict_and_title_when_they_fit(height: int) -> None:
+def test_tiny_heights_keep_the_title_and_db_status_when_they_fit(height: int) -> None:
     frame = frame_for({"cc.deepthink": ["C-5H", "C-7D"], "cc.fable": ["F-7D", "C-7D"]})
     screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=100, height=height, expand=True)
     lines = screen.splitlines()
     assert len(lines) == (2 if height >= 3 else 0)
     if lines:
-        assert lines[0].startswith("OK? (alerts not read)") and lines[1].startswith("PeerHub Monitor")
+        assert lines[0].startswith("PeerHub") and lines[0].endswith("0 alerts?")
+        assert lines[1] == "DB unknown ok"

@@ -241,7 +241,7 @@ def test_bare_monitor_renders_default_session_and_execution_groups(tmp_path, mon
             assert frame["snapshot"]["available_groups"] == list(GROUP_IDS)
             assert {"sessions", "execution"} <= set(frame["snapshot"]["groups"])
     else:
-        assert output.startswith(("OK", "ATTN")) and "\nRUNNING 0\n" in output and "\nPOOLS " in output
+        assert output.startswith("PeerHub ") and "\nRUNNING 0\n" in output and "\nPOOLS " in output
         assert "SESSIONS [Tokens]" in output and "EXECUTION [" not in output and "delivery (sampled)" not in output
         assert '"groups"' not in output
 
@@ -376,9 +376,9 @@ def test_bare_monitor_default_tty_uses_grouped_sections(tmp_path, monkeypatch):
                         lambda *a, **kw: {"status": "OK", "observations": [], "warnings": []})
     db = _db(tmp_path)
     assert main(["--db", str(db), "monitor", "--view", "rich", "--cycles", "1"]) in (0, 4)
-    rendered = output.getvalue()
-    assert "RUNNING 0" in rendered and "POOLS 0" in rendered
-    assert "SESSIONS [" in rendered and "EXECUTION [" in rendered
+    rendered = re.sub(r"\x1b\]8;[^\x1b]*\x1b\\|\x1b\[[0-9;?]*[A-Za-z]", "", output.getvalue())
+    assert "0 running" in rendered and "RUNNING 0" in rendered and "POOLS 0" in rendered
+    assert "DB explicit ok" in rendered  # header line 2; the rich TTY frame positions rows with cursor moves
     assert "QUOTA [" not in rendered
     assert '"groups"' not in rendered
 
@@ -497,8 +497,8 @@ def test_monitor_snapshot_plain_view_renders_group_heading(tmp_path, capsys):
     db = _db(tmp_path)
     assert _run(db, "--snapshot", "--group", "store", "--view", "plain") == 0
     output = capsys.readouterr().out
-    # #374: `store` owns no compact section; lines 1-2 say what was not read and when
-    assert output.startswith("OK? (asks, quota, accounts, facts not read)") and "\nPeerHub Monitor " in output
+    assert "0 alerts?" in output.splitlines()[0]
+    assert output.splitlines()[1] == "DB explicit ok"
     assert "STORE [OK]" not in output
     assert '"groups"' not in output
 
@@ -608,7 +608,9 @@ def test_terminal_capability_and_cleanup(tmp_path, monkeypatch, view, tty, vt, e
     else:
         assert "\x1b" not in out
     assert len(calls) == ((2 if ending == "normal" else 1) if tty else 0)
-    assert out.count("PeerHub") >= ((3 if tty else 2) if ending == "normal" else 1)
+    assert "PeerHub " in out
+    if not (tty and vt):
+        assert out.count("PeerHub ") == (3 if tty and ending == "normal" else 2 if tty or ending == "normal" else 1)
 
 
 def test_grouped_watch_emits_initial_and_cycle_frames_with_redirected_output(tmp_path, monkeypatch, capsys):
@@ -807,7 +809,9 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
                  "--group", "store"]) in (0, 4)
     assert len(reads) == 3  # initial frame plus two completed collection cycles
     assert len(refreshes) == 2
-    assert "PeerHub Monitor" in output.getvalue()
+    rendered = re.sub(r"\x1b\]8;[^\x1b]*\x1b\\|\x1b\[[0-9;?]*[A-Za-z]", "", output.getvalue())
+    assert "PeerHub " in rendered and "schema " not in rendered
+    assert "DB explicit ok" in rendered
     assert len(geometry_calls) >= 4
 
 
@@ -1087,7 +1091,9 @@ def test_monitor_hides_unavailable_pools_in_human_frames_and_keeps_json_evidence
     layout = "--expand" if expand else "--compact"
     assert main([*args, layout]) == 0
     screen = capsys.readouterr().out
-    assert "C-5H" not in screen and "POOLS 2" in screen
+    assert "POOLS 2" in screen
+    assert not re.search(r"(?m)^ +(?:cc|`-) C-5H +(?:aged|ok|fast|low|out|\?)", screen)
+    assert ("C-5H not reported" in screen) is expand
 
     if not live:
         assert main([*args, "--json"]) == 0
@@ -1121,7 +1127,7 @@ def test_monitor_expand_snapshot_shows_top_sessions_and_discloses_the_rest(tmp_p
     code = main(["--db", str(db), "monitor", "--snapshot", "--group", "sessions", "--view", "plain"])
     assert code == 0
     out = capsys.readouterr().out
-    assert out.startswith("OK? (") and "sessions >=" not in out
+    assert "0 alerts?" in out.splitlines()[0] and "sessions >=" not in out
     assert "sess_0001" not in out
 
     # Snapshot with --expand (0.29.2): a per-peer summary counts all 4, the three most-used sessions (ties by handle)
@@ -1171,12 +1177,11 @@ def test_human_monitor_exits_0_on_a_store_that_never_had_a_quota_refresh(tmp_pat
     assert _run(_never_refreshed_db(tmp_path), "--view", "plain", *args) == 0
     out, err = capsys.readouterr()
     assert "diag_unavailable" not in err and "could not be read" not in err
-    assert out.startswith("OK? (") and "quota, accounts, facts not read" in out.splitlines()[0]
-    if "--expand" in args:
-        assert "source capacity: no quota evidence" in out and "Quota capacity: no observations" in out
-        assert "QUOTA [ERROR]" not in out and "database read failed" not in out
-    else:
-        assert "\nPOOLS 0 [?]\nno quota evidence; next: peerhub observation refresh\n" in out
+    assert "0 alerts?" in out.splitlines()[0]
+    assert "POOLS 0 [?]" in out and "no quota evidence" in out
+    assert "peerhub observation refresh" in out
+    assert "ATTN details" not in out and "database read failed" not in out
+
 
 
 @pytest.mark.parametrize("args", [("--snapshot", "--group", "capacity"), ("--snapshot",), ("--cycles", "1"),
@@ -1222,7 +1227,9 @@ def test_damaged_observation_tables_stay_an_error_for_the_human_monitor(tmp_path
     assert _run(db, "--view", "plain", *args) == 4
     out, err = capsys.readouterr()
     assert "[diag_unavailable] Monitor evidence could not be read; next: peerhub diag health" in err
-    assert out.startswith("ATTN 1? | store: capacity: OperationalError") and "\nDB:" in out  # a long path wraps after `DB:`
+    assert "ATTN 1?" in out.splitlines()[0]
+    assert out.splitlines()[1] == "DB explicit partial (capacity)"
+    assert "OperationalError: database read failed" in out
 
 
 def test_an_incompatible_schema_keeps_its_own_message_and_code_for_the_human_monitor(tmp_path, capsys):
@@ -1321,27 +1328,23 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
     refreshing = [frame for frame in frames if frame["state"] == "REFRESHING"]
     assert len(countdown) >= 140 and len(refreshing) == 2 and len(frames) == len(countdown) + len(refreshing) + 3
 
-    def verdict(frame: Frame) -> str:
-        line = frame["text"].splitlines()[0]
-        text, suffix = line.rsplit("  ", 1)
-        assert re.fullmatch(rf"PeerHub {re.escape(__version__)} \| \d{{2}}:\d{{2}}Z", suffix), frame
-        return text.rstrip()
-
-    for frame in frames:  # one payload, one moment: line 1 names the pool with the state its POOLS row shows
+    def pool_state(frame: Frame) -> str:
         lines = frame["text"].splitlines()
-        if expand:  # the QUOTA table of --expand has no display state (a stale row has no REM); line 1 is ok or aged
-            assert any(" X-7D " in line for line in lines[2:]), frame
-            assert verdict(frame).endswith(("min quota 12% cx X-7D ok", "min quota 12% cx X-7D aged")), frame
-            continue
-        state = next(line for line in lines[2:] if " cx X-7D " in line).split()[2]
-        assert state in ("ok", "aged") and verdict(frame).endswith(f"min quota 12% cx X-7D {state}"), frame
-    # the pool passes its TTL (300 s) during the countdown: both lines turn to `aged` in the same redraw
-    states = [verdict(frame).rsplit(" ", 1)[1] for frame in countdown if frame["read"] == 2]
+        assert re.match(rf"PeerHub {re.escape(__version__)} \| \d{{2}}:\d{{2}}Z", lines[0]), frame
+        rows = [line for line in lines if re.match(r"^ cx X-7D +(?:ok|aged) ", line)]
+        assert len(rows) == 1 and "12%" in rows[0], frame
+        assert "QUOTA [" not in frame["text"], frame
+        return rows[0].split()[2]
+
+    for frame in frames:
+        assert pool_state(frame) in ("ok", "aged")
+    # The pool passes its TTL (300 s) during the countdown.
+    states = [pool_state(frame) for frame in countdown if frame["read"] == 2]
     assert states[0] == "ok" and states[-1] == "aged" and states == sorted(states, reverse=True)
     assert all(frame["elapsed"] is not None for frame in countdown + refreshing)
     # the REFRESHING frame is that payload at its age then, not the payload as it was read 150 s earlier
     last = refreshing[-1]
-    assert last["elapsed"] == pytest.approx(150.0) and verdict(last).endswith("cx X-7D aged")
+    assert last["elapsed"] == pytest.approx(150.0) and pool_state(last) == "aged"
 
 
 

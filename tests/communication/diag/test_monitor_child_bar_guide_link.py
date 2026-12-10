@@ -136,8 +136,8 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
     shown: list[int] = []
     for width in range(32, 145):
         screen = render(tree(), color=True, unicode=unicode, expand=True, width=width)
-        quota = next(line for line in ANSI_ESCAPE.sub("", screen).splitlines() if line.lstrip().startswith("PEER POOL"))
-        columns.append(len(quota.split()))  # QUOTA shows AGE, which both tables claim
+        heading = next(line for line in ANSI_ESCAPE.sub("", screen).splitlines() if "POOLS 2" in line)
+        columns.append(len(heading.split()))
         top = screen.split("\ngap vs ", 1)[0]
         child, parent = ANSI_ESCAPE.sub("", row(top, "C-5H")), ANSI_ESCAPE.sub("", row(top, "C-7D"))
         child_bar = re.findall(f"[{re.escape(cfull)}{re.escape(cempty)}]{{4,}}", child)
@@ -161,21 +161,21 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
 
 def test_expand_plain_quota_bar_distinguishes_child_from_parent() -> None:
     screen = render(tree(), view="plain", unicode=False, expand=True, width=180)
-    child, parent = row(screen[screen.index("PEER"):], "C-5H"), row(screen[screen.index("PEER"):], "C-7D")
+    child, parent = row(screen, "C-5H"), row(screen, "C-7D")
     child_bar = re.search(r"\blow +([=|:-]+)(?= )", child)
     parent_bar = re.search(r"(?<= )[#|:.]+(?= )", parent)
     assert child_bar and parent_bar
     assert len(child_bar[1]) == len(parent_bar[0]) > monitor_format.BAR_CELLS
     assert "=" in child_bar[1] and "#" in parent_bar[0]
     uni = render(tree(), view="plain", unicode=True, expand=True, width=180)
-    uni_child = row(uni[uni.index("PEER"):], "C-5H")
+    uni_child = row(uni, "C-5H")
     assert "▬" in uni_child and "█" not in uni_child
 
 
 # ---- the Guide link --------------------------------------------------------------------------------------------------
 
 def title_line(screen: str) -> str:
-    return screen.splitlines()[1]
+    return screen.splitlines()[0]
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -187,7 +187,7 @@ def test_guide_link_sits_at_the_right_end_of_the_title_line(monkeypatch: pytest.
     assert line.count(OPEN) == 1 and line.count(CLOSE) == 1 and f"{OPEN}Guide{CLOSE}" in line
     assert line.endswith(CLOSE)
     visible = ANSI_ESCAPE.sub("", line)
-    assert visible.startswith("PeerHub Monitor") and visible.endswith(" Guide") and monitor_layout.cell_width(visible) == 99
+    assert visible.startswith("PeerHub") and visible.endswith(" Guide") and monitor_layout.cell_width(visible) == 99
     assert visible_len(line) == monitor_layout.cell_width(line) == 99  # both width helpers ignore the link bytes
 
 
@@ -299,28 +299,37 @@ def test_truncation_never_cuts_inside_a_link() -> None:
 
 
 @pytest.mark.parametrize("expand", [False, True])
-def test_narrow_width_fits_the_status_around_the_whole_link(monkeypatch: pytest.MonkeyPatch, expand: bool) -> None:
+def test_narrow_width_preserves_the_title_and_one_guide(monkeypatch: pytest.MonkeyPatch, expand: bool) -> None:
     monkeypatch.setenv("PEERHUB_GUIDE_URL", URL)
     for width in range(12, 130):
         plain = render(tree(), expand=expand, width=width)
         linked = render(tree(), links=True, expand=expand, width=width)
+        guide_line = f"{monitor_links.GUIDE_TEXT}: {URL}"
         flat = OSC.sub("", linked).splitlines()
-        base = [line for line in plain.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
-        assert [line for i, line in enumerate(flat) if i != 1] == [line for i, line in enumerate(base) if i != 1], width
+        base = [line for line in plain.splitlines() if line != guide_line]
+        body = [line for line in flat[1:] if line != guide_line]
+        assert body == base[1:], width
         has_guide = OPEN in title_line(linked)
         assert title_line(linked).count(OPEN) == title_line(linked).count(CLOSE) == int(has_guide)
         assert linked.count("\x1b]8;id=") == linked.count(CLOSE)
         assert all(monitor_layout.cell_width(line) < width for line in flat)
         if has_guide:
-            assert flat[1].endswith(" " + monitor_links.GUIDE_TEXT)
-            assert monitor_layout.cell_width(flat[1]) == (min(100, width) if not expand else width) - 1
-        elif width >= 40:
-            pytest.fail("Guide link missing despite room beside DB")
+            assert flat[0].endswith(" " + monitor_links.GUIDE_TEXT)
+            assert guide_line not in flat
+            assert monitor_layout.cell_width(flat[0]) == (min(100, width) if not expand else width) - 1
+        else:
+            assert flat[0] == base[0]
+            assert flat.count(guide_line) == int(len(guide_line) < width)
+            available = (min(100, width) if not expand else width) - 1
+            assert available - monitor_layout.cell_width(base[0]) < len(monitor_links.GUIDE_TEXT) + 2
 
 
-def test_link_requires_room_for_the_status_separator_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_link_requires_room_for_the_title_separator_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEERHUB_GUIDE_URL", URL)
-    width = monitor_layout.cell_width("[DB:unknown]" + monitor_links.GUIDE_TEXT) + 2
+    # At these widths the title fits in its shortest form, with both facts intact.
+    title = title_line(render(tree(), width=26))
+    assert "? running" in title and "0 alerts?" in title
+    width = monitor_layout.cell_width(title + monitor_links.GUIDE_TEXT) + 2
     assert OPEN not in title_line(render(tree(), links=True, width=width))
     assert OPEN in title_line(render(tree(), links=True, width=width + 1))
 

@@ -49,7 +49,9 @@ def test_expired_reading_is_retired_and_does_not_age_header(age, reset, expanded
     payload = _payload([], [expired, pool("ag", "G-7D", .64)], selected_groups=["capacity"], read_at=NOW)
     screen = render_grouped_frame(payload, view="plain", width=100, expand=expanded)
     assert "X-30D" not in screen
-    assert "quota age 10s" in screen and "quota 12d old" not in screen
+    assert "POOLS 1" in screen and "G-7D" in screen and "quota 12d old" not in screen
+    if expanded:
+        assert "age 10s" in screen
 
 
 @pytest.mark.parametrize("expanded", [False, True])
@@ -70,14 +72,16 @@ def test_redraw_retires_exhaustion_alert_and_peer_summary(expanded, mapped):
         return render_grouped_frame(frame, view="plain", width=120, expand=expanded)
 
     before = render(payload)
-    assert "pool_out: cx X-7D" in before and "pool_out: cc C-7D" in before
+    assert "ATTN 2" in before.splitlines()[0]
     if expanded:
+        assert "pool_out: cx X-7D" in before and "pool_out: cc C-7D" in before
         assert f"cx  quota: {format_left_percent(0.0)} (X-7D)" in before
     for frame in ({**payload, "display_elapsed_seconds": 21}, {**payload, "read_at": NOW + 21}):
         screen = render(frame)
-        assert "pool_out: cc C-7D" in screen
+        assert "ATTN 1" in screen.splitlines()[0]
         assert "pool_out: cx X-7D" not in screen
         if expanded:
+            assert "pool_out: cc C-7D" in screen
             assert ("cx  quota: incomplete" if mapped else f"cx  quota: {format_left_percent(0.64)} (X-30D)") in screen
     assert payload == original
 
@@ -91,11 +95,15 @@ def test_stored_relative_reset_expires_from_observation_time(expanded):
     payload = _payload([], [relative, pool("ag", "G-7D", .64)], selected_groups=["capacity"])
     options = dict(view="plain", width=120, expand=expanded)
     before = render_grouped_frame(payload, **options)
-    assert "X-30D" in before and "quota age 1m" in before
+    assert "X-30D" in before and "POOLS 2" in before
+    if expanded:
+        assert "age 1m" in before
     payload["display_elapsed_seconds"] = 6
     screen = render_grouped_frame(payload, **options)
     assert "X-30D" not in screen
-    assert "quota age 16s" in screen
+    assert "POOLS 1" in screen and "G-7D" in screen
+    if expanded:
+        assert "age 16s" in screen
 
 
 @pytest.mark.parametrize("expanded", [False, True])
@@ -107,7 +115,7 @@ def test_hidden_duplicate_does_not_change_gap_or_parentage(expanded):
     payload = _payload([], observations, selected_groups=["capacity"], configured_profiles=PROFILES)
     screen = render_grouped_frame(payload, view="plain", width=150, expand=expanded)
     assert "gap vs X-7D (pp): C-7D -23.0" in screen
-    assert len(re.findall(r"(?m)^\s+└─ C-5H\s", screen)) == (2 if expanded else 1)
+    assert len(re.findall(r"(?m)^ +└─ C-5H +", screen)) == 1
     assert "C-7D n/a" not in screen
 
 
@@ -126,7 +134,7 @@ def wide_notes_payload() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("view", ["plain", "rich"])
-def test_wide_parent_limit_stays_after_family_in_both_tables(view):
+def test_wide_parent_limit_stays_after_family_with_own_values_in_detail(view):
     payload = wide_notes_payload()
     note = "limited by C-7D (own 14%)"
     screen = strip(render_grouped_frame(payload, view=view, width=190, expand=True))
@@ -134,12 +142,12 @@ def test_wide_parent_limit_stays_after_family_in_both_tables(view):
     left_end = header.index("LEFT") + len("LEFT")
     rows = [line for line in screen.splitlines()
             if re.match(r"^\s*(?:\w+ +)?(?:[└├]─ )?F-7D {2,}", line)]
-    assert len(rows) == 2, screen
-    family = FAMILIES["F"]
-    assert all(row.index(f"{family}: ") < row.index(note) for row in rows)
-    assert rows[0].index("%") + 1 == left_end
-    assert re.search(re.escape(note) + r" +\d+s$", rows[-1]), rows[-1]
-    assert screen.count(note) == len(rows)
+    assert len(rows) == 1, screen
+    row = rows[0]
+    assert row.index(f"{FAMILIES['F']}: ") < row.index(note)
+    assert row.index("%") + 1 == left_end
+    assert screen.count(note) == 1
+    assert "parent C-7D · own 14% left, pace +3.00 pp" in screen
     assert all(cell_width(line) < 190 for line in screen.splitlines())
     narrow = render_grouped_frame(payload, view="plain", width=65, unicode=False, expand=True)
     assert re.search(r"(?m)^ *limited by C-7D \(own 14%\)$", narrow)
@@ -169,11 +177,11 @@ def test_rich_wide_header_aligns_with_cells_for_two_digit_pool_count():
 def test_bar_keeps_its_room_at_intermediate_widths(width, family):
     screen = render_grouped_frame(wide_notes_payload(), view="plain", unicode=False, width=width, expand=True)
     rows = [line for line in screen.splitlines() if re.match(r"^ ?cc C-7D {2,}", line)]
-    assert len(rows) == 2
-    for row in rows:
-        bar = re.search(r"[#.|]+", row)
-        assert bar and (len(bar[0]) >= BAR_MIDDLE_CELLS if family else len(bar[0]) > BAR_CELLS)  # + FAMILY's unfilled cells
-        assert bool(re.search(r"claude: .*[+]\d+", row)) == family
+    assert len(rows) == 1
+    row = rows[0]
+    bar = re.search(r"[#.|]+", row)
+    assert bar and (len(bar[0]) >= BAR_MIDDLE_CELLS if family else len(bar[0]) > BAR_CELLS)
+    assert bool(re.search(r"claude: .*[+]\d+", row)) == family
 
 
 @pytest.mark.parametrize("view,unicode", [("rich", True), ("rich", False), ("plain", False)])
@@ -188,11 +196,15 @@ def test_pool_visibility_by_layout(view, unicode, expand_mode, height):
     screen = render_grouped_frame(payload, **options)
     assert re.search(r"POOLS 2\b", screen)
     assert "(+" not in screen.split("POOLS 2", 1)[1].splitlines()[0]
-    assert all(name not in screen for name in ("X-30D", "C-5H", "A-7D", "X-5H"))
+    for peer, name in (("cx", "X-30D"), ("cc", "C-5H"), ("ag", "A-7D"), ("cx", "X-5H")):
+        assert not re.search(rf"(?m)^ +{peer} {name} +", screen)
+        if expand_mode:
+            assert f"{peer} {name} not reported (plan prolite)" in screen
+        else:
+            assert name not in screen
     assert all(name in screen for name in ("C-7D", "X-7D"))
     if expand_mode:
         assert "PEERS [" in screen
-    assert "plan prolite: no" not in screen
     gap = next(line for line in screen.splitlines() if line.startswith("gap vs "))
     assert "C-7D -23.0" in gap and "A-7D" not in gap
 
@@ -203,19 +215,25 @@ def test_expanded_peers_shows_measured_short_window_without_unavailable_family_n
     screen = render_grouped_frame(payload, view="plain", width=140, expand=True)
     peers = screen.split("PEERS [", 1)[1]
     assert f"quota: {format_left_percent(0.3)} (G-5H)" in peers
-    assert "3P-5H" not in screen and "plan prolite: no 5h window" not in screen
+    assert "3P-5H" not in peers and "plan prolite: no 5h window" not in peers
+    assert "ag 3P-5H not reported (plan prolite)" in screen.split("PEERS [", 1)[0]
 
 
 @pytest.mark.parametrize("view", ["plain", "rich"])
 @pytest.mark.parametrize("expanded", [False, True])
 def test_plan_omitted_windows_stay_hidden_after_their_ttl(view, expanded):
-    # R-plan-omitted-na: a window the plan omits stays ABSENT (n/a) after its TTL, so both views keep hiding it.
+    # R-plan-omitted-na: the detail note stays ABSENT after its TTL and never becomes an aged or unknown row.
     payload = na_payload(selected_groups=["capacity"])
     for item in payload["groups"]["capacity"]["data"]["observations"]:
         if item["state"] == "ABSENT":
             item["age_seconds"] = 86400
     screen = render_grouped_frame(payload, view=view, width=140, expand=expanded)
-    assert "C-5H" not in screen and "X-30D" not in screen and "observation refresh" not in screen
+    for peer, name in (("cc", "C-5H"), ("cx", "X-30D")):
+        if expanded:
+            assert [line for line in screen.splitlines() if name in line] == [f"{peer} {name} not reported (plan prolite)"]
+        else:
+            assert name not in screen
+    assert "observation refresh" not in screen
 
 
 @pytest.mark.parametrize("expanded", [False, True])
@@ -236,7 +254,9 @@ def test_all_unavailable_pools_have_no_empty_tables_or_legend(view, expanded):
     payload = _payload([], [absent("ag", "A-7D")], selected_groups=["capacity"])
     screen = render_grouped_frame(payload, view=view, width=150, expand=expanded)
     assert "POOLS 0" in screen
-    assert all(text not in screen for text in ("A-7D", "PACE(pp)", "PEER POOL", "gap vs ", "no quota evidence"))
+    assert all(text not in screen for text in ("PACE(pp)", "PEER POOL", "gap vs ", "no quota evidence"))
+    notes = [line for line in screen.splitlines() if "A-7D" in line]
+    assert notes == (["ag A-7D not reported (plan prolite)"] if expanded else [])
 
 
 def test_measured_child_is_visible_without_its_unavailable_parent():
@@ -244,10 +264,10 @@ def test_measured_child_is_visible_without_its_unavailable_parent():
     payload["groups"]["capacity"]["data"]["observations"] = [
         pool("cc", "C-5H", .30), absent("cc", "C-7D"), pool("cx", "X-7D", .42), absent("cx", "X-30D")]
     screen = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
-    quota = screen.split("QUOTA [", 1)[1]
-    rows = [line for line in quota.splitlines() if "C-5H" in line]
-    assert len(rows) == 1 and rows[0].startswith("cc C-5H")
-    assert "C-7D" not in quota
+    quota = screen.splitlines()
+    rows = [line for line in quota if "C-5H" in line]
+    assert len(rows) == 1 and rows[0].lstrip().startswith("cc C-5H")
+    assert [line for line in quota if "C-7D" in line] == ["cc C-7D not reported (plan prolite)"]
 
 
 def test_aged_and_unknown_pools_stay_visible():

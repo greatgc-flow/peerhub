@@ -48,7 +48,7 @@ class _MonitorHelpFormatter(argparse.HelpFormatter):
 def _lead_reader(**facts: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The lead sessions of the registered Claude Code folders (#376 A-1); looked up at call time, so tests isolate it."""
     from peerhub.extensions import lead_sessions
-    return lead_sessions.read_leads(lead_sessions.lead_dirs(os.environ), **facts)
+    return lead_sessions.read_leads(lead_sessions.lead_dirs(os.environ), include_headless=True, **facts)
 
 
 def register_monitor_parser(subparsers: Any) -> None:
@@ -183,6 +183,18 @@ def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> 
     # The caller workspace and both owner files are part of the cache key.
     peers = sorted(dispatch_exclusions())
     return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
+
+
+def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    from peerhub.cli.monitor_view import decision_payload
+
+    path = Path(payload["store_selection"]["path"]).resolve()
+    workspace = path.parent.parent if path.parent.name == ".peerhub" else path.parent
+    try:
+        profiles = _cached_profiles(str(workspace), _profile_fingerprints(workspace))
+    except (OSError, ValueError):
+        profiles = []
+    return decision_payload(payload, profiles)
 
 
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool, nearest_store: str | None = None) -> dict[str, Any]:
@@ -356,6 +368,7 @@ def _open_keys(trace: KeyTrace) -> KeyReader | None:
 
 def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
     """Emit selected grouped snapshots while retaining quota refresh cadence and safety stops."""
+    from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
     from peerhub.cli.store_select import report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -399,7 +412,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             with storage_errors():
                 return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                             lead_reader=_lead_reader,
-                                            efficiency=expand and not args.json, sample_system=not watch_system)
+                                            efficiency=expand and not args.json, sample_system=not watch_system,
+                                            decision_evidence=args.json)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
                     "errors": {"schema": "SchemaVersionError"}}
@@ -498,8 +512,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         if before is not None and key_trace is not None:
             key_trace.view(cause, before, focus.trace_view(), repainted=repainted)
 
-    def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
+    def emit(cycle: int, phase: str, refresh: dict[str, Any], *,
+             refresh_outcomes: dict[str, Any] | None = None) -> int:
         payload = read_frame()
+        if refresh_outcomes is not None:
+            payload["_refresh_outcomes"] = refresh_outcomes
         if output.live and refresh.get("status") not in (None, "NOT_STARTED"):
             warnings = refresh.get("warnings", [])
             warning_count = len(cast(list[Any], warnings)) if isinstance(warnings, list) else 0
@@ -508,13 +525,15 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             if warning_count:
                 payload["refresh_warnings"] = warnings
         if args.json:
+            payload = monitor_json_payload(payload)
             print(json.dumps({"schema_version": "2.0", "cycle": cycle, "phase": phase, "refresh": refresh,
                               "snapshot": payload}, ensure_ascii=True, separators=(",", ":")), flush=True)
         else:
             write_frame(payload)
         return read_code(payload)
 
-    def redraw(state: str | None = None, *, live_refresh: dict[str, Any] | None = None) -> None:
+    def redraw(state: str | None = None, *, live_refresh: dict[str, Any] | None = None,
+               refresh_outcomes: dict[str, Any] | None = None) -> None:
         """Redraw the latest activity and age the quota facts since their full read, consistently in line 1 and POOLS."""
         if last_payload is None:
             return
@@ -524,12 +543,12 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         display["display_elapsed_seconds"] = max(0.0, monotonic() - last_frame_monotonic)
         if live_refresh is not None:
             display["_live_refresh"] = live_refresh
+        if refresh_outcomes is not None:
+            display["_refresh_outcomes"] = refresh_outcomes
         write_frame(display)
 
     def watch_live() -> int:
         nonlocal last_payload, focus, key_trace, key_enabled
-        from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
-
         collect = auto_probe
         peers = tuple(cast(list[str], getattr(args, "peers", list(QUOTA_CAPABLE_PEERS))))
         required = required_quota_pools(args.db, peers) if collect else dict.fromkeys(peers, set[str]())
@@ -612,6 +631,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):
                     job = RefreshJob.start(args, due, required=required,
                                            retry=tuple(peer for peer in due if schedule.failed(peer)))
+                    if job is None:
+                        schedule.deferred(due, now)
                     job_started = now
                 if last_payload is not None:
                     last_payload["refresh_warnings"] = warnings
@@ -620,7 +641,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     "next_in": schedule.next_in(now) if collect else None,
                     "peers": job.peers if job is not None else (), "elapsed": now - job_started,
                     "failed_ago": schedule.failed_ago(now), "retry_in": schedule.retry_in(now),
-                })
+                }, refresh_outcomes=schedule.outcomes(now, active=job.peers if job is not None else (),
+                                                       started=job_started) if collect else None)
                 if stop:
                     return 1
                 if payload is not None and read_code(payload) == 6:
@@ -645,11 +667,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 return code
         done = 0
         last_refresh_code = 0
+        scripted_schedule: RefreshSchedule | None = None
         next_deadline = monotonic() + args.interval
         while True:
             if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
                 return 5
             result = None
+            refresh_outcomes = None
             if auto_probe:
                 result = refresh_monitor_quota(args, (lambda: redraw("REFRESHING")) if output.live else None)
             if result is not None:
@@ -667,9 +691,19 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     else:
                         print(message, file=sys.stderr, flush=True)
                     return 1
+                if scripted_schedule is None:
+                    scripted_schedule = RefreshSchedule(required_quota_pools(args.db, args.peers))
+                readings = read_quota_readings(args.db)
+                now = monotonic()
+                scripted_schedule.update(readings, now)
+                scripted_schedule.completed(args.peers, result, now)
             else:
                 refresh = {"skipped": True}
-            code = emit(done, "complete", refresh)
+            if scripted_schedule is not None:
+                # Scripted watches keep their interval and do not use the live cooldown.
+                refresh_outcomes = {peer: {**row, "retry_in_s": None}
+                                    for peer, row in scripted_schedule.outcomes(monotonic()).items()}
+            code = emit(done, "complete", refresh, refresh_outcomes=refresh_outcomes)
             done += 1
             if code == 6:
                 return code
@@ -718,7 +752,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
             before = getattr(args, "session_before", None)
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                            lead_reader=_lead_reader, efficiency=expand and not args.json,
-                                           session_after=getattr(args, "session_after", None),
+                                           session_after=getattr(args, "session_after", None), decision_evidence=args.json,
                                            **({"session_before": before} if before is not None else {}))
     except SessionPageError as exc:
         error_line("invalid_session_cursor", str(exc), "peerhub monitor --snapshot --json")
@@ -737,7 +771,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     payload["preference"] = preference
     payload["store_selection"] = {"path": args.db, "source": getattr(args, "db_source", "unknown")}
     if args.json:
-        print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
+        print(json.dumps(monitor_json_payload(payload), ensure_ascii=True, separators=(",", ":")))
     else:
         _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
     if _read_failed(payload) or payload["status"] == "FAILED":
