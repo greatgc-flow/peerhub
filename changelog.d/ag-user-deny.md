@@ -1,0 +1,1 @@
+- Preserve user deny rules in agy per-ask settings, keep PeerHub's allow grant, and refuse asks when the user settings cannot be read or parsed (#884).

@@ -100,10 +100,12 @@ Git paths must be relative to the workspace, with no glob, drive, leading slash 
 `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 
-The shipped grant covers only `gh --version`. A writable-mode check on agy 1.5.25
-recorded user deny precedence. A live check is pending for the report that per-ask
-`--settings` permissions may replace the user's allow and deny lists on agy 1.5.24
-and later. [Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
+On agy 1.5.27, per-ask `--settings` replaces the user's permission lists. PeerHub
+copies `permissions.deny` unchanged from `~/.gemini/antigravity-cli/settings.json`
+and uses only its own allow rules. An unreadable or invalid settings file,
+including a malformed deny list, causes PeerHub to refuse the ask before launch.
+An absent file leaves the ask with no extra deny rules.
+[Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
@@ -126,8 +128,7 @@ matches the grant is reported as `user deny rule or unknown`. The argv
 transport and streams without matching permission evidence report that the
 command text is unavailable.
 **COMMANDS** in a worker brief lists the exact commands the task authorizes.
-Commands outside the shipped grant need a matching allow rule in agy's `settings.json`. On Windows, use `cmd` syntax. PeerHub never passes
-`--dangerously-skip-permissions` (#195). Use direct asks for writable
+PeerHub never passes `--dangerously-skip-permissions` (#195). Use direct asks for writable
 `ag` work so every turn can carry `--writable` and `--expect-paths`. Batch
 cannot carry `--expect-paths`. See the [collaboration playbook](../collaboration.md)
 for the lead and CI boundary.

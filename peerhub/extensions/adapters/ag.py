@@ -7,12 +7,13 @@ import re
 import string
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
-from peerhub.extensions.runtime_contract import RuntimeTargetError, unique_json_object
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
 # #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
@@ -213,6 +214,34 @@ def _cause_part(text: str) -> str:
     return f" ({cause})" if cause else ""
 
 
+def _reject_settings_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _user_deny_rules() -> list[str]:
+    # Match the agy user settings location documented in docs/permissions.md (GEMINI_DIR is ignored).
+    path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    try:
+        settings: object = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object,
+                                      parse_constant=_reject_settings_constant)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise PrespawnError(f"cannot read agy user settings file {path}") from None
+    except (ValueError, RecursionError):
+        raise PrespawnError(f"invalid JSON in agy user settings file {path}") from None
+
+    if not isinstance(settings, dict):
+        raise PrespawnError(f"agy user settings file {path} must contain a JSON object")
+    permissions = cast(dict[str, object], settings).get("permissions", {})
+    if not isinstance(permissions, dict):
+        raise PrespawnError(f"permissions in agy user settings file {path} must be an object")
+    deny = cast(dict[str, object], permissions).get("deny", [])
+    if not isinstance(deny, list) or not all(isinstance(rule, str) for rule in cast(list[object], deny)):
+        raise PrespawnError(f"permissions.deny in agy user settings file {path} must be an array of strings")
+    return cast(list[str], deny)
+
+
 class AgSpec(common.ProviderSpec):
     supports_web = True
     include_tools_in_prompt = True
@@ -315,7 +344,10 @@ class AgSpec(common.ProviderSpec):
         for directory in add_dirs:
             a += ["--add-dir", directory]
         allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
-        a += ["--settings", json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))]
+        permissions = {"allow": allow}
+        if deny := _user_deny_rules():
+            permissions["deny"] = deny
+        a += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:

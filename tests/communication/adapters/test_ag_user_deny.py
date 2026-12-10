@@ -1,0 +1,78 @@
+"""Pin the user deny rules carried in agy's per-ask settings (#884)."""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.runtime_contract import PrespawnError
+
+
+@pytest.fixture
+def settings_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("GEMINI_DIR", str(tmp_path / "ignored"))
+    path = tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
+    path.parent.mkdir(parents=True)
+    return path
+
+
+def _payloads() -> list[str]:
+    return [argv[argv.index("--settings") + 1] for argv in (
+        AgSpec().argv(None, None, "question"),
+        AgSpec.stream_argv(None, None, writable=True, web=True),
+    )]
+
+
+def test_user_deny_is_carried_and_user_allow_is_ignored(settings_path: Path) -> None:
+    baseline = _payloads()
+    deny = [r"read_file(private\résumé.txt)", "command(regex:^gh --version$)", r"read_file(private\résumé.txt)"]
+    settings_path.write_text(json.dumps({"permissions": {"allow": ["command(*)"], "deny": deny}}), encoding="utf-8")
+
+    for original, payload in zip(baseline, _payloads(), strict=True):
+        expected = json.loads(original)
+        expected["permissions"]["deny"] = deny
+        assert payload == json.dumps(expected, separators=(",", ":"))
+
+
+def test_absent_settings_adds_no_deny(settings_path: Path) -> None:
+    assert not settings_path.exists()
+    absent = _payloads()
+    assert all(json.loads(payload)["permissions"].keys() == {"allow"} for payload in absent)
+    for settings in ({}, {"permissions": {"allow": ["command(*)"], "deny": []}}):
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
+        assert _payloads() == absent
+
+
+@pytest.mark.parametrize(("content", "reason"), [
+    ('{"permissions":', "invalid JSON"),
+    ('{"unrelated":NaN}', "invalid JSON"),
+    ('{"permissions":{"deny":["command(*)"],"deny":[]}}', "invalid JSON"),
+    ('[]', "must contain a JSON object"),
+    ('{"permissions":null}', "must be an object"),
+    ('{"permissions":{"deny":"command(*)"}}', "must be an array of strings"),
+    ('{"permissions":{"deny":[null]}}', "must be an array of strings"),
+    (None, "cannot read"),
+], ids=["json", "non-json-constant", "duplicate-deny", "root-type", "permissions-type", "deny-type", "rule-type",
+        "unreadable"])
+def test_invalid_settings_refuses_before_launch(
+    settings_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None, reason: str,
+) -> None:
+    if content is None:
+        settings_path.mkdir()
+    else:
+        settings_path.write_text(content, encoding="utf-8")
+    monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
+
+    def unexpected_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("agy was launched with invalid user settings")
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", unexpected_launch)
+    target = CliRuntimeTarget("ag", settings_path.parent, command=["fake-agy"])
+    with pytest.raises(PrespawnError) as error:
+        list(target.deliver("session", SimpleNamespace(body="question"), []))
+    assert str(settings_path) in str(error.value)
+    assert reason in str(error.value)
