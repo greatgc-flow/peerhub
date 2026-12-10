@@ -8,6 +8,38 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-10
+
+- Add cross-view checks for the sealed audit fixture and regressions that reject unledgered fields and incorrect workflow SHAs.
+- Both ag modes grant the exact `gh --version` command and tell the model to search with `rg` without a path argument, using `-g GLOB` to narrow the search.
+- Tighten CLI help wording: short root and diag/monitor usage lines, named subcommand lists in missing-subcommand errors, clearer cursor, offset and actor-reference text, separate example lines in `diag quota --help`, ASCII-safe `monitor --view` help, and non-empty `diag --plan --brief` and `result` lookup messages.
+- Add help-only provider CLI scans for Codex, Antigravity and Claude Code, with version checks and drift reports that point to affected adapter and model-default references.
+- Retry the pinned host upgrade after PyPI verification when pip reports that the exact release is missing. Keep the first attempt's 300-second timeout, recheck the host version and leases before retrying, and print a pinned resume command when the 180-second retry budget is exhausted (#850).
+- Live monitor loads retained sessions when navigation crosses the cached boundary and keeps those pages scoped to the selected store. Expanded sections can be collapsed and reopened, and closing a detail pane returns to the current row and scroll position after a refresh or resize.
+- Document collaboration examples for interrupted work, review disagreement, denied capabilities and resource limits; clarify Windows cx tempfile ACL and cc junction boundaries, and add an evidence-first procedure for moved workspace roots.
+- Re-verify all four packaged cx profiles on `codex` 0.175.0 (defaults revision `2026-12-10.1`). Each profile returned `PONG` with its existing model and effort.
+- Record `PONG` probes for `ag.sonnet` and `ag.opus` on `agy` 1.5.27. The packaged ag version stays unchanged until the G-pool ag profiles are probed on the same version.
+- Re-verify all 15 packaged cx, ag and cc profiles on `codex` 0.175.0, `agy` 1.5.27 and `claude` 2.1.337 (defaults revision `2026-12-10.2`). Each returned `PONG` with its existing binding, and the packaged ag observed version advances to 1.5.27.
+- Match Codex and Claude quota readings by a fingerprint of the authenticated account, so fresh captures remain usable across config roots for the same login. Fall back to a config-root fingerprint when identity is unavailable and treat previous root-scoped captures as aged when the account fingerprint becomes available (#856, #863).
+- Name the profiles’ actual blockers in an empty `diag --plan --pick`, including unverified pool mappings and account scope mismatches. The compact plan shows elapsed resets and uses consistent quota precision and units (#857, #877).
+- `diag --plan` no longer shows `?` for every cc and cx pool when other config roots (other `CODEX_HOME` or `CLAUDE_CONFIG_DIR` values) refresh the same pools more often than this one (#852). The reader's own last reading stays visible as `aged` with its age, however old, and another scope's newer report no longer retires this scope's windows as plan-omitted.
+- `observation refresh --peers` now names the rejected value and the accepted space-separated form (`--peers cx cc ag`, or `codex claude agy`) instead of listing `cx/codex` labels that read like argument values.
+- Residual audit packets are sealed in private staging and verified after publication. On Windows, both the published directory and its descendants inherit permissions from the approved parent. Packets include the diagnostic plan sources and explicit field evidence instructions. Ingest accepts a prose preamble before the bound reply header and names the expected batch in mismatch errors (#862, #881).
+- Residual audit capture creates missing output parents and uses the fixture clock for peer registration. Native visual comparisons normalize temporary fixture database paths while retaining the original evidence (#879).
+- Fix `field-check` to verify packet-local evidence and source IDs in existing sealed field ingests (#871).
+- `residual_view_field field-check --annotation-capture` accepts a full lane-A capture, so a recapture that adds native frames reuses the earlier capture's ingests for unchanged cases.
+- `residual_view_field merged-b` verifies packet-local source IDs and evidence lines in visual ingests and accepts baseline annotation captures missing only their recorded pending native frames (#879).
+- `residual_view_field merged-b` uses the latest verdict matching each case's visual identity and seals superseded verdicts and any `--waivers` that tie reviewed defects to tracking issues.
+- `merged-b` counts a waiver as used only when the final proof row carries it, and rejects a review verdict ingest listed twice.
+- Make residual view audit captures host-independent: sandbox store discovery and settings lookups, normalize sandbox paths, and expect rc 4 from `diag permissions` in the empty sandbox.
+- Capture A2 and B without frames: native TTY cases are recorded as `pending_native` and `check` reports the lane incomplete (`--require-complete` fails).
+- Add offline audit tooling to seal synthetic CLI cases, capture versioned view evidence, stage reader packets, and validate attributed audit replies.
+- Add offline residual view checks that bind field annotations to exact Git trees and symbol digests, verify paired workflows, and require merged-tree visual verdicts for changed CLI cases.
+- `diag --plan` explains scoped quota failures and shows the last same-scope reserve, age and reset for reference (#852).
+- The monitor marks same-scope fallback readings as aged and hides reserves from a confirmed different scope.
+- Writable asks retain invocation-scoped output activity and bounded worktree comparisons for stall triage (#841). Writer registrations use the local PeerHub cache. If registration, the claim, or provider tree exit cannot be verified, the comparison is unknown.
+- `diag running` and monitor flag running asks after 10 minutes without observed output when liveness, clock and timeout evidence support it. Stall status is unknown outside Windows and Linux. `result` shows saved workspace comparisons on the matching delivery, including holds. Read-only cx asks explain `--add-dir` rejection before launch, including in compact output (#841, #853).
+
 ## [0.37.0] - 2026-12-09
 
 - ag command grants deny Windows device names (`CON`, `nul.txt`, `sub/COM1`, `LPT1.log`, `nul:.txt`) as the last name of a Git path and of the path part of a `python -m pytest` or `pyright` argument or `--name=` option value (before `::`), because reading one can hang. To keep the rules short, a few rare 3- and 4-character names such as `col` and `pol` are denied too. pytest and pyright arguments and option values may no longer start with `@`, `-`, `//` or a backslash, end in a backslash, or hold a `:` outside a `::` node ID or a leading `no:`, and `-c` and `-p` take their value as a separate argument (#815).

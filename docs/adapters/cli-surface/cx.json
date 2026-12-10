@@ -1,0 +1,1532 @@
+{
+  "commands": {
+    "": {
+      "env_vars": [
+        "APPROVAL_POLICY",
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_ID",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--ask-for-approval": "<APPROVAL_POLICY>",
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--no-alt-screen": null,
+        "--no-daemon": null,
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--search": null,
+        "--strict-config": null,
+        "--version": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-V": null,
+        "-a": "<APPROVAL_POLICY>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "e367a85802f229d1db31f60384133c8d1f42f6e0572e35f3eda902f09188d017"
+    },
+    "agents": {
+      "env_vars": [
+        "ENV_ID",
+        "ENV_VAR"
+      ],
+      "flags": {
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--help": null,
+        "--no-alt-screen": null,
+        "--no-daemon": null,
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "-C": "<DIR>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "45775fcd1949f27f1a6934fda7450be513f39359d245bb79530214be68a91299"
+    },
+    "app": {
+      "env_vars": [
+        "DOWNLOAD_URL_OVERRIDE"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--download-url": "<DOWNLOAD_URL_OVERRIDE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "42fc074242b6fdf0419cb0231b8b25e1f8ac3a9a18793aee146522e31abfdd0b"
+    },
+    "app-server": {
+      "env_vars": [
+        "STARTUP_CLIENT_INFO"
+      ],
+      "flags": {
+        "--analytics-default-enabled": null,
+        "--cloud-skills-snapshot": "<PATH>",
+        "--code-mode-host": "<URL>",
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--listen": "<URL>",
+        "--print-startup-config": null,
+        "--startup-client-info": "<STARTUP_CLIENT_INFO>",
+        "--startup-oauth": null,
+        "--startup-sign-out": null,
+        "--stdio": null,
+        "--strict-config": null,
+        "--ws-audience": "<AUDIENCE>",
+        "--ws-auth": "<MODE>",
+        "--ws-issuer": "<ISSUER>",
+        "--ws-max-clock-skew-seconds": "<SECONDS>",
+        "--ws-shared-secret-file": "<PATH>",
+        "--ws-token-file": "<PATH>",
+        "--ws-token-sha256": "<HEX>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "19123c9b5421cc34497375a89696e676eb1fbfdda3d86f0079d2a5ecc51a9f61"
+    },
+    "app-server daemon": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "7b417bb8abaadec9507e70d66c8fded73e2d9597b84b23c997bcad527e911afb"
+    },
+    "app-server daemon bootstrap": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--remote-control": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "e3cbf8c4ef4020fc0c34bf88e3faca8006e78ba04646aa6c2565d7e0bb65d2a6"
+    },
+    "app-server daemon disable-remote-control": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "2bf0c6366f584f1d46093d65059570cfb2c6f9604c36c81a218486e8462120e7"
+    },
+    "app-server daemon enable-remote-control": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "ceb5bccbad20fa796c2a610c2a0dcdc34b9d90b3da4ca6b86845381ca5b67e7f"
+    },
+    "app-server daemon restart": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "85cdf5d9cf30a99018e32b893ad6e559ea2c4a5aea56da2526e0dea38136e758"
+    },
+    "app-server daemon start": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "330518148ad4f7ed6f802e16ffe4e0634c323c8761b97c94bc3bda9a81ef390d"
+    },
+    "app-server daemon stop": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "a592f9007207ba0d5d15b7f5ac00e1ddc30c077ca8036cf4c150b29de3202022"
+    },
+    "app-server daemon update": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--from-cli": null,
+        "--help": null,
+        "--yes": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-y": null
+      },
+      "help_sha256": "39a7487e72193c07432d90c4aeec2eef05e5a36828f5de1defdaa0e91854cca8"
+    },
+    "app-server daemon version": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "86f8f17aead46e366341eda3d92f7c85afb74dc28d9ce6484d554d08195afef8"
+    },
+    "app-server generate-json-schema": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--experimental": null,
+        "--help": null,
+        "--out": "<DIR>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-o": "<DIR>"
+      },
+      "help_sha256": "8069c3fb90f01f64d3956c2dc5b11766eda7ac9ceba315fad25182f732b8a637"
+    },
+    "app-server generate-ts": {
+      "env_vars": [
+        "PRETTIER_BIN"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--experimental": null,
+        "--help": null,
+        "--out": "<DIR>",
+        "--prettier": "<PRETTIER_BIN>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-o": "<DIR>",
+        "-p": "<PRETTIER_BIN>"
+      },
+      "help_sha256": "cf95611fbee9f01b83226ba7a98bddee9ddbbb4f9b5bfc356b03645fff8994f8"
+    },
+    "app-server proxy": {
+      "env_vars": [
+        "SOCKET_PATH"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--sock": "<SOCKET_PATH>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "937f84e13d95b51e977480660f6854471457fcac1a00df0ab6c8dd8ac32dcfd6"
+    },
+    "archive": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--cd": "<DIR>",
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--strict-config": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "f059c65c00a4cb422053f45d46857d0a98bf5082a75d46ca6f38437a050287cf"
+    },
+    "completion": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "85562369d01e2c40b6169d8215060f8f76694004b562bedad111066b687ef18c"
+    },
+    "debug": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "9c40eff81fe1dd774d648d3661144efa10abab51377175eb2e7951bfcc7affd6"
+    },
+    "debug app-server": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "1843e1ea462222cea0cf855248db45efb2b5680606f7465b29e17914bc1effd3"
+    },
+    "debug app-server send-message-v2": {
+      "env_vars": [
+        "USER_MESSAGE"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "ed27e29dee06e15fa01f0146b09782b193ef31c34b4ef9d1c8a87398e0bbc009"
+    },
+    "debug models": {
+      "env_vars": [],
+      "flags": {
+        "--bundled": null,
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "65166995492235bdda28e7a1169fd7cfd8f88bf1e6cece0025e0322e44633876"
+    },
+    "debug prompt-input": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>..."
+      },
+      "help_sha256": "cd25e1086d5280464c357a03ff76977c469eba1d24e1c33f2f2ac600ba276926"
+    },
+    "delete": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--cd": "<DIR>",
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--force": null,
+        "--help": null,
+        "--image": "<FILE>...",
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--strict-config": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "a0be93e6c8299c05c9d44d3d719fb660d25ceb78ab25052ee9bf45da9049fb95"
+    },
+    "doctor": {
+      "env_vars": [],
+      "flags": {
+        "--all": null,
+        "--ascii": null,
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--network-only": null,
+        "--no-color": null,
+        "--summary": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "1d37a2f8104054f12daf33e131d7ad96d124a36cf5474cbce87f1ea1ca9f3238"
+    },
+    "e": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_ID",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--color": "<COLOR>",
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>...",
+        "--json": null,
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--oss": null,
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--version": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-V": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-o": "<FILE>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "22555ab434b291e22368b13b56dd051647f98d6078068f76528334a053e34276"
+    },
+    "e fork": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>",
+        "--json": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>",
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "2034a1fa1c8ca1e7529aba4cf92a434641b8cd19fbdb3d1efb7b1c44ff4b0fb4"
+    },
+    "e resume": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--all": null,
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>",
+        "--json": null,
+        "--last": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>",
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "a6c93598157451144d864aada5a856dfe5eae5c76552d5553341edcee64ad27c"
+    },
+    "e review": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR"
+      ],
+      "flags": {
+        "--base": "<BRANCH>",
+        "--cloud": null,
+        "--commit": "<SHA>",
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--json": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--title": "<TITLE>",
+        "--trust": null,
+        "--uncommitted": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "5deb623dfd9253affb8f655122e02435197b09e3bf71aa368abf209443488156"
+    },
+    "exec": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_ID",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--color": "<COLOR>",
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>...",
+        "--json": null,
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--oss": null,
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--version": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-V": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-o": "<FILE>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "22555ab434b291e22368b13b56dd051647f98d6078068f76528334a053e34276"
+    },
+    "exec fork": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>",
+        "--json": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>",
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "2034a1fa1c8ca1e7529aba4cf92a434641b8cd19fbdb3d1efb7b1c44ff4b0fb4"
+    },
+    "exec resume": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--all": null,
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--image": "<FILE>",
+        "--json": null,
+        "--last": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--trust": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>",
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "a6c93598157451144d864aada5a856dfe5eae5c76552d5553341edcee64ad27c"
+    },
+    "exec review": {
+      "env_vars": [
+        "CODEX_HOME",
+        "ENV_ID",
+        "ENV_VAR"
+      ],
+      "flags": {
+        "--base": "<BRANCH>",
+        "--cloud": null,
+        "--commit": "<SHA>",
+        "--config": "<key=value>",
+        "--cyber-access-program": "<PROGRAM>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--ephemeral": null,
+        "--help": null,
+        "--ignore-rules": null,
+        "--ignore-user-config": null,
+        "--json": null,
+        "--model": "<MODEL>",
+        "--output-last-message": "<FILE>",
+        "--output-schema": "<FILE>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--skip-git-repo-check": null,
+        "--strict-config": null,
+        "--thread-source": "<SOURCE>",
+        "--title": "<TITLE>",
+        "--trust": null,
+        "--uncommitted": null,
+        "--worktree": null,
+        "-c": "<key=value>",
+        "-h": null,
+        "-m": "<MODEL>",
+        "-o": "<FILE>"
+      },
+      "help_sha256": "5deb623dfd9253affb8f655122e02435197b09e3bf71aa368abf209443488156"
+    },
+    "exec-server": {
+      "env_vars": [
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE",
+        "CODEX_EXEC_SERVER_PROXY_PRIVATE_IPS_VIA_UPSTREAM",
+        "REMOTE_TRANSPORT"
+      ],
+      "flags": {
+        "--aws-profile": "<PROFILE>",
+        "--aws-region": "<REGION>",
+        "--aws-service": "<SERVICE>",
+        "--aws-sigv4": null,
+        "--chatgpt-account-id": "<ID>",
+        "--chatgpt-token-stdin": null,
+        "--concurrent-requests": "<COUNT>",
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--environment-id": "<ID>",
+        "--executor-credential-stdin": null,
+        "--exit-on-stdin-close": null,
+        "--help": null,
+        "--linux-sandbox-pid-namespace": "<MODE>",
+        "--linux-sandbox-transparent-tcp": null,
+        "--listen": "<URL>",
+        "--name": "<NAME>",
+        "--proxy-private-ips-via-upstream": null,
+        "--registration-bearer-stdin": null,
+        "--remote": "<URL>",
+        "--remote-transport": "<REMOTE_TRANSPORT>",
+        "--strict-config": null,
+        "--tcp-upstream-proxy": "<HOST:PORT>",
+        "--use-agent-identity-auth": null,
+        "--ws-audience": "<AUDIENCE>",
+        "--ws-auth": "<MODE>",
+        "--ws-issuer": "<ISSUER>",
+        "--ws-max-clock-skew-seconds": "<SECONDS>",
+        "--ws-shared-secret-file": "<PATH>",
+        "--ws-token-file": "<PATH>",
+        "--ws-token-sha256": "<HEX>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "e4f26a0f1ee2c18ec498e1793f50f25d082f32cb1693721393de5607c88432ba"
+    },
+    "exec-server forward": {
+      "env_vars": [
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE",
+        "CODEX_EXEC_SERVER_PROXY_PRIVATE_IPS_VIA_UPSTREAM",
+        "REMOTE_TRANSPORT"
+      ],
+      "flags": {
+        "--aws-profile": "<PROFILE>",
+        "--aws-region": "<REGION>",
+        "--aws-service": "<SERVICE>",
+        "--aws-sigv4": null,
+        "--config": "<key=value>",
+        "--connect": "<URL>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--environment-id": "<ID>",
+        "--executor-credential-stdin": null,
+        "--exit-on-stdin-close": null,
+        "--help": null,
+        "--linux-sandbox-pid-namespace": "<MODE>",
+        "--linux-sandbox-transparent-tcp": null,
+        "--name": "<NAME>",
+        "--proxy-private-ips-via-upstream": null,
+        "--registration-bearer-stdin": null,
+        "--remote": "<URL>",
+        "--remote-transport": "<REMOTE_TRANSPORT>",
+        "--strict-config": null,
+        "--tcp-upstream-proxy": "<HOST:PORT>",
+        "--use-agent-identity-auth": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "73f8106a15569dcf0063a7cc9bd47646c8826b90b001f6f84ef0333c33fec39e"
+    },
+    "features": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "a48962efb6904006366f95670b6344af60fe2f9a5c4da17e041cf7d0800bcd1a"
+    },
+    "features disable": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "53097b7000374de350328824daf58ae85dd345456b58d86ed419e2b44adaaa87"
+    },
+    "features enable": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "08ebc994dd53c97414a2e79ac665379f825682536d11242789839fec0a17ed4b"
+    },
+    "features list": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "665f05b26cefc5f8f443f7c80f0a650917a85595ef65372da60690e7bffaaa7f"
+    },
+    "fork": {
+      "env_vars": [
+        "APPROVAL_POLICY",
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_ID",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--all": null,
+        "--approve-for-me": null,
+        "--ask-for-approval": "<APPROVAL_POLICY>",
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "--last": null,
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--no-alt-screen": null,
+        "--no-daemon": null,
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--search": null,
+        "--strict-config": null,
+        "--version": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-V": null,
+        "-a": "<APPROVAL_POLICY>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "41b9283ab0f725ec644f37704bdbfd84dd3940d59f8248cb130385fa87199a27"
+    },
+    "login": {
+      "env_vars": [
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_API_KEY"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--device-auth": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--with-access-token": null,
+        "--with-api-key": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "5a0346a3ef12a1d6584eb3271b759b8a1cb128690994f88b85f183a9538d40c5"
+    },
+    "login status": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "dd6683f6c3678cdf00efb045ad38643cbd430b277fc46265264b92c7097a56fa"
+    },
+    "logout": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "7075834ad30f1cc553e9d167f19be1297837bfd70ee6a9fdaa1a420eff01bc41"
+    },
+    "mcp": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "8a5bcaf22a5c773205c8c0601ad40c3a3a221ac423951a15962869e6d4610bc4"
+    },
+    "mcp add": {
+      "env_vars": [
+        "CLIENT_ID",
+        "CLIENT_SECRET",
+        "ENV_VAR"
+      ],
+      "flags": {
+        "--bearer-token-env-var": "<ENV_VAR>",
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<KEY=VALUE>",
+        "--help": null,
+        "--oauth-client-id": "<CLIENT_ID>",
+        "--oauth-client-registration": "<AUTO|CIMD|DCR>",
+        "--oauth-client-secret": "<CLIENT_SECRET>",
+        "--oauth-resource": "<RESOURCE>",
+        "--url": "<URL>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "484d8043a83c6aca93c89c6f7b7320f95551ac7b1d0e80a7ce5cf8be807d6b10"
+    },
+    "mcp get": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "8789266fe66d4412ed410e6d756465e7b6e82948ab6123ce70e2cf2f4cb7f7d4"
+    },
+    "mcp list": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "06fd6c7944ed10b98bfeae53d4f6e484bb9f82cf806992c768f2611530247823"
+    },
+    "mcp login": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--no-browser": null,
+        "--oauth-client-registration": "<AUTO|CIMD|DCR>",
+        "--scopes": "<SCOPE,SCOPE>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "957c55e61d7b393333381aaa6c52831db8475f603bc87748f4aaef9c2fb7ece2"
+    },
+    "mcp logout": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "fb490f9e094ee3ff9c2b9930460aae6a8ad76643e81539a46d0382790903e4cf"
+    },
+    "mcp remove": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "4ca62c95bacc101b900e00904aa115f3212e638bbf2b23b43ea25e5834c89e83"
+    },
+    "migrate-nfs-db": {
+      "env_vars": [
+        "STAGING_DIR"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--staging-dir": "<STAGING_DIR>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "d2db84fc3f1993211f64c086db71f5f985725633e14bc4fab70850784f81203a"
+    },
+    "migrate-rollouts": {
+      "env_vars": [
+        "THREAD_ID"
+      ],
+      "flags": {
+        "--apply": null,
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--max-mib-per-second": "<MIB>",
+        "--thread": "<THREAD_ID>",
+        "--verbose": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "a50f188b13921a127a6c599dce173bca34e1cf0e8c9b28955bb2aacdf61e63f2"
+    },
+    "plugin": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "568f13cf8c83db10caaa3051ab08d5de761203884901ed46429f7a98ce03de9c"
+    },
+    "plugin add": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<MARKETPLACE>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-m": "<MARKETPLACE>"
+      },
+      "help_sha256": "b86ecefaac43d17d2d4283802bfa9294db6783bedbf91e470aaa780b91a3b091"
+    },
+    "plugin list": {
+      "env_vars": [],
+      "flags": {
+        "--available": null,
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<MARKETPLACE>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-m": "<MARKETPLACE>"
+      },
+      "help_sha256": "ccf25c36dd4e9d881bb0b137a6364e5601ea3e017932246707dff570e934f074"
+    },
+    "plugin marketplace": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "e83ba1c1f9040c0de604ba761f79b569a691bcd4a49eabb0e3df02cc6128be6b"
+    },
+    "plugin marketplace add": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--ref": "<REF>",
+        "--sparse": "<PATH>",
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "621ecd57509736f1e320ac697d6c6899003d13c27913651f257fda8d2b3161fa"
+    },
+    "plugin marketplace list": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "f5102cd16dff3ad4d622ed79b2c36e364b03fee710ba0429ecdf0797026c941f"
+    },
+    "plugin marketplace remove": {
+      "env_vars": [
+        "MARKETPLACE_NAME"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "01a3c3855388a9d391a9404202406d835f85c3340513ce3dec06746a90ff5a6e"
+    },
+    "plugin marketplace upgrade": {
+      "env_vars": [
+        "MARKETPLACE_NAME"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "a5b9167691f95f8e2fa2e0e458f7e70efc42045705c9995fb7931aa91b903ee3"
+    },
+    "plugin remove": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<MARKETPLACE>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-m": "<MARKETPLACE>"
+      },
+      "help_sha256": "16d56f6316b3331be8c27fbf2a72bd49db21e851679c1e6c3068820937af2ace"
+    },
+    "queue": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_VAR"
+      ],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--message": "<TEXT>",
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--resume": null,
+        "--strict-config": null,
+        "--thread": "<THREAD>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-p": "<CONFIG_PROFILE_V2>"
+      },
+      "help_sha256": "cb96e72cbaf6c2d050401838f2c06dfd4bb0c3ce93def89b3aebea757456dd35"
+    },
+    "remote-control": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "--no-daemon": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "a97fda440e438509d27961ecd56a0c03e189033e71185820525ff0c33f9d56b9"
+    },
+    "remote-control pair": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "0429cae6781b72086f4f86070285c2b77788694b773cab30254596a39c01692a"
+    },
+    "remote-control start": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "880ba55f1dc2a8e0f2fa90357fa7e48405de7942a4c28a6fdd1bda431831dbcf"
+    },
+    "remote-control stop": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--json": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "fede85ea9bbad700c502ddef210444e0d12c522f33720dd42c4d80d92b7ec193"
+    },
+    "resume": {
+      "env_vars": [
+        "APPROVAL_POLICY",
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_ID",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE",
+        "SESSION_ID"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--all": null,
+        "--approve-for-me": null,
+        "--ask-for-approval": "<APPROVAL_POLICY>",
+        "--cd": "<DIR>",
+        "--cloud": null,
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--env": "<ENV_ID>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "--include-non-interactive": null,
+        "--last": null,
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--no-alt-screen": null,
+        "--no-daemon": null,
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--search": null,
+        "--strict-config": null,
+        "--version": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-V": null,
+        "-a": "<APPROVAL_POLICY>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "b5b80b9850832a7b14ae9d832db78d2385109cd266d73542d9a4af83dfb15cfd"
+    },
+    "review": {
+      "env_vars": [],
+      "flags": {
+        "--base": "<BRANCH>",
+        "--commit": "<SHA>",
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--strict-config": null,
+        "--title": "<TITLE>",
+        "--trust": null,
+        "--uncommitted": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "e429787214f4b039b418d4704c59ca5c413524a24719cecec32658c17d174a1f"
+    },
+    "sandbox": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE",
+        "SANDBOX_STATE_READABLE_ROOT"
+      ],
+      "flags": {
+        "--cd": "<DIR>",
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--include-managed-config": null,
+        "--permission-profile": "<NAME>",
+        "--profile": "<CONFIG_PROFILE>",
+        "--sandbox-state-disable-network": null,
+        "--sandbox-state-json": "<JSON>",
+        "--sandbox-state-readable-root": "<SANDBOX_STATE_READABLE_ROOT>",
+        "-C": "<DIR>",
+        "-P": "<NAME>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-p": "<CONFIG_PROFILE>"
+      },
+      "help_sha256": "0603a741afe25aed7fd2210ac816668f49eab3904744e828003a49d1eda9db31"
+    },
+    "sandbox uninstall": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "8da63ac5fab8b6130c8cdc1f801f916e35141bd7f95ee4bcd9659e644ca20fbc"
+    },
+    "unarchive": {
+      "env_vars": [
+        "CODEX_HOME",
+        "CONFIG_PROFILE_V2",
+        "ENV_VAR",
+        "OSS_PROVIDER",
+        "SANDBOX_MODE"
+      ],
+      "flags": {
+        "--add-dir": "<DIR>",
+        "--approve-for-me": null,
+        "--cd": "<DIR>",
+        "--config": "<key=value>",
+        "--dangerously-bypass-approvals-and-sandbox": null,
+        "--dangerously-bypass-hook-trust": null,
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "--image": "<FILE>...",
+        "--local-provider": "<OSS_PROVIDER>",
+        "--model": "<MODEL>",
+        "--oss": null,
+        "--profile": "<CONFIG_PROFILE_V2>",
+        "--remote": "<ADDR>",
+        "--remote-auth-token-env": "<ENV_VAR>",
+        "--sandbox": "<SANDBOX_MODE>",
+        "--strict-config": null,
+        "--worktree": null,
+        "-C": "<DIR>",
+        "-c": "<key=value>",
+        "-h": null,
+        "-i": "<FILE>...",
+        "-m": "<MODEL>",
+        "-p": "<CONFIG_PROFILE_V2>",
+        "-s": "<SANDBOX_MODE>"
+      },
+      "help_sha256": "b40d17ba17865b8cdff33a4cdab56fe90e8567ba6e68a1521e82c62a17c6247b"
+    },
+    "update": {
+      "env_vars": [],
+      "flags": {
+        "--config": "<key=value>",
+        "--disable": "<FEATURE>",
+        "--enable": "<FEATURE>",
+        "--help": null,
+        "-c": "<key=value>",
+        "-h": null
+      },
+      "help_sha256": "9033110e5b3cc9b8e6797d1ebaf14809ce7622c68d128e34d82154586585fcf5"
+    }
+  },
+  "version": "0.175.0"
+}

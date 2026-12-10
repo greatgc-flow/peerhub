@@ -177,6 +177,32 @@ def test_field_check_accepts_packet_ingests(memory, field_ingest):
         assert row["ingest_sha256"] == ingest_seal
 
 
+def test_diag_plan_packet_includes_renderer_and_explicit_evidence_id(memory, packet_ingest):
+    artifacts, trees, blobs = memory
+    matrix = _matrix()
+    matrix["cases"].append({"id": "diag-plan", "command": "diag", "argv": ["diag", "--plan", "--json"],
+                            "lane": "A1", "stdout_kind": "json"})
+    inventory = {"help": ["", "diag"], "explain": []}
+    case = audit._plan_source_map(audit._select(audit.commands(matrix, inventory), "A1")[0])
+    sources = {path: audit.read_locator(audit.ROOT, path) for path in case["sources"]}
+    blobs[OLD].update(sources)
+    files = _files([case], [_clip(case, '{"status":"OK"}')], OLD, sources,
+                   **{"inventory.json": audit.json_bytes(inventory), "rules.json": audit.json_bytes({"r1": RULE})})
+    bundle = audit._publish(BUNDLE, "bundle", {"clock": CLOCK}, {"cases.json": audit.json_bytes(matrix)})
+    meta = _meta(OLD, trees[OLD], "A1", bundle)
+    audit._publish(OLD_A, "capture", {**meta, "plan_source_map": True}, files)
+    capture = field._capture(OLD_A, Path("git"), {"A1"}, BUNDLE)
+
+    ingest = packet_ingest(Path("plan"), OLD_A, "A1")
+    packet = artifacts[Path("plan-packet")][2]
+    assert b'def render_plan(' in packet["source/peerhub/cli/view.py"]
+    assert b'def render_plan_text(' in packet["source/peerhub/cli/diag_plan_view.py"]
+    assert b'def plan_data(' in packet["source/peerhub/extensions/diag_read_model.py"]
+    assert b'["field ID", "source ID", "rule ID", "evidence ID"]' in packet["CARD.md"]
+    assert b"`evidence` property" in packet["CARD.md"]
+    assert len(list(field._annotation_paths([ingest], [capture], audit.A_COLUMNS))) == len(capture.fields)
+
+
 @pytest.mark.parametrize("locator", ["sources", "clip_line"])
 def test_field_check_rejects_changed_packet_locators(memory, field_ingest, locator):
     capture = _a_capture(memory, OLD_A, OLD)
@@ -331,6 +357,32 @@ def _publish_b_capture(memory, path, sha, topics, formatter="visible output\n", 
 def _b_capture(memory, path, sha, topics, **kwargs):
     _publish_b_capture(memory, path, sha, topics, **kwargs)
     return field._capture(path, Path("git"), {"B"}, BUNDLE)
+
+
+def test_native_db_paths_are_normalized_only_in_comparison(memory):
+    capture = _b_capture(memory, Path("capture"), OLD, [], native=True)
+    clip = capture.clips[NATIVE_CASE]
+    first = r"C:\Users\runner\Temp\tmp000001\fixture.sqlite"
+    second = r"D:\runner\Temp\tmp000002\fixture.sqlite"
+    original = f"DB:flag ({first})\nOther path D:\\work\\fixture.sqlite\n"
+    clip["frame"] = original
+    witness = field._visual_identity(capture, NATIVE_CASE)
+    assert clip["frame"] == original
+    clip["frame"] = original.replace(first, second)
+    assert field._visual_identity(capture, NATIVE_CASE) == witness
+    clip["frame"] = clip["frame"].replace("Other path", "Other location")
+    assert field._visual_identity(capture, NATIVE_CASE) != witness
+
+    custom = r"D:\scratch\abcd\fixture.sqlite"
+    clip["frame"] = original.replace(first, custom)
+    assert field._visual_identity(capture, NATIVE_CASE) != witness
+    capture.meta["native_fixture_db"] = custom
+    assert field._visual_identity(capture, NATIVE_CASE) == witness
+    clip["frame"] = original.replace(first, custom.replace("\\fixture", "\\\nfixture"))
+    assert capture.evidence(NATIVE_CASE)["frame"] == original.replace(first, "<fixture-db>\n")
+    assert capture.evidence(NATIVE_CASE, normalize_native_db=False)["frame"] == clip["frame"]
+    with pytest.raises(ValueError, match="root-relative locator"):
+        audit._frame_fixture_db(r"D:\scratch\..\fixture.sqlite")
 
 
 def _merge_args(memory, monkeypatch, packet_ingest, *, same_tree=False, defects=None):

@@ -16,11 +16,16 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
-AG_READ_COMMANDS = "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, git show --no-ext-diff --no-textconv"
+AG_READ_COMMANDS = (
+    "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, "
+    "git show --no-ext-diff --no-textconv, gh --version"
+)
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
-    "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg takes no path; Git paths are relative (no drive, leading slash or ..). "
-    "User deny rules still apply. A denied command ends the ask."
+    "No pipes, chaining, redirection, cd, cat, or ls. "
+    "Search with rg without a path argument. Use -g GLOB to narrow the search. "
+    "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
+    "A denied command ends the ask."
 )
 CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "
@@ -50,8 +55,8 @@ def test_ag_brief_literal(writable, mode, commands):
     if not writable:
         line += " Read-only asks get no scratch grant."
     line += ("\nWrite git diff --no-ext-diff --no-textconv ARGS and git show --no-ext-diff --no-textconv ARGS, guard first. "
-             "No * or ? in git arguments. rg takes no path argument: search a subtree with rg -g \"DIR/**\" PATTERN; "
-             "list files with rg --files -g PATTERN.")
+             "No * or ? in git arguments. Search a subtree with rg -g \"DIR/**\" PATTERN. "
+             "List files with rg --files -g GLOB.")
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief

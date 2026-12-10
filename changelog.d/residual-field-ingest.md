@@ -1,5 +1,0 @@
-- Fix `field-check` to verify packet-local evidence and source IDs in existing sealed field ingests (#871).
-- `residual_view_field field-check --annotation-capture` accepts a full lane-A capture, so a recapture that adds native frames reuses the earlier capture's ingests for unchanged cases.
-- `residual_view_field merged-b` verifies packet-local source IDs and evidence lines in visual ingests and accepts baseline annotation captures missing only their recorded pending native frames (#879).
-- `residual_view_field merged-b` uses the latest verdict matching each case's visual identity and seals superseded verdicts and any `--waivers` that tie reviewed defects to tracking issues.
-- `merged-b` counts a waiver as used only when the final proof row carries it, and rejects a review verdict ingest listed twice.

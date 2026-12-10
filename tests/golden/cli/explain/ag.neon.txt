@@ -2,6 +2,6 @@ Profile: ag.neon (gemini-4-neon-high / provider default)
 use_for:         hard read-only review with Neon High on the Gemini pool  [packaged]
 avoid_for:       pairing with another Neon seat or operations outside the qualified grant  [packaged]
 traits:          237 asks, OK 94%, P50 1m54s; hard <DATE>: 100/100 (medium 98); pools inferred from ping, unverified  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): selective high despite 2.2x output  [packaged]

@@ -1,1 +1,0 @@
-- Live monitor loads retained sessions when navigation crosses the cached boundary and keeps those pages scoped to the selected store. Expanded sections can be collapsed and reopened, and closing a detail pane returns to the current row and scroll position after a refresh or resize.

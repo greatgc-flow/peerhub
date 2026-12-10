@@ -169,11 +169,13 @@ _GIT_COMMANDS = ("status", "log", "ls-files")
 _GIT_PATCH_COMMANDS = ("diff", "show")
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
 _CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
+_GH_VERSION_COMMAND = "gh --version"
 _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
-                       *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS))
+                       *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND)
 _READ_ONLY_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
+    f"command(regex:^{_GH_VERSION_COMMAND}$)",
 )
 _WRITABLE_COMMAND_RULES = (
     # One rule for both checks: the argument pattern is long and the payload shares the Windows argv budget.
@@ -216,8 +218,10 @@ class AgSpec(common.ProviderSpec):
     include_tools_in_prompt = True
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
-        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg takes no path; Git paths are relative (no drive, leading slash or ..). "
-        "User deny rules still apply. A denied command ends the ask."
+        "No pipes, chaining, redirection, cd, cat, or ls. "
+        "Search with rg without a path argument. Use -g GLOB to narrow the search. "
+        "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
+        "A denied command ends the ask."
     )
     can_resume = True
     reports_last_call_context = True
@@ -248,8 +252,8 @@ class AgSpec(common.ProviderSpec):
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
             f"Write git diff {_GIT_PATCH_GUARD} ARGS and git show {_GIT_PATCH_GUARD} ARGS, guard first. "
-            "No * or ? in git arguments. rg takes no path argument: search a subtree with rg -g \"DIR/**\" PATTERN; "
-            "list files with rg --files -g PATTERN."
+            "No * or ? in git arguments. Search a subtree with rg -g \"DIR/**\" PATTERN. "
+            "List files with rg --files -g GLOB."
         )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:

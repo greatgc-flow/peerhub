@@ -657,8 +657,7 @@ def test_plan_pick_keeps_aged_ample_pools_eligible_after_fresh_ones() -> None:
     assert diag_cmd.render_plan_pick(data) == ("PICK profile=cc.effort pool=quota:cc:C-7D reason=eligible left=100% "
                                                "evidence=aged")
     data["pools"][0] = pool("quota:cc:C-7D", "stale", "blocked", 0.0)
-    assert diag_cmd.render_plan_pick(data) == ("PICK profile=- pool=- reason=no profile has eligible measured pools "
-                                               "(pool stale 2, pool rest 1)")
+    assert diag_cmd.render_plan_pick(data) == "PICK profile=- pool=- reason=aged quota 2, quota pace calls for rest 1"
 
 
 def test_plan_pick_names_unverified_mappings_when_none_qualify() -> None:
@@ -668,8 +667,9 @@ def test_plan_pick_names_unverified_mappings_when_none_qualify() -> None:
                          "cc.fable": {"pools": ["C-7D"], "mapping": "verified", "tier": "top"}},
             "pools": [{"peer": "cx", "resource_pool_ref": "quota:cx:X-7D", "group": "eligible", "left_pct": 25.0},
                       {"peer": "cc", "resource_pool_ref": "quota:cc:C-7D", "group": "eligible", "left_pct": 90.0}]}
-    assert diag_cmd.render_plan_pick(data) == ("PICK profile=- pool=- reason=no profile has eligible measured pools "
-                                               "(top tier 1, unverified mapping 1)")
+    assert diag_cmd.render_plan_pick(data) == "PICK profile=- pool=- reason=top tier 1, unverified mapping 1"
+    assert diag_cmd.render_plan_pick({**data, "profiles": {"cx.effort": data["profiles"]["cx.effort"]}}) == (
+        "PICK profile=- pool=- reason=unverified mapping 1")
     assert diag_cmd.render_plan_pick(data, include_top=True).startswith("PICK profile=cc.fable ")
 
 

@@ -70,26 +70,29 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
 
 
-def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
+def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
     catalog_path = "docs/model-profiles/live-check-2026-12-02.md"
     probe_path = "docs/model-profiles/live-check-2026-12-03.md"
     pending_path = "docs/model-profiles/live-check-2026-12-06.md"
+    current_path = "docs/model-profiles/live-check-2026-12-10.md"
     note = Path(catalog_path).read_text(encoding="utf-8")
     probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
+    current_rows = Path(current_path).read_text(encoding="utf-8").splitlines()
     assert "## 3P catalog" in note and "100% OK" in note
     for name in ("ag.sonnet", "ag.opus"):
         card = profiles[name]
         model = card["model"]
         assert card["selection_mode"] == "pinned"
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
-        # The last PONG (2026-12-03) stays cited while the 2026-12-06 re-check waits on the 3P pool.
-        assert card["checked"] == "2026-12-06" and "PONG pending (3P out 2026-12-06)" in card["traits"]
-        assert {catalog_path, probe_path, pending_path} <= set(card["evidence"])
+        # The 2026-12-10 PONG on agy 1.5.27 clears the 2026-12-06 quota-pending re-check; both stay cited.
+        assert card["checked"] == "2026-12-10" and "PONG 2026-12-10 (agy 1.5.27)" in card["traits"]
+        assert {catalog_path, probe_path, pending_path, current_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")
                    for row in pending_rows)
+        assert any(row.startswith(f"| `{name}` | `agy` 1.5.27 | `{model}` | `{model}` | PONG |") for row in current_rows)
         assert f"`{model.rpartition('-')[0]}`" in note
     assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
     assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]

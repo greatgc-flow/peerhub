@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +53,8 @@ def test_reparse_component_is_refused_before_following_it(monkeypatch):
     monkeypatch.setattr(Path, "lstat", fake_lstat)
     with pytest.raises(ValueError, match="symlink or reparse point"):
         audit.read_locator(audit.ROOT, SOURCE)
+    with pytest.raises(ValueError, match="symlink or reparse point"):
+        audit._outside(blocked / "missing" / "capture", create_parents=True)
 
 
 def test_capture_guard_blocks_process_network_and_external_database(monkeypatch):
@@ -137,6 +141,25 @@ def test_annotation_expands_bound_locators_and_rejects_mismatched_header():
                           {**files, "assignment.json": audit.json_bytes(assignment)})
 
 
+def test_reply_preamble_keeps_exact_header_rows_and_digest():
+    header, files, _ = _assignment(audit.A_COLUMNS)
+    row = ["k1", "s1", "r1", "e1"]
+    body = audit.json_lines([header, row])
+    preamble = b"Reviewed the assigned field.\r\n\r\n"
+    expected = audit.annotations(body, header, files)
+    for raw in (preamble + body, preamble + b"```jsonl\r\n" + body + b"```\r\n"):
+        receipt = _operator("d" * 64, raw)
+        assert audit.annotations(audit._reply_bytes(raw, receipt, "d" * 64, "jsonl"), header, files) == expected
+        with pytest.raises(ValueError, match="digest mismatch"):
+            audit._reply_bytes(body, receipt, "d" * 64, "jsonl")
+    with pytest.raises(ValueError, match="header schema"):
+        audit.annotations(preamble + audit.json_lines([{**header, "batch": "other"}]) + body, header, files)
+    with pytest.raises(ValueError, match="row width"):
+        audit.annotations(preamble + audit.json_lines([header, row[:3]]), header, files)
+    with pytest.raises(ValueError):
+        audit.annotations(preamble + body + b"Unsealed footer\n", header, files)
+
+
 def test_visual_verdict_reports_defect_id_and_requires_detail():
     header, files, _ = _assignment(audit.B_COLUMNS)
     row = ["k1", "defect", "e1", {"id": "layout-1", "detail": "Last line is clipped."}]
@@ -167,6 +190,25 @@ def test_recovered_reply_requires_verified_exact_ids_and_body_digest():
         audit._reply_bytes(audit.json_bytes({**retained, "response": "different"}), receipt, packet_sha, "result-json")
 
 
+def test_peer_registration_uses_fixture_clock(monkeypatch):
+    from peerhub.cli import app, core_cmd
+
+    peers = []
+
+    def register_peer(peer):
+        peers.append(peer)
+        return peer
+
+    store = SimpleNamespace(register_peer=register_peer)
+    monkeypatch.setattr(core_cmd, "CoreStore", lambda _, *, readonly: store)
+    argv = ["--db", "fixture.sqlite", "peer", "register", "--peer", "fixture", "--json"]
+    first = audit._invoke(app.main, argv, 120)
+    assert audit._invoke(app.main, argv, 120) == first
+    rc, stdout, stderr = first
+    assert rc == 0 and stderr == ""
+    assert audit.load_json(stdout)["created_at"] == peers[0].created_at == "1970-01-01T00:02:00+00:00"
+
+
 def test_seed_check_and_capture_use_disposable_sqlite_copies(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "_checkout", lambda candidate, expect: (candidate, SHA, "b" * 40))
     monkeypatch.setattr(audit, "_git", lambda root, *args: audit.read_locator(root, args[-1].split(":", 1)[1]))
@@ -191,7 +233,8 @@ def test_seed_check_and_capture_use_disposable_sqlite_copies(tmp_path, monkeypat
     with pytest.raises(FileExistsError, match="already exists"):
         audit._publish(bundle, "bundle", {}, {})
     with pytest.raises(ValueError, match="overlaps"):
-        audit.capture(bundle, "B", bundle / "dest", expect_sha=SHA)
+        audit.capture(bundle, "B", bundle / "missing" / "dest", expect_sha=SHA)
+    assert not (bundle / "missing").exists()
 
     incomplete = tmp_path / "incomplete"
     audit._publish(incomplete, "bundle", before[0], {**before[2], "commands.jsonl": audit.json_lines(expected[1:])})
@@ -240,6 +283,9 @@ def test_packet_and_ingest_are_atomic_with_idempotent_retry(tmp_path):
         audit.ingest(root, "B1a", "batch-1", reply, receipt, out)
     assert not out.exists()
     write_reply([["help", "pass", "e1", None]])
+    with pytest.raises(ValueError, match="expected B1a batch other"):
+        audit.ingest(root, "B1a", "other", reply, receipt, out)
+    assert not out.exists()
     accepted = audit.ingest(root, "B1a", "batch-1", reply, receipt, out)
     assert audit.ingest(root, "B1a", "batch-1", reply, receipt, out) == accepted
     write_reply([["help", "defect", "e1", {"id": "B-1", "detail": "Broken usage"}]])
@@ -251,6 +297,83 @@ def test_packet_and_ingest_are_atomic_with_idempotent_retry(tmp_path):
         audit.ingest(root, "B1a", "batch-1", root / "reply", receipt, tmp_path / "other")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACL inheritance")
+def test_publish_inherits_windows_acl(tmp_path):
+    subprocess.run(["icacls", str(tmp_path), "/grant:r", "*S-1-5-32-545:(OI)(CI)(RX)"],
+                   check=True, capture_output=True, timeout=30)
+    output = tmp_path / "reader"
+    files = {"source/nested/excerpt.txt": b"sealed evidence\n", "source/index.txt": b"index\n"}
+    seal = audit._publish(output, "packet", {}, files)
+    assert audit.read_seal(output, "packet")[1] == seal
+    for path in (output, output / "source", output / "source/nested",
+                 output / audit.MANIFEST, *(output / name for name in files)):
+        acl = subprocess.run(["icacls", str(path)], check=True, capture_output=True, timeout=30).stdout
+        required = {b"I", b"RX", b"OI", b"CI"} if path.is_dir() else {b"I", b"RX"}
+        entries = [set(re.findall(rb"\(([A-Z]+)\)", entry))
+                   for entry in re.findall(rb":((?:\([A-Z]+\))+)[ \t\r]*$", acl, re.MULTILINE)]
+        assert any(required <= flags for flags in entries), (path.relative_to(output), required, entries)
+    assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("swap", ["directory", "reparse"])
+def test_publish_rejects_parent_swap(tmp_path, monkeypatch, swap):
+    parent = (tmp_path / "approved").resolve()
+    parent.mkdir()
+    output = parent / "reader"
+    displaced = parent.with_name("displaced")
+    write_bytes = Path.write_bytes
+    lstat = Path.lstat
+
+    def swap_after_manifest(path, data):
+        count = write_bytes(path, data)
+        if path.name == audit.MANIFEST:
+            parent.rename(displaced)
+            parent.mkdir()
+        return count
+
+    def lstat_after_swap(path):
+        if swap == "reparse" and path == parent and displaced.exists():
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", swap_after_manifest)
+        patch.setattr(Path, "lstat", lstat_after_swap)
+        error = "symlink or reparse point" if swap == "reparse" else "audit directory was replaced"
+        with pytest.raises(ValueError, match=error):
+            audit._publish(output, "packet", {}, {"source.txt": b"sealed evidence\n"})
+    assert not output.exists()
+    assert not (displaced / output.name).exists()
+
+
+@pytest.mark.parametrize("tamper", ["file", "manifest"])
+def test_publish_rejects_swapped_bytes_before_acl_reset(tmp_path, monkeypatch, tamper):
+    output = tmp_path.resolve() / "reader"
+    rename = Path.rename
+
+    def tamper_after_move(path, target):
+        published = rename(path, target)
+        assert published == output
+        changed = b"different evidence\n"
+        (published / "source.txt").write_bytes(changed)
+        if tamper == "manifest":
+            path = published / audit.MANIFEST
+            manifest = audit.load_json(path.read_bytes())
+            manifest["files"]["source.txt"] = audit.digest(changed)
+            path.write_bytes(audit.json_bytes(manifest))
+        return published
+
+    def unexpected_acl_reset(*args, **kwargs):
+        pytest.fail("ACL reset ran before verifying the original seal")
+
+    monkeypatch.setattr(Path, "rename", tamper_after_move)
+    monkeypatch.setattr(audit.subprocess, "run", unexpected_acl_reset)
+    error = "sealed file digest mismatch" if tamper == "file" else "published audit manifest digest mismatch"
+    with pytest.raises(ValueError, match=error):
+        audit._publish(output, "packet", {}, {"source.txt": b"sealed evidence\n"})
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_capture_is_host_independent_for_store_discovery_and_settings(tmp_path, monkeypatch):
     # explain and monitor discover a store without --db; diag permissions walks up to ancestor settings files.
     monkeypatch.setattr(audit, "_checkout", lambda candidate, expect: (candidate, SHA, "b" * 40))
@@ -260,13 +383,13 @@ def test_capture_is_host_independent_for_store_discovery_and_settings(tmp_path, 
     (host / "settings.json").write_text('{"permissions": {"allow": ["Bash(rm -rf /host/marker)"]}}', encoding="utf-8")
     bundle = tmp_path / "bundle"
     audit.seed(CASES, bundle)
-    wanted = {"A1:diag-permissions", "B:explain:setup", "A2:monitor-compact-pipe"}
+    wanted = {"A1:diag-plan", "A1:diag-permissions", "B:explain:setup", "A2:monitor-compact-pipe"}
     cases = [c for c in audit.load_lines(audit.read_seal(bundle, "bundle")[2]["commands.jsonl"]) if c["id"] in wanted]
     assert {c["id"] for c in cases} == wanted
     assert next(c for c in cases if c["id"] == "A1:diag-permissions")["expected_rc"] == 4
     monkeypatch.setattr(audit, "_select", lambda _cases, _lane: cases)
-    output = tmp_path / "scratch" / "capture"
-    output.parent.mkdir()
+    output = tmp_path / "scratch" / "nested" / "capture"
+    assert not output.parent.exists()
     audit.capture(bundle, "B", output, expect_sha=SHA)  # a wrong rc or a blocked process raises
     rows = audit.load_lines(audit.read_seal(output, "capture")[2]["captures.jsonl"])
     assert {r["id"] for r in rows} == wanted
@@ -276,6 +399,11 @@ def test_capture_is_host_independent_for_store_discovery_and_settings(tmp_path, 
     text = "".join(r["stdout"] + r["stderr"] for r in rows if r["id"] not in flagged)
     assert "/host/marker" not in text
     assert str(tmp_path) not in text and str(tmp_path).replace("\\", "\\\\") not in text
+    packet = tmp_path / "reader"
+    audit.packet(output, packet, "A1", "plan-review")
+    _, _, files = audit.read_seal(packet, "packet")
+    assert b"def render_plan(" in files["source/peerhub/cli/view.py"]
+    assert b"def plan_data(" in files["source/peerhub/extensions/diag_read_model.py"]
 
 
 def test_capture_without_frames_leaves_native_cases_pending(tmp_path, monkeypatch):
