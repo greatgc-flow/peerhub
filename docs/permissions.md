@@ -72,6 +72,12 @@ environment setting can stop it, because an empty `GIT_EXTERNAL_DIFF` or `diff.e
 and any other value replaces every plain diff ([#838](https://github.com/greatgc-flow/peerhub/issues/838)).
 Bash expands an unquoted glob through a link, and Git pathspec globs match `/`, so `git status -- jlink/*` lists
 names behind a symlink or junction; a Claude rule reads `*` as a wildcard, so the grant cannot deny a literal one.
+Claude Code's native Grep and Glob may also skip Windows directory junctions.
+For linked review inputs, use only lead-supplied explicit files or an in-root
+snapshot packet whose paths and hashes identify the authorized content. A
+discovery miss does not establish that the target is empty, and reviewers must
+not follow or copy a junction outside the workspace. See the [cc adapter
+notes](adapters/cc.md#junctions-in-windows-worktrees).
 Other `gh` forms fall outside the
 allow rules and require approval in headless mode. Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
@@ -139,6 +145,7 @@ redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob
 `-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`. Every other flag is denied, including rg `--pre`, `-z` and
 `--hostname-bin`, which run programs (#780). A value attached to a flag (`-gNAME`, `--glob=NAME`) is a bare word without dots; other values follow the flag after a space, because Windows PowerShell splits a dash word at `.` or `:` (#789).
 `rg` takes no path argument: a path can name a symlink or junction that leads outside the workspace, and a static rule cannot see link targets. Without a path it searches the working directory and does not follow links ([#787](https://github.com/greatgc-flow/peerhub/issues/787)). `findstr /S` follows junctions, so `findstr` is outside the grant. `grep` is outside it too: on Windows it is the Git-for-Windows MSYS binary, whose runtime glob-expands arguments after PowerShell drops their quotes, so `--include ".*"` becomes `. .. .git`.
+When a reviewer needs content that native discovery skips, provide explicit authorized files or a sanitized in-root packet; do not use a junction traversal as a workaround.
 Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` to list files, and `rg -g "DIR/**" TERM` to search a subtree.
 Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.
 Git pathspecs are bare relative paths with no drive, leading `/`, `~` or `..` segment. Keep `*` and `?` out of Git arguments.

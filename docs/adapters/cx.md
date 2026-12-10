@@ -79,6 +79,15 @@ with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,
 run the other targeted tests and report affected `tmp_path` tests as NOT RUN
 for the lead. Never add shims or temporary folders to the repository.
 
+Python 3.13 and later may create tempfile directories whose ACL grants access
+only to their owner. A sandboxed child running as a different principal can
+then fail to enter pytest's `tmp_path`, even when the parent can create and
+write the scratch child. This is an ACL boundary, not evidence that the test
+passed or that `--basetemp` repaired it. If the approved inherited-ACL scratch
+parent is unavailable, report each affected node ID as NOT RUN and hand it to
+the lead or CI on a qualified host. Do not change ACLs on an arbitrary temp
+directory or place scratch inside the repository.
+
 `git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx until it runs where the clone works.
 
 Run process and scheduled-task checks in the lead's shell when the sandbox cannot enumerate them. If a cx lane cannot open the store, launch reader asks from the lead. For long asks, request checkpoint receipts and check the working tree for partial edits after a runtime error.
