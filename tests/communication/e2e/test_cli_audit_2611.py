@@ -6,6 +6,7 @@ say who they are for.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -58,27 +59,47 @@ def test_diag_running_cli_options(tmp_path, capsys):
     assert data["rows"] == [] and data["limit"] == 5
 
 
-def test_diag_running_caller_facts_agree_in_json_and_text(monkeypatch, capsys):
-    from peerhub.extensions import caller
+def test_diag_running_rejects_a_non_database_file(capsys):
+    assert main(["--db", str(Path(__file__).resolve()), "diag", "running", "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "FAILED" and report["rows"] == []
+    assert "file is not a database" in report["error"]
 
+
+def test_diag_running_caller_facts_agree_in_json_and_text(monkeypatch, capsys):
+    from peerhub.extensions import bridge_claims, bridge_schema, caller, diag
+
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setenv("PEERHUB_OWNER", "current-owner")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "same-session")
     width = 100
     monkeypatch.setenv("COLUMNS", str(width))
     facts = {**caller.detect_caller(), "owner": "foreign-owner", "tool": "cc", "session": "same-session",
              "label": "lead-x", "workspace": "work-root", "cwd": "work-cwd", "batch": "batch-x", "task": "task-x"}
-    row = dict(peer_id="cx", metadata_json="{}", idempotency_key="ask:req", stream_id="stream",
-               delivery_id="d1", certainty="STARTED", start_detail=None, expires_at=4_000_000_000,
-               caller_detail=json.dumps(facts))
+    db_path = str(Path(__file__).resolve())
 
-    def running(*args, **kwargs):
-        return dict(status="OK", rows=[row], truncated=False, error=None)
+    def open_fixture_store(path: str) -> sqlite3.Connection:
+        assert path == db_path
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE records (record_id TEXT PRIMARY KEY, idempotency_key TEXT, metadata_json TEXT)")
+        for statement in (bridge_claims._DDL, *bridge_schema._DDL):  # pyright: ignore[reportPrivateUsage]
+            conn.execute(statement)
+        conn.execute("INSERT INTO records VALUES ('r1','ask:req','{}')")
+        conn.execute("INSERT INTO bridge_claims VALUES ('stream','cx','claim-owner',1,4000000000,60,'sample')")
+        conn.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,"
+                     "certainty,claim_generation) VALUES ('d1',1,'stream','cx','r1',1,1,'NOT_STARTED',1)")
+        conn.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id='d1'")
+        conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,detail) "
+                     "VALUES ('d1','stream','cx','caller',?)", (json.dumps(facts),))
+        return conn
 
-    monkeypatch.setattr(diag_running.ReadonlyDiag, "running", running)
-    argv = ["--db", str(Path(__file__).resolve()), "diag", "running"]
+    monkeypatch.setattr(diag, "_default_factory", open_fixture_store)
+    argv = ["--db", db_path, "diag", "running"]
     assert main([*argv, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)["rows"][0]
     assert result["relation"] == "other" and result["relation_basis"] == "owner"
+    assert result["stall"] is None
     assert main(argv) == 0
     out = capsys.readouterr().out
     assert f"{result['relation']}({result['relation_basis']})" in out
