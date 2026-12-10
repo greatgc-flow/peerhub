@@ -425,3 +425,15 @@ def test_behind_main_squash_binds_real_git_trees(tmp_path):
     assert receipt["reviewed_tree"] != receipt["merged_tree"]
     with pytest.raises(ValueError, match="merge receipt tree mismatch"):
         field._merge_binding({**receipt, "merged_tree": receipt["reviewed_tree"]}, tmp_path, merged)
+
+
+def test_field_check_accepts_a_full_lane_a_annotation_capture(memory, field_ingest):
+    """A completed capture's ingests annotate a recapture that only adds fields."""
+    old = _a_capture(memory, OLD_A, OLD)
+    current = _a_capture(memory, NEW_A, OLD, late=True)
+    # The unchanged A1 case keeps its annotation from the old capture; the changed A2 case is reread.
+    ingests = [field_ingest(Path("A1"), old, "A1"), field_ingest(Path("A2"), current, "A2")]
+    ledger = Path("ledger")
+    result = field.field_check(NEW_A, ledger, ingests=ingests, annotation_captures=[OLD_A])
+    assert result["count"] == len(current.fields)
+    assert field._verified_ledger(ledger, current, Path("git")) == result["digest"]
