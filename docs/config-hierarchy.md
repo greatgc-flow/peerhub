@@ -25,6 +25,23 @@ The top of `.peerhub/` holds the store and its `restore.epoch` metadata.
 
 Repeat the same `--db PATH` on every command in a recipe to keep `PEERHUB_DB` from redirecting a later step.
 
+### After moving a workspace root
+
+Store selection follows the current workspace, but records and external tools
+may retain absolute paths from before a move. First stop PeerHub clients and
+workers, then select the intended store explicitly with `--db` (or verify
+`PEERHUB_DB`) and run `peerhub diag health` to confirm the selected path. Keep
+the store and its `restore.epoch` together; moving or restoring a database is
+covered by the [store recovery procedure](windows.md#upgrade).
+
+Do not edit stored paths with SQL or a text replacement. Inventory any old-root
+references read-only, record their table/field, owner, and whether a current
+reader actually consumes them, and separate immutable history and external
+paths. If no live consumer needs retargeting, retain the historical values and
+document the new root for operators. If a live consumer is confirmed, stop and
+obtain a reviewed, backed-up, lineage-fenced retarget procedure before changing
+data. A moved path alone does not authorize store mutation.
+
 ## Model profiles
 
 `ask --profile` resolves profile fields from workspace, then global, then

@@ -106,3 +106,14 @@ environment itself and forwards its arguments to pytest
 or network-changing commands for headless peers.
 
 See [the Windows upgrade notes](../windows.md#upgrades-and-executable-locks) for WinError 32.
+
+### Junctions in Windows worktrees
+
+Claude Code's Grep and Glob discovery may skip directory junctions on Windows.
+Do not infer that a skipped link is empty or that a search covered its target.
+For a review that needs linked content, ask the lead to provide the specific
+authorized files or an in-root snapshot packet with source paths and hashes.
+Read those files explicitly and state which paths were supplied. Keep the
+out-of-root boundary: do not recursively follow or copy a junction target just
+to make discovery work. Native junction behavior remains a host check; record
+the Claude Code version and exact link/file result when it is observed.

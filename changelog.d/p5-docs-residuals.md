@@ -1,0 +1,1 @@
+- Document collaboration examples for interrupted work, review disagreement, denied capabilities and resource limits; clarify Windows cx tempfile ACL and cc junction boundaries, and add an evidence-first procedure for moved workspace roots.

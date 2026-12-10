@@ -115,6 +115,23 @@ per-call context, which stays unknown for Codex.
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
 questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
 
+### When the work changes
+
+- **Interrupted owner:** stop writes until the lead checks the scoped result, terminal receipt and workspace changes.
+  If completion is uncertain, preserve the partial work and transfer its exact state; retry only after proving the
+  prior action had no effect.
+- **Review disagreement:** record the disputed claim, source and smallest counterexample. The author fixes a
+  concrete finding; an independent reviewer checks the new diff. Keep an unresolved safety finding open and route
+  a product choice to the owner.
+- **Denied capability or changed scope:** report the exact denied action and its effect, then stop that route.
+  The lead may choose an already authorized alternative or obtain a new grant; do not widen the current one.
+- **Resource limit or stall:** report the last progress receipt, measured limit and remaining work. Stop new launches
+  at the limit; the lead re-prices or routes the remaining work after confirming ownership.
+
+Routine work needs no acknowledgement-only turn. Use these examples in the work reply or handoff so one normal turn
+can include both the result and the next action. These steps describe the existing lead, author and reviewer roles;
+they do not add a required sync or retrospective.
+
 **Consultation in one command**: one fresh read-only task per seat, each in its own empty folder under the store, so
 the peer answers from the packet instead of exploring:
 
