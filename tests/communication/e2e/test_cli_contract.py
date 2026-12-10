@@ -595,6 +595,11 @@ def _review_effect(e, field):
         code, out, err = e.run("unused.db", "review", "--json", "summary", str(b), str(a))
     elif field == "summary":
         code, out, err = e.run("unused.db", "review", "summary", str(b), str(a), "--json")
+    elif field == "--expect-sha":
+        code, out, err = e.run("unused.db", "review", "summary", str(b), str(a), "--expect-sha", "a" * 40)
+        assert (code, out) == (2, "")
+        assert str(b) in err and "missing or invalid Reviewed-SHA" in err
+        return
     else:
         return
     assert code == 0 and not err
@@ -644,6 +649,7 @@ EFFECT.update({f"result {field}": lambda e, field=field: _result_effect(e, field
 EFFECT["review summary paths"] = lambda e: _review_effect(e, "paths")
 EFFECT["review --json"] = lambda e: _review_effect(e, "group")
 EFFECT["review summary --json"] = lambda e: _review_effect(e, "summary")
+EFFECT["review summary --expect-sha"] = lambda e: _review_effect(e, "--expect-sha")
 EFFECT.update({f"monitor orphan-override {flag}": lambda e, flag=flag: _override_effect(e, flag)
                for flag in ("--delivery", "--invocation", "--apply", "--expect-fence", "--reason", "--json")})
 

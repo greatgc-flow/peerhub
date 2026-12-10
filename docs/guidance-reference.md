@@ -87,6 +87,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `queued_worker_unavailable` | 0 | The follow-up is durably queued, but no worker is running to deliver it. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not resend the prompt with ask; the queued entry is delivered by the drain. |
 | `quota_blocked` | 2 | The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call. | `peerhub diag --plan` (Pick a profile on a pool that is not blocked, or read when this one resets) | Do not retry the same profile before the reset; it spends nothing but delays the work. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
+| `review_sha_unverified` | 2 | A scoring review lacks a Reviewed-SHA line that matches the expected head. | `peerhub review summary --expect-sha SHA PATH` (Verify a saved review against the current PR head) | Reusing a prior review after the PR head changes. |
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `started_unreconciled` | 0 | A claimed follow-up batch holds: its invocation was reserved but no verified reply exists. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -607,6 +608,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub explain PROFILE`: Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask (Prerequisites: PROFILE is ca.standard, ca.effort, ca.deepthink, oa.standard, oa.effort, oa.deepthink, ga.standard or ga.effort.)
 - **Avoid**: Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery.
 - **Documentation**: [docs/adapters/README.md](adapters/README.md)
+
+#### `review_sha_unverified`
+
+- **Exit Code**: 2
+- **Meaning**: A scoring review lacks a Reviewed-SHA line that matches the expected head.
+- **Why**: The review frame omits the Reviewed-SHA line or names a different commit.
+- **Safe Recovery Actions**:
+  1. `peerhub review summary --expect-sha SHA PATH`: Verify a saved review against the current PR head (Prerequisites: Use the current full PR head SHA and the saved review file path.)
+- **Avoid**: Reusing a prior review after the PR head changes.
+- **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
 #### `schema_version_error`
 

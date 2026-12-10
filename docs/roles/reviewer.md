@@ -31,6 +31,7 @@ REPORT
 SAFETY: none
 PRE-EXISTING: none
 EDGE: none
+Reviewed-SHA: <full commit SHA>
 END REPORT
 ```
 
@@ -38,8 +39,9 @@ Use `AGREE` or `OBJECT` and an integer score from 0 to 100. Include each categor
 once in the order shown. When a category has findings, put its heading alone
 with the colon, then start each nonempty finding with `- ` or a decimal number
 followed by a period and a space. Indent continuation lines under their findings.
-Put any finding details inside the appropriate item so that the entire report
-body belongs to the three categories.
+Put finding details inside the appropriate item. For a commit review, end the
+report body with the unindented `Reviewed-SHA: <full commit SHA>` line naming
+the frozen commit you actually reviewed. Omit the line for non-commit reviews.
 
 ## Design consult
 

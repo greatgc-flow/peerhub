@@ -1,0 +1,10 @@
+Guidance Code: review_sha_unverified
+Meaning:       A scoring review lacks a Reviewed-SHA line that matches the expected head.
+Why:           The review frame omits the Reviewed-SHA line or names a different commit.
+Exit Code:     2
+Avoid:         Reusing a prior review after the PR head changes.
+Recovery Steps:
+  1. Command: peerhub review summary --expect-sha SHA PATH
+     Purpose: Verify a saved review against the current PR head
+     Prereqs: Use the current full PR head SHA and the saved review file path.
+Documentation: docs/commands.md#ask

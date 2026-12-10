@@ -26,13 +26,13 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 from tools import ci_check_tracked_text, command_inventory
 
 
-_INVENTORY_SHA256 = "20db2cf8d7adb9d51ef57540e4c7b0fb66479fb3c75229199b13b8f31ed82358"
+_INVENTORY_SHA256 = "a1af937377cffc3a6a6f4804eb394761873811f98b4ce98ea604f2fcc2089148"
 _HELP_SHA256 = {
     "peerhub": "27b5e0947d85000b466150faccb7a5e77e952542d386e4b5a1aad59239c966a6",
     "monitor": "5afde642979bb071f67f89e7d6474ee397f8a1c5b621a76d5b0c064abfc96500",
     "monitor-orphan-override": "f55650392bc066688ff5f657275987270b8c5aba5e9b0742ba22823233dab313",
     "review": "eb2e3e2a8654ee3441a3609a18ee8219a95de199f4b36c0013daddb44c630913",
-    "review-summary": "61730d0a1942f03649dc697734804be82d753a78cdec1e33e71809d787fe1808",
+    "review-summary": "28a2d5fd4e5884976c510fa4f69a27515d8cc8f213002d50d53a16f0df5fcd60",
     "show": "a2df292a345108da60bcd9c3c08038ada4e30508d83390122bdd898b6d696bcb",
     "show-ask": "8078d94541031fc11f26564bf9ef2b11021c5c8cd90c49c7d637d81651f94f18",
     "store": "9c4607a398c0ec90fb2a76778c5ef6ef7934b9cf4bc509f5c006684569d2a9fd",
@@ -46,7 +46,7 @@ _SLOTS = {
              {("app", "job_views"), ("ask_cmd", "terminal_marker")}, "R-i00-scoped-show"),
     "B08": ("ask", {}, {("ask_cmd", "ask_capture_hint")}, "R-i00-ask-report-only"),
     "B18": ("ask", {}, {("ask_cmd", "ask_receipts")}, "R-i00-ask-receipt"),
-    "B20a": ("review summary", {"review": {"--json"}, "review summary": {"paths", "--json"}},
+    "B20a": ("review summary", {"review": {"--json"}, "review summary": {"paths", "--expect-sha", "--json"}},
              {("app", "review")}, "R-i00-review-summary"),
     "B07": ("monitor orphan-override",
             {"monitor orphan-override": {"--delivery", "--invocation", "--apply", "--expect-fence", "--reason", "--json"}},

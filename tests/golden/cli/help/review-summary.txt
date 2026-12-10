@@ -1,8 +1,9 @@
-usage: peerhub review summary [-h] [--json] PATH [PATH ...]
+usage: peerhub review summary [-h] [--expect-sha SHA] [--json] PATH [PATH ...]
 
 positional arguments:
-  PATH        UTF-8 review file paths in output order
+  PATH              UTF-8 review file paths in output order
 
 options:
-  -h, --help  show this help message and exit
-  --json      Machine-readable JSON output
+  -h, --help        show this help message and exit
+  --expect-sha SHA  Require every review's Reviewed-SHA to match SHA
+  --json            Machine-readable JSON output
