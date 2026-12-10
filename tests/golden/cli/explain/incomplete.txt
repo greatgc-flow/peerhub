@@ -1,8 +1,13 @@
 Guidance Code: incomplete
-Meaning:       The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit; the ask is not delivered.
-Why:           The provider ended the reply without completing it (for example ca stop_reason refusal, an oa status other than completed, or a ga finishReason other than STOP or a blocked prompt). The call may have incurred a charge. The error names the reason, and any text is kept in partial_response (--json).
+Meaning:       The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit;
+               the ask is not delivered.
+Why:           The provider ended the reply without completing it (for example ca stop_reason
+               refusal, an oa status other than completed, or a ga finishReason other than STOP or a
+               blocked prompt). The call may have incurred a charge. The error names the reason, and
+               any text is kept in partial_response (--json).
 Exit Code:     1
-Avoid:         Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream.
+Avoid:         Do not count the partial text as a reply (for example as a vote), and do not ask
+               again on the same stream.
 Recovery Steps:
   1. Command: peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE
      Purpose: Read the reason, then rephrase or use another profile or peer on a new stream

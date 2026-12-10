@@ -1,0 +1,1 @@
+- Improve CLI help, recovery and lesson formatting, and align GPU columns and wrapped profile rows (#877). The guide retains its topic index and parallel batch instructions.

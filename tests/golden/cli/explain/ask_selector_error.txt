@@ -1,10 +1,13 @@
 Guidance Code: ask_selector_error
 Meaning:       Session selector or handle validation failed before invocation could begin.
-Why:           The specified session handle is invalid, tombstoned, incompatible with the runtime binding, or flags like --fresh and --session conflict.
+Why:           The specified session handle is invalid, tombstoned, incompatible with the runtime
+               binding, or flags like --fresh and --session conflict.
 Exit Codes:    Context-dependent:
   - 1: Session lost error (SessionLostError) when retained session continuity is broken.
-  - 2: Selector syntax error, unsupported selector, conflicting flags, or session handle not found (session_unavailable status or invalid_arguments).
-Avoid:         Do not invent session handles, do not combine --fresh with --session, and do not retry without correcting the session selector.
+  - 2: Selector syntax error, unsupported selector, conflicting flags, or session handle not found
+       (session_unavailable status or invalid_arguments).
+Avoid:         Do not invent session handles, do not combine --fresh with --session, and do not
+               retry without correcting the session selector.
 Recovery Steps:
   1. Command: peerhub session list
      Purpose: List available valid sessions and check session handles

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 def register_observation_parser(subparsers: Subparsers) -> None:
     observation_parser = subparsers.add_parser("observation", help="Explicit observation collection (mutating)")
-    observation_sub = observation_parser.add_subparsers(dest="action", required=True)
+    observation_sub = observation_parser.add_subparsers(dest="action", required=True, metavar="{refresh}")
     refresh = observation_sub.add_parser("refresh", help="Collect provider quota and account evidence into append-only Observations")
     refresh.add_argument("--peers", nargs="+", default=list(QUOTA_CAPABLE_PEERS),
                          help=f"Space-separated peers to collect quota evidence for (default: {' '.join(QUOTA_CAPABLE_PEERS)}). "

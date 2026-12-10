@@ -1,4 +1,9 @@
 writes-and-uncertain: Writes, uncertain results and secrets
   Symptom: A result is uncertain, a pending_earlier_record blocks a retry, or it is unclear which peers enforce read-only and what PeerHub stores.
-  Fix: Stop the stream after a timeout, uncertain empty reply or pending_earlier_record. Check peerhub diag running for an active ask, peerhub diag health for stream state and the working tree for partial edits. Reuse the same request ID only when the recovery guidance permits replay. Keep secrets out of prompts that persist in the store. See docs/guidance-reference.md#ask_uncertain and docs/adapters/peer-cli-reference.md#sandbox-and-event-limits.
+  Fix: Stop the stream after a timeout, uncertain empty reply or pending_earlier_record. Check
+       peerhub diag running for an active ask, peerhub diag health for stream state and the working
+       tree for partial edits. Reuse the same request ID only when the recovery guidance permits
+       replay. Keep secrets out of prompts that persist in the store. See
+       docs/guidance-reference.md#ask_uncertain and
+       docs/adapters/peer-cli-reference.md#sandbox-and-event-limits.
   Issue: <VERSION> plan D5; #140, #325

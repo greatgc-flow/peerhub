@@ -66,8 +66,9 @@ Group meanings (--group):
   system: PeerHub version and local RAM, CPU, and disk
   all: Include every group
 
-PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = early | MARGIN=EXH-
-RESET, - = early | ? = too little data | EVN=even-burn left
+PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest!
+EXH/RESET ! = early | MARGIN=EXH-RESET, - = early
+? = too little data | EVN=even-burn left
 ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | aged stale | reset passed |
 n/a plan no longer reports it (diag quota may keep an older value) | ? unknown
 TIME: the header time is the snapshot time (when the store was read), not the time quota was

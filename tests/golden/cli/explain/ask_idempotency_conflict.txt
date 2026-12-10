@@ -5,6 +5,7 @@ Exit Code:     2
 Avoid:         Do not change request IDs to bypass a conflict or retry uncertain execution blindly.
 Recovery Steps:
   1. Command: peerhub record read --stream STREAM_ID
-     Purpose: Inspect the original request and reuse its prompt, binding, and session selector for a retry
+     Purpose: Inspect the original request and reuse its prompt, binding, and session selector for a
+              retry
      Prereqs: Provide the affected stream identifier.
 Documentation: docs/remote-ask.md

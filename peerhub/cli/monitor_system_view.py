@@ -34,9 +34,10 @@ def _gpu_card_wide(gpu: dict[str, Any]) -> str:
     pct = finite_number(gpu.get("utilization_pct"))
     used = finite_number(gpu.get("vram_used_mib"))
     total = finite_number(gpu.get("vram_total_mib"))
-    pct_part = f"{pct:.0f}%  {_bar(pct / 100, 10)}" if pct is not None else "n/a"
+    pct_part = f"{pct:.0f}%" if pct is not None else "n/a"
+    utilization = _bar(pct / 100, 10) if pct is not None else ""
     vram_part = "n/a" if (used is None and total is None) else f"{_fmt_gib(used)}/{_fmt_gib(total)} GiB"
-    return f"GPU {idx}  {pct_part}   VRAM {vram_part}"
+    return f"GPU {idx}  {pct_part:>4}  {utilization:12}   VRAM {vram_part}"
 
 
 def _gpu_card_narrow(gpu: dict[str, Any]) -> str:
@@ -72,7 +73,7 @@ def _gpu_lines(data: dict[str, Any], width: int) -> list[str]:
     if cell_width(wide_line) <= width:
         return [wide_line]
     narrow_cards = [_gpu_card_narrow(gpu) for gpu in gpus]
-    narrow_line = "   ".join(narrow_cards) + age_suffix
+    narrow_line = " " + "   ".join(narrow_cards) + age_suffix
     if cell_width(narrow_line) <= width:
         return [narrow_line]
     if all(cell_width(f" {card}") <= width for card in wide_cards):
@@ -80,7 +81,7 @@ def _gpu_lines(data: dict[str, Any], width: int) -> list[str]:
         if age_suffix and cell_width(lines[-1] + age_suffix) <= width:
             lines[-1] += age_suffix
         return lines
-    lines = list(narrow_cards)
+    lines = [f" {card}" if cell_width(f" {card}") <= width else card for card in narrow_cards]
     if age_suffix and cell_width(lines[-1] + age_suffix) <= width:
         lines[-1] += age_suffix
     return lines

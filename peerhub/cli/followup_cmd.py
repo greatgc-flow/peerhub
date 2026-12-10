@@ -60,13 +60,15 @@ def normalize_argv(argv: list[str]) -> list[str]:
 
 
 def register_followup_parser(subparsers: Subparsers) -> None:
+    action_choices = "{" + ",".join(ACTIONS) + "}"
     followup = subparsers.add_parser(
         "followup", help="Queue follow-up prompts behind a stream's newest turn (never starts a provider)",
-        usage="%(prog)s STREAM --prompt-file F --request-id ID | %(prog)s {enqueue,list,show,revise,cancel,import} ...",
+        usage=f"%(prog)s {action_choices} ...\n"
+              "       %(prog)s STREAM --prompt-file F --request-id ID",
         epilog=f"examples: peerhub followup s1 --prompt-file next.md --request-id f1 | peerhub followup list s1 | "
                f"{DRAIN}",
     )
-    actions = followup.add_subparsers(dest="followup_action", required=True)
+    actions = followup.add_subparsers(dest="followup_action", required=True, metavar=action_choices)
     enqueue = actions.add_parser("enqueue", help="Queue a prompt; `followup STREAM ...` is the same command unless "
                                                  "STREAM is named like an action, such as list")
     enqueue.add_argument("stream", help="Stream whose newest turn the prompt follows")

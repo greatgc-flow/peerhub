@@ -1,5 +1,10 @@
 report-issues: Report an issue
   Symptom: Something behaves wrongly and the problem should be filed without leaking secrets.
-  Fix: Check for an existing report. Include peerhub --version, the OS, the exact command, the outcome or exit code, and any workaround. Use neutral examples and redact shared-store paths, stream names, labels and prompt or reply text. See CONTRIBUTING.md#reporting-issues-and-requesting-features.
-       - Something worth sharing (a surprise that cost an ask, a workaround, a measured choice): use the Experience report template. Accepted reports become lessons marked with their release, which peerhub explain lessons --since shows after an upgrade.
+  Fix: Check for an existing report. Include peerhub --version, the OS, the exact command, the
+       outcome or exit code, and any workaround. Use neutral examples and redact shared-store paths,
+       stream names, labels and prompt or reply text. See
+       CONTRIBUTING.md#reporting-issues-and-requesting-features.
+       - Something worth sharing (a surprise that cost an ask, a workaround, a measured choice): use
+         the Experience report template. Accepted reports become lessons marked with their release,
+         which peerhub explain lessons --since shows after an upgrade.
   Issue: <VERSION> plan D5; #518

@@ -1,8 +1,12 @@
 Guidance Code: stream_heavy
-Meaning:       The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call.
-Why:           Every resume replays the session's history; past the budget ([stream_budget] resumed_turns, default 12) a fresh session with a short handoff costs less. Nothing was stored or started.
+Meaning:       The ask would resume a session at or above its resumed-turn budget, so it was refused
+               before any provider call.
+Why:           Every resume replays the session's history; past the budget ([stream_budget]
+               resumed_turns, default 12) a fresh session with a short handoff costs less. Nothing
+               was stored or started.
 Exit Code:     2
-Avoid:         Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded.
+Avoid:         Do not pass --allow-heavy by habit; it is for a short final follow-up on the same
+               diff, and it is recorded.
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM
      Purpose: Read the session's verdict, resumed turns and drift

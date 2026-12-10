@@ -378,11 +378,13 @@ def test_m9_and_g_gap_order_and_single_legend_match_docs() -> None:
     cells = [f"{name} " + ("—" if gap is None else format_pace(gap))
              for name, gap in gaps["pools"].items() if name in readings]
     line = f"gap vs {PACE_GAP_BASELINE} (pp): " + ", ".join(cells)
+    legend = monitor_legend.POOL_LEGEND
+    flat_legend = " ".join(legend.split())
     for expand in (False, True):
         screen = " ".join(mv.render_grouped_frame(frame(*readings.values()), width=160, expand=expand).split())
-        assert line in screen and monitor_legend.POOL_LEGEND not in screen
-    assert POOL_MARGIN_LEGEND in monitor_legend.POOL_LEGEND
-    assert monitor_legend.POOL_LEGEND in " ".join(Path("docs/monitor.md").read_text(encoding="utf-8").split())
+        assert line in screen and flat_legend not in screen
+    assert POOL_MARGIN_LEGEND in legend
+    assert f"```text\n{legend}\n```" in Path("docs/monitor.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("expand", [False, True], ids=["compact", "expand"])

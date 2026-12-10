@@ -350,7 +350,7 @@ def test_profile_list_table_shows_known_models_and_pool_evidence(tmp_path, capsy
     assert "gemini-4-neon-low" in out and "unverified" in out
 
 
-@pytest.mark.parametrize("columns", [80, 240])
+@pytest.mark.parametrize("columns", [60, 80, 240])
 def test_profile_list_fits_terminal_and_preserves_guidance(columns, capsys, monkeypatch):
     workspace = Path(__file__).parent
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace / "no-global"))
@@ -364,6 +364,9 @@ def test_profile_list_fits_terminal_and_preserves_guidance(columns, capsys, monk
     lines = capsys.readouterr().out.splitlines()
     assert all(len(line) <= columns for line in lines)
     assert use_for in " ".join(" ".join(lines).split())
+    if columns == 60:
+        assert any(line.startswith("    ") and previous.startswith("  USE FOR")
+                   for previous, line in zip(lines, lines[1:]))
 
 
 def test_profile_show_reports_invalid_config_in_json(tmp_path, capsys):

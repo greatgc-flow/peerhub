@@ -2,6 +2,8 @@ import argparse
 import json
 from pathlib import Path
 
+import pytest
+
 from tools import cli_snapshot, command_inventory
 
 
@@ -45,6 +47,24 @@ def test_help_paths_include_nested_group_and_leaf_aliases():
 def test_check_matches_committed_snapshot(capsys):
     assert cli_snapshot.main(["--check"]) == 0
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("command", "required"), [
+    ("batch", "{run}"),
+    ("run", "{submit,inbox,await,ack,work}"),
+    ("followup", "{enqueue,list,show,revise,cancel,import}"),
+    ("profile", "{list,show,stats,check}"),
+    ("session", "{list,show}"),
+    ("observation", "{refresh}"),
+    ("outcome", "ask_id, {accepted,rejected,retried}"),
+])
+def test_missing_command_names_accepted_values(command, required, capsys):
+    from peerhub.cli.app import main
+
+    with pytest.raises(SystemExit) as exc:
+        main([command])
+    assert exc.value.code == 2
+    assert f"the following arguments are required: {required}" in capsys.readouterr().err
 
 
 def test_check_prints_only_changed_outputs(monkeypatch, capsys):

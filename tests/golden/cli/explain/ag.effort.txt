@@ -1,7 +1,7 @@
 Profile: ag.effort (gemini-4-hydrogen-medium / provider default)
-use_for:       read-only review and analysis with the file reader and grant-qualified commands  [packaged]
-avoid_for:     short votes or writes in plan mode  [packaged]
-traits:        stage 1: 18/18 defects, score 100; hard benchmark: 98/100, 58 s (1 run); pool mapping unverified  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; docs/design/peer-efficiency-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         read-only review and analysis with the file reader and grant-qualified commands  [packaged]
+avoid_for:       short votes or writes in plan mode  [packaged]
+traits:          stage 1: 18/18 defects, score 100; hard benchmark: 98/100, 58 s (1 run); pool mapping unverified  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; docs/design/peer-efficiency-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 18/18, score 100 at medium (stage 1)  [packaged]

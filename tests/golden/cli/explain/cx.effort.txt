@@ -1,7 +1,7 @@
 Profile: cx.effort (gpt-6.2-sol / medium)
-use_for:       implementation and diff review with workspace reads and authorized checks  [packaged]
-avoid_for:     out-of-grant work, installers, hooks (Windows sandbox: git clone fails, #547)  [packaged]
-traits:        sandbox hides other processes; Win sandbox: git clone fails (#547); hard <DATE>: 2 of 6 valid, #398  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; cx-sandbox-and-prompt-hygiene; docs/adapters/peer-cli-reference.md; #547; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
-card_checked:  <DATE>  [packaged]
+use_for:         implementation and diff review with workspace reads and authorized checks  [packaged]
+avoid_for:       out-of-grant work, installers, hooks (Windows sandbox: git clone fails, #547)  [packaged]
+traits:          sandbox hides other processes; Win sandbox: git clone fails (#547); hard <DATE>: 2 of 6 valid, #398  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; cx-sandbox-and-prompt-hygiene; docs/adapters/peer-cli-reference.md; #547; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 40/40 at 1.4k vs 3.0k output (pilot)  [packaged]

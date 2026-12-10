@@ -9,5 +9,5 @@ options:
   --stream STREAM  Only sessions of this stream
   --peer PEER      Only sessions of this peer
   --limit LIMIT    Maximum sessions per page (default 20)
-  --cursor CURSOR  Continue after the next_cursor of the previous page
+  --cursor CURSOR  Pass the previous page's next_cursor value to read the next page
   --json           Machine-readable JSON output

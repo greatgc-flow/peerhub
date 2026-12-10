@@ -296,7 +296,7 @@ def test_gpu_two_cards_reordered_and_zero_load(samples, monitor_cli, monkeypatch
     ]
     payload = {"groups": {"system": {"status": "OK", "data": data}}}
     wide = render_grouped_frame(payload, width=100)
-    assert " GPU 0  72%  [#######...]   VRAM 8/12 GiB       GPU 1  0%  [..........]   VRAM 2/16 GiB" in wide
+    assert " GPU 0   72%  [#######...]   VRAM 8/12 GiB       GPU 1    0%  [..........]   VRAM 2/16 GiB" in wide
     narrow = render_grouped_frame(payload, width=40)
     assert "GPU0 72%  8/12GiB   GPU1 0%  2/16GiB" in narrow
 
@@ -328,7 +328,19 @@ def test_gpu_partial_wddm_and_malformed_rows(samples, monkeypatch):
         {"index": 1, "name": "RTX BadPct", "utilization_pct": None, "vram_used_mib": None, "vram_total_mib": 8192},
     ]
     rendered = render_grouped_frame({"groups": {"system": group}}, width=100)
-    assert "GPU 0  n/a   VRAM 4/? GiB" in rendered
+    assert "GPU 0   n/a" in rendered and "VRAM 4/? GiB" in rendered
+
+
+def test_gpu_vram_columns_align_with_unavailable_utilization():
+    import re
+
+    from peerhub.cli.monitor_system_view import system_lines
+
+    cards = [{"index": 0, "utilization_pct": 100}, {"index": 1, "utilization_pct": None}]
+    _, gpu_line = system_lines({"gpus": cards}, width=120)
+    first, second = re.findall(r"GPU [01].*?VRAM", gpu_line)
+    assert len(first) == len(second)
+    assert "100%" in first and "n/a" in second
 
 
 def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch):

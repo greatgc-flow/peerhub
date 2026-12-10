@@ -1,6 +1,7 @@
 Guidance Code: session_not_found
 Meaning:       The selected retained session does not exist.
-Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Why:           The selected store, command arguments or persisted state did not satisfy the
+               operation's requirements.
 Exit Code:     1
 Avoid:         Do not blindly replay provider work whose execution may already have begun.
 Recovery Steps:

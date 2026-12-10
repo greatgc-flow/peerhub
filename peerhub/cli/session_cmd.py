@@ -24,7 +24,7 @@ _NON_RESUMABLE_STATES = frozenset({"LOST", "TOMBSTONED"})
 
 def register_session_parser(subparsers: Subparsers) -> None:
     session_parser = subparsers.add_parser("session", help="Inspect retained sessions (read-only)")
-    session_sub = session_parser.add_subparsers(dest="action", required=True)
+    session_sub = session_parser.add_subparsers(dest="action", required=True, metavar="{list,show}")
     session_list = session_sub.add_parser(
         "list",
         help="List retained sessions",
@@ -33,7 +33,7 @@ def register_session_parser(subparsers: Subparsers) -> None:
     session_list.add_argument("--stream", help="Only sessions of this stream")
     session_list.add_argument("--peer", help="Only sessions of this peer")
     session_list.add_argument("--limit", type=_session_page_limit, default=20, help="Maximum sessions per page (default %(default)s)")
-    session_list.add_argument("--cursor", help="Continue after the next_cursor of the previous page")
+    session_list.add_argument("--cursor", help="Pass the previous page's next_cursor value to read the next page")
     session_list.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     session_show = session_sub.add_parser("show", help="Show a retained session by PeerHub handle")
     session_show.add_argument("handle", help="PeerHub session handle from an ask receipt or session list")

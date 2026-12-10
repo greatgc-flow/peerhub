@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 def register_profile_parser(subparsers: Subparsers) -> None:
     profile_parser = subparsers.add_parser("profile", help="Inspect effective local model profiles (read-only)")
-    profile_sub = profile_parser.add_subparsers(dest="action", required=True)
+    profile_sub = profile_parser.add_subparsers(dest="action", required=True, metavar="{list,show,stats,check}")
     profile_list = profile_sub.add_parser("list", help="List configured profiles")
     profile_list.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     profile_show = profile_sub.add_parser("show", help="Show effective profile values and source layers")
@@ -182,7 +182,7 @@ def run_profile(args: argparse.Namespace) -> int:
         from peerhub._console import FrameOutput
 
         terminal_width = FrameOutput.width()
-        wrapper = textwrap.TextWrapper(width=terminal_width, subsequent_indent="  " if terminal_width > 2 else "",
+        wrapper = textwrap.TextWrapper(width=terminal_width, subsequent_indent="    " if terminal_width > 4 else "",
                                        break_on_hyphens=False)
     else:
         wrapper = None

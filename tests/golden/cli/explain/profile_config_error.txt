@@ -1,6 +1,8 @@
 Guidance Code: profile_config_error
-Meaning:       The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry.
-Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Meaning:       The model profile configuration contains invalid TOML. Correct the models.toml syntax
+               and retry.
+Why:           The selected store, command arguments or persisted state did not satisfy the
+               operation's requirements.
 Exit Code:     1
 Avoid:         Do not blindly replay provider work whose execution may already have begun.
 Recovery Steps:

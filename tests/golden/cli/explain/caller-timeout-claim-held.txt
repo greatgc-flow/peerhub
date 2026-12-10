@@ -1,4 +1,5 @@
 caller-timeout-claim-held: A cut-off reply usually means your tool timed out, not peerhub
   Symptom: An ask shows only a preamble ("I'll audit ..."), then the next ask on the same stream fails with ask_claim_held.
-  Fix: Wait for the claim to end, then rerun the identical command with the same request ID. A settled result replays without a new call. See docs/guidance-reference.md#ask_claim_held.
+  Fix: Wait for the claim to end, then rerun the identical command with the same request ID. A
+       settled result replays without a new call. See docs/guidance-reference.md#ask_claim_held.
   Issue: #312

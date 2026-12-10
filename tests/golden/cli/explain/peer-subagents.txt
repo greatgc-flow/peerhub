@@ -1,4 +1,8 @@
 peer-subagents: Peer sub-agents inside one ask
   Symptom: A large task could run as parallel helpers inside one peer ask, or a prompt expects /loop-style persistence inside an ask.
-  Fix: Every peer can fan out sub-agents inside one ask: cc through its Agent tool; cx through spawn_agent only when the prompt names that tool explicitly (with features.multi_agent enabled); ag through invoke_subagent. There is no /loop-style persistence inside an ask: the ask ends with the peer's reply. Sub-agents spend the same peer quota: give each a disjoint task and ask for one merged final report.
+  Fix: Every peer can fan out sub-agents inside one ask: cc through its Agent tool; cx through
+       spawn_agent only when the prompt names that tool explicitly (with features.multi_agent
+       enabled); ag through invoke_subagent. There is no /loop-style persistence inside an ask: the
+       ask ends with the peer's reply. Sub-agents spend the same peer quota: give each a disjoint
+       task and ask for one merged final report.
   Issue: #361

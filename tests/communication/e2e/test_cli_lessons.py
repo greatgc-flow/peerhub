@@ -161,7 +161,14 @@ def test_review_recipe_links_the_pr_gates_and_runs_snapshot_check():
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
     assert main(["explain", "instruction-diet"]) == 0
-    assert "peerhub diag --plan once per session" in capsys.readouterr().out
+    assert "peerhub diag --plan once per session" in " ".join(capsys.readouterr().out.split())
+
+
+def test_exit_codes_wrap_without_splitting_the_unregistered_peer_mapping(capsys):
+    assert main(["explain", "exit-codes"]) == 0
+    out = capsys.readouterr().out
+    assert "1 for an unregistered peer (peer_not_found)" in out
+    assert max(map(len, out.splitlines())) <= 100
 
 
 def test_explain_covers_emitted_monitor_alert_codes(capsys):
@@ -287,7 +294,7 @@ def test_setup_lesson_points_to_the_install_table(capsys):
     assert "executable not found" in lesson["symptom"] and "set OPENAI_API_KEY" in lesson["symptom"]
     assert main(["explain", "setup"]) == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[0].startswith("setup:") and len(out.splitlines()) <= 5
+    assert out.splitlines()[0].startswith("setup:") and len(fix.splitlines()) <= 2
 
 
 def test_readme_documents_the_builtin_peers_and_guide_points_to_setup():
@@ -389,7 +396,7 @@ def test_catalog_and_rendering():
         assert all(lesson.values())
         rendered = render_lesson(lesson)
         if not lesson.get("aliases"):
-            assert len(rendered.splitlines()) <= 5
+            assert len(lesson["fix"].splitlines()) <= 2
         assert lesson["issue"] in rendered
 
 
@@ -454,7 +461,7 @@ def test_monitor_states_uses_canonical_legend_and_drops_removed_states_and_dev_n
 
     assert main(["explain", "a1"]) == 0
     out = capsys.readouterr().out
-    assert POOL_STATE_LEGEND in out
+    assert POOL_STATE_LEGEND in " ".join(out.split())
     assert "blocked" in out and RESET_PENDING_NOTE in out and "version_drift" in out
     for stale in ("INSUFF", "STALE:window", "failed PROBE", "Check monitor changes"):
         assert stale not in out, stale

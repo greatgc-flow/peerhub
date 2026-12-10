@@ -1,5 +1,11 @@
 ask-basics: Ask basics: stream reuse, long asks, tiers, transport
   Symptom: A caller needs the reuse pattern, the tier choice, the long-ask behaviour or the transport options that the short guide states only as decisions.
-  Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn; start a new stream for a new task or each independent vote. Use --dry-run to preview the ask. See docs/commands.md#ask for flags, transport and timeouts.
-       - Image asks: one fresh stream per brief, at most 20 images, each output named after its image ID; a resumed image stream loses the image-to-output pairing (40/40 on the first brief, about 5/40 later). For bulk images, read numbered 3x3 contact sheets first. Peer processes get PEERHUB_PEER (cc, cx or ag) and PEERHUB_STREAM, so project hooks can skip lead-only output: `[ -n "$PEERHUB_PEER" ] && exit 0`.
+  Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn; start a
+       new stream for a new task or each independent vote. Use --dry-run to preview the ask. See
+       docs/commands.md#ask for flags, transport and timeouts.
+       - Image asks: one fresh stream per brief, at most 20 images, each output named after its
+         image ID; a resumed image stream loses the image-to-output pairing (40/40 on the first
+         brief, about 5/40 later). For bulk images, read numbered 3x3 contact sheets first. Peer
+         processes get PEERHUB_PEER (cc, cx or ag) and PEERHUB_STREAM, so project hooks can skip
+         lead-only output: `[ -n "$PEERHUB_PEER" ] && exit 0`.
   Issue: <VERSION> plan D5, #513, #514

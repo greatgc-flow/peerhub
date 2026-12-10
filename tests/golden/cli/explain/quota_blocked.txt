@@ -1,8 +1,12 @@
 Guidance Code: quota_blocked
-Meaning:       The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call.
-Why:           A provider quota refusal (`Individual quota reached (Resets in 50m)`) is recorded as a zero-remaining reading of the pool until its reset; every ask sent there before the reset would be refused again. Nothing was stored or started.
+Meaning:       The provider refused this profile's quota pool and its reset has not passed, so the
+               ask was refused before any provider call.
+Why:           A provider quota refusal (`Individual quota reached (Resets in 50m)`) is recorded as
+               a zero-remaining reading of the pool until its reset; every ask sent there before the
+               reset would be refused again. Nothing was stored or started.
 Exit Code:     2
-Avoid:         Do not retry the same profile before the reset; it spends nothing but delays the work.
+Avoid:         Do not retry the same profile before the reset; it spends nothing but delays the
+               work.
 Recovery Steps:
   1. Command: peerhub diag --plan
      Purpose: Pick a profile on a pool that is not blocked, or read when this one resets

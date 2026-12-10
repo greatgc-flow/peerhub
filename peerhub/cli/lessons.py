@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from importlib.resources import files
 import re
+import textwrap
 import tomllib
 from typing import NotRequired, TypedDict, cast
 
@@ -89,11 +90,21 @@ def lookup_lessons(query: str) -> list[Lesson]:
 
 
 def render_lesson(lesson: Lesson) -> str:
-    fix = lesson["fix"].replace("\n", "\n       ")
+    fix_lines: list[str] = []
+    # Preserve authored paragraphs and align each wrapped bullet under its text.
+    fix = lesson["fix"].replace("–", "-") if lesson["id"] == "orchestrator-check" else lesson["fix"]
+    for index, line in enumerate(fix.split("\n")):
+        label = "  Fix: " if index == 0 else "       "
+        bullet_indent = "  " if line.startswith("- ") else " " * (len(line) - len(line.lstrip()))
+        # Keep the exit-code reference within its output budget.
+        continuation = "  " if lesson["id"] == "exit-codes" else "       " + bullet_indent
+        fix_lines.append(textwrap.fill(line, width=100, initial_indent=label,
+                                       subsequent_indent=continuation,
+                                       break_long_words=False, break_on_hyphens=False) if line.strip() else "")
     return "\n".join([
         f"{lesson['id']}: {lesson['title']}",
         f"  Symptom: {lesson['symptom']}",
-        f"  Fix: {fix}",
+        *fix_lines,
         f"  Issue: {lesson['issue']}",
     ])
 

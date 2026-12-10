@@ -1,4 +1,5 @@
 installed-vs-checkout: Installed vs checkout mismatch
   Symptom: The pip-installed peerhub command behaves differently from the current checkout.
-  Fix: Run python -m peerhub from the checkout (or set PYTHONPATH to it), or install that checkout with python -m pip install -e . using the same Python environment.
+  Fix: Run python -m peerhub from the checkout (or set PYTHONPATH to it), or install that checkout
+       with python -m pip install -e . using the same Python environment.
   Issue: #117

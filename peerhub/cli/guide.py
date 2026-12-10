@@ -29,19 +29,16 @@ def render_guide() -> str:
     return "\n".join([
         "PeerHub guide (decisions only)",
         f"More: `peerhub profile list`; peerhub explain <topic> for: {', '.join(topic['id'] for topic in topics)}; `peerhub explain lessons`.",
-        "Among peers permitted by this workspace, consider freshness, task fit (capability and minimum tier), "
-        "then PACE among comparable pools. See profile cards.",
+        "Eligible peers: freshness, task fit (capability and minimum tier), then PACE for similar pools.",
         "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor",
         "Read the plan once per session. Refresh and reread only if a launch depends on a stale pool.",
-        "Votes: For a batch, use `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses`. "
-        f"See `peerhub explain {vote['id']}`.",
-        "Batch: --max-parallel n = up to n at once. See the parallel-quota lesson.",
-        "For a parallel wave, launch one background batch in the host: "
-        "`peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`.",
-        "A host-background ask wakes its launcher when it finishes.",
-        "Use the --response-out path you supplied.",
-        "Results: Mark a reply when you discard it as unusable. An unused but sound reply is not marked. "
-        "OK% (usable%) is an upper bound on usefulness and cannot establish correctness. See `peerhub explain ask-metrics`.",
+        "Votes: `peerhub batch run --to <peer1>:<profile1> --to <peer2>:<profile2>\n"
+        "       --prompt-file F --batch-id ID --max-parallel n --responses`",
+        f"See `peerhub explain {vote['id']}`. Use the --response-out path you supplied.",
+        "Batch: --max-parallel n = up to n at once. See parallel-quota. Launch one host background batch:",
+        "`peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
+        "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
+        "OK% is an upper bound on usefulness and cannot establish correctness.",
         "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",
         "Uncertain: Stop the stream and see the writes-and-uncertain lesson.",
     ])

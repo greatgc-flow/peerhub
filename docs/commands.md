@@ -242,13 +242,14 @@ Pass `--effort xhigh` to opt in for a review after a verified miss at `high`.
 
 By default, `batch run` prints one line per task with its ID, status, and stored reply locator or failure class. `--verbose` shows the detailed report. `--responses` includes every completed reply in that report. Dry runs show no replies.
 `batch run --receipt-only` emits the same bounded receipt format as ask, with one row per task in manifest order and a limit of eight tasks.
+For a parallel wave, launch one `peerhub batch run MANIFEST --batch-id ID --max-parallel n --receipt-only` in the host background. Set `n` to the number of asks allowed to run at once.
 `batch run MANIFEST --chain --batch-id ID --max-parallel 1` runs a [single-use read-only chain](batch.md#dependent-read-only-tasks).
 
 ## Guide and explain
 
 | Command | Purpose |
 |---|---|
-| `guide` | Print the offline quick reference. |
+| `guide` | Print the offline quick reference and an index of starting topics. |
 | `explain` | Look up lessons, profiles, or outcome codes offline. |
 
 Both commands support `--json`. See the [lookup order and lesson catalog](lessons.md). Run `peerhub explain exit-codes` for process exit codes and stdout/stderr behavior.
