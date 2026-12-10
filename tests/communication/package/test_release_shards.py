@@ -458,13 +458,13 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
             "tests.communication.adapters.test_ag_grant_link_effects",
             "test_granted_searches_never_read_through_a_link",
             "tests/communication/adapters/test_ag_grant_link_effects.py::test_granted_searches_never_read_through_a_link",
-            "needs ripgrep",
+            "requires ripgrep on PATH",
         ),
         (
             "tests.communication.adapters.test_ag_grant_link_effects",
             "test_link_escape_commands_are_outside_the_grant",
             "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant",
-            "needs ripgrep",
+            "requires ripgrep on PATH",
         ),
         (
             "tests.communication.adapters.test_recorded_error_classes",
@@ -572,12 +572,14 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
 @pytest.mark.parametrize(("shard_properties", "job_changes", "rerun_changes", "error"), [
     ({}, {}, {}, ""),
     ({}, {}, {"run_attempt": 2}, ""),
+    ({}, {}, {"id": 4}, ""),
     ({"shard.attempt": "3"}, {}, {}, "provenance mismatch for shard.attempt"),
     ({"shard.run_id": "1002"}, {}, {}, "provenance mismatch for shard.run_id"),
-    ({"shard.commit": "c" * 40}, {}, {}, "provenance mismatch for shard.commit"),
+    ({"shard.commit": "c" * 40}, {}, {"id": 4}, "provenance mismatch for shard.commit"),
     ({}, {"conclusion": "failure"}, {}, "not a successful completed job"),
     ({}, {}, {"id": 4, "conclusion": "failure"}, "not a successful completed job"),
-    ({}, {}, {"id": 4}, "provenance mismatch for shard.attempt"),
+    ({}, {"conclusion": "failure"}, {"id": 4, "conclusion": "success"}, "provenance mismatch for shard.attempt"),
+    ({}, {"head_sha": "c" * 40}, {"id": 4, "head_sha": "b" * 40}, "provenance mismatch for shard.attempt"),
     ({"shard.attempt": "3"}, {}, {"run_attempt": 3}, "invalid producing attempt"),
 ])
 def test_merge_cli_partial_rerun(monkeypatch, capsys, shard_properties, job_changes, rerun_changes, error):
@@ -632,6 +634,30 @@ def test_merge_cli_partial_rerun(monkeypatch, capsys, shard_properties, job_chan
         assert [prop.get("value") for prop in merged.findall(
             "testsuite/properties/property[@name='shard.attempt']"
         )] == ["2", "2"]
+
+
+def test_merge_cli_uses_only_successes_after_last_failed_shard_attempt(monkeypatch, capsys):
+    merge_sha, pr_head, run_id = "a" * 40, "b" * 40, "1001"
+    os_name, py = release_ci.CELLS[0]
+    cell = f"{os_name}-py{py}"
+    shard_name = release_ci.shard_job_name(os_name, py, "1")
+    jobs = {
+        "id": 1, "name": shard_name, "head_sha": pr_head, "run_id": int(run_id),
+        "status": "completed", "conclusion": "success",
+    }
+    rows = {
+        f"repos/o/r/actions/runs/{run_id}/attempts/1/jobs": [dict(jobs)],
+        f"repos/o/r/actions/runs/{run_id}/attempts/2/jobs": [{**jobs, "id": 2, "conclusion": "failure"}],
+        f"repos/o/r/actions/runs/{run_id}/attempts/3/jobs": [{**jobs, "id": 3}],
+    }
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: rows[endpoint])
+
+    effective = ci_platform._successful_shard_attempts(
+        "o/r", run_id=run_id, max_attempt=3, commit=merge_sha, cell=cell,
+        report_paths=[Path("shard-1.xml")], job_head=pr_head,
+    )
+
+    assert effective == {"shard-1.xml": frozenset({"3"})}
 
 
 def test_merge_accepts_shards_from_their_effective_attempts(tmp_path: Path):

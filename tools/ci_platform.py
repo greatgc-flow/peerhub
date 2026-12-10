@@ -33,10 +33,10 @@ DEFAULT_SHARD_PLAN = Path(release_ci.SHARD_PLAN_REL)
 REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_ag_grant_link_effects.py::test_granted_searches_never_read_through_a_link": (
-        "needs ripgrep"
+        "requires ripgrep on PATH"
     ),
     "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant": (
-        "needs ripgrep"
+        "requires ripgrep on PATH"
     ),
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
         "needs a Korean OEM code page host"
@@ -713,7 +713,7 @@ def _set_suite_property(suite: ET.Element, key: str, value: str) -> None:
     ET.SubElement(holder, "property", {"name": key, "value": value})
 
 
-def _effective_shard_attempts(
+def _successful_shard_attempts(
     repo: str,
     *,
     run_id: str,
@@ -722,7 +722,7 @@ def _effective_shard_attempts(
     cell: str,
     report_paths: Sequence[Path],
     job_head: str = "",
-) -> dict[str, str]:
+) -> dict[str, frozenset[str]]:
     os_name, _, py_ver = cell.rpartition("-py")
     job_shas = {commit, job_head} if job_head else {commit}
     report_jobs: dict[str, str] = {}
@@ -736,7 +736,7 @@ def _effective_shard_attempts(
         report_jobs[path.name] = job_name
 
     required_jobs = set(report_jobs.values())
-    latest: dict[str, tuple[int, dict[str, Any]]] = {}
+    jobs_by_attempt: dict[str, dict[int, dict[str, Any]]] = {name: {} for name in required_jobs}
     first_attempt_by_id: dict[int, int] = {}
     for att in range(1, max_attempt + 1):
         jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
@@ -754,24 +754,33 @@ def _effective_shard_attempts(
                 producing_attempt = first_attempt_by_id.setdefault(job_id, producing_attempt)
             elif reported is None:
                 raise ValueError(f"job {name!r} is missing its ID and producing attempt")
-            previous = latest.get(name)
-            if previous is None or producing_attempt > previous[0]:
-                latest[name] = producing_attempt, job
+            jobs_by_attempt[name].setdefault(producing_attempt, job)
 
-    attempts: dict[str, str] = {}
+    attempts: dict[str, frozenset[str]] = {}
     for filename, job_name in report_jobs.items():
-        entry = latest.get(job_name)
-        if entry is None:
+        history = jobs_by_attempt[job_name]
+        if not history:
             raise ValueError(f"missing effective job {job_name!r} in run {run_id}")
-        att, job = entry
-        if (
-            job.get("head_sha") not in job_shas
-            or str(job.get("run_id")) != str(run_id)
-            or job.get("status") != "completed"
-            or job.get("conclusion") != "success"
-        ):
+        failed = {
+            att for att, job in history.items()
+            if job.get("head_sha") in job_shas
+            and str(job.get("run_id")) == run_id
+            and job.get("status") == "completed"
+            and job.get("conclusion") != "success"
+        }
+        successful = {
+            str(att) for att, job in history.items()
+            if job.get("head_sha") in job_shas
+            and str(job.get("run_id")) == run_id
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success"
+        }
+        successful = frozenset(a for a in successful if int(a) > max(failed, default=0))
+        att = max(history)
+        if str(att) not in successful:
             raise ValueError(f"job {job_name!r} in attempt {att} is not a successful completed job for {commit}")
-        attempts[filename] = str(att)
+        # A retained artifact can still come from an earlier successful job.
+        attempts[filename] = successful
     return attempts
 
 
@@ -826,7 +835,7 @@ def verify_and_merge_shards(
     attempt: str,
     cell: str,
     out_path: Path | None = None,
-    effective_attempts: Mapping[str, str] | None = None,
+    effective_attempts: Mapping[str, str | frozenset[str]] | None = None,
     required_cases: Path | None = None,
 ) -> ET.ElementTree:
     if not report_paths:
@@ -837,12 +846,17 @@ def verify_and_merge_shards(
     for path in report_paths:
         if effective_attempts is not None and path.name not in effective_attempts:
             raise ValueError(f"{path}: missing effective attempt for {path.name}")
-        expected_attempt = effective_attempts[path.name] if effective_attempts is not None else attempt
-        if not 1 <= int(expected_attempt) <= int(attempt):
-            raise ValueError(f"{path}: invalid producing attempt {expected_attempt} for merge attempt {attempt}")
-        expected_props = _shard_bindings(commit, run_id, expected_attempt, cell)
+        allowed = effective_attempts[path.name] if effective_attempts is not None else attempt
+        allowed_attempts = frozenset({allowed}) if isinstance(allowed, str) else allowed
         root = ET.parse(path).getroot()
         props = _suite_properties(root)
+        producing_attempt = props.get("shard.attempt", "")
+        if producing_attempt not in allowed_attempts:
+            raise ValueError(f"{path}: provenance mismatch for shard.attempt: "
+                             f"{producing_attempt!r} not in {sorted(allowed_attempts)}")
+        if not 1 <= int(producing_attempt) <= int(attempt):
+            raise ValueError(f"{path}: invalid producing attempt {producing_attempt} for merge attempt {attempt}")
+        expected_props = _shard_bindings(commit, run_id, producing_attempt, cell)
         for key, val in expected_props.items():
             if props.get(key) != val:
                 raise ValueError(f"{path}: provenance mismatch for {key}: {props.get(key)!r} != {val!r}")
@@ -1106,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify-and-merge-shards":
             expected = collect_node_ids(Path.cwd(), serial_timing=args.serial_timing == "true")
             eff = (
-                _effective_shard_attempts(
+                _successful_shard_attempts(
                     args.repo,
                     run_id=args.run_id,
                     max_attempt=int(args.attempt),

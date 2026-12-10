@@ -165,6 +165,7 @@ LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary 
 def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
     data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
     assert DESIGN_KEYS <= set(data) and {"load", "legend", "gaps", "config_files"} <= set(data)
+    assert isinstance(data["decision"], dict)
     assert {pool["pool"] for pool in data["pools"]} >= {pool for _, pool in NA_POOLS}  # the existing rows stay
     assert data["omitted"] == {"na_pools": len(NA_POOLS), "streams": None}
     assert data["host"]["version"] == __version__ and data["host"]["upgrade"] == "unknown"
@@ -175,6 +176,17 @@ def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
     assert [alert["code"] for alert in data["alerts"]] == ["a1", "a3", "a5"]
     assert all(alert["action"] for alert in data["alerts"]) and data["pick"]["profile"] == data["usable"][0]
     assert {name for name, facts in data["profiles"].items() if facts["tier"] == "top"} == TOP_TIER
+
+
+def test_plan_decision_matches_monitor_json(diag_plan_fixture, capsys):
+    plan = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
+    monitor = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "all"))
+    decision, shared = plan["decision"], monitor["monitor"]["decision"]
+    # Groups the plan never reads say so; every other fact is the same object.
+    skipped = {group for group, state in decision["coverage"].items() if state == "not_selected"}
+    assert skipped and all(shared["coverage"][group] in ("unknown", "not_selected") for group in skipped)
+    shared["coverage"] = {**shared["coverage"], **{group: "not_selected" for group in skipped}}
+    assert decision == shared
 
 
 def test_plan_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):

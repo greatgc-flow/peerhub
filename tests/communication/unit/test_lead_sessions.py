@@ -348,7 +348,7 @@ def test_batch_keeps_the_moved_reader_under_its_old_name():
     assert batch._creation_time is process_tree.creation_ticks  # pyright: ignore[reportPrivateUsage]
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="kernel32 FILETIME reader")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: kernel32 FILETIME reader")
 def test_process_ticks_is_the_exact_filetime_of_the_kernel_calls(monkeypatch: pytest.MonkeyPatch):
     import ctypes
     high, low = 0x01DC5A3B, 0x89ABCDEF
@@ -375,7 +375,7 @@ def test_process_ticks_is_the_exact_filetime_of_the_kernel_calls(monkeypatch: py
     assert ls.process_ticks(4242) == expected
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="kernel32 FILETIME reader")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: kernel32 FILETIME reader")
 def test_process_ticks_smoke_matches_psutil_for_this_process():
     import psutil  # pyright: ignore[reportMissingModuleSource]
     actual = ls.process_ticks(os.getpid())

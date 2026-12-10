@@ -1,0 +1,1 @@
+- Require issue-linked or explicit platform reasons for test skip markers, with a five-entry allowlist for existing environment-only cases.

@@ -35,6 +35,20 @@ def test_user_docs_have_no_encoding_damage():
     assert not bad, "\n".join(bad)
 
 
+def test_release_checklist_and_now_track_current_contract():
+    release = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
+    monitor = (ROOT / "docs" / "monitor.md").read_text(encoding="utf-8")
+    now = (ROOT / "NOW.md").read_text(encoding="utf-8")
+
+    assert "peerhub monitor --snapshot` frame" in release
+    assert "peerhub monitor --once" not in release
+    assert "`monitor --snapshot` renders one read-only frame" in monitor
+    for issue in ("#917", "#918", "#919", "#920", "#923"):
+        assert issue in now.split("Open follow-ups:", 1)[0]
+    followups = now.split("Open follow-ups:", 1)[1].splitlines()[0]
+    assert all(issue in followups for issue in ("#921", "#922", "#924"))
+
+
 def _hidden_options(parser, command=""):
     options = set()
     for action in parser._actions:

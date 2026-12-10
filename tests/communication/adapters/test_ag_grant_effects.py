@@ -76,7 +76,7 @@ def _effects(repo: Path, marker: Path, command: str, env: dict[str, str], age_da
     return (repo / ".git" / "index").read_bytes() != before, marker.exists()
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 def test_granted_git_display_keeps_the_index_and_skips_fsmonitor(fsmonitor_repo):
     """#788: under the ag child environment no granted Git display command writes .git/index or runs fsmonitor."""
     repo, marker, base = fsmonitor_repo
@@ -113,7 +113,7 @@ def test_git_side_effect_overrides_stay_outside_the_grant():
         assert not _granted(command), command
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 def test_ag_child_env_outranks_repository_git_config(fsmonitor_repo):
     """#788/#832: the pinned values win over repository config, including log.showSignature (gpg on display)."""
     repo, _, base = fsmonitor_repo
@@ -159,7 +159,7 @@ def _marker_command(tmp_path: Path, name: str, body: str = "") -> str:
     return f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp_path):
     """#832: diff.external, GIT_EXTERNAL_DIFF, diff.<driver>.command, textconv and pagers never run under the grant."""
     repo, _, base = fsmonitor_repo
@@ -200,7 +200,7 @@ def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp
         assert ran(command, cc_env) == [], command
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 @pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
 def test_git_child_env_keeps_tracked_attributes_and_pathspec_globs(fsmonitor_repo, spec):
     """#838: an empty-tree attr.tree pin would stop tracked-attribute textconv and clean filters, but it also drops
@@ -223,7 +223,7 @@ def _link(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 @pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
 def test_git_display_lists_nothing_behind_a_workspace_link(fsmonitor_repo, tmp_path, spec):
     """#831/#832: Git for Windows walks junctions as directories. Under the child environment granted status, ls-files,
