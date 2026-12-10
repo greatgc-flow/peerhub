@@ -1,1 +1,1 @@
-- Gate host venv upgrades on a configurable UTC blackout and document the NW live checklist.
+- Refuse host upgrades whose first attempt or remaining retry interval overlaps the UTC blackout window.

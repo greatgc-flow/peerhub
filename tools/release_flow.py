@@ -1837,27 +1837,31 @@ class ReleaseFlow:
         command = ("& " if windows else "") + format_shell_command(pip)
         resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
                                        "--publish", "--host-python", str(python)])
-        blackout = os.environ.get("PEERHUB_HOST_UPGRADE_BLACKOUT", HOST_UPGRADE_BLACKOUT)
-        try:
-            start_text, end_text = blackout.split("-") if blackout else (None, None)
-            if blackout and (len(start_text) != 5 or len(end_text) != 5 or start_text[2] != ":"
-                             or end_text[2] != ":" or not start_text.replace(":", "").isdigit()
-                             or not end_text.replace(":", "").isdigit()):
-                raise ValueError
-            start = datetime.strptime(start_text, "%H:%M").time() if blackout else None
-            end = datetime.strptime(end_text, "%H:%M").time() if blackout else None
-            if blackout and start >= end:
-                raise ValueError
-        except ValueError:
-            raise HostUpgradePending(f"host upgrade pending (invalid PEERHUB_HOST_UPGRADE_BLACKOUT={blackout!r}; "
-                                     "expected HH:MM-HH:MM UTC). Resume with:\n" + resume) from None
-
-        def enforce_blackout() -> None:
+        def enforce_blackout(horizon: int) -> None:
+            blackout = os.environ.get("PEERHUB_HOST_UPGRADE_BLACKOUT", HOST_UPGRADE_BLACKOUT)
+            try:
+                start_text, end_text = blackout.split("-") if blackout else (None, None)
+                if blackout and (len(start_text) != 5 or len(end_text) != 5 or start_text[2] != ":"
+                                 or end_text[2] != ":" or not start_text.replace(":", "").isdigit()
+                                 or not end_text.replace(":", "").isdigit()):
+                    raise ValueError
+                start = datetime.strptime(start_text, "%H:%M").time() if blackout else None
+                end = datetime.strptime(end_text, "%H:%M").time() if blackout else None
+                if blackout and start >= end:
+                    raise ValueError
+            except ValueError:
+                raise HostUpgradePending(f"host upgrade pending (invalid PEERHUB_HOST_UPGRADE_BLACKOUT={blackout!r}; "
+                                         "expected HH:MM-HH:MM UTC). Resume with:\n" + resume) from None
             if not blackout:
                 return
             now = self.utc_now()
-            end_budget = now + timedelta(seconds=HOST_INSTALL_RETRY_BUDGET_SECONDS)
-            if now.time() >= start and now.time() < end or end_budget.time() >= start and end_budget.time() < end:
+            horizon_end = now + timedelta(seconds=horizon)
+            window_start = now.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
+            window_end = now.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+            if window_end <= now:
+                window_start += timedelta(days=1)
+                window_end += timedelta(days=1)
+            if now < window_end and horizon_end >= window_start:
                 raise HostUpgradePending(f"host upgrade pending (UTC blackout window {blackout}; resume after it "
                                          f"with:\n{resume}")
 
@@ -1874,7 +1878,8 @@ class ReleaseFlow:
             return min(cap, remaining)
 
         while current != expected:
-            enforce_blackout()
+            enforce_blackout(HOST_INSTALL_TIMEOUT_SECONDS if attempts == 0 else
+                             max(0, int(retry_deadline - self.clock())))
             report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"], cwd=self.root,
                                                       timeout=install_timeout(30))))
             if not isinstance(report, dict):

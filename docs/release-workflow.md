@@ -34,8 +34,10 @@ and prints the exact pip command. After the asks finish, rerun the same
 The upgrade is also gated by the UTC blackout `08:35-09:30` (start inclusive,
 end exclusive). Override it with `PEERHUB_HOST_UPGRADE_BLACKOUT=HH:MM-HH:MM`
 in UTC, or set it to an empty string to disable it. Invalid values refuse the
-upgrade. The gate checks both the current time and the end of the 180-second
-install retry budget. When the lease report is clear and the blackout gate
+upgrade. A wrap-around window, where start is later than end, is invalid and
+refuses the upgrade. The gate refuses when the interval from now through the
+first 300-second pip attempt, or the remaining retry budget on later attempts,
+overlaps the blackout. When the lease report is clear and the blackout gate
 passes, send the NW session this live checklist:
 
 1. Check `peerhub --version`.

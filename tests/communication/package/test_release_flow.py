@@ -213,6 +213,8 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         return subprocess.CompletedProcess(cmd, 0, b"")
 
     flow = release_flow.ReleaseFlow(VERSION, Path.cwd(), run, lambda _: None)
+    monkeypatch.delenv("PEERHUB_HOST_UPGRADE_BLACKOUT", raising=False)
+    flow.utc_now = lambda: datetime(2026, 1, 1, 12, tzinfo=UTC)
     monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt" if windows else "posix", environ=os.environ))
     def process(pid, image, *args):
         return SimpleNamespace(pid=pid, name=lambda: image.name, exe=lambda: str(image),
@@ -265,24 +267,32 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         assert "verified" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("clock", "override", "blocked"), [
-    ("08:35", None, True), ("09:29", None, True), ("09:33", None, False),
-    ("08:32", None, True), ("12:00", "13:00-14:00", False),
-    ("12:00", "", False), ("12:00", "25:00-26:00", True),
+@pytest.mark.parametrize(("clock", "override", "message"), [
+    ("08:35", None, "UTC blackout window"), ("09:29", None, "UTC blackout window"),
+    ("09:30", None, "lease-active asks"), ("09:33", None, "lease-active asks"),
+    ("08:31", None, "UTC blackout window"), ("08:30", None, "UTC blackout window"), ("08:29:59", None, "lease-active asks"),
+    ("12:00", "13:00-14:00", "lease-active asks"), ("12:00", "", "lease-active asks"),
+    ("11:59:30", "12:00-12:02", "UTC blackout window"),
+    ("12:00", "25:00-26:00", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
+    ("12:00", "8:35-09:30", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
+    ("12:00", "09:30-08:35", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
+    ("12:00", "08:35-08:35", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
+    ("12:00", " ", "invalid PEERHUB_HOST_UPGRADE_BLACKOUT"),
 ])
-def test_host_upgrade_blackout_gate(monkeypatch, fake_host_upgrade, clock, override, blocked):
+def test_host_upgrade_blackout_gate(monkeypatch, fake_host_upgrade, clock, override, message):
     host = fake_host_upgrade
     flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
     flow.host_python = host.python
-    now = datetime.strptime(clock, "%H:%M").replace(year=2026, month=1, day=1, tzinfo=UTC)
+    now = datetime.strptime(clock, "%H:%M:%S" if clock.count(":") == 2 else "%H:%M").replace(
+        year=2026, month=1, day=1, tzinfo=UTC)
     flow.utc_now = lambda: now
     if override is None:
         monkeypatch.delenv("PEERHUB_HOST_UPGRADE_BLACKOUT", raising=False)
     else:
         monkeypatch.setenv("PEERHUB_HOST_UPGRADE_BLACKOUT", override)
     monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [])
-    if blocked:
-        with pytest.raises(release_flow.HostUpgradePending, match="blackout window|invalid PEERHUB"):
+    if "blackout" in message or "invalid" in message:
+        with pytest.raises(release_flow.HostUpgradePending, match=re.escape(message)):
             flow.upgrade_host()
         assert host.trace == ["version"]
     else:
@@ -298,6 +308,7 @@ PIN_SUMMARY = f"ERROR: Could not find a version that satisfies the requirement p
 
 @pytest.fixture
 def fake_host_upgrade(monkeypatch):
+    monkeypatch.delenv("PEERHUB_HOST_UPGRADE_BLACKOUT", raising=False)
     windows = sys.platform == "win32"
     scripts = Path.cwd() / "host venv" / ("Scripts" if windows else "bin")
     cli = scripts / ("peerhub.exe" if windows else "peerhub")
@@ -344,6 +355,17 @@ def fake_host_upgrade(monkeypatch):
     return SimpleNamespace(python=python, expected=expected, old=old, clear=clear, trace=trace, sleeps=sleeps,
                            pip_timeouts=pip_timeouts, version=version, lease=lease, pip=pip, runner=runner,
                            advance=advance, sleep=sleep, clock=lambda: elapsed)
+
+
+def test_host_upgrade_already_current_ignores_invalid_blackout(monkeypatch, fake_host_upgrade, capsys):
+    host = fake_host_upgrade
+    host.version.return_value = host.expected
+    monkeypatch.setenv("PEERHUB_HOST_UPGRADE_BLACKOUT", "invalid")
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    flow.upgrade_host()
+    assert host.trace == ["version"]
+    assert "verified" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("outcome", ["lease", "already-installed", "exhausted", "elapsed-budget", "slow-install",
