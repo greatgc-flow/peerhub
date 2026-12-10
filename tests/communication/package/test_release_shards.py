@@ -572,12 +572,14 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
 @pytest.mark.parametrize(("shard_properties", "job_changes", "rerun_changes", "error"), [
     ({}, {}, {}, ""),
     ({}, {}, {"run_attempt": 2}, ""),
+    ({}, {}, {"id": 4}, ""),
     ({"shard.attempt": "3"}, {}, {}, "provenance mismatch for shard.attempt"),
     ({"shard.run_id": "1002"}, {}, {}, "provenance mismatch for shard.run_id"),
-    ({"shard.commit": "c" * 40}, {}, {}, "provenance mismatch for shard.commit"),
+    ({"shard.commit": "c" * 40}, {}, {"id": 4}, "provenance mismatch for shard.commit"),
     ({}, {"conclusion": "failure"}, {}, "not a successful completed job"),
     ({}, {}, {"id": 4, "conclusion": "failure"}, "not a successful completed job"),
-    ({}, {}, {"id": 4}, "provenance mismatch for shard.attempt"),
+    ({}, {"conclusion": "failure"}, {"id": 4, "conclusion": "success"}, "provenance mismatch for shard.attempt"),
+    ({}, {"head_sha": "c" * 40}, {"id": 4, "head_sha": "b" * 40}, "provenance mismatch for shard.attempt"),
     ({"shard.attempt": "3"}, {}, {"run_attempt": 3}, "invalid producing attempt"),
 ])
 def test_merge_cli_partial_rerun(monkeypatch, capsys, shard_properties, job_changes, rerun_changes, error):
