@@ -156,7 +156,7 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
         "git diff -- /etc/passwd", "git diff -- ../x", "git show HEAD:../x", "git log C:/x", "git diff -- C:x",
         "git log -- peerhub/../..",
         # #787: any search path operand can name a symlink or junction; findstr /S follows junctions
-        "rg -n name peerhub", "rg name .", "rg -l name ./peerhub/adapters", "rg --files peerhub", "rg -ez name file",
+        "rg -n name peerhub", "rg -l name ./peerhub/adapters", "rg --files peerhub", "rg -ez name file",
         'rg "name" .\\peerhub\\', "rg -n 'def f' src", "rg -e 'a b' x", "rg 'a b'", "rg -n 'x' jlink",
         "grep -rn name peerhub", "grep -n name file", "grep -rn name .", "findstr /S /N /I name *.py",
         r'findstr /C:"a b" peerhub\x.py', "findstr name x",

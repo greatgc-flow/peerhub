@@ -213,6 +213,8 @@ def _search_allowed(args: list[str], switches: str, value_flags: str, long_value
                     return False
         elif arg.startswith("-"):
             return False
+        elif arg == "." and (pattern or files):
+            pass  # the working directory keeps rg off a piped stdin (#875)
         elif pattern or files:
             return False  # a path operand can name a link (#787)
         else:
@@ -314,7 +316,7 @@ def _regex_allows(command: str, writable: bool) -> bool:
 
 
 GRANTED = (
-    "rg -n name", "rg --files", 'rg --files -g "tests/*update*"', 'rg -n -g "peerhub/**" name', "rg -i -e name",
+    "rg -n name", "rg --files", 'rg -n "^## " .', 'rg -n -e "B2|^## |^### " -g docs/x.md .', "rg --files -g src/x .", 'rg --files -g "tests/*update*"', 'rg -n -g "peerhub/**" name', "rg -i -e name",
     'rg -nS -A 2 -t py -g "*.py" name', "rg --json --max-depth=2 -e name", "rg x -g '*.md'", 'rg "[ab]?"',
     'rg -n "pre-pr|pre_pr|ci_local"', r'rg -n "def ask\("', "rg -n 'abc'", r"rg 'a\.\.'", 'rg "a b" -g src/x.py',
     'rg "\u00e9\u00e8 \ud55c\uae00"', "rg --files --hidden", 'rg -F -e "--pre text"', "rg /api/", "rg -C 3 name",
@@ -330,7 +332,7 @@ DENIED = (
     "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name", "rg -z name", "rg -nz name",
     "rg --search-zip name", "rg --hostname-bin=whoami.exe needle", "rg -H --hyperlink-format=x needle", "rg -L name",
     "rg --follow name", "rg x *", "rg -F ../*", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", r"rg -F x\ -g ../o.txt",
-    r"rg x\ ../y", "rg needle ..", "rg needle C:/x", "rg needle /etc/passwd", r"rg -n needle \\host\share",
+    r"rg x\ ../y", "rg needle ..", "rg needle ./x", "rg needle . x", "rg . .x", "rg -n -e a -e b .", "rg needle C:/x", "rg needle /etc/passwd", r"rg -n needle \\host\share",
     "rg x jlink", "rg x ./jlink", "rg 'a b' f", "rg 'a jlink'", "rg -e 'a b' x", "rg --files jlink", "grep -rn x jlink",
     "findstr /S x *.txt", 'rg \u201cx"; calc; "\u201d', "rg x\u00a0--pre=calc", "rg \u2013-pre=calc", "rg @{a=calc}",
     "rg x; calc", "rg x && calc", "rg x | calc", "rg x > out", "rg $(calc)", "rg `calc`", "(rg x)", "FOO=1 rg x",

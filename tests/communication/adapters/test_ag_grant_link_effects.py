@@ -66,7 +66,10 @@ def test_granted_searches_never_read_through_a_link(linked_workspace):
     """#787: path-less searches walk the workspace and skip links, so no granted search returns outside content."""
     commands = [f"rg -n {SENTINEL}", "rg --files", f'rg -g "jlink/**" {SENTINEL}', f"rg --hidden -n {SENTINEL}",
                 f"rg --no-ignore-vcs -F {SENTINEL}", "rg --files -g \"*.txt\"", f"rg -l -e {SENTINEL}",
-                f"rg --max-depth=3 -c {SENTINEL}"]
+                f"rg --max-depth=3 -c {SENTINEL}",
+                # #875: a `.` path after the pattern names the root itself, so links below it stay skipped.
+                f"rg -n {SENTINEL} .", "rg --files .", f"rg --hidden --no-ignore-vcs {SENTINEL} .",
+                f'rg -g "jlink/**" {SENTINEL} .', f"rg -l {SENTINEL} . -n"]
     for command in commands:
         assert _granted(command), command
         result = _run(shlex.split(command), linked_workspace, _ag_env())
