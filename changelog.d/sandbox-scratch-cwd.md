@@ -1,0 +1,1 @@
+- Test harness: per-test scratch children step out of a still-active working directory before removal, so `tmp_path` tests that `chdir` pass under the Windows cx sandbox (#759).
