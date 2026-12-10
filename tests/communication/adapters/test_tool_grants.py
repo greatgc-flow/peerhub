@@ -85,21 +85,22 @@ def test_ag_writable_command_grant():
         "rg -n name", "rg -e z", "rg --pretty -g \"*.py\" name", 'rg -F -e "--pre text"',
         'rg "name" -g "peerhub/**"', r'rg "C:\path with spaces\\"',
         "git status --short", "git diff --no-ext-diff --no-textconv HEAD -- file",
-        "git log -5 --oneline", "git show --no-ext-diff --no-textconv HEAD:file", "git ls-files",
+        "git log -5 --oneline", "git show --no-ext-diff --no-textconv HEAD:file", "git ls-files", "gh --version",
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
     test_commands = ("python -m pytest --version", "python -m pyright peerhub",
                      'python -m pytest "tests/x.py::test_a[b-c]" -q')
-    for argv in (ag.argv(None, None, "edit", writable=True), ag.stream_argv(None, None, writable=True)):
-        assert argv[argv.index("--mode") + 1] == "accept-edits"
-        assert len(_ag_command_patterns(argv)) == 3
-        _assert_ag_command_grant(argv, commands + test_commands)
-    for argv in (ag.argv(None, None, "review"), ag.stream_argv(None, None)):
-        assert argv[argv.index("--mode") + 1] == "plan"
-        assert len(_ag_command_patterns(argv)) == 2
-        _assert_ag_command_grant(argv, commands)
-        assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
+    for writable, mode, rule_count in ((True, "accept-edits", 4), (False, "plan", 3)):
+        for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
+            assert argv[argv.index("--mode") + 1] == mode
+            patterns = _ag_command_patterns(argv)
+            assert len(patterns) == rule_count
+            _assert_ag_command_grant(argv, commands + (test_commands if writable else ()))
+            denied = ("gh pr create", "gh --version; x", "gh api", "gh --version extra")
+            if not writable:
+                denied += test_commands
+            assert all(not pattern.fullmatch(command) for pattern in patterns for command in denied)
 
 
 @pytest.mark.parametrize("command", [

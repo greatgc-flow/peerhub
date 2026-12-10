@@ -93,16 +93,17 @@ pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
-PeerHub supplies search, file listing and Git display allow rules in both modes. Use
-`rg --files -g PATTERN` to list files and `rg -g PATTERN TERM` to search with a glob.
-Keep `*` and `?` out of Git and grep arguments. Search flags are an allowlist and paths
-must be relative to the workspace, with no drive, leading slash or `..`. The pytest and pyright rules require
+PeerHub supplies search, file listing, Git display and an exact `gh --version` allow rule in both modes.
+Use `rg` without a path argument. Use `rg -g GLOB TERM` to narrow search and
+`rg --files -g GLOB` to list matching files. Use allowlisted search flags.
+Git paths must be relative to the workspace, with no glob, drive, leading slash or `..`. The pytest and pyright rules require
 `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 
-`gh` is unavailable in normal ag asks. The probe set `GH_CONFIG_DIR` to an empty
-workspace directory. Normal asks inherit the user's config outside the workspace,
-where agy reports `Access is denied`.
+The shipped grant covers only `gh --version`. A writable-mode check on agy 1.5.25
+recorded user deny precedence. A live check is pending for the report that per-ask
+`--settings` permissions may replace the user's allow and deny lists on agy 1.5.24
+and later. [Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
@@ -131,7 +132,8 @@ Commands outside the shipped grant need a matching allow rule in agy's `settings
 cannot carry `--expect-paths`. See the [collaboration playbook](../collaboration.md)
 for the lead and CI boundary.
 
-`ag` can read files with its file reader when `-w` is inside a folder listed in agy `trustedWorkspaces` (a git worktree under a trusted root works, measured 2026-11-27). agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. Use a new stream after an empty or `denied_empty` reply and inline the content. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
+The 2026-11-27 probe reported that ag's file reader worked in a Git worktree under an agy `trustedWorkspaces` root.
+Worktree file reads on agy 1.5.27 remain unverified. agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. Use a new stream after an empty or `denied_empty` reply and inline the content. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
 
 For an empty reply, check these causes before changing permissions:
 
