@@ -78,3 +78,18 @@ case = pytest.mark.skipif(flag, reason="POSIX only")(case)"""))
     assert _marker_reason(issue[0]) == "tracked #922"
     assert _marker_reason(platform[0]) == "POSIX only"
     assert len(ALLOWLIST) <= 5
+
+
+def test_ci_allowed_skip_reasons_match_their_markers():
+    """verify-and-merge-shards admits a skip only by its exact reason, so a reworded marker must move with it."""
+    from tools.ci_platform import ALLOWED_SKIPS
+
+    root = Path(__file__).resolve().parents[3]
+    stale = []
+    for node, reason in ALLOWED_SKIPS.items():
+        path, _, name = node.partition("::")
+        source = (root / path).read_text(encoding="utf-8")
+        marks = re.search(r"((?:@pytest\.mark\.[^\n]*\n)+)(?:async )?def " + re.escape(name.split("[")[0]) + r"\b", source)
+        if marks is None or reason not in marks.group(1):
+            stale.append(f"{node}: {reason!r}")
+    assert not stale, "ALLOWED_SKIPS reasons no longer match their markers:\n" + "\n".join(stale)
