@@ -615,7 +615,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Meaning**: A scoring review lacks a Reviewed-SHA line that matches the expected head.
 - **Why**: The review frame omits the Reviewed-SHA line or names a different commit.
 - **Safe Recovery Actions**:
-  1. `peerhub review summary --expect-sha SHA PATH`: Verify a saved review against the current PR head (Prerequisites: Use the current full PR head SHA and the saved review file path.)
+  1. `peerhub review summary --expect-sha SHA PATH`: Verify a saved review against the current PR head (Prerequisites: Get a review of the current PR head, then rerun with its full 40-digit SHA and the saved review file path.)
 - **Avoid**: Reusing a prior review after the PR head changes.
 - **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
