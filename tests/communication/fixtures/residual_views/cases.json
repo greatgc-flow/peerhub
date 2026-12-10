@@ -48,6 +48,8 @@
     {"id":"B:usage:outcome","command":"outcome","argv":["outcome","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:session","command":"session","argv":["session","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:session list","command":"session list","argv":["session","list","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:store","command":"store","argv":["store","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:store retarget","command":"store retarget","argv":["store","retarget","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:session show","command":"session show","argv":["session","show","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:observation","command":"observation","argv":["observation","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:observation refresh","command":"observation refresh","argv":["observation","refresh","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
