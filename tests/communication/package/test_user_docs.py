@@ -38,7 +38,6 @@ def test_user_docs_have_no_encoding_damage():
 def test_release_checklist_and_now_track_current_contract():
     release = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
     monitor = (ROOT / "docs" / "monitor.md").read_text(encoding="utf-8")
-    now = (ROOT / "NOW.md").read_text(encoding="utf-8")
 
     assert "peerhub monitor --snapshot` frame" in release
     assert "peerhub monitor --once" not in release
