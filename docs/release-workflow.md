@@ -31,6 +31,20 @@ can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade. If
 the report shows lease-active asks, the flow exits 3 with `host upgrade pending`
 and prints the exact pip command. After the asks finish, rerun the same
 `--publish` command to recheck leases and resume without publishing again.
+The upgrade is also gated by the UTC blackout `08:35-09:30` (start inclusive,
+end exclusive). Override it with `PEERHUB_HOST_UPGRADE_BLACKOUT=HH:MM-HH:MM`
+in UTC, or set it to an empty string to disable it. Invalid values refuse the
+upgrade. A wrap-around window, where start is later than end, is invalid and
+refuses the upgrade. The gate refuses when the interval from now through the
+first 30-second lease check plus 300-second pip attempt, or the remaining retry budget on later attempts,
+overlaps the blackout. When the lease report is clear and the blackout gate
+passes, send the NW session this live checklist:
+
+1. Check `peerhub --version`.
+2. Read `peerhub diag --plan` text and JSON.
+3. Run one `peerhub ask` smoke per family.
+4. Capture one `peerhub monitor --once` frame.
+
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
 The first pip attempt has a 300-second timeout. An explicit pip diagnostic that
