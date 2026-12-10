@@ -126,9 +126,10 @@ def _verified_response(
     return row, target.run_hold
 
 
-def _unavailable(reason: str) -> int:
+def _unavailable(reason: str, aliases: bool) -> int:
     print(json.dumps({"reason": reason, "records_returned": 0}))
-    error_line(reason, "workspace generation changed during the read" if reason == "scope_changed" else "no ask, reply, STREAM@POSITION or run matches this ID")
+    missing = "no prompt, reply, STREAM@POSITION or run matches this ID" if aliases else "no ask matches this prompt ID"
+    error_line(reason, "workspace generation changed during the read" if reason == "scope_changed" else missing)
     return 1
 
 
@@ -233,9 +234,9 @@ def _read_verified(
             if aliases and row is not None and lineage is not None:
                 comparison = _workspace_comparison(conn, row["delivery_id"], lineage)
     if running_workspace_generation(db) != lineage:
-        return _unavailable("scope_changed"), None, None, None
+        return _unavailable("scope_changed", aliases), None, None, None
     if row is None and hold is None:
-        return _unavailable("unknown_id"), None, None, None
+        return _unavailable("unknown_id", aliases), None, None, None
     return 0, row if row is not None else hold, meter, comparison
 
 
