@@ -79,7 +79,7 @@ def test_refusals_are_not_failures_in_the_usable_rate() -> None:
             {"reply": "refused", "cause": "no_delivery", "outcome": "unknown"},
             {"reply": "open", "outcome": "unknown"}]
     summary = aggregate_profile(rows)
-    assert summary["replies"] == {"usable": 1, "failed": 2, "open": 1, "refused": 1}
+    assert summary["replies"] == {"usable": 1, "failed": 2, "open": 1, "refused": 1, "unverified": 0}
     assert summary["usable_pct"] == pytest.approx(100 / 3)  # the refusal spent no reply
     assert summary["failed_causes"] == {"marked": 1, "quota": 1}
     assert summary["refused_causes"] == {"no_delivery": 1}

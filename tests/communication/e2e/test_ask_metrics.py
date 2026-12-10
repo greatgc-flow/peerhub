@@ -234,9 +234,9 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: rows)
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert "\n".join(lines[-2:]) == USABLE_LEGEND
+    assert "\n".join(lines[-len(USABLE_LEGEND.splitlines()):]) == USABLE_LEGEND
     assert max(map(len, lines)) < 120  # the table and both legends
-    lines = lines[:-2]
+    lines = lines[:-len(USABLE_LEGEND.splitlines())]
     assert [line.split() for line in lines[:-1]] == [
         ["PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "POOL/OK", "BENCH", "STALE", "TOK%"],
         ["cx.astra", "3", "11s", "90%", "30k", "501", "0.25pp", "2026-11-20", "-", "67%"],
@@ -249,8 +249,8 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
     rows[0]["profile"] = "cx." + "測" * 70
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 7  # the table, the TOK% legend and the two-line usable legend
-    assert max(map(visible_len, lines[:-1])) < 120
+    assert len(lines) == 8  # the table, the TOK% legend and the three-line usable legend
+    assert max(map(visible_len, lines[:-2])) < 120
 
 
 def test_profile_stats_omits_empty_columns_formats_subsecond_and_prints_legend(monkeypatch, capsys):

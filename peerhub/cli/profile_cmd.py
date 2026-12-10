@@ -29,6 +29,7 @@ def register_profile_parser(subparsers: Subparsers) -> None:
     profile_show.add_argument("profile", help="Profile ID to inspect (for example, cx.standard)")
     profile_show.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     profile_stats = profile_sub.add_parser("stats", help="Aggregate stored ask measurements by profile")
+    profile_stats.description = "OK% denominator is usable + failed + unverified finished asks; refused and open asks are excluded."
     profile_stats.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                                help="Count only asks recorded with this task class (ask --class)")
     profile_check = profile_sub.add_parser(

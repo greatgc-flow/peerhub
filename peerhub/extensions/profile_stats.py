@@ -251,9 +251,11 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
     usable = [r for r in rows if r.get("reply") == "usable" and r.get("outcome") not in ("rejected", "retried")]
     open_count = sum(r.get("reply") == "open" for r in rows)
     refused = [r for r in rows if r.get("reply") == "refused"]
-    finished = len(rows) - open_count - len(refused)  # a refusal spent no reply, so it is not a failure (R-reply-cause)
+    unverified = sum(r.get("reply") == "failed" and r.get("cause") == "unverified" for r in rows)
+    finished = len(rows) - open_count - len(refused)  # includes unverified; refused spent no reply (R-reply-cause)
     kept = {id(r) for r in usable}
     failed_causes = Counter(r.get("cause") or "marked" for r in rows if r.get("reply") in ("usable", "failed")
+                            and r.get("cause") != "unverified"
                             and id(r) not in kept)  # `marked`: a usable reply the lead marked rejected or retried
     usable_deltas = [r["pool_delta_pp"] for r in rows if r.get("reply") in ("usable", "failed")
                      and r.get("pool_delta_pp") is not None]
@@ -266,7 +268,8 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tokens_per_ask": {m: sum(observed[m]) / len(observed[m]) if observed[m] else None for m in TOKEN_METRICS},
         "pool_pct_per_accepted_answer": sum(deltas) / accepted if accepted and deltas else None,
         "outcomes": {outcome: outcome_counts[outcome] for outcome in ("unknown", *OUTCOMES)},
-        "replies": {"usable": len(usable), "failed": finished - len(usable), "open": open_count, "refused": len(refused)},
+        "replies": {"usable": len(usable), "failed": finished - len(usable) - unverified,
+                    "open": open_count, "refused": len(refused), "unverified": unverified},
         "failed_causes": dict(failed_causes.most_common()),
         "refused_causes": dict(Counter(str(r.get("cause")) for r in refused).most_common()),
         "usable_pct": 100 * len(usable) / finished if finished else None,
@@ -305,9 +308,9 @@ def usable_by_profile(db: str, *, now: datetime | None = None,
     for profile, rows in cohorts.items():
         summary = aggregate_profile(rows)
         replies = summary["replies"]
-        finished = replies["usable"] + replies["failed"]
-        measured = [r["input_tokens"] for r in rows if r.get("reply") in ("usable", "failed")
-                    and r.get("input_tokens") is not None]
+        finished = replies["usable"] + replies["failed"] + replies["unverified"]
+        measured = [r["input_tokens"] for r in rows if (r.get("reply") in ("usable", "failed")
+                    or r.get("cause") == "unverified") and r.get("input_tokens") is not None]
         # the input of every finished ask (failures cost too) per usable reply; an ask without telemetry counts at the
         # measured mean instead of zero, so missing telemetry cannot understate the cost
         cost = sum(measured) / len(measured) * finished / replies["usable"] if replies["usable"] and measured else None
