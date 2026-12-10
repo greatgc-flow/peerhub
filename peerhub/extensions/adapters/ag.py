@@ -134,10 +134,12 @@ def _relative_path() -> str:
 # #787: rg follows a path operand that names a symlink or junction, and a static rule cannot see link targets.
 # Without a path operand it walks the working directory and skips links (measured with a Windows junction), so the
 # search takes no path operand and narrows with -g. findstr /S follows junctions, so it is outside the grant.
+# #875: without a path rg searches stdin when stdin is a pipe, and agy leaves it open, so a pathless search hangs until
+# the ask times out. The working directory `.` is the one path allowed after the pattern.
 def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, listing: str = "") -> str:
-    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags; never a path."""
+    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags or `.`; no other path."""
     pattern = f"{_operand(bare_excluded, lead, value_flag)}{listing}"
-    return rf"( +({flags}))* +({pattern})( +({flags}))* *"
+    return rf"( +({flags}))* +({pattern})( +({flags}|\.))* *"
 
 
 # #789: glob values are bare words without glob, brace or history characters, or quoted. Windows PowerShell splits a
@@ -302,8 +304,9 @@ class AgSpec(common.ProviderSpec):
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
             f"Write git diff {_GIT_PATCH_GUARD} ARGS and git show {_GIT_PATCH_GUARD} ARGS, guard first. "
-            "No * or ? in git arguments. Search a subtree with rg -g \"DIR/**\" PATTERN. "
-            "List files with rg --files -g GLOB."
+            "No * or ? in git arguments. End every rg with the path . and give no other path: "
+            "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
+            "List files with rg --files -g GLOB ."
         )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:

@@ -55,8 +55,9 @@ def test_ag_brief_literal(writable, mode, commands):
     if not writable:
         line += " Read-only asks get no scratch grant."
     line += ("\nWrite git diff --no-ext-diff --no-textconv ARGS and git show --no-ext-diff --no-textconv ARGS, guard first. "
-             "No * or ? in git arguments. Search a subtree with rg -g \"DIR/**\" PATTERN. "
-             "List files with rg --files -g GLOB.")
+             "No * or ? in git arguments. End every rg with the path . and give no other path: "
+             "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
+             "List files with rg --files -g GLOB .")
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief
