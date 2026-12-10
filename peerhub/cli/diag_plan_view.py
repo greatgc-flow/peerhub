@@ -247,7 +247,7 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
-    if decision.get("monitor_decision") is not None and streams is None:
+    if decision.get("monitor_decision") is not None:
         fields["decision"] = decision["monitor_decision"]
     return fields
 

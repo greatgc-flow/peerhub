@@ -1,0 +1,1 @@
+- Always include the shared monitor decision object in `diag --plan --json` output.
