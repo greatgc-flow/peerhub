@@ -22,7 +22,7 @@ from peerhub.cli.monitor_links import (
     osc_link,
 )
 from peerhub.cli.monitor_quota_view import (
-    _compact_pool, display_retired_windows, frame_consumers, with_retained_quota,
+    compact_pool, display_retired_windows, frame_consumers, with_retained_quota,
 )
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.monitor_view_model import build_monitor_view_model, persisted_refresh
@@ -64,7 +64,7 @@ def _frame_facts(payload: dict[str, Any]) -> FrameFacts:
     capacity = as_dict(as_dict(groups.get("capacity")).get("data"))
     observations = dict_items(payload.get("_human_observations", capacity.get("observations")))
     quota = [item for item in observations if item.get("kind", "quota") == "quota" and item.get("pool_ref")]
-    rows = [_compact_pool(row) for row in model.pools]
+    rows = [compact_pool(row) for row in model.pools]
     rows.sort(key=lambda row: pool_order(str(row["peer"]), str(row["pool"])))
     return FrameFacts(groups, finite_number(payload.get("read_at")),
                       finite_number(payload.get("display_elapsed_seconds")) or 0,

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.core.scalars import finite_number
@@ -16,12 +16,16 @@ from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, WEEK_SECONDS
 DECISION_POOL_CAP = 12
 
 
+def _mapping(value: object) -> Mapping[str, Any]:
+    return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
+
+
 def lead_tally(activity: Mapping[str, Any], running: Mapping[str, bool | None], now: float) -> dict[str, Any]:
     """Count merged local identities while their full caller keys are still available."""
     verified_busy = verified_live = unregistered = unknown = 0
     for lead in activity["leads"]:
-        session = lead["session"]
-        evidence = (session or {}).get("_context_evidence") or {}
+        session = cast(Mapping[str, Any] | None, lead["session"])
+        evidence = _mapping(session.get("_context_evidence") if session is not None else None)
         reason = evidence.get("reason")
         if session is None or reason in {
             "missing_registration", "ambiguous_registration", "thread_index_unavailable",
@@ -49,20 +53,21 @@ def lead_tally(activity: Mapping[str, Any], running: Mapping[str, bool | None], 
             "unregistered": unregistered, "unknown": unknown, "unknown_callers": missing_caller}
 
 
-def _section(snapshot: Mapping[str, Any], name: str) -> dict[str, Any]:
-    return (snapshot.get("groups") or {}).get(name) or {}
+def _group_data(groups: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    return _mapping(_mapping(groups.get(name)).get("data"))
 
 
 def _read_state(snapshot: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    errors = snapshot.get("errors") or {}
+    groups = _mapping(snapshot.get("groups"))
+    errors = _mapping(snapshot.get("errors"))
     faults = sorted({key for key, value in errors.items() if value != "truncated" or key != "scope_cap"}
-                    | {key for key, section in (snapshot.get("groups") or {}).items() if section.get("status") == "ERROR"})
-    selected = snapshot.get("selected_groups", list(snapshot.get("groups") or {}))
+                    | {key for key, section in groups.items() if _mapping(section).get("status") == "ERROR"})
+    selected = snapshot.get("selected_groups", groups)
     status = snapshot.get("status")
-    coverage = {}
+    coverage: dict[str, str] = {}
     for key in GROUP_IDS:
-        group = _section(snapshot, key)
-        sample = group.get("coverage") or {}
+        group = _mapping(groups.get(key))
+        sample = _mapping(group.get("coverage"))
         coverage[key] = ("not_selected" if key not in selected else "query_error" if key in faults
                          or group.get("status") == "ERROR" else "sample_cap" if sample.get("truncated")
                          else "unknown" if not group else "complete")
@@ -123,8 +128,10 @@ def _pool_rows(observations: list[dict[str, Any]], profiles: Mapping[str, list[s
         reading = row.source["reading"]
         ref = row.source["pool_ref"]
         consumers.setdefault(ref, set()).update(row.source["profiles"])
+        captured_at = cast(int | None, reading.get("effective_at_us"))
+        capture_seq = cast(int | None, reading.get("_capture_seq"))
         rank = (reading.get("reason") == "scope_mismatch", parent_strictness(row.own_health),
-                -int(reading.get("effective_at_us") or 0), -int(reading.get("_capture_seq") or 0))
+                -(captured_at or 0), -(capture_seq or 0))
         if ref not in selected or rank < selected[ref][0]:
             selected[ref] = rank, row
     return [replace(row, source={**row.source, "profiles": tuple(sorted(consumers[ref]))})
@@ -166,15 +173,16 @@ def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
                              refresh: Mapping[str, Any] | None = None) -> MonitorViewModel:
     """Project sanitized monitor evidence at a single clock. The caller supplies scoped quota observations."""
     db_read, coverage = _read_state(snapshot)
-    activity = _section(snapshot, "activity").get("data") or {}
-    context = _section(snapshot, "context").get("data") or {}
-    counts = activity.get("counts") or {}
-    health = activity.get("run_health") or {}
+    groups = _mapping(snapshot.get("groups"))
+    activity = _group_data(groups, "activity")
+    context = _group_data(groups, "context")
+    counts = _mapping(activity.get("counts"))
+    health = _mapping(activity.get("run_health"))
     runs = {"open": counts.get("running"),
             **{key: health.get(key) for key in ("run", "overdue", "orphan", "stalled", "stall_unknown")},
             "coverage": coverage["activity"],
             "read_at": snapshot.get("_activity_read_at", snapshot.get("read_at")) if coverage["activity"] != "not_selected" else None}
-    capacity = _section(snapshot, "capacity").get("data") or {}
+    capacity = _group_data(groups, "capacity")
     observations = snapshot.get("_human_observations", capacity.get("observations", []))
     source_at = finite_number(snapshot.get("read_at"))
     source_at = read_at if source_at is None else source_at
@@ -182,13 +190,14 @@ def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
     weeks = {row.source["pool_ref"] for row in pools if row.health["state"] != "n/a"}
     visible = [row for row in pools if row.health["state"] != "n/a" or (_reset_pending(row) and
                row.source["pool_ref"].rsplit(":", 1)[0] + f":{pool_family(row.source['pool'])}-7D" in weeks)]
-    stored = snapshot.get("_persisted_refresh", {})
+    stored = cast(dict[str, dict[str, Any]], snapshot.get("_persisted_refresh", {}))
     refresh_rows = dict(sorted(stored.items())[:DECISION_POOL_CAP])
     for peer, item in refresh_rows.items():
         if (age := finite_number(item.get("age_s"))) is not None:
             refresh_rows[peer] = {**item, "age_s": age + max(0.0, read_at - source_at)}
-    selection = {"source": store_selection.get("source", "unknown"), **(snapshot.get("store") or {})}
-    separate = bool(snapshot.get("observation_store", {}).get("path") not in {None, store_selection.get("path")})
+    selection = {"source": store_selection.get("source", "unknown"), **_mapping(snapshot.get("store"))}
+    observation_path = _mapping(snapshot.get("observation_store")).get("path")
+    separate = observation_path not in {None, store_selection.get("path")}
     return MonitorViewModel(pools, {"read_at": read_at, "store": selection, "db_read": db_read,
                                   "coverage": coverage, "separate_observation_store": separate,
                                   "runs": runs, "leads": activity.get("lead_tally") if activity else context.get("lead_tally"),

@@ -473,7 +473,7 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
     except ValueError:
         return display
     facts = cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
-    capture = display.get("last_measurements") or {}
+    capture = cast(dict[str, Any], display.get("last_measurements") or {})
     if capture.get("account_scope") != facts.get("account_scope"):
         return display
     reason = facts.get("reason")
@@ -498,13 +498,14 @@ def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], ev
         row = evidence.get(item["observation_id"])
         if row is None or not item.get("pool_ref") or item.get("kind") != "quota":
             continue
-        raw = json.loads(row["payload_json"])
-        if not isinstance(raw, dict) or not raw.get("account_scope"):
+        payload: object = json.loads(row["payload_json"])
+        facts = cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
+        if not facts.get("account_scope"):
             continue
         peer = item["peer_id"]
         if peer not in scopes:
             scopes[peer] = probe_quota_scope(peer)
-        if (scope := scopes[peer]) and foreign_scope(raw, scope):
+        if (scope := scopes[peer]) and foreign_scope(facts, scope):
             requests.append((item["observation_id"], peer, item["pool_ref"], scope))
     if not requests:
         return {}
@@ -537,9 +538,10 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
         evidence = quota_evidence_rows(conn, ids, now)
         by_id = {row["observation_id"]: row for row in evidence}
         scoped = _local_rollups(conn, observations, by_id, now)
-        prior = ({row["observation_id"]: row for row in quota_evidence_rows(
+        local_evidence = ({row["observation_id"]: row for row in quota_evidence_rows(
             conn, [row["observation_id"] for row in scoped.values()], now)} if scoped else {})
-        for item in observations:
+        for original in observations:
+            item: dict[str, Any] = original
             row = by_id.get(item["observation_id"])
             if (local := scoped.get(item["observation_id"])) is not None:
                 try:
@@ -553,7 +555,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                         "effective_at_us": local["effective_at_us"], "age_seconds": freshness.age_seconds,
                         "ttl_seconds": freshness.ttl_seconds, "reason": observation.payload.get("reason"),
                         "measurements": None, "projection": {}, "reset_in_seconds": None}
-                row = prior.get(observation.observation_id)
+                row = local_evidence.get(observation.observation_id)
             raw: dict[str, Any] = json.loads(row["payload_json"]) if row is not None else {}
             display = {**item, "last_measurements": raw, "resets_at": raw.get("resets_at"),
                        "projection_samples": row["samples"] if row else 0}

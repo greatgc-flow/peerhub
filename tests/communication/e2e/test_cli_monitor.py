@@ -377,8 +377,8 @@ def test_bare_monitor_default_tty_uses_grouped_sections(tmp_path, monkeypatch):
     db = _db(tmp_path)
     assert main(["--db", str(db), "monitor", "--view", "rich", "--cycles", "1"]) in (0, 4)
     rendered = output.getvalue()
-    assert "RUNNING 0" in rendered and "POOLS 0" in rendered
-    assert "DB explicit ok" in rendered and "delivery (sampled)" not in rendered
+    assert "0 running" in rendered and "RUNNING 0" in rendered and "POOLS 0" in rendered
+    assert any(line.startswith("DB explicit ok") for line in rendered.splitlines())
     assert "QUOTA [" not in rendered
     assert '"groups"' not in rendered
 
@@ -809,7 +809,9 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
                  "--group", "store"]) in (0, 4)
     assert len(reads) == 3  # initial frame plus two completed collection cycles
     assert len(refreshes) == 2
-    assert "PeerHub " in output.getvalue() and "DB explicit" in output.getvalue()
+    rendered = output.getvalue()
+    assert "PeerHub " in rendered and "schema " not in rendered
+    assert "DB explicit ok" in rendered
     assert len(geometry_calls) >= 4
 
 

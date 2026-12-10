@@ -210,12 +210,12 @@ class RefreshSchedule:
         failed_peers: set[str] = set()
         incomplete_peers: set[str] = set()
         delayed: set[str] = set()
-        for item in result.get("observations", []):
+        for item in cast(list[dict[str, Any]], result.get("observations", [])):
             if item.get("kind") != "quota":
                 continue
             peer = item["subject_ref"]
             pool = item.get("resource_pool_ref")
-            payload = item.get("payload") or {}
+            payload = cast(Mapping[str, object], item.get("payload") or {})
             if refresh_outcome(item["state"], payload.get("reason") or payload.get("condition"))[0] == "delayed_by_load":
                 delayed.add(peer)
             if pool and item["state"] in {"MEASURED", "ABSENT"}:

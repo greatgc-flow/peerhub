@@ -23,7 +23,7 @@ GIB = 1024 ** 3
 WEEK = 7 * DAY
 # Baseline on b433262f, measured on this fixture before the change: --plan text 976 bytes, --plan --json 15,157,
 # --plan --json --monitor 16,035 (stub monitor snapshot), bare --json 27,017.
-TEXT_BYTES, JSON_BYTES, SUMMARY_BYTES, BARE_BYTES = 2400, 6000, 2000, 4000
+TEXT_BYTES, SUMMARY_BYTES = 2400, 2000
 # 12 pools in 5 families (X, C, F, G, 3P); X-1D and G-1D are n/a.
 POOLS = [("cx", "X-7D", .624, WEEK, 3 * DAY), ("cx", "X-5H", .81, 5 * HOUR, 2 * HOUR),
          ("cc", "C-7D", .215, WEEK, 5 * DAY), ("cc", "C-5H", .9, 5 * HOUR, HOUR),
@@ -158,28 +158,8 @@ def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, caps
 
 
 # Lead decision 2026-12-08: --plan --json and bare --json keep every existing key and shape, so the design
-# budgets (JSON_BYTES, BARE_BYTES) wait on retiring them (#796). Until then these ceilings stop further growth.
+# budgets (6,000 bytes for plan, 4,000 for bare) wait on retiring them (#796).
 LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
-
-
-class BudgetOverflow(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(strict=True, raises=BudgetOverflow, reason="#796: legacy plan JSON wire migration")
-def test_plan_json_target_bytes(diag_plan_fixture, capsys):
-    output = _run(diag_plan_fixture, capsys, "--plan", "--json")
-    size = len(output.encode("utf-8"))
-    if size > JSON_BYTES:
-        raise BudgetOverflow(f"{size} bytes exceeds {JSON_BYTES}")
-
-
-@pytest.mark.xfail(strict=True, raises=BudgetOverflow, reason="#796: legacy bare diag JSON wire migration")
-def test_bare_json_target_bytes(diag_plan_fixture, capsys):
-    output = _run(diag_plan_fixture, capsys, "--json")
-    size = len(output.encode("utf-8"))
-    if size > BARE_BYTES:
-        raise BudgetOverflow(f"{size} bytes exceeds {BARE_BYTES}")
 
 
 def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):

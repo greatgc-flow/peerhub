@@ -316,11 +316,10 @@ def _plan_frame(db: str, groups: list[str], *, read_at: float, observation_db: s
     try:
         frame = render_monitor_frame(db, groups, read_at=read_at, observation_db=observation_db,
                                      load=load, lead_reader=_lead_reader, decision_evidence=True)
-        frame["store_selection"] = {"path": db, **store}
-        frame["selected_groups"] = groups
-        if observation_db is not None:
-            frame["observation_store"] = {"path": observation_db}
-        return monitor_json_payload(frame)
+        return monitor_json_payload({
+            **frame, "store_selection": {"path": db, **store}, "selected_groups": groups,
+            **({"observation_store": {"path": observation_db}} if observation_db is not None else {}),
+        })
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
         return {"schema_version": "2.0", "status": "FAILED", "errors": {"store": type(exc).__name__}}
 

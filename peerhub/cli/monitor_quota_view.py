@@ -29,7 +29,6 @@ from peerhub.cli.monitor_layout import (
     pack_fields,
     peer_label,
     utc_text,
-    wrap_text,
 )
 from peerhub.cli.monitor_links import osc_link
 from peerhub.cli.monitor_legend import QUOTA_NA, RESET_PENDING_NOTE
@@ -171,7 +170,7 @@ def _pool_source(item: dict[str, Any], now: float, elapsed: float, consumers: di
                        retired=bool(item.get("display_retired")))
 
 
-def _compact_pool(row: PoolRow) -> dict[str, Any]:
+def compact_pool(row: PoolRow) -> dict[str, Any]:
     source, facts = row.source, row.health
     reading = source["reading"]
     age = reading["age_seconds"]
@@ -199,7 +198,7 @@ def frame_pools(payload: dict[str, Any], consumers: dict[str, list[str]]
     now = finite_number(payload.get("read_at")) or 0
     elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
     readings = [_pool_source(item, now, elapsed, consumers) for item in quota]
-    rows = [_compact_pool(row) for row in project_pool_rows(readings, now + elapsed, exclude_unavailable=True)]
+    rows = [compact_pool(row) for row in project_pool_rows(readings, now + elapsed, exclude_unavailable=True)]
     rows.sort(key=lambda row: pool_order(str(row["peer"]), str(row["pool"])))
     return observations, quota, rows
 

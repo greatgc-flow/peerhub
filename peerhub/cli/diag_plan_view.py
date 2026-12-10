@@ -282,7 +282,7 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
         order = {row["ref"]: index for index, row in enumerate(pools)}
         shared_pools = [row for row in shared["pools"] if not decision["pool_filter"] or row["ref"] in order]
         shared_pools.sort(key=lambda row: order.get(row["ref"], len(order)))
-        rows = []
+        rows: list[list[str | float | None]] = []
         for pool in shared_pools:
             reset = pool["resets_in_s"]
             rows.append([pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
@@ -291,7 +291,7 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
                          pool["action"], pool["parent"]])
         summary.update(pool_cols=[*SUMMARY_POOL_COLS, "parent"], pools=rows[:SUMMARY_POOLS_CAP],
                        pools_omitted=shared["pools_omitted"] + max(0, len(rows) - SUMMARY_POOLS_CAP),
-                       lead_coverage=(shared["leads"] or {}).get("coverage", "unknown"),
+                       lead_coverage=cast(Mapping[str, Any], shared["leads"] or {}).get("coverage", "unknown"),
                        run_open=shared["runs"]["open"], db_read=shared["db_read"]["state"],
                        capacity=shared["coverage"]["capacity"])
         if shared["separate_observation_store"]:
