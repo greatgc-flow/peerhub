@@ -39,7 +39,7 @@ def linked_workspace(tmp_path: Path) -> Path:
     return workspace
 
 
-@pytest.mark.skipif(shutil.which("rg") is None, reason="needs ripgrep")
+@pytest.mark.skipif(shutil.which("rg") is None, reason="requires ripgrep on PATH")
 def test_link_escape_commands_are_outside_the_grant(linked_workspace):
     """#787: a path operand that names a link reads outside; every such spelling is outside the grant."""
     leak = _run(["rg", "-n", SENTINEL, "jlink"], linked_workspace)
@@ -61,7 +61,7 @@ def test_link_escape_commands_are_outside_the_grant(linked_workspace):
         assert not _granted(command), command
 
 
-@pytest.mark.skipif(shutil.which("rg") is None, reason="needs ripgrep")
+@pytest.mark.skipif(shutil.which("rg") is None, reason="requires ripgrep on PATH")
 def test_granted_searches_never_read_through_a_link(linked_workspace):
     """#787: path-less searches walk the workspace and skip links, so no granted search returns outside content."""
     commands = [f"rg -n {SENTINEL}", "rg --files", f'rg -g "jlink/**" {SENTINEL}', f"rg --hidden -n {SENTINEL}",

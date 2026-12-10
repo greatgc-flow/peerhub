@@ -13,7 +13,7 @@ import pytest
 
 from peerhub.extensions import workspace_changes
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 
 
 def _git(repo: Path, *args: str) -> None:

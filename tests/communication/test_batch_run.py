@@ -439,7 +439,7 @@ def test_the_overlap_rule_asks_the_adapter_not_a_provider_name():
     assert provider_traits("nobody") is None and provider_traits(None) is None
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="case-insensitive paths")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: case-insensitive paths")
 def test_overlap_casefold_on_windows(tmp_path):
     (w,) = mk(tmp_path, "Work")
     with pytest.raises(ManifestError, match="overlap"):
