@@ -3,7 +3,7 @@ usage: peerhub offset [-h] [--json] {get,advance} ...
 positional arguments:
   {get,advance}
     get          Get peer offset
-    advance      Advance peer offset with CAS
+    advance      Advance a peer offset if its revision still matches --revision
 
 options:
   -h, --help     show this help message and exit

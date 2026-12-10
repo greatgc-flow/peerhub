@@ -3,12 +3,12 @@ usage: peerhub monitor [-h] [--interval-seconds INTERVAL] [--cycles CYCLES]
                        [--json] [--allow-agy-token-use] [--view {auto,rich,plain}]
                        [--system-dir SYS_DIR] [--group GROUP] [--snapshot]
                        [--session-after CURSOR | --session-before CURSOR] [--compact | --expand]
-                       ACTION ...
+                       [ACTION] ...
 
 positional arguments:
-  ACTION
+  [ACTION]
     open                Read the stored prompt for a RUNNING ask ID
-    inspect-efficiency  Read context evidence for an actor shown in --expand
+    inspect-efficiency  Read context evidence for an actor listed by `monitor --expand`
     repair              Release dead asks and rebuild monitor projections from durable evidence
     abandon             Inspect or close a stranded STARTED ask
     orphan-override     Preview or release a fenced orphan hold
@@ -30,8 +30,8 @@ options:
                         Keep collecting after agy /usage or /credits consumed model tokens
   --view {auto,rich,plain}
                         Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII
-                        override for ambiguous-width box glyphs, ▲▼ and █ in Korean/East-Asian
-                        locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix
+                        override for ambiguous-width box, arrow and block glyphs in Korean/East-
+                        Asian locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix
                         (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at
                         most 1 Hz; non-TTY appends completed frames; TTY without VT appends
                         without escapes

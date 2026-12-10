@@ -44,7 +44,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     )
     parser.add_argument("--version", "-v", "-V", action="version", version=f"peerhub {__version__}")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database")
-    subparsers = parser.add_subparsers(dest="subcommand", required=True)
+    subparsers = parser.add_subparsers(dest="subcommand", required=True, metavar="COMMAND")
 
     core_cmd.register_core_parser(subparsers)
     ask_cmd.register_ask_parser(subparsers)
@@ -64,7 +64,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     register_show_parser(subparsers)
     register_result_parser(subparsers)
     review = subparsers.add_parser("review", help="Inspect framed scoring reviews")
-    review_actions = review.add_subparsers(dest="review_action", required=True)
+    review_actions = review.add_subparsers(dest="review_action", required=True, metavar="{summary}")
     summary = review_actions.add_parser("summary", help="Summarize scores and finding counts")
     summary.add_argument("paths", nargs="+", metavar="PATH", help="UTF-8 review file paths in output order")
 

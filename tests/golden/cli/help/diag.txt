@@ -2,13 +2,13 @@ usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--cc-acco
                     [--cx-account PEER] [--plan] [--monitor [VIEW]] [--pick] [--tier {top}]
                     [--all] [--brief] [--class {vote,review,lookup,plan,implement,other}]
                     [--peer PEER] [--observation-db PATH]
-                    {health,quota,readiness,permissions,running,integrity} ...
+                    [ACTION] ...
 
 Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel
 work. Humans use `peerhub monitor`.
 
 positional arguments:
-  {health,quota,readiness,permissions,running,integrity}
+  [ACTION]
     health              Inspect stream or store health (read-only)
     quota               Show current quota/rate-limit evidence (read-only, never refreshes)
     readiness           Cached profile readiness (read-only; never probes)

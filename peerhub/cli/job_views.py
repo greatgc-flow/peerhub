@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 def register_show_parser(subparsers: Subparsers) -> None:
     show = subparsers.add_parser("show", help="Show retained job evidence")
-    subjects = show.add_subparsers(dest="show_subject", required=True)
+    subjects = show.add_subparsers(dest="show_subject", required=True, metavar="{ask}")
     ask = subjects.add_parser("ask", help="Show the verified response to an ask prompt")
     ask.add_argument("record_id", metavar="PROMPT_ID")
     ask.add_argument("--full", action="store_true", required=True, help="Return the full verified response")
@@ -128,7 +128,7 @@ def _verified_response(
 
 def _unavailable(reason: str) -> int:
     print(json.dumps({"reason": reason, "records_returned": 0}))
-    error_line(reason, "workspace generation changed during the read" if reason == "scope_changed" else "unknown ask ID")
+    error_line(reason, "workspace generation changed during the read" if reason == "scope_changed" else "no ask, reply, STREAM@POSITION or run matches this ID")
     return 1
 
 

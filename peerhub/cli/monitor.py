@@ -72,7 +72,7 @@ def register_monitor_parser(subparsers: Any) -> None:
                    help="Keep collecting after agy /usage or /credits consumed model tokens")
     p.add_argument("--view", choices=["auto", "rich", "plain"],
                    default=os.environ.get("PEERHUB_MONITOR_VIEW") or "auto",
-                   help="Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII override for ambiguous-width box glyphs, ▲▼ and █ in Korean/East-Asian locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at most 1 Hz; non-TTY appends completed frames; TTY without VT appends without escapes")
+                   help="Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII override for ambiguous-width box, arrow and block glyphs in Korean/East-Asian locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at most 1 Hz; non-TTY appends completed frames; TTY without VT appends without escapes")
     p.add_argument("--system-dir", dest="sys_dir", type=Path,
                    help="Explicit portable provider installation directory")
     p.add_argument("--group", action="append", choices=tuple(GROUP_DESCRIPTIONS), default=None, metavar=_GROUP_METAVAR,
@@ -88,12 +88,12 @@ def register_monitor_parser(subparsers: Any) -> None:
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
     layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use Guide for pool help")
-    actions = p.add_subparsers(dest="monitor_action", metavar="ACTION")
+    actions = p.add_subparsers(dest="monitor_action", metavar="[ACTION]")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
     inspect.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    efficiency = actions.add_parser("inspect-efficiency", help="Read context evidence for an actor shown in --expand")
-    efficiency.add_argument("actor_ref", help="Opaque actor reference shown after inspect in --expand")
+    efficiency = actions.add_parser("inspect-efficiency", help="Read context evidence for an actor listed by `monitor --expand`")
+    efficiency.add_argument("actor_ref", help="Opaque actor reference: the value after `inspect` on an actor row of `peerhub monitor --expand`")
     efficiency.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     repair = actions.add_parser("repair", help="Release dead asks and rebuild monitor projections from durable evidence")
     repair.add_argument("--chunk-size", type=int, default=500, help="Bounded delivery read chunk (1-5000)")
