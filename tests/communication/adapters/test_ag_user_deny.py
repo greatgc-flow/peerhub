@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime, common
+from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime, common, process
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.runtime_contract import PrespawnError
 
@@ -83,24 +83,28 @@ def test_invalid_settings_refuses_before_launch(
 @pytest.mark.parametrize(("launcher", "transport", "limit"), [
     ("agy.exe", "argv", 32_767),
     ("agy.cmd", "argv", 8191),
+    ("agy.BAT", "argv", 8191),
     ("agy.exe", "stream", 32_767),
     ("agy.cmd", "stream", 8191),
     ("agy.BAT", "stream", 8191),
-], ids=["exe-argv", "cmd-argv", "exe-stream", "cmd-stream", "bat-stream"])
+], ids=["exe-argv", "cmd-argv", "bat-argv", "exe-stream", "cmd-stream", "bat-stream"])
 @pytest.mark.parametrize("over_budget", [False, True], ids=["at-limit", "over-limit"])
 def test_deny_argv_budget_boundary(
     monkeypatch: pytest.MonkeyPatch, launcher: str, transport: str, limit: int, over_budget: bool,
 ) -> None:
-    monkeypatch.setattr(ag, "sys", SimpleNamespace(platform="win32"))
+    windows_sys = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(ag, "sys", windows_sys)
     decision = ag_transport.AgTransport(transport, "help", "1.5.27")
     monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", Mock(return_value=decision))
     settings_path = Path("test-home") / ".gemini" / "antigravity-cli" / "settings.json"
     monkeypatch.setattr(ag, "_user_settings_path", lambda: settings_path)
     deny = ["read_file(\U0001f9ea)"]
     monkeypatch.setattr(ag, "_user_deny_rules", lambda path: deny)
-    if launcher != "agy.exe":
-        # The Windows wrapper guard rejects shell metacharacters in the settings independently of the size cap.
-        monkeypatch.setattr(cli_runtime, "check_argv", Mock())
+    is_wrapper = launcher.lower().endswith((".cmd", ".bat"))
+    if is_wrapper and over_budget:
+        monkeypatch.setattr(cli_runtime, "check_argv", Mock(side_effect=AssertionError("size cap must run first")))
+    elif is_wrapper:
+        monkeypatch.setattr(process, "sys", windows_sys)
     command = [rf"C:\Program Files\Antigravity CLI\{launcher}"]
     target = CliRuntimeTarget("ag", Path.cwd(), command=command)
     # JSON escapes the astral character in the deny rule. The same character in the inline prompt consumes two units.
@@ -123,20 +127,24 @@ def test_deny_argv_budget_boundary(
     class LaunchReached(Exception):
         pass
 
-    process = Mock()
-    process.return_value.start.side_effect = LaunchReached
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    bounded_process = Mock()
+    bounded_process.return_value.start.side_effect = LaunchReached
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", bounded_process)
     if over_budget:
         with pytest.raises(PrespawnError, match="deny list or prompt is too large") as error:
             list(target.deliver("session", record, []))
         assert str(settings_path) in str(error.value)
-        process.assert_not_called()
+        bounded_process.assert_not_called()
+    elif is_wrapper:
+        with pytest.raises(PrespawnError, match=r"argument contains characters unsafe for a \.cmd wrapper"):
+            list(target.deliver("session", record, []))
+        bounded_process.assert_not_called()
     else:
         with pytest.raises(LaunchReached):
             list(target.deliver("session", record, []))
-        assert process.call_args.args[0] == argv
-        assert process.call_args.kwargs["stdin"] == (ag.encode_user_line(prompt) if transport == "stream" else None)
-        process.return_value.start.assert_called_once_with(suspended=False)
+        assert bounded_process.call_args.args[0] == argv
+        assert bounded_process.call_args.kwargs["stdin"] == (ag.encode_user_line(prompt) if transport == "stream" else None)
+        bounded_process.return_value.start.assert_called_once_with(suspended=False)
 
 
 def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
