@@ -4,7 +4,7 @@ The owner is the human who sets policy. The lead AI dispatches work and peer AIs
 
 ## Principles
 
-- **P1. PeerHub reports facts and the AI decides.** PeerHub states the order it used (pool group, then profile ID). Profile selection belongs to the AI. PeerHub displays no profile ranking or best choice. The retired `suggest` command imposed a second selection policy.
+- **P1. PeerHub reports facts and the AI decides.** PeerHub groups and orders profiles by pool group and profile ID, then PICK names a best eligible profile using its admission facts. Profile selection belongs to the AI. The retired `suggest` command imposed a second selection policy.
 - **P2. Owner policy lives in config.** A rule PeerHub can carry, such as a peer ban or a threshold, has one named source in workspace or global `models.toml`. Peer bans combine across layers. PeerHub shows and enforces owner policy and displays other facts for the AI to use. AI instruction files point to `peerhub diag --plan` for policy and thresholds.
 - **P3. Guidance is neutral.** Help, guide, explain and docs use placeholders such as `<peer>` and `<profile>` in examples. Evidence-backed capability facts, such as lack of network access or weak short votes, belong on profile cards.
 - **P4. Keep per-turn cost low.** The `diag --plan` view fits about 2 KB. Details are one command away with `profile show`, `profile stats --class` or `explain <id>`. Give each fact one source and link to it elsewhere.

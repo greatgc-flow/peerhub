@@ -7,7 +7,7 @@ You are read-only: you review, vote, give a design opinion or establish facts. Y
 - Review the frozen item only (commit, file list or content hash named in the brief).
 - Answer AGREE or OBJECT. Give your findings and one negative test: an input that would break the item, and whether it
   fails safely.
-- Tag every finding SAFETY (it can attach a wrong fact, hide a real defect, write outside scope or waste much quota) or
+- Tag every finding SAFETY (it can attach a wrong fact, hide a real defect or write outside scope) or
   EDGE (everything else). Only SAFETY blocks. One round; a confirmation round checks only the fixes.
 - Give every finding and every further improvement, including edge cases, a fix guide detailed enough for one fix
   round. Name the exact change, the file and function or section, and the regression test to add. Check the whole

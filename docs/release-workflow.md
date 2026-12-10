@@ -62,6 +62,10 @@ and reruns the pinned pip install if the upgrade is still needed.
 
 Use the [current handoff](../NOW.md) when closing the release.
 
+## Lanes and waivers
+
+A lane is a bounded work unit with its own owner, file scope and acceptance checks. A release cut binds lane B from completed ingests plus the waiver file. Waivers are tracked in [#877](https://github.com/greatgc-flow/peerhub/issues/877) and retire at the next cut whose binding has no waived rows.
+
 ## Prepare the release notes
 
 Keep `## [Unreleased]` empty in `CHANGELOG.md`. Put pending notes in
