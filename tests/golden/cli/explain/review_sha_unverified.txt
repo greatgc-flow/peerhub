@@ -6,5 +6,6 @@ Avoid:         Reusing a prior review after the PR head changes.
 Recovery Steps:
   1. Command: peerhub review summary --expect-sha SHA PATH
      Purpose: Verify a saved review against the current PR head
-     Prereqs: Use the current full PR head SHA and the saved review file path.
+     Prereqs: Get a review of the current PR head, then rerun with its full 40-digit SHA and the
+              saved review file path.
 Documentation: docs/commands.md#ask
