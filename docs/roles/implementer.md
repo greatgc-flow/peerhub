@@ -9,7 +9,7 @@ You edit and test in your own worktree. The lead stages, commits, merges and upd
 - Never change an owner row (listed in `tests/communication/package/owner_requirements.json`) or that file; propose the
   change in your report. Do not rewrite a test pinned there unless the task changes that requirement, and list any
   pinned test you edited.
-- Follow the [changelog fragment rule](../../CONTRIBUTING.md#changelog-fragments) for user-facing changes.
+- Add a `changelog.d/` fragment for user-facing changes; see the [changelog fragment rule](../../CONTRIBUTING.md#changelog-fragments).
 - Run `python -m tools.ci_local pre-pr --base origin/main` with a repeated `--test NODE` for the brief's focused tests.
   Follow the [local pre-PR checks](../../CONTRIBUTING.md#local-pre-pr-checks-and-close-out).
   Record unavailable checks as NOT RUN with reasons for the lead's host run before PR.
