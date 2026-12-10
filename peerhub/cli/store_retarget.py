@@ -15,6 +15,7 @@ from pathlib import Path, PurePath
 from typing import NotRequired, TypedDict, cast
 
 from peerhub.cli.diag_roots import absolute_path, classify_stored_paths, settled_signature, stored_path_counts
+from peerhub.core.migrations import _BASELINE, _GUARD_V2, _GUARD_V3, split_statements  # pyright: ignore[reportPrivateUsage]
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError
 from peerhub.extensions import bridge_registry
 from peerhub.extensions.bridge_ledger import BridgeLedger
@@ -34,13 +35,27 @@ _BINDING_HASH = re.compile(r"#[0-9a-f]{12}$", re.IGNORECASE)
 _ROOT_HASH = re.compile(r"[0-9a-f]{64}", re.IGNORECASE)
 _JSON_SPACE = re.compile(r"[ \t\r\n]*")
 _JSON_DECODER = json.JSONDecoder()
-_UPDATE_GUARDS = {
-    "records_immutable_update": "CREATE TRIGGER records_immutable_update BEFORE UPDATE ON records\n"
-                                "BEGIN SELECT RAISE(ABORT, 'records are immutable'); END",
-    **{stmt.split()[5]: stmt.replace("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER ", 1)
-       for stmt in bridge_registry.DDL
-       if stmt.startswith(("CREATE TRIGGER IF NOT EXISTS bridge_history_identity_immutable ",
-                           "CREATE TRIGGER IF NOT EXISTS bridge_history_tombstone_final "))},
+_SUSPENDED_GUARDS = {"records_immutable_update", "bridge_history_identity_immutable"}
+_TRIGGER_PREFIX = "CREATE TRIGGER IF NOT EXISTS "
+_KNOWN_TRIGGERS = {
+    table: {stmt.split()[5]: stmt.replace(_TRIGGER_PREFIX, "CREATE TRIGGER ", 1).removesuffix(";")
+            for stmt in statements if stmt.startswith(prefix)}
+    for table, statements, prefix in (
+        ("records", split_statements(_BASELINE + _GUARD_V2 + _GUARD_V3), _TRIGGER_PREFIX),
+        ("bridge_session_history", bridge_registry.SCHEMA_DDL, _TRIGGER_PREFIX + "bridge_history_"),
+    )
+}
+# The retained Bridge registry has no version stamp of its own. Match the
+# retained-session layout and its upgrade columns before changing it.
+_REGISTRY_LAYOUT = {
+    "bridge_sessions": {"stream_id", "peer_id", "session_handle", "session_generation", "updated_at"},
+    "bridge_session_counters": {"stream_id", "peer_id", "next_generation"},
+    "bridge_session_history": {
+        "session_handle", "stream_id", "peer_id", "runtime_kind", "external_session_id", "session_generation",
+        "adapter_fingerprint", "binding", "resumable", "state", "last_seen", "workspace_generation",
+        "vendor_session_id", "context_watermark", "bootstrap_truncated", "usage_json", "context_watermark_version",
+        "created_at", "tombstoned_at",
+    },
 }
 
 
@@ -110,7 +125,7 @@ def _rewrite_metadata(raw: str, replacements: dict[str, str]) -> str:
         if raw[pos] == ",":
             pos = _skip_space(raw, pos + 1)
     for key, (start, end) in reversed(spans.items()):
-        raw = raw[:start] + json.dumps(replacements[key]) + raw[end:]
+        raw = raw[:start] + json.dumps(replacements[key], ensure_ascii=False) + raw[end:]
     return raw
 
 
@@ -128,13 +143,17 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 def _plan(conn: sqlite3.Connection, old: PurePath, new: PurePath, report: RetargetReport) -> list[_Change]:
     changes: list[_Change] = []
     for (table, column), keys in _TARGETS.items():
-        if column not in _columns(conn, table):
+        columns = _columns(conn, table)
+        if column not in columns:
             continue
         name = f"{table}.{column}"
         counts = {key: report["columns"].setdefault(name + (f".{key}" if key else ""), {"count": 0, "samples": []})
                   for key in keys}
-        bindings = report["not_rewritable"]
-        for rowid, raw in conn.execute(f"SELECT rowid, {column} FROM {table}"):
+        excluded = report["not_rewritable"]
+        is_tombstoned = "state = 'TOMBSTONED'" if table == "bridge_session_history" and "state" in columns else "0"
+        for rowid, raw, tombstoned in conn.execute(f"SELECT rowid, {column}, {is_tombstoned} FROM {table}"):
+            if tombstoned:
+                excluded["tombstoned, left unchanged"] += 1
             if not isinstance(raw, str):
                 continue
             metadata = _metadata(raw) if keys != ("",) else {}
@@ -143,9 +162,10 @@ def _plan(conn: sqlite3.Connection, old: PurePath, new: PurePath, report: Retarg
                 value = metadata.get(key) if key else raw
                 if not isinstance(value, str):
                     continue
-                if (key == "binding" or column == "binding") and _BINDING_HASH.search(value) and absolute_path(value) is None:
-                    bindings["hashed bindings"] += 1
-                if (after := _replacement(value, old, new)) is not None:
+                if _BINDING_HASH.search(value):
+                    excluded["hashed bindings"] += 1
+                    continue
+                if not tombstoned and (after := _replacement(value, old, new)) is not None:
                     replacements[key] = after
                     summary["count"] += 1
                     if len(summary["samples"]) < 3:
@@ -157,7 +177,8 @@ def _plan(conn: sqlite3.Connection, old: PurePath, new: PurePath, report: Retarg
 
 
 def _count_opaque_values(conn: sqlite3.Connection) -> dict[str, int]:
-    counts = dict.fromkeys(("payload_digest", "downstream_request_digest", "root-key hashes", "hashed bindings"), 0)
+    counts = dict.fromkeys(("payload_digest", "downstream_request_digest", "root-key hashes", "hashed bindings",
+                            "tombstoned, left unchanged"), 0)
     if "payload_digest" in _columns(conn, "records"):
         counts["payload_digest"] = conn.execute("SELECT count(*) FROM records WHERE payload_digest != ''").fetchone()[0]
     for table, column, keys in (
@@ -180,7 +201,7 @@ def _count_opaque_values(conn: sqlite3.Connection) -> dict[str, int]:
                 if key == "downstream_request_digest":
                     counts[key] += 1
                 elif key.endswith("binding"):
-                    if _BINDING_HASH.search(value) and absolute_path(value) is None:
+                    if _BINDING_HASH.search(value):
                         counts["hashed bindings"] += 1
                 elif _ROOT_HASH.fullmatch(value):
                     counts["root-key hashes"] += 1
@@ -203,6 +224,14 @@ def _require_schema(conn: sqlite3.Connection, *, apply: bool) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > SUPPORTED_SCHEMA_VERSION or (apply and version != SUPPORTED_SCHEMA_VERSION):
         raise SchemaVersionError(f"Expected store schema version {SUPPORTED_SCHEMA_VERSION}, found {version}")
+    if apply:
+        registry = {table: _columns(conn, table) for table in _REGISTRY_LAYOUT}
+        if any(registry.values()) and (
+            registry != _REGISTRY_LAYOUT
+            or not {"retained_session_count", "retained_complete"} <= _columns(conn, "bridge_session_monitor_scope")
+            or not {"session_handle", "session_snapshot_json"} <= _columns(conn, "bridge_deliveries")
+        ):
+            raise SchemaVersionError("Unsupported Bridge registry schema. Upgrade the registry before applying retarget.")
 
 
 def _require_idle(conn: sqlite3.Connection) -> None:
@@ -239,29 +268,52 @@ def _require_idle(conn: sqlite3.Connection) -> None:
 def _backup(db: Path) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     backup = db.with_name(f"{db.name}.retarget-{stamp}.bak")
-    with open(backup, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as dest:
+    partial = backup.with_suffix(".bak.partial")
+    dest = open(partial, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
+    renamed = False
+    try:
         try:
-            with db.open("rb") as source:
+            with dest, db.open("rb") as source:
                 shutil.copyfileobj(source, dest)
-            dest.flush()
-            os.fsync(dest.fileno())
+                dest.flush()
+                os.fsync(dest.fileno())
         except OSError as exc:
-            raise OSError(f"Could not finish backup {backup}. The copy is unverified. {exc}") from exc
-    with db.open("rb") as source, backup.open("rb") as saved:
-        if (os.fstat(source.fileno()).st_size != os.fstat(saved.fileno()).st_size
-                or hashlib.file_digest(source, "sha256").digest() != hashlib.file_digest(saved, "sha256").digest()):
-            raise OSError(f"Backup verification failed for {backup}")
+            raise OSError(f"Could not finish backup {backup}. {exc}") from exc
+        with db.open("rb") as source, partial.open("rb") as saved:
+            if (os.fstat(source.fileno()).st_size != os.fstat(saved.fileno()).st_size
+                    or hashlib.file_digest(source, "sha256").digest() != hashlib.file_digest(saved, "sha256").digest()):
+                raise OSError(f"Backup verification failed for {backup}")
+        if os.name == "nt":
+            partial.rename(backup)
+            renamed = True
+        else:
+            # POSIX rename replaces the destination. Publish the verified inode
+            # with an atomic create-if-absent before removing the staging name.
+            os.link(partial, backup)
+    finally:
+        if not renamed:
+            partial.unlink(missing_ok=True)
     return backup
 
 
 def _guards_for_changes(conn: sqlite3.Connection, changes: list[_Change]) -> dict[str, str]:
-    tables = {change.table for change in changes}
+    targets = {table for table, _ in _TARGETS}
+    changed_tables = {change.table for change in changes}
     guards: dict[str, str] = {}
+    present: dict[str, set[str]] = {}
     for name, table, sql in conn.execute("SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger'"):
-        if table in tables and name in _UPDATE_GUARDS:
-            if sql != _UPDATE_GUARDS[name]:
-                raise sqlite3.OperationalError(f"Unexpected definition for trigger {name}")
+        table = table.casefold()
+        if table not in targets:
+            continue
+        expected = _KNOWN_TRIGGERS.get(table, {}).get(name)
+        if expected is None or sql != expected:
+            raise sqlite3.OperationalError(f"Unexpected trigger {name} on retarget table {table}")
+        present.setdefault(table, set()).add(name)
+        if table in changed_tables and name in _SUSPENDED_GUARDS:
             guards[name] = sql
+    for table, known in _KNOWN_TRIGGERS.items():
+        if _columns(conn, table) and (missing := known.keys() - present.get(table, set())):
+            raise sqlite3.OperationalError(f"Missing triggers on retarget table {table}: {', '.join(sorted(missing))}")
     return guards
 
 
@@ -323,21 +375,25 @@ def retarget(db: Path, old_input: str, new_input: str, *, apply: bool) -> Retarg
     committed = False
     try:
         with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)) as conn, conn:
+            # Check for foreign sidecars before any SQL opens this connection's journal.
+            settled_signature(db)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA locking_mode=EXCLUSIVE")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("BEGIN IMMEDIATE")
-            if settled_signature(db, locked=True) != before:
-                raise OSError("Store changed while acquiring the write lock")
+            journal_mode: str = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            locked_signature = settled_signature(db, lock_journal_mode=journal_mode)
             _require_paths(old, new)
             _require_schema(conn, apply=True)
             _require_idle(conn)
+            if locked_signature != before:
+                raise OSError("Store changed while acquiring the write lock")
             report["not_rewritable"] = _count_opaque_values(conn)
             changes = _plan(conn, old, new, report)
             guards = _guards_for_changes(conn, changes)
             backup = _backup(db)
-            if settled_signature(db, locked=True) != before:
+            if settled_signature(db, lock_journal_mode=journal_mode) != before:
                 raise OSError("Store changed during backup")
             _apply_changes(conn, changes, guards)
             conn.commit()

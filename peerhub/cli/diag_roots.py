@@ -179,14 +179,17 @@ def _scan(conn: sqlite3.Connection, workspace_root: Path, store_selection: dict[
     }
 
 
-def settled_signature(db: Path, *, locked: bool = False) -> tuple[int, int, int, int]:
+def settled_signature(db: Path, *, lock_journal_mode: str | None = None) -> tuple[int, int, int, int]:
+    empty_lock_sidecar = {"wal": "-wal", "delete": "-journal", "truncate": "-journal", "persist": "-journal"}.get(
+        lock_journal_mode or ""
+    )
     for suffix in ("-wal", "-shm", "-journal"):
         try:
             sidecar = db.with_name(db.name + suffix).lstat()
         except FileNotFoundError:
             continue
-        # An exclusive WAL connection can create its own empty WAL at BEGIN IMMEDIATE.
-        if locked and suffix == "-wal" and stat.S_ISREG(sidecar.st_mode) and sidecar.st_size == 0:
+        # An exclusive connection can open its own journal before the first update.
+        if suffix == empty_lock_sidecar and stat.S_ISREG(sidecar.st_mode) and sidecar.st_size == 0:
             continue
         raise OSError("Store has SQLite sidecars. Select a settled store or a consistent offline copy.")
     info = db.stat()

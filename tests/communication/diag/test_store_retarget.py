@@ -4,24 +4,27 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 
 from peerhub.cli import store_retarget
 from peerhub.cli.app import main
+from peerhub.core.migrations import get_migration_registry
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION
-from peerhub.extensions import accounts, bridge_schema, skill_projection
+from peerhub.extensions import accounts, bridge_registry, bridge_schema, skill_projection
 from peerhub.extensions.bridge_claims import ClaimStore
 from tests.communication.bridge_helpers import downgrade_registry
 from tests.communication.harness.core import CoreHarness
 
 pytestmark = pytest.mark.diag
 _CREATED = "2026-12-01T00:00:00Z"
-_BINDING = "fixture/model/default#0123456789ab"
+_HASH = "0123456789ab"
+_BINDING = f"fixture/model/default#{_HASH}"
 
 
 def _json_path(path: Path | str) -> str:
@@ -45,7 +48,7 @@ def roots(tmp_path: Path) -> tuple[Path, Path, Path]:
         for i, metadata in enumerate((
             '{ "ask_workspace" : ' + _json_path(source) + ', "binding": ' + _json_path(old / "session") +
             ', "add_dirs": [' + _json_path(old / "extra") + '], "keep": {"n": 1.234567890123456789e+090, "n": true} }',
-            json.dumps({"ask_workspace": str(prefix_sibling), "binding": _BINDING}),
+            json.dumps({"ask_workspace": str(prefix_sibling), "binding": str(old / f"native#{_HASH}")}),
         ), 1):
             conn.execute(
                 "INSERT INTO records(record_id,stream_id,position,author_peer_id,kind,metadata_json,idempotency_key,"
@@ -88,20 +91,44 @@ def _triggers(conn: sqlite3.Connection) -> dict[str, str]:
     return dict(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger'"))
 
 
+def test_rewrite_metadata_preserves_literal_unicode_in_new_path() -> None:
+    raw = '{"binding":"C:/old/연습","untouched":"\\u65e7"}'
+    rewritten = store_retarget._rewrite_metadata(raw, {"binding": "C:/new/연습"})  # pyright: ignore[reportPrivateUsage]
+    assert rewritten == '{"binding":"C:/new/연습","untouched":"\\u65e7"}'
+
+
+def test_real_schema_suspends_only_the_two_update_guards_without_scratch() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        for step in get_migration_registry():
+            step.apply(conn)
+        for stmt in bridge_schema._DDL:  # pyright: ignore[reportPrivateUsage]
+            conn.execute(stmt)
+        bridge_registry.initialize(conn, lambda _: None, lambda _: None)
+        conn.execute(f"PRAGMA user_version={SUPPORTED_SCHEMA_VERSION}")
+        store_retarget._require_schema(conn, apply=True)  # pyright: ignore[reportPrivateUsage]
+        changes = [
+            store_retarget._Change("records", "metadata_json", 1, '{}'),  # pyright: ignore[reportPrivateUsage]
+            store_retarget._Change("bridge_session_history", "binding", 1, "new"),  # pyright: ignore[reportPrivateUsage]
+        ]
+        guards = store_retarget._guards_for_changes(conn, changes)  # pyright: ignore[reportPrivateUsage]
+        assert set(guards) == {"records_immutable_update", "bridge_history_identity_immutable"}
+
+
 def test_dry_run_leaves_store_bytes_unchanged(roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     db, old, new = roots
     before = _state(db)
     assert main(_argv(roots)) == 0
     out = capsys.readouterr().out
     assert "records.metadata_json.ask_workspace: 1" in out
+    assert "tombstoned, left unchanged: 1" in out
     assert f"{old / 'session'} -> {new / 'session'}" in out
     assert out.rstrip().endswith("dry run: nothing changed")
     assert main([*_argv(roots), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["dry_run"] == "dry run: nothing changed"
-    assert report["columns"]["bridge_session_history.binding"]["count"] == 2
+    assert report["columns"]["bridge_session_history.binding"]["count"] == 1
     assert report["not_rewritable"] == {"payload_digest": 2, "downstream_request_digest": 1,
-                                       "root-key hashes": 2, "hashed bindings": 3}
+                                       "root-key hashes": 2, "hashed bindings": 3, "tombstoned, left unchanged": 1}
     assert "Exact resume" in report["consequence"] and "hashes the workspace path" in report["consequence"]
     assert _state(db) == before
 
@@ -119,8 +146,10 @@ def test_apply_updates_only_selected_paths_and_keeps_verified_backup(
     backup = Path(report["backup_path"])
     assert backup.parent == db.parent and backup.name.startswith("core.db.retarget-") and backup.suffix == ".bak"
     assert backup.read_bytes() == original_bytes
-    assert report["remaining_stale_count"] == 2
-    assert report["remaining_old_root_count"] == 1  # The unchanged add_dirs entry still points under OLD.
+    assert not list(db.parent.glob("core.db.retarget-*.partial"))
+    assert report["remaining_stale_count"] == 4
+    assert report["remaining_old_root_count"] == 3  # add_dirs, path-hash binding and the tombstone.
+    assert report["not_rewritable"]["tombstoned, left unchanged"] == 1
     assert "stop all store users" in report["restore"]
     with closing(sqlite3.connect(db)) as conn:
         assert _triggers(conn) == original_triggers
@@ -132,7 +161,7 @@ def test_apply_updates_only_selected_paths_and_keeps_verified_backup(
         )
         assert two == (sibling, "payload")
         assert conn.execute("SELECT binding FROM bridge_session_history ORDER BY session_generation").fetchall() == [
-            (str(new / "native"),), (_BINDING,), (str(new / "tombstone"),),
+            (str(new / "native"),), (_BINDING,), (str(old / "tombstone"),),
         ]
         assert conn.execute("SELECT config_root FROM account_bindings").fetchone() == (str(new / "profiles" / "cx"),)
         assert conn.execute("SELECT path FROM ext_skills").fetchone() == (str(new / "skills" / "example"),)
@@ -142,16 +171,17 @@ def test_apply_updates_only_selected_paths_and_keeps_verified_backup(
             conn.execute("UPDATE records SET metadata_json='{}' WHERE record_id='r1'")
         with pytest.raises(sqlite3.IntegrityError, match="session identity is immutable"):
             conn.execute("UPDATE bridge_session_history SET binding='other' WHERE session_handle='h1'")
+        with pytest.raises(sqlite3.IntegrityError, match="session tombstones are final"):
+            conn.execute("UPDATE bridge_session_history SET last_seen=2 WHERE session_handle='h3'")
 
 
 def test_legacy_session_binding(roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
-    db, _, new = roots
+    db, _, _ = roots
     with closing(sqlite3.connect(db)) as conn, conn:
         downgrade_registry(conn)
-    assert main([*_argv(roots), "--apply"]) == 0
+    assert main(_argv(roots)) == 0
     assert "bridge_sessions.binding: 1" in capsys.readouterr().out
-    with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("SELECT binding FROM bridge_sessions").fetchone() == (str(new / "native"),)
+    _refuses(roots, capsys, "Unsupported Bridge registry schema")
 
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
@@ -238,8 +268,9 @@ def test_refuses_empty_downstream_reservation(roots: tuple[Path, Path, Path], ca
     _refuses(roots, capsys, "running or reserved asks")
 
 
+@pytest.mark.parametrize("suffix", [".bak", ".bak.partial"], ids=["final", "partial"])
 def test_existing_backup_is_never_overwritten(
-    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, suffix: str,
 ) -> None:
     class FixedClock:
         @staticmethod
@@ -247,7 +278,7 @@ def test_existing_backup_is_never_overwritten(
             return datetime(2026, 12, 1, tzinfo=timezone.utc)
 
     monkeypatch.setattr(store_retarget, "datetime", FixedClock)
-    backup = roots[0].with_name("core.db.retarget-20261201T000000.000000Z.bak")
+    backup = roots[0].with_name(f"core.db.retarget-20261201T000000.000000Z{suffix}")
     backup.write_bytes(b"existing backup")
     _refuses(roots, capsys, backup.name)
 
@@ -260,31 +291,147 @@ def test_backup_sha_mismatch_refuses_updates(
         dest.write(bytes([original[0] ^ 1]) + original[1:])
 
     monkeypatch.setattr(store_retarget.shutil, "copyfileobj", corrupt_copy)
-    db = roots[0]
-    before = db.read_bytes()
-    assert main([*_argv(roots), "--apply", "--json"]) != 0
-    assert "Backup verification failed" in json.loads(capsys.readouterr().out)["error"]
-    (backup,) = db.parent.glob("core.db.retarget-*.bak")
-    assert backup.stat().st_size == len(before)
-    assert db.read_bytes() == before
+    _refuses(roots, capsys, "Backup verification failed")
 
 
-def test_failure_after_an_update_rolls_back_data_and_guards(
+def test_failed_backup_copy_removes_its_partial(
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def interrupted_copy(source: BinaryIO, dest: BinaryIO) -> None:
+        dest.write(source.read(8))
+        raise OSError("injected copy failure")
+
+    monkeypatch.setattr(store_retarget.shutil, "copyfileobj", interrupted_copy)
+    _refuses(roots, capsys, "injected copy failure")
+
+
+def test_unknown_target_trigger_refuses_without_backup(
     roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db, old, new = roots
-    # This trigger raises only if the earlier update is visible in the same transaction.
-    with closing(sqlite3.connect(db)) as conn, conn:
-        expected = str(new / "session").replace("'", "''")
-        conn.execute(
-            "CREATE TRIGGER fail_retarget BEFORE UPDATE ON ext_skills WHEN EXISTS (SELECT 1 FROM records "
-            f"WHERE record_id='r1' AND json_extract(metadata_json,'$.binding')='{expected}') "
-            "BEGIN SELECT RAISE(ABORT,'injected retarget failure'); END",
-        )
+    with closing(sqlite3.connect(roots[0])) as conn, conn:
+        conn.execute("CREATE TRIGGER unknown_guard BEFORE UPDATE ON ext_skills BEGIN SELECT 1; END")
+    _refuses(roots, capsys, "Unexpected trigger unknown_guard")
+
+
+def _patch_write_connect(
+    monkeypatch: pytest.MonkeyPatch, *, before_open: Callable[[], None] | None = None,
+    factory: type[sqlite3.Connection] = sqlite3.Connection,
+) -> None:
+    original_connect = sqlite3.connect
+
+    def connect(database: str | Path, *, uri: bool = False, timeout: float = 5.0) -> sqlite3.Connection:
+        if uri and str(database).endswith("?mode=rw"):
+            if before_open is not None:
+                before_open()
+            return original_connect(database, uri=uri, timeout=timeout, factory=factory)
+        return original_connect(database, uri=uri, timeout=timeout)
+
+    monkeypatch.setattr(store_retarget.sqlite3, "connect", connect)
+
+
+@pytest.mark.parametrize(("race", "reason"), [
+    ("store-changed", "Store changed while acquiring the write lock"),
+    ("old-reappeared", "OLD still exists"),
+    ("ask-started", "running or reserved asks"),
+], ids=["store-changed", "old-reappeared", "ask-started"])
+def test_under_lock_rechecks_refuse_without_writing(
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    race: str, reason: str,
+) -> None:
+    db, old, _ = roots
+    after_race: dict[str, bytes] = {}
+
+    def race_after_preflight() -> None:
+        if race == "store-changed":
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE streams SET title=? WHERE stream_id='s1'", ("changed " * 2048,))
+        elif race == "old-reappeared":
+            old.mkdir(parents=True)
+        else:
+            # Record the raced lease with a writer. Opening ClaimStore first
+            # can leave WAL/SHM from its read-only schema probe on Windows.
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "INSERT INTO bridge_claims(stream_id,peer_id,owner_id,generation,expires_at,lease_sec,workspace_generation) "
+                    "VALUES ('s1','cx','racing-ask',1,unixepoch()+600,600,'test-generation')"
+                )
+        after_race.update(_state(db))
+        assert set(after_race) == {db.name}
+
+    _patch_write_connect(monkeypatch, before_open=race_after_preflight)
+    assert main([*_argv(roots), "--apply", "--json"]) != 0
+    assert reason in json.loads(capsys.readouterr().out)["error"]
+    assert after_race and _state(db) == after_race
+    assert not list(db.parent.glob("core.db.retarget-*"))
+
+
+def test_busy_writer_lock_refuses_without_backup(
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str],
+) -> None:
+    db, _, _ = roots
+    with closing(sqlite3.connect(db)) as other:
+        # A reserved rollback-mode writer holds the lock without any sidecar.
+        assert other.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        other.execute("BEGIN IMMEDIATE")
+        assert set(_state(db)) == {db.name}
+        _refuses(roots, capsys, "database is locked")
+
+
+@pytest.mark.parametrize("fault", ["update", "recreate-guard", "commit"])
+def test_transaction_failure_rolls_back_data_and_guards(
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    db, _, new = roots
     before = db.read_bytes()
-    assert main([*_argv((db, old, new)), "--apply", "--json"]) != 0
+    with closing(sqlite3.connect(db)) as conn:
+        original_guards = _triggers(conn)
+
+    class FailingConnection(sqlite3.Connection):
+        def fail(self) -> None:
+            assert self.in_transaction
+            row = self.execute("SELECT json_extract(metadata_json,'$.binding') FROM records WHERE record_id='r1'").fetchone()
+            assert row[0] == str(new / "session")
+            assert "bridge_history_tombstone_final" in _triggers(self)
+            raise sqlite3.OperationalError(f"injected {fault} failure")
+
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if (fault == "update" and sql.startswith("UPDATE ext_skills ")) or (
+                fault == "recreate-guard" and sql.startswith("CREATE TRIGGER bridge_history_identity_immutable ")
+            ):
+                self.fail()
+            return super().execute(sql, parameters)
+
+        def commit(self) -> None:
+            if fault == "commit":
+                assert _triggers(self) == original_guards
+                self.fail()
+            super().commit()
+
+    _patch_write_connect(monkeypatch, factory=FailingConnection)
+    assert main([*_argv(roots), "--apply", "--json"]) != 0
     error = json.loads(capsys.readouterr().out)["error"]
-    assert "injected retarget failure" in error
-    assert "Verified backup:" in error
+    assert "Retarget transaction failed. Verified backup:" in error and f"injected {fault} failure" in error
     (backup,) = db.parent.glob("core.db.retarget-*.bak")
     assert backup.read_bytes() == db.read_bytes() == before
+    with closing(sqlite3.connect(db)) as conn:
+        assert _triggers(conn) == original_guards
+
+
+def test_postcommit_verification_failure_reports_committed_changes(
+    roots: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_scan(_conn: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("injected verification failure")
+
+    db, _, new = roots
+    before = db.read_bytes()
+    monkeypatch.setattr(store_retarget, "stored_path_counts", fail_scan)
+    assert main([*_argv(roots), "--apply", "--json"]) != 0
+    (backup,) = db.parent.glob("core.db.retarget-*.bak")
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert f"Changes committed, but verification failed. Verified backup: {backup}." in error
+    assert "injected verification failure" in error
+    assert backup.read_bytes() == before != db.read_bytes()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT binding FROM bridge_session_history WHERE session_handle='h1'").fetchone() == (
+            str(new / "native"),)

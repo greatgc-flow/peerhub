@@ -126,8 +126,8 @@ A pending entry reports `queued_worker_unavailable` until `PEERHUB_RUN_WORKER=1 
 | `store` | Maintain a settled store. |
 | `store retarget` | Run `peerhub store retarget --from OLD --to NEW` to preview stored path changes. Use absolute roots and add `--json` for structured output. |
 
-Stop all store users before adding `--apply`. Use native absolute paths, with the old root absent and the new directory present. The command verifies a backup beside the database before changing paths.
-Hashed bindings and digests retain their original values, so exact resume can still reject moved sessions. Restore by copying the backup over the settled database while all store users are stopped.
+Stop all store users before adding `--apply`. Use native absolute paths, with the old root absent and the new directory present. The command requires a supported store and Bridge registry schema and verifies a backup beside the database before changing paths.
+Tombstoned sessions, hashed bindings and digests retain their original values. Exact resume can still reject moved sessions. Restore by copying the backup over the settled database while all store users are stopped.
 
 `peerhub diag --stale-roots` counts current, stale and foreign stored paths by field and lists the ten most frequent missing root prefixes. Add `--json` for structured output.
 The current root is the workspace containing the selected `.peerhub` directory, or the caller's working directory for other store locations. Override it with `--workspace PATH`.
