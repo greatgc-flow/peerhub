@@ -761,13 +761,21 @@ def _successful_shard_attempts(
         history = jobs_by_attempt[job_name]
         if not history:
             raise ValueError(f"missing effective job {job_name!r} in run {run_id}")
-        successful = frozenset(
+        failed = {
+            att for att, job in history.items()
+            if job.get("head_sha") in job_shas
+            and str(job.get("run_id")) == run_id
+            and job.get("status") == "completed"
+            and job.get("conclusion") != "success"
+        }
+        successful = {
             str(att) for att, job in history.items()
             if job.get("head_sha") in job_shas
             and str(job.get("run_id")) == run_id
             and job.get("status") == "completed"
             and job.get("conclusion") == "success"
-        )
+        }
+        successful = frozenset(a for a in successful if int(a) > max(failed, default=0))
         att = max(history)
         if str(att) not in successful:
             raise ValueError(f"job {job_name!r} in attempt {att} is not a successful completed job for {commit}")
