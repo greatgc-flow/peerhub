@@ -22,7 +22,7 @@ from tests.communication.diag.test_diag_running import add
 from tests.communication.e2e.test_ask_metrics import ScriptedCodex
 from tests.communication.harness.core import CoreHarness
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 
 
 def _git(repo: Path, *args: str) -> None:

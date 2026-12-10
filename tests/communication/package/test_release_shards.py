@@ -458,13 +458,13 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
             "tests.communication.adapters.test_ag_grant_link_effects",
             "test_granted_searches_never_read_through_a_link",
             "tests/communication/adapters/test_ag_grant_link_effects.py::test_granted_searches_never_read_through_a_link",
-            "needs ripgrep",
+            "requires ripgrep on PATH",
         ),
         (
             "tests.communication.adapters.test_ag_grant_link_effects",
             "test_link_escape_commands_are_outside_the_grant",
             "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant",
-            "needs ripgrep",
+            "requires ripgrep on PATH",
         ),
         (
             "tests.communication.adapters.test_recorded_error_classes",
