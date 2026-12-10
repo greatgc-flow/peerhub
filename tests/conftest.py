@@ -91,8 +91,20 @@ def _make_scratch_child(
             pass
         else:
             raise FileExistsError(child)
-    request.addfinalizer(lambda: _remove_scratch_child(child))
+    request.addfinalizer(lambda: _leave_and_remove_scratch_child(child))
     return child
+
+
+def _leave_and_remove_scratch_child(child: Path) -> None:
+    # #759: a test's monkeypatch.chdir may still hold the cwd inside the child when this finalizer runs first;
+    # Windows refuses to remove a process's working directory (WinError 32), so step out before removing.
+    try:
+        inside = Path.cwd().resolve().is_relative_to(child.resolve())
+    except OSError:
+        inside = False
+    if inside:
+        os.chdir(child.parent)
+    _remove_scratch_child(child)
 
 
 @pytest.fixture

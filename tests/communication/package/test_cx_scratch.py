@@ -403,3 +403,13 @@ def test_fixture_uses_scratch_child(
     )
     assert result.stdout == nonce
     assert sentinel.read_bytes() == b"existing child"
+
+
+def test_scratch_child_removal_steps_out_of_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # #759: the finalizer can run while a test's chdir still points inside the child (WinError 32 on Windows).
+    child = tmp_path / "child"
+    (child / "nested").mkdir(parents=True)
+    monkeypatch.chdir(child / "nested")
+    test_fixtures._leave_and_remove_scratch_child(child)
+    assert not child.exists()
+    assert Path.cwd().resolve() == tmp_path.resolve()
