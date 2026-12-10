@@ -250,17 +250,16 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def check_windows_argv(argv: list[str], *, stream: bool) -> None:
+def check_windows_argv(argv: list[str], *, settings_json: str) -> None:
     if sys.platform != "win32":
         return
     limit = _CMD_ARGV_LIMIT if Path(argv[0]).suffix.lower() in {".cmd", ".bat"} else _WINDOWS_ARGV_LIMIT
     if len(list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 <= limit - _WINDOWS_ARGV_SLACK:
         return
-    # _turn_argv puts the settings value last, followed only by -p= for the stream transport.
-    settings = json.loads(argv[-2 if stream else -1])
+    settings = json.loads(settings_json)
     if settings["permissions"].get("deny"):
         raise PrespawnError(
-            f"deny list in agy user settings file {_user_settings_path()} is too large for the Windows command line"
+            f"deny list or prompt is too large for the Windows command line (agy user settings file {_user_settings_path()})"
         )
 
 
@@ -340,20 +339,22 @@ class AgSpec(common.ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
-        prompt = "\n" + prompt if prompt.startswith("-") else prompt
-        return self._turn_argv(model, effort, writable, vendor_session_id, options, add_dirs, web, prompt=prompt)
+        return self.turn_argv(model, effort, prompt, writable, vendor_session_id, options=options, add_dirs=add_dirs, web=web)
 
     @classmethod
     def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
                     vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
                     add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
-        return cls._turn_argv(model, effort, writable, vendor_session_id, options, add_dirs, web, prompt=None)
+        return cls.turn_argv(model, effort, None, writable, vendor_session_id, options=options, add_dirs=add_dirs, web=web)
 
     @classmethod
-    def _turn_argv(cls, model: str | None, effort: str | None, writable: bool,
-                   vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...], web: bool,
-                   *, prompt: str | None) -> list[str]:
+    def turn_argv(cls, model: str | None, effort: str | None, prompt: str | None, writable: bool,
+                  vendor_session_id: str | None, *, options: frozenset[str], add_dirs: tuple[str, ...], web: bool,
+                  base: list[str] | None = None) -> list[str]:
+        """Build a turn, checking the complete command when the launch base is supplied."""
+        if prompt is not None and prompt.startswith("-"):
+            prompt = "\n" + prompt
         a = (["--input-format", "stream-json", "--output-format", "stream-json"] if prompt is None
              else ["-p", prompt, "--output-format", "json"])
         a += cls.model_turn_args(options)
@@ -370,9 +371,13 @@ class AgSpec(common.ProviderSpec):
         permissions = {"allow": allow}
         if deny := _user_deny_rules(_user_settings_path()):
             permissions["deny"] = deny
-        a += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
+        settings_json = json.dumps({"permissions": permissions}, separators=(",", ":"))
+        a += ["--settings", settings_json]
         if prompt is None:
             a += ["-p="]
+        if base is not None:
+            a = [*base, *a]
+            check_windows_argv(a, settings_json=settings_json)
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:

@@ -452,16 +452,15 @@ class CliRuntimeTarget:
                           "and hand them back to the lead.\n\n" + prompt)
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
-            if stream:
-                argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
-                                                     options=self._launch_options, add_dirs=roots, web=web)]
-                stdin_payload: bytes | None = ag.encode_user_line(prompt)
+            if is_ag:
+                argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
+                                          requested_vendor_session, options=self._launch_options, add_dirs=roots,
+                                          web=web, base=base)
+                stdin_payload = ag.encode_user_line(prompt) if stream else None
             else:
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
                                                 options=self._launch_options, add_dirs=roots, web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
-            if is_ag:
-                ag.check_windows_argv(argv, stream=stream)
             try:
                 check_argv(argv)
             except ValueError as e:
