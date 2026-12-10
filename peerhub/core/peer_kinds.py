@@ -73,11 +73,11 @@ def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool =
     return (env.get(runtime_var) if runtime_var else None) or default
 
 
-def _quota_root_path(root: Path, env: Mapping[str, str] | None) -> Path | None:
+def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str) -> Path | None:
     if env is None:
         return root.expanduser().resolve()
     if root.parts[:1] == ("~",):
-        if os.name == "nt":
+        if os_name == "nt":
             windows_env = {name.upper(): value for name, value in env.items()}
             home = windows_env.get("USERPROFILE")
             if home is None:
@@ -128,7 +128,8 @@ def _quota_auth_identity(kind: str, root: Path, *, default_root: bool, env: Mapp
 
 
 def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
-                        env: Mapping[str, str] | None = None, probe: bool = False) -> str | None:
+                        env: Mapping[str, str] | None = None, probe: bool = False,
+                        os_name: str = os.name) -> str | None:
     """Resolve a quota scope from local auth state, with the existing root digest as fallback."""
     try:
         kind = ALIASES.get(peer)
@@ -136,13 +137,13 @@ def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
         selected = quota_config_root(kind, active_env, probe=probe)
         if kind is None or selected is None:
             return None
-        root = _quota_root_path(Path(config_root or selected), env)
+        root = _quota_root_path(Path(config_root or selected), env, os_name=os_name)
         if root is None:
             return None
         try:
             default = _QUOTA_CONFIG_ROOTS[kind][0]
             default_root = kind == "cc" and selected == default and (
-                config_root is None or root == _quota_root_path(Path(default), env))
+                config_root is None or root == _quota_root_path(Path(default), env, os_name=os_name))
             identity = _quota_auth_identity(kind, root, default_root=default_root, env=active_env)
         except (OSError, RuntimeError, ValueError):
             identity = None

@@ -8,6 +8,7 @@ an explicit UNKNOWN entry, never "unlimited"; only keys of MEASUREMENT_KEYS are 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import time
@@ -60,7 +61,7 @@ SOURCE_FUTURE_TOLERANCE_S = 2
 def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
                         env: Mapping[str, str] | None = None) -> str | None:
     """Resolve the launch environment's quota scope."""
-    return quota_account_scope(peer, config_root=config_root, env=env)
+    return quota_account_scope(peer, config_root=config_root, env=env, os_name=os.name)
 
 
 def quota_capture_fields(row: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
