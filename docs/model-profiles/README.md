@@ -70,6 +70,9 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
+When an installed version changes, [re-scan the provider CLI surface](../adapters/cli-options.md#re-scan-on-cli-change)
+and review any affected flags or environment variables before refreshing profiles.
+
 Use [the overlay workflow](../config-hierarchy.md#refresh-a-local-overlay) after manually upgrading a CLI. Run
 `tools.profile_refresh plan`, review the effective diff, and use `verify` with quota approval before `apply`.
 Keep the plan for `rollback`. Packaged changes follow the recipe and checklist above.
