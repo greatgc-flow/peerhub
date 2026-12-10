@@ -1,0 +1,1 @@
+- Add `peerhub diag --stale-roots` to report obsolete workspace paths in a read-only dry run. Store retargeting remains open (#842).

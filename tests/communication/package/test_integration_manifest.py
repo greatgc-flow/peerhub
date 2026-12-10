@@ -26,7 +26,7 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 from tools import ci_check_tracked_text, command_inventory
 
 
-_INVENTORY_SHA256 = "8d1b0dcb99493bc904e4cc41561ec83f734642a49438433e441f5e5a839e3ffc"
+_INVENTORY_SHA256 = "6aa9199e303f2178140a30ec892efd4ea27b18cf6a1fd0f3bfc9f97f293a4b6c"
 _HELP_SHA256 = {
     "peerhub": "f8e69b47b3509254d4385f5699451bddcc9dffdf4bc50288c88fcfa7d77cdc1f",
     "monitor": "5afde642979bb071f67f89e7d6474ee397f8a1c5b621a76d5b0c064abfc96500",
