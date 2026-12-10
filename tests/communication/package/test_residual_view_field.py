@@ -517,11 +517,29 @@ def test_merged_b_rejects_invalid_or_mismatched_waiver(memory, monkeypatch, pack
         field.merged_b(*args, Path("invalid"), waivers=waivers)
 
 
+def test_merged_b_rejects_waiver_for_superseded_defect_on_still_failing_case(memory, monkeypatch, packet_ingest):
+    bundle, review, verdicts, receipt, git, sha = _merge_args(
+        memory, monkeypatch, packet_ingest, same_tree=True, defects={"B:default": "another-layout"})
+    earlier = packet_ingest(Path("IB2"), review, "B2", ["B:default"], defects={"B:default": "layout"})
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER, {**LAYOUT_WAIVER, "defect": "another-layout"})
+    with pytest.raises(ValueError, match=r"unused visual waivers: \[\('B:default', 'layout'\)\]"):
+        field.merged_b(bundle, review, [earlier, *verdicts], receipt, git, sha, Path("invalid"), waivers=waivers)
+
+
+def test_merged_b_rejects_waiver_for_unrecorded_defect_on_passing_case(memory, monkeypatch, packet_ingest):
+    bundle, review, verdicts, receipt, git, sha = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    earlier = packet_ingest(Path("IB2"), review, "B2", ["B:default"], defects={"B:default": "another-layout"})
+    waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
+    with pytest.raises(ValueError, match=r"unused visual waivers: \[\('B:default', 'layout'\)\]"):
+        field.merged_b(bundle, review, [earlier, *verdicts], receipt, git, sha, Path("invalid"), waivers=waivers)
+
+
 def test_merged_b_retires_waiver_at_release_cut(memory, monkeypatch, packet_ingest):
-    args = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    bundle, review, verdicts, receipt, git, sha = _merge_args(memory, monkeypatch, packet_ingest, reviewed_sha=NEW)
+    earlier = packet_ingest(Path("IB2"), review, "B2", ["B:default"], defects={"B:default": "layout"})
     waivers, _ = _waiver_file(monkeypatch, LAYOUT_WAIVER)
     out = Path("retired")
-    proof = field.merged_b(*args, out, waivers=waivers)
+    proof = field.merged_b(bundle, review, [earlier, *verdicts], receipt, git, sha, out, waivers=waivers)
     assert proof["status"] == "pass" and proof["retired_waivers"] == 1
     files = memory[0][out][2]
     rows = {row["id"]: row for row in audit.load_lines(files["cases.jsonl"])}

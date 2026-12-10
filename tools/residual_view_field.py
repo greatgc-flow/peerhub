@@ -836,10 +836,12 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
         fresh = _visual_notes(delta_verdicts, [current])
         delta = _visual_delta(reviewed, current, accepted, fresh, expect_sha, waiver_rows)
         final_verdicts = {row["id"]: row["verdict"] for row in delta if "verdict" in row}
+        earlier_defects = {(case_id, verdict["defect"]) for case_id, verdict in accepted.items() if "defect" in verdict}
+        earlier_defects.update((row["case"], row["defect"]) for row in superseded if "defect" in row)
         retired, unused = [], []
         for key, waiver in sorted(waiver_rows.items()):
             verdict = final_verdicts.get(key[0], {})
-            if verdict.get("verdict") == "pass":
+            if verdict.get("verdict") == "pass" and key in earlier_defects:
                 retired.append({"waiver": waiver, "verdict": verdict})
             elif verdict.get("waiver") != waiver:
                 unused.append(key)
