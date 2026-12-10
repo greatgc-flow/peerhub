@@ -10,6 +10,7 @@
         "--add-dir": "<directories...>",
         "--agent": "<agent>",
         "--agents": null,
+        "--allow-account-switch": null,
         "--allow-dangerously-skip-permissions": null,
         "--allowed-tools": "<tools...>",
         "--allowedTools": "<tools...>",
@@ -86,7 +87,7 @@
         "-v": null,
         "-w": "[name]"
       },
-      "help_sha256": "27a364415f3176a346c5c2e6eaaec64bbfe6cebd5ee37ddbf6d2885b1a28329b"
+      "help_sha256": "f701b9f6ff04e8eda9bb594448e4088183b18e374f1e1a57e4ae1239b848ee6d"
     },
     "accept-program": {
       "env_vars": [],
@@ -123,7 +124,7 @@
     "attach": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "aa3ebe9c3cc1eb22e9782cb588b6323bd2c3c7bced0d7374abb349004878a671"
+      "help_sha256": "56f52002fc54abf499ca916ab8fa188a33d8eabc17eeaf9d643fa21e53cd7e35"
     },
     "auth": {
       "env_vars": [],
@@ -1111,5 +1112,5 @@
       "help_sha256": "e340d3365198d4ac431676ab05a5d7095e2b950c693e60468228a0bc302cde24"
     }
   },
-  "version": "2.1.337"
+  "version": "2.1.341"
 }
