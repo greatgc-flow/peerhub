@@ -242,7 +242,13 @@ def _publish(out: Path, kind: str, meta: dict[str, Any], files: dict[str, bytes]
             _require_same_directory(parent, parent_info)
             _require_same_directory(out, payload_info)
             if os.name == "nt":
-                subprocess.run(["icacls", str(out), "/reset", "/T", "/L"], check=True, capture_output=True, timeout=30)
+                # Restore the root's inheritance before resetting any children against it.
+                subprocess.run(["icacls", str(out), "/reset", "/L", "/Q"],
+                               check=True, capture_output=True, timeout=30)
+                _require_same_directory(parent, parent_info)
+                _require_same_directory(out, payload_info)
+                subprocess.run(["icacls", str(out / "*"), "/reset", "/T", "/L", "/Q"],
+                               check=True, capture_output=True, timeout=30)
         except (OSError, ValueError, subprocess.SubprocessError):
             _discard_owned_directory(out, payload_info)
             raise

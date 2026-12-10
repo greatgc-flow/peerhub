@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -298,14 +299,19 @@ def test_packet_and_ingest_are_atomic_with_idempotent_retry(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACL inheritance")
 def test_publish_inherits_windows_acl(tmp_path):
-    subprocess.run(["icacls", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], check=True, capture_output=True)
+    subprocess.run(["icacls", str(tmp_path), "/grant:r", "*S-1-5-32-545:(OI)(CI)(RX)"],
+                   check=True, capture_output=True, timeout=30)
     output = tmp_path / "reader"
-    seal = audit._publish(output, "packet", {}, {"source/excerpt.txt": b"sealed evidence\n"})
+    files = {"source/nested/excerpt.txt": b"sealed evidence\n", "source/index.txt": b"index\n"}
+    seal = audit._publish(output, "packet", {}, files)
     assert audit.read_seal(output, "packet")[1] == seal
-    for path, rule in ((output, b"(I)(OI)(CI)(RX)"), (output / "source", b"(I)(OI)(CI)(RX)"),
-                       (output / "source/excerpt.txt", b"(I)(RX)"), (output / audit.MANIFEST, b"(I)(RX)")):
-        acl = subprocess.run(["icacls", str(path)], check=True, capture_output=True).stdout
-        assert rule in acl
+    for path in (output, output / "source", output / "source/nested",
+                 output / audit.MANIFEST, *(output / name for name in files)):
+        acl = subprocess.run(["icacls", str(path)], check=True, capture_output=True, timeout=30).stdout
+        required = {b"I", b"RX", b"OI", b"CI"} if path.is_dir() else {b"I", b"RX"}
+        entries = [set(re.findall(rb"\(([A-Z]+)\)", entry))
+                   for entry in re.findall(rb":((?:\([A-Z]+\))+)[ \t\r]*$", acl, re.MULTILINE)]
+        assert any(required <= flags for flags in entries), (path.relative_to(output), required, entries)
     assert list(tmp_path.iterdir()) == [output]
 
 
