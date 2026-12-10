@@ -70,8 +70,9 @@ def validate_health_args(args: argparse.Namespace, parser: argparse.ArgumentPars
 
 def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser = subparsers.add_parser("diag", help="Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)")
-    diag_parser.description = ("Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per session "
-                               "to size parallel work. Reread only if a launch depends on a stale pool. Humans use `peerhub monitor`.")
+    diag_parser.description = ("Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size "
+                               "parallel work. Refresh and reread if a launch depends on stale quota. "
+                               "Humans use `peerhub monitor`.")
     diag_parser.add_argument("--json", action="store_true")
     diag_parser.add_argument("--instructions", action="store_true", help="Show only startup instruction files, without a store")
     diag_parser.add_argument("--workspace", type=Path, metavar="PATH", help="Working directory for instruction files (default: caller's cwd)")
@@ -277,6 +278,7 @@ def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] 
 def render_plan_brief(data: dict[str, object]) -> str:
     lines: list[str] = []
     blocked: list[str] = []
+    omitted: set[str] = set()
     for row in cast(list[dict[str, Any]], data["pools"]):
         label = f"{clean_text(row['peer'])} {clean_text(row['pool'])}"
         if row["group"] == "eligible":
@@ -284,8 +286,12 @@ def render_plan_brief(data: dict[str, object]) -> str:
             lines.append(f"{label} LEFT {left} {row['action']}")
         elif row["group"] == "blocked":
             blocked.append(label)
+        else:
+            omitted.add("missing quota evidence" if row.get("quota_reason") == "no_observation"
+                        and row["group"] == "unknown" else str(row["group"]))
     if not lines and not blocked:
-        lines.append("no usable or blocked pools (run peerhub diag --plan to inspect quota evidence)")
+        reason = ", ".join(sorted(omitted)) or "no pool rows in scope"
+        lines.append(f"no eligible or blocked pools: {reason} (see peerhub diag --plan)")
     return "\n".join([*lines[:4], "blocked: " + (", ".join(blocked) or "-")])
 
 

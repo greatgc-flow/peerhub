@@ -4,8 +4,8 @@ usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--cc-acco
                     [--peer PEER] [--observation-db PATH]
                     [ACTION] ...
 
-Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per session to size parallel
-work. Reread only if a launch depends on a stale pool. Humans use `peerhub monitor`.
+Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel
+work. Refresh and reread if a launch depends on stale quota. Humans use `peerhub monitor`.
 
 positional arguments:
   [ACTION]

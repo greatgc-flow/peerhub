@@ -142,14 +142,15 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
     countdown = None if reset is None or reset <= 0 else int(reset)
+    forecast = plan.get("forecast")
+    own_action, _ = plan_action(plan["left_pct"], plan.get("pace_pt"), forecast if isinstance(forecast, str) else "")
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
             "pick_ready": _pick_ready(plan),
             "binding_ref": f"{row['pool_ref'].rpartition(':')[0]}:{plan['binding']}",
-            "own_blocked": plan_action(plan["left_pct"], plan.get("pace_pt"), plan.get("forecast"))[0]
-            in {"blocked", "rest"},
+            "own_blocked": own_action in {"blocked", "rest"},
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
                if plan.get("quota_reason") else {})}
 

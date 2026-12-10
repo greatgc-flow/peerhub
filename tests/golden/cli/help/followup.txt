@@ -9,11 +9,18 @@ positional arguments:
     show                Show one entry, its hold reason and next action
     revise              Replace a pending entry's prompt at the expected revision
     cancel              Cancel a pending or held entry at the expected revision
-    import              Import a legacy dedicated follow-up store; unproven entries hold
+    import              Import a legacy store. Entries without verified evidence are imported as
+                        held.
 
 options:
   -h, --help            show this help message and exit
   --json                Machine-readable JSON output
 
-examples: peerhub followup s1 --prompt-file next.md --request-id f1 | peerhub followup list s1 |
-PEERHUB_RUN_WORKER=1 peerhub run work
+Queue and inspect in the same caller and store:
+  peerhub followup s1 --prompt-file next.md --request-id f1
+  peerhub followup list s1
+Then deliver in PowerShell:
+  $env:PEERHUB_RUN_WORKER = '1'
+  peerhub run work
+Or deliver in a POSIX shell:
+  PEERHUB_RUN_WORKER=1 peerhub run work

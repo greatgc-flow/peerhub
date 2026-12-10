@@ -4,7 +4,6 @@ Hints only (no new command). Every number and direction is read from its one sou
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -33,16 +32,17 @@ def _batch_guide() -> str:
 def test_topic_exists_and_is_named_by_the_guide(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
-    assert TOPIC in re.search(r"peerhub explain <topic> for: ([a-z0-9, -]+?);", guide).group(1).split(", ")
+    assert f"peerhub explain {TOPIC}" in guide
     assert len(guide.replace("\r\n", "\n").encode("utf-8")) <= GUIDE_MAX_BYTES
 
 
 def test_topic_points_to_the_wave_procedure():
     text = _text()
     assert text.startswith("Size parallel work: policy, freshness, task fit, then PACE")
-    assert "Negative PACE means behind even burn" in text
+    assert "PACE is even-burn remaining minus actual remaining, in percentage points" in text
+    assert "Negative PACE means slower use than even burn" in text
     steps = ["peerhub diag --plan", "workspace policy", "check freshness", "fit the task", "lowest 7D PACE",
-             "--max-parallel", "Reread the plan only if a launch depends on a stale pool",
+             "--max-parallel", "Refresh and reread if a launch depends on stale quota",
              "docs/batch.md#parallel-work-over-the-least-quota"]
     positions = [text.index(step) for step in steps]
     assert positions == sorted(positions), "read quota, pick pools, split, run a wave, reread when needed"
@@ -80,11 +80,11 @@ def test_batch_doc_explains_the_loop():
 
 def test_ai_reads_diag_and_never_the_monitor(capsys):
     text = _text()
-    assert "load line" in text and "peerhub diag --plan" in text
+    assert "HOST and RUN" in text and "load line in peerhub diag --plan --all" in text
     assert "peerhub monitor` is the human screen" in _batch_guide()
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
-    assert "diag --plan" in guide and "monitor" in guide and "human" in guide
+    assert "diag --plan" in guide and "monitor" in guide and "Human" in guide
 
 
 def test_docs_match_the_resource_thresholds():
@@ -151,11 +151,16 @@ def test_batch_guidance_points_to_plan_policy_and_leaves_selection_to_the_caller
 def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
-    refresh = "Refresh only the stale pool that would change the decision"
-    assert "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor" in guide
-    assert "Read the plan once per session" in guide
-    assert "Refresh and reread only if a launch depends on a stale pool" in guide
-    assert refresh in lesson_by_id("instruction-diet")[0]["fix"] and refresh in _text()
+    from peerhub.cli.app import build_parser
+
+    with pytest.raises(SystemExit) as exit_info:
+        build_parser().parse_args(["diag", "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    for text in (guide, help_text, lesson_by_id("instruction-diet")[0]["fix"], _text()):
+        assert "once per turn" in text
+        assert "Refresh and reread if a launch depends on stale quota" in text
+    assert "peerhub observation refresh --peers PEER" in _text()
     assert "writes-and-uncertain" in guide and "diag running" in lesson_by_id("writes-and-uncertain")[0]["fix"]
 
 

@@ -23,24 +23,26 @@ def render_guide() -> str:
     from peerhub.cli.lessons import load_lessons
 
     lessons = load_lessons()
-    vote = next(lesson for lesson in lessons if lesson.get("guide_order") == 1)
-    topics = sorted((lesson for lesson in lessons if lesson.get("guide_order", 0) >= 2),
-                    key=lambda lesson: lesson.get("guide_order", 0))
+    topics = {lesson.get("guide_order"): lesson["id"] for lesson in lessons}
     return "\n".join([
         "PeerHub guide (decisions only)",
-        f"More: `peerhub profile list`; peerhub explain <topic> for: {', '.join(topic['id'] for topic in topics)}; `peerhub explain lessons`.",
+        "`peerhub diag --plan` once per turn. Refresh and reread if a launch depends on stale quota.",
+        '`peerhub --db DB ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 --verbose`',
         "Eligible peers: freshness, task fit (capability and minimum tier), then PACE for similar pools.",
-        "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor",
-        "Read the plan once per session. Refresh and reread only if a launch depends on a stale pool.",
+        "PICK - with ok pools? Unverified mappings or top-tier exclusion? `peerhub profile show PROFILE`.",
         "Votes: `peerhub batch run --to <peer1>:<profile1> --to <peer2>:<profile2>\n"
-        "       --prompt-file F --batch-id ID --max-parallel n --responses`",
-        f"See `peerhub explain {vote['id']}`. For peerhub ask, read the --response-out file.",
-        "Batch: --max-parallel n. See parallel-quota. Read --responses or use receipt locators.",
-        "A background batch: `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
+        "       --prompt-file F --batch-id ID --max-parallel n --class vote --responses`",
+        "For up to 8 tasks: `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`",
+        "Batch: Larger batch? Omit --receipt-only or use --responses. --max-parallel n = up to n at once.",
+        "Wait for the host job receipt. Notices vary. Lost caller? `peerhub diag running` (same store).",
+        "Ask --response-out FILE? Read FILE. `peerhub result ID --full` uses receipt response_record_id.",
         "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
         "OK% is an upper bound on usefulness and cannot establish correctness.",
-        "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",
-        "Uncertain: Stop the stream and see the writes-and-uncertain lesson.",
+        f"More: `peerhub explain {topics[2]}` | `peerhub explain {topics[3]}` | "
+        f"`peerhub explain {topics[1]}` | `peerhub explain {topics[12]}` | `peerhub explain {topics[6]}` | "
+        "`peerhub explain api-peers` | `peerhub explain ask-timeouts` | Full index: `peerhub explain lessons`. "
+        f"Stop uncertain streams. See `peerhub explain {topics[4]}`. "
+        "`peerhub diag readiness`. Defer if no profile fits. Human watch: `peerhub monitor`.",
     ])
 
 

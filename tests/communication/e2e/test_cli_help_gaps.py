@@ -125,11 +125,13 @@ def test_named_defaults_match_argparse(commands):
     ("profile show", "profile", ("Profile",)),
     ("session show", "handle", ("session handle",)),
     ("outcome", "ask_id", ("receipt",)),
-    ("outcome", "outcome", ("used the result", "declined the result", "attempted the ask again")),
+    ("outcome", "outcome", ("used the result", "discarded the result as unusable", "attempted the ask again",
+                            "Leave sound unused replies unmarked")),
     ("peer get", "--peer", ("Peer ID",)),
     ("stream show", "--stream", ("Stream ID",)),
     ("ask", "--effort", ("profile",)),
     ("ask", "--silence-timeout-seconds", ("seconds",)),
+    ("ask", "--receipt-only", ("response_record_id", "evidence_ref", "peerhub result ID --full")),
     ("monitor", "--interval-seconds", ("seconds",)),
     ("monitor", "--timeout-seconds", ("seconds",)),
     ("record append", "--kind", (AppendRequest.model_json_schema()["properties"]["kind"]["pattern"],)),
@@ -147,6 +149,32 @@ def test_diagnostic_and_account_help_matches_the_commands(commands):
     assert "SQLite" not in running_help and "VM steps" not in running_help
     account_help = " ".join(commands["account"].format_help().split())
     assert "Show one account binding" in account_help
+
+
+def test_run_help_shows_a_launchable_snapshot_and_ordered_commands(commands):
+    from peerhub.extensions.run_launcher import ask_intent
+
+    help_text = " ".join(commands["run submit"].format_help().split())
+    (example,) = re.findall(r'\{"peer":.*?\}', help_text)
+    assert ask_intent(example) == {"peer": "cx", "prompt": "Summarize this task"}
+    text = commands["run"].format_help()
+    assert "PEERHUB_RUN_WORKER=1" in text and "same caller and store" in text
+    steps = ("peerhub run submit", "peerhub run work", "peerhub run await --timeout 30",
+             "peerhub run inbox", "peerhub result RUN_ID --full", "peerhub run ack")
+    positions = [text.index(step) for step in steps]
+    assert positions == sorted(positions)
+
+
+def test_followup_help_has_sequential_powershell_example(commands):
+    help_text = commands["followup"].format_help()
+    assert [
+        "  peerhub followup s1 --prompt-file next.md --request-id f1",
+        "  peerhub followup list s1",
+        "Then deliver in PowerShell:",
+        "  $env:PEERHUB_RUN_WORKER = '1'",
+        "  peerhub run work",
+    ] == help_text.splitlines()[-7:-2]
+    assert "Entries without verified" in help_text and "evidence are imported as held" in help_text
 
 
 @pytest.mark.parametrize(("command", "default"), [

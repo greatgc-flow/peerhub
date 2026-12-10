@@ -4,7 +4,8 @@ positional arguments:
   ask_id                Ask ID from the receipt or requested_record_id in ask JSON
   {accepted,rejected,retried}
                         Record how you handled the ask. accepted (used the result), rejected
-                        (declined the result), retried (attempted the ask again)
+                        (discarded the result as unusable), retried (attempted the ask again).
+                        Leave sound unused replies unmarked.
 
 options:
   -h, --help            show this help message and exit

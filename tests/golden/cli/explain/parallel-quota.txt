@@ -1,16 +1,18 @@
 parallel-quota: Size parallel work: policy, freshness, task fit, then PACE
   Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
-  Fix: Read peerhub diag --plan once per session. Apply workspace policy, check freshness and choose
-       profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first.
-       Negative PACE means behind even burn. Spread work across eligible pools, including distinct
-       pools of one peer. Size the wave from the load line, which includes active asks from other
-       sessions. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n
-       --dry-run. Validation makes no provider calls. Execution spends quota.
-       - Refresh only the stale pool that would change the decision, using the command in the plan.
-         Reread the plan only if a launch depends on a stale pool. Defer exhausted pools and
-         reconcile uncertain work before retrying. Use spare quota near reset on needed review or
-         preparation. See docs/batch.md#parallel-work-over-the-least-quota for load thresholds and
-         wave sizing.
+  Fix: Read peerhub diag --plan once per turn. Apply workspace policy, check freshness and choose
+       profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. PACE
+       is even-burn remaining minus actual remaining, in percentage points. Negative PACE means
+       slower use than even burn. Spread work across eligible pools, including distinct pools of one
+       peer. Size the wave from HOST and RUN, including active asks from other sessions. For
+       per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all.
+       Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run.
+       Validation makes no provider calls. Execution spends quota.
+       - Refresh and reread if a launch depends on stale quota. Use the plan's peerhub observation
+         refresh --peers PEER command. Refresh selects a peer even when one pool drives the
+         decision. Defer exhausted pools and reconcile uncertain work before retrying. Use spare
+         quota near reset on needed review or preparation. See
+         docs/batch.md#parallel-work-over-the-least-quota for load thresholds and wave sizing.
        - For an unverified mapping, use peerhub profile show PROFILE to inspect the effective model
          and its declared pools. Verify the model-to-pool mapping with measured evidence before
          recording it in the model configuration. Refreshing quota updates readings for pools
