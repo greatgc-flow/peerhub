@@ -165,6 +165,7 @@ def report_ask_error(
     rc: int,
     *,
     action: str | None = None,
+    provider_kind: str | None = None,
 ) -> None:
     from peerhub.cli.recovery_render import make_guidance_payload, render_exception_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
@@ -178,7 +179,8 @@ def report_ask_error(
         from peerhub.extensions.adapters.api import API_TARGETS
         from peerhub.extensions.ask import default_stream
         try:
-            sid = default_stream(args.peer, getattr(args, "request_id", None), stateless=resolve_peer_kind(db_arg, args.peer, offline=getattr(args, "dry_run", False)) in API_TARGETS)
+            kind = provider_kind or resolve_peer_kind(db_arg, args.peer, offline=getattr(args, "dry_run", False))
+            sid = default_stream(args.peer, getattr(args, "request_id", None), stateless=kind in API_TARGETS)
         except Exception:  # any failure the lookup itself does not handle: the error being reported wins, and no stream is named
             sid = None
     hint = action or render_exception_guidance_hint(guidance_code or code, exception)
@@ -610,14 +612,23 @@ def run_ask(args: argparse.Namespace) -> int:
             scope = batch_timeout_scope(os.environ.get("PEERHUB_BATCH_ID"), os.environ.get("PEERHUB_BATCH_TASK"),
                                         args.db, args.stream_id, args.request_id, args.peer, workspace)
             batch_timeouts = decode_batch_timeouts(payload, scope, args.task_class)
-        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile or args.role_file or args.add_dir else None
         from peerhub.extensions.adapters.registry import SPECS
 
+        readonly_roots = bool(args.add_dir and not args.writable)
+        kind = None
+        if args.profile or args.role_file or args.add_dir:
+            try:
+                kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run, require_read=readonly_roots)
+            except sqlite3.DatabaseError:
+                # A qualified profile can establish a denial while the registry is unavailable.
+                kind, separator, profile_name = (args.profile or "").partition(".")
+                if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].add_dir_needs_write):
+                    raise
         spec = SPECS.get(kind) if kind else None
-        if args.add_dir and not args.writable and spec is not None and spec.add_dir_needs_write:
+        if readonly_roots and spec is not None and spec.add_dir_needs_write:
             message = f"--add-dir needs a writable {kind} ask"
             report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
-                             action=f"{message}; remove --add-dir for a read-only ask")
+                             action=f"{message}; remove --add-dir for a read-only ask", provider_kind=kind)
             return INVALID_ARGUMENTS_EXIT
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief

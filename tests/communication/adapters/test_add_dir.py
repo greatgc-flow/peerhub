@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -44,8 +46,6 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     root = str(lane.resolve())
     assert fresh[fresh.index("--add-dir") + 1] == root and fresh[-2:] == ["--json", "-"]
     assert "resume" in resumed and f"sandbox_workspace_write.writable_roots={json.dumps([root])}" in resumed
-    import sqlite3
-    from contextlib import closing
     with closing(sqlite3.connect(db)) as conn:
         metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt' LIMIT 1").fetchone()[0])
     assert metadata["add_dirs"] == [root]
@@ -67,12 +67,15 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
                          ids=["default", "compact", "verbose", "json"])
 def test_cli_rejects_add_dir_without_writable(flags, capsys, monkeypatch) -> None:
     from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import ask_cmd
     from peerhub.cli.app import main
-    from peerhub.extensions import ask
 
-    monkeypatch.setattr(ask, "build_ask_target", lambda *a, **kw: pytest.fail("provider launch reached"))
-    code = main(["--db", __file__, "ask", "cx", "review this", "-p", "cx.standard", "--class", "review",
+    db = Path(__file__).with_name("s2-uninitialized.db")
+    assert not db.exists()
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda *_: pytest.fail("ask dispatch reached"))
+    code = main(["--db", str(db), "ask", "cx", "review this", "-p", "cx.standard", "--class", "review",
                  "--add-dir", str(Path(__file__).parent), *flags])
+    assert not db.exists()
     output = capsys.readouterr()
     assert code == INVALID_ARGUMENTS_EXIT
     message = "--add-dir needs a writable cx ask"
@@ -83,6 +86,44 @@ def test_cli_rejects_add_dir_without_writable(flags, capsys, monkeypatch) -> Non
         assert "remove --add-dir" in output.out and not output.err
     else:
         assert message in output.err and "remove --add-dir" in output.err
+
+
+@pytest.mark.parametrize("profile", [["-p", "cx.standard"], []], ids=["qualified-profile", "no-profile"])
+def test_locked_cx_alias_with_extra_root_stops_before_dispatch(profile, monkeypatch, capsys) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import ask_cmd
+    from peerhub.cli.app import main
+
+    db = Path(__file__).with_name("s2-locked.db").resolve()
+    path_is_file = Path.is_file
+    connect = sqlite3.connect
+    memory_uri = "file:s2-locked-alias?mode=memory&cache=shared"
+    reads: list[str] = []
+
+    def open_selected_store(path, *args, **kwargs):
+        if path == db.as_uri() + "?mode=ro":
+            reads.append(path)
+            return connect(memory_uri, uri=True)
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", lambda path: path == db or path_is_file(path))
+    monkeypatch.setattr(ask_cmd.sqlite3, "connect", open_selected_store)
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda *_: pytest.fail("locked alias reached ask dispatch"))
+    with closing(connect(memory_uri, uri=True, isolation_level=None)) as registry:
+        registry.execute("CREATE TABLE peers(peer_id TEXT PRIMARY KEY, adapter_ref TEXT)")
+        registry.execute("INSERT INTO peers VALUES ('review-lane', 'cx')")
+        assert ask_cmd.resolve_peer_kind(str(db), "review-lane", require_read=True) == "cx"
+        reads.clear()
+        registry.execute("BEGIN EXCLUSIVE")
+        code = main(["--db", str(db), "ask", "review-lane", "review this", *profile, "--class", "review",
+                     "--add-dir", str(db.parent), "--json"])
+    error = json.loads(capsys.readouterr().out)["error"]
+    if profile:
+        assert code == INVALID_ARGUMENTS_EXIT
+        assert error == {"code": "invalid_arguments", "message": "--add-dir needs a writable cx ask"}
+        assert len(reads) == 1
+    else:
+        assert code != 0 and "locked" in error["message"]
 
 
 def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsys, monkeypatch) -> None:

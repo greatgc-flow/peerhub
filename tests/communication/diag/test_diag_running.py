@@ -202,8 +202,13 @@ def abandoned_leases(lease_store: sqlite3.Connection, monkeypatch: pytest.Monkey
     return lease_store
 
 
-def test_monitor_and_diag_report_dead_asks_and_orphans_without_writes(abandoned_leases: sqlite3.Connection) -> None:
+def test_monitor_and_diag_report_dead_asks_and_orphans_without_writes(
+    abandoned_leases: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from peerhub.extensions import monitor_activity
     from peerhub.extensions.diag_running import sample_load
+
+    monkeypatch.setattr(monitor_activity, "read_stall", lambda *args, **kw: pytest.fail("unproved liveness reached stall reader"))
 
     def activity(at: float) -> dict[str, Any]:
         data = read_activity_group(abandoned_leases, __file__, at, human=True, text_on=True,
@@ -218,10 +223,13 @@ def test_monitor_and_diag_report_dead_asks_and_orphans_without_writes(abandoned_
     assert (asks["s0"]["state"], asks["s0"]["certainty"], asks["s0"]["ended_exact"]) == (
         "gone, processes dead", "UNKNOWN", False)
     assert asks["s1"]["state"] == "orphan running" and asks["s1"]["ended_at"] is None
+    assert asks["s1"]["stall"] is None
     for activity_at in (data, activity(NOW + 3000)):
         alerts = build_alerts(asks=activity_at["asks"], pools=None, accounts=None, facts_report=None, failures=[], now=NOW)
         assert [(a["code"], a["kind"], a["subject"]) for a in alerts] == [("a2", "orphan running", "cx s1")]
-    alerts = build_alerts(asks=activity(NOW + 61)["asks"], pools=None, accounts=None, facts_report=None,
+    overdue = activity(NOW + 61)["asks"]
+    assert next(row for row in overdue if row["state"] == "overdue")["stall"] is None
+    alerts = build_alerts(asks=overdue, pools=None, accounts=None, facts_report=None,
                           failures=[], now=NOW + 61)
     assert [(a["kind"], a["subject"]) for a in alerts] == [("orphan running", "cx s1"), ("overdue", "cx s3")]
     diag = report(__file__)
@@ -561,7 +569,8 @@ def test_running_progress_samples_own_output_and_measured_same_class_asks(lease_
     assert "commits 2 | tracked diff 1 file +2/-0" in rendered
 
 
-def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store, monkeypatch):
+@pytest.mark.parametrize("silence", [None, 300], ids=["silence-off", "pipe-silence-300"])
+def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store, monkeypatch, silence):
     from peerhub.cli.monitor_running_view import compact_running, expanded_running
     from peerhub.extensions import diag_running, monitor_activity
 
@@ -578,7 +587,7 @@ def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store,
                         "VALUES ('d0',1,'s0','cx',1),('d0',2,'s0','cx',1)")
     note("workspace_progress_v1", **(detail | {"invocation_no": 1, "progress": "output", "observed_monotonic_s": 699}))
     note("about_to_invoke", invocation_no=2, claim_generation=1, caller={"v": 1},
-         timeout_policy={"silence_mode": "off", "silence_seconds": None})
+         timeout_policy={"silence_mode": "off" if silence is None else "pipe_activity", "silence_seconds": silence})
     note("workspace_progress_v1", **detail, progress="invoked", observed_monotonic_s=100)
     note("launch_reserved", invocation_no=2, provider_pid=42, deadline_monotonic=2000)
     workspace = "test"
@@ -605,7 +614,7 @@ def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store,
 
     check(False)
     tick = 700
-    check(True)
+    check(silence is None)
     local = False
     check(None)
     local = True
@@ -614,6 +623,27 @@ def test_stall_hint_matches_diag_and_monitor_for_current_invocation(lease_store,
     workspace = "test"
     note("workspace_progress_v1", **detail, progress="output", observed_monotonic_s=699)
     check(False)
+
+
+def test_monitor_stall_reads_are_capped_by_activity_detail_scope(lease_store, monkeypatch):
+    from peerhub.extensions import monitor_activity, monitor_queries
+
+    seed_leases(lease_store, 5)
+    lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id!='d2'")
+    calls: list[str] = []
+
+    def read_stall(conn, delivery, generation, **facts):
+        calls.append(delivery)
+        return False
+
+    monkeypatch.setattr(monitor_queries, "ACTIVITY_SCOPE_CAP", 3)
+    monkeypatch.setattr(monitor_activity, "_workspace_generation", lambda _: ("test", None))
+    monkeypatch.setattr(monitor_activity, "ask_process_state", lambda *args: "alive")
+    monkeypatch.setattr(monitor_activity, "read_stall", read_stall)
+    data = read_activity_group(lease_store, __file__, NOW, human=True, text_on=False,
+                               liveness=None, process_probe=None, output={}, errors={})
+    assert data is not None and data["counts"]["running"] == 5
+    assert sorted(calls) == ["d0", "d1"]
 
 
 @pytest.mark.parametrize("deadline,silence,same_clock,expected", [

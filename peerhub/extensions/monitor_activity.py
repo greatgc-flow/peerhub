@@ -330,8 +330,11 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
     if state == PROCESSES_DEAD:
         row.update(certainty="UNKNOWN")
     if r["certainty"] == "STARTED" and state in ("run", "overdue", ORPHAN_RUNNING):
-        row["stall"] = read_stall(conn, r["delivery_id"], generation, now=now, tick=tick,
-                                  process_state=process_state if state == "run" else None, provider_detail=r["provider_detail"])
+        row["stall"] = None
+        # Only detail rows reach this point, so ACTIVITY_SCOPE_CAP bounds these reads.
+        if state == "run" and process_state == "alive" and generation:
+            row["stall"] = read_stall(conn, r["delivery_id"], generation, now=now, tick=tick,
+                                      process_state=process_state, provider_detail=r["provider_detail"])
     ask_id = r["record_id"]
     if isinstance(ask_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ask_id):
         row["ask"] = ask_id  # #544: the ID `monitor open` reads, so an alert can name its ask
