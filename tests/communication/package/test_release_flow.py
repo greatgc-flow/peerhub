@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -212,7 +213,7 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         return subprocess.CompletedProcess(cmd, 0, b"")
 
     flow = release_flow.ReleaseFlow(VERSION, Path.cwd(), run, lambda _: None)
-    monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt" if windows else "posix"))
+    monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt" if windows else "posix", environ=os.environ))
     def process(pid, image, *args):
         return SimpleNamespace(pid=pid, name=lambda: image.name, exe=lambda: str(image),
                                cmdline=lambda: [str(image), *args])
@@ -262,6 +263,33 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         flow.upgrade_host()
         assert commands == [version, diag, version, diag, pip, version, version]
         assert "verified" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("clock", "override", "blocked"), [
+    ("08:35", None, True), ("09:29", None, True), ("09:33", None, False),
+    ("08:32", None, True), ("12:00", "13:00-14:00", False),
+    ("12:00", "", False), ("12:00", "25:00-26:00", True),
+])
+def test_host_upgrade_blackout_gate(monkeypatch, fake_host_upgrade, clock, override, blocked):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    now = datetime.strptime(clock, "%H:%M").replace(year=2026, month=1, day=1, tzinfo=UTC)
+    flow.utc_now = lambda: now
+    if override is None:
+        monkeypatch.delenv("PEERHUB_HOST_UPGRADE_BLACKOUT", raising=False)
+    else:
+        monkeypatch.setenv("PEERHUB_HOST_UPGRADE_BLACKOUT", override)
+    monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [])
+    if blocked:
+        with pytest.raises(release_flow.HostUpgradePending, match="blackout window|invalid PEERHUB"):
+            flow.upgrade_host()
+        assert host.trace == ["version"]
+    else:
+        host.lease.return_value = {**host.clear, "rows": [{"state": "active"}]}
+        with pytest.raises(release_flow.HostUpgradePending, match="lease-active asks"):
+            flow.upgrade_host()
+        assert host.trace == ["version", "lease"]
 
 
 PIN_MISSING = f"ERROR: No matching distribution found for peerhub=={VERSION}".encode()

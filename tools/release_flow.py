@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from shutil import rmtree, which
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -57,6 +57,10 @@ HOST_UPGRADE_PENDING_EXIT = 3
 HOST_INSTALL_TIMEOUT_SECONDS = 300
 HOST_INSTALL_RETRY_BUDGET_SECONDS = 180
 HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
+HOST_UPGRADE_BLACKOUT = "08:35-09:30"
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
@@ -318,6 +322,7 @@ class ReleaseFlow:
         self.run = runner
         self.sleep = sleep
         self.clock = clock
+        self.utc_now = _utcnow
         self.host_python: Path | None = None
         self.g3_capture: Path | None = None
         self.g3_allowed_signers: Path | None = None
@@ -1832,6 +1837,30 @@ class ReleaseFlow:
         command = ("& " if windows else "") + format_shell_command(pip)
         resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
                                        "--publish", "--host-python", str(python)])
+        blackout = os.environ.get("PEERHUB_HOST_UPGRADE_BLACKOUT", HOST_UPGRADE_BLACKOUT)
+        try:
+            start_text, end_text = blackout.split("-") if blackout else (None, None)
+            if blackout and (len(start_text) != 5 or len(end_text) != 5 or start_text[2] != ":"
+                             or end_text[2] != ":" or not start_text.replace(":", "").isdigit()
+                             or not end_text.replace(":", "").isdigit()):
+                raise ValueError
+            start = datetime.strptime(start_text, "%H:%M").time() if blackout else None
+            end = datetime.strptime(end_text, "%H:%M").time() if blackout else None
+            if blackout and start >= end:
+                raise ValueError
+        except ValueError:
+            raise HostUpgradePending(f"host upgrade pending (invalid PEERHUB_HOST_UPGRADE_BLACKOUT={blackout!r}; "
+                                     "expected HH:MM-HH:MM UTC). Resume with:\n" + resume) from None
+
+        def enforce_blackout() -> None:
+            if not blackout:
+                return
+            now = self.utc_now()
+            end_budget = now + timedelta(seconds=HOST_INSTALL_RETRY_BUDGET_SECONDS)
+            if now.time() >= start and now.time() < end or end_budget.time() >= start and end_budget.time() < end:
+                raise HostUpgradePending(f"host upgrade pending (UTC blackout window {blackout}; resume after it "
+                                         f"with:\n{resume}")
+
         retry_deadline: float | None = None
         attempts = 0
 
@@ -1845,6 +1874,7 @@ class ReleaseFlow:
             return min(cap, remaining)
 
         while current != expected:
+            enforce_blackout()
             report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"], cwd=self.root,
                                                       timeout=install_timeout(30))))
             if not isinstance(report, dict):

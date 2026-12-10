@@ -8,7 +8,7 @@ Updated: 2026-12-10
 
 - Published [v0.38.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.38.0) on 2026-12-10 from `a00147cd`. It ships plan 10 P2-P5: the ag grant fix for `gh --version` and `rg` searches (#889), account-scoped quota readings with specific PICK blockers (#888, closes #863 #856), residual audit ergonomics (#886, closes #862 #881), the provider CLI surface scan and baseline (#887), the PyPI-lag host upgrade retry (#866, #850), stall evidence (#869 #870, #841 #853), collaboration and adapter docs (#885) and the 12-10 profile refresh (#883).
 - The release cut bound lane B from ingests plus a waiver file (68 known defects, tracked in #877) because `merged-b` rejects a full reread where reviewed equals merged (#891).
-- Host venv upgrade to 0.38.0 runs only while `diag --plan` shows RUN=0 and never 08:35-09:30Z (NW reset launcher). After it, NW receives a live checklist.
+- Host venv upgrade gates and the NW live checklist are documented in [release workflow](docs/release-workflow.md#2-tiers).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 holds carry resume conditions on each issue.
 
 ## Next (ordered)

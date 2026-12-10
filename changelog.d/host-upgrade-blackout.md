@@ -1,0 +1,1 @@
+- Gate host venv upgrades on a configurable UTC blackout and document the NW live checklist.
