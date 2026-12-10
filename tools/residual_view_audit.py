@@ -42,13 +42,12 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
-from uuid import uuid4
 
 from tools import cli_snapshot
 from tools.command_inventory import ROOT, derive, help_paths
@@ -192,6 +191,21 @@ def _outside(path: Path, *roots: Path, create_parents: bool = False) -> Path:
     return target
 
 
+def _require_same_directory(path: Path, expected: os.stat_result) -> None:
+    current = _checked_path(path, directory=True).lstat()
+    if not os.path.samestat(current, expected):
+        raise ValueError("audit directory was replaced")
+
+
+def _discard_owned_directory(path: Path, expected: os.stat_result) -> None:
+    try:
+        _require_same_directory(path, expected)
+    except (OSError, ValueError):
+        # A moved or replaced entry is outside this cleanup's authority.
+        return
+    shutil.rmtree(path)
+
+
 def _publish(out: Path, kind: str, meta: dict[str, Any], files: dict[str, bytes]) -> str:
     if MANIFEST in files:
         raise ValueError("data files cannot replace the manifest")
@@ -200,23 +214,41 @@ def _publish(out: Path, kind: str, meta: dict[str, Any], files: dict[str, bytes]
         raise ValueError("duplicate case-insensitive file locator")
     hashes = {name: digest(data) for name, data in files.items()}
     raw = json_bytes({**meta, "schema_version": VERSION, "kind": kind, "files": hashes})
+    seal = digest(raw)
+    parent = _checked_path(out.parent, directory=True)
+    parent_info = parent.lstat()
+    out = parent / out.name
     if os.path.lexists(out):
         raise FileExistsError("audit output already exists")
-    # Windows tempfile directories carry an owner-only ACL. The published
-    # payload must inherit the permissions of the operator-approved parent.
-    staging = out.parent / f".residual-{uuid4().hex}"
-    staging.mkdir()
+    staging = Path(mkdtemp(prefix=".residual-", dir=parent))
+    staging_info = staging.lstat()
     try:
         payload = staging / "sealed"
-        payload.mkdir()
+        # Keep the payload's owner-only Windows ACL through the rename.
+        payload.mkdir(mode=0o700 if os.name == "nt" else 0o777)
+        payload_info = payload.lstat()
         for name, data in {**files, MANIFEST: raw}.items():
             path = payload.joinpath(*_relative(name))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        if os.path.lexists(out):
+            raise FileExistsError("audit output already exists")
+        _require_same_directory(parent, parent_info)
         payload.rename(out)
+        try:
+            _require_same_directory(out, payload_info)
+            if read_seal(out, kind)[1] != seal:
+                raise ValueError("published audit manifest digest mismatch")
+            _require_same_directory(parent, parent_info)
+            _require_same_directory(out, payload_info)
+            if os.name == "nt":
+                subprocess.run(["icacls", str(out), "/reset", "/T", "/L"], check=True, capture_output=True, timeout=30)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            _discard_owned_directory(out, payload_info)
+            raise
     finally:
-        shutil.rmtree(staging)
-    return digest(raw)
+        _discard_owned_directory(staging, staging_info)
+    return seal
 
 
 def _git(root: Path, *args: str) -> bytes:

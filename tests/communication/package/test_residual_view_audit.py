@@ -302,10 +302,70 @@ def test_publish_inherits_windows_acl(tmp_path):
     output = tmp_path / "reader"
     seal = audit._publish(output, "packet", {}, {"source/excerpt.txt": b"sealed evidence\n"})
     assert audit.read_seal(output, "packet")[1] == seal
-    for path, rule in ((output, b"(I)(OI)(CI)(RX)"), (output / "source/excerpt.txt", b"(I)(RX)")):
+    for path, rule in ((output, b"(I)(OI)(CI)(RX)"), (output / "source", b"(I)(OI)(CI)(RX)"),
+                       (output / "source/excerpt.txt", b"(I)(RX)"), (output / audit.MANIFEST, b"(I)(RX)")):
         acl = subprocess.run(["icacls", str(path)], check=True, capture_output=True).stdout
         assert rule in acl
     assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("swap", ["directory", "reparse"])
+def test_publish_rejects_parent_swap(tmp_path, monkeypatch, swap):
+    parent = (tmp_path / "approved").resolve()
+    parent.mkdir()
+    output = parent / "reader"
+    displaced = parent.with_name("displaced")
+    write_bytes = Path.write_bytes
+    lstat = Path.lstat
+
+    def swap_after_manifest(path, data):
+        count = write_bytes(path, data)
+        if path.name == audit.MANIFEST:
+            parent.rename(displaced)
+            parent.mkdir()
+        return count
+
+    def lstat_after_swap(path):
+        if swap == "reparse" and path == parent and displaced.exists():
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", swap_after_manifest)
+        patch.setattr(Path, "lstat", lstat_after_swap)
+        error = "symlink or reparse point" if swap == "reparse" else "audit directory was replaced"
+        with pytest.raises(ValueError, match=error):
+            audit._publish(output, "packet", {}, {"source.txt": b"sealed evidence\n"})
+    assert not output.exists()
+    assert not (displaced / output.name).exists()
+
+
+@pytest.mark.parametrize("tamper", ["file", "manifest"])
+def test_publish_rejects_swapped_bytes_before_acl_reset(tmp_path, monkeypatch, tamper):
+    output = tmp_path.resolve() / "reader"
+    rename = Path.rename
+
+    def tamper_after_move(path, target):
+        published = rename(path, target)
+        assert published == output
+        changed = b"different evidence\n"
+        (published / "source.txt").write_bytes(changed)
+        if tamper == "manifest":
+            path = published / audit.MANIFEST
+            manifest = audit.load_json(path.read_bytes())
+            manifest["files"]["source.txt"] = audit.digest(changed)
+            path.write_bytes(audit.json_bytes(manifest))
+        return published
+
+    def unexpected_acl_reset(*args, **kwargs):
+        pytest.fail("ACL reset ran before verifying the original seal")
+
+    monkeypatch.setattr(Path, "rename", tamper_after_move)
+    monkeypatch.setattr(audit.subprocess, "run", unexpected_acl_reset)
+    error = "sealed file digest mismatch" if tamper == "file" else "published audit manifest digest mismatch"
+    with pytest.raises(ValueError, match=error):
+        audit._publish(output, "packet", {}, {"source.txt": b"sealed evidence\n"})
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_capture_is_host_independent_for_store_discovery_and_settings(tmp_path, monkeypatch):
