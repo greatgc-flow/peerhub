@@ -1,0 +1,1 @@
+- Include review verdicts and available reviewed SHAs in summaries, and document the flake tracking and full-CI rerun policy.

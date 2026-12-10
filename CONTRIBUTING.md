@@ -115,6 +115,10 @@ Shared fixtures and fake CLIs live under `tests/communication/harness`.
 Every public non-success outcome needs a registry entry in `peerhub/cli/recovery.py`.
 Add a row to the [requirements registry](docs/requirements.md) when a maintainer states a durable requirement. A bug fix adds or names its regression test.
 
+### Flaky tests
+
+Give each flake an issue and a `@pytest.mark.flaky`-style marker or skip that names the issue. When attempts disagree, rerun full CI rather than only failed tests.
+
 Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the [deferred defects](docs/history/deferred-defects-2026-10-20.md) and fix #225, #234 and #238 first (#241).
 
 ### Repository maintenance tools

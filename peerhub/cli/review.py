@@ -11,6 +11,12 @@ from peerhub.extensions.batch import parse_review_receipt
 
 _CATEGORIES = ("SAFETY", "PRE-EXISTING", "EDGE")
 _ITEM = re.compile(r"(?:- |[0-9]+\. )[ \t]*\S")
+_SHA = re.compile(r"(?i)(?:reviewed(?:[-_ ](?:commit|sha))?|commit[-_ ]sha|sha)\s*[:=]\s*([0-9a-f]{7,40})\b")
+
+
+def _reviewed_sha(text: str) -> str | None:
+    match = _SHA.search(text)
+    return match.group(1).lower() if match else None
 
 
 def _finding_counts(report: str) -> list[int] | None:
@@ -36,10 +42,10 @@ def _finding_counts(report: str) -> list[int] | None:
         if count == 0:
             return None
         counts.append(count)
-    return counts if line is None else None
+    return counts if line is None or _SHA.fullmatch(line) else None
 
 
-def _summary(path: str | Path) -> tuple[str, int, int, int, int] | None:
+def _summary(path: str | Path) -> tuple[str, int, int, int, int, str, str | None] | None:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -47,17 +53,25 @@ def _summary(path: str | Path) -> tuple[str, int, int, int, int] | None:
     receipt = parse_review_receipt(text)
     if receipt is None:
         return None
-    _, score, report, _ = receipt
+    verdict, score, report, _ = receipt
     counts = _finding_counts(report)
     if counts is None:
         return None
     safety, pre, edge = counts
-    return str(path), score, safety, pre, edge
+    sha = _reviewed_sha(text)
+    if sha is None:
+        try:
+            metadata = json.loads(Path(f"{path}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, KeyError):
+            metadata = None
+        if isinstance(metadata, dict):
+            sha = _reviewed_sha(json.dumps(metadata))
+    return str(path), score, safety, pre, edge, verdict, sha
 
 
 def run_review_summary(paths: Sequence[str | Path], *, json_output: bool = False) -> int:
     """Print ordered summaries once every file has been validated."""
-    summaries: list[tuple[str, int, int, int, int]] = []
+    summaries: list[tuple[str, int, int, int, int, str, str | None]] = []
     for path in paths:
         summary = _summary(path)
         if summary is None:
@@ -67,9 +81,11 @@ def run_review_summary(paths: Sequence[str | Path], *, json_output: bool = False
         print("review_format_invalid", file=sys.stderr)
         return 2
     if json_output:
-        print(json.dumps([dict(path=path, score=score, safety=safety, pre=pre, edge=edge)
-                          for path, score, safety, pre, edge in summaries]))
+        print(json.dumps([dict(path=path, score=score, safety=safety, pre=pre, edge=edge,
+                               verdict=verdict, reviewed_sha=sha)
+                          for path, score, safety, pre, edge, verdict, sha in summaries]))
     else:
-        print("\n".join(f"{path} SCORE {score} SAFETY {safety} PRE {pre} EDGE {edge}"
-                        for path, score, safety, pre, edge in summaries))
+        print("\n".join(f"{path} VERDICT {verdict} SCORE {score} SAFETY {safety} PRE {pre} EDGE {edge}"
+                        + (f" SHA {sha}" if sha else "")
+                        for path, score, safety, pre, edge, verdict, sha in summaries))
     return 0
