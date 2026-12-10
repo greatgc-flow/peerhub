@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 from typing import NotRequired, TypedDict, cast
 
 from peerhub.cli.diag_roots import absolute_path, classify_stored_paths, settled_signature, stored_path_counts
-from peerhub.core.migrations import _BASELINE, _GUARD_V2, _GUARD_V3, split_statements  # pyright: ignore[reportPrivateUsage]
+from peerhub.core.migrations import core_schema_statements
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError
 from peerhub.extensions import bridge_registry
 from peerhub.extensions.bridge_ledger import BridgeLedger
@@ -41,7 +41,7 @@ _KNOWN_TRIGGERS = {
     table: {stmt.split()[5]: stmt.replace(_TRIGGER_PREFIX, "CREATE TRIGGER ", 1).removesuffix(";")
             for stmt in statements if stmt.startswith(prefix)}
     for table, statements, prefix in (
-        ("records", split_statements(_BASELINE + _GUARD_V2 + _GUARD_V3), _TRIGGER_PREFIX),
+        ("records", core_schema_statements(), _TRIGGER_PREFIX),
         ("bridge_session_history", bridge_registry.SCHEMA_DDL, _TRIGGER_PREFIX + "bridge_history_"),
     )
 }
@@ -176,8 +176,12 @@ def _plan(conn: sqlite3.Connection, old: PurePath, new: PurePath, report: Retarg
     return changes
 
 
+def _member(value: object, key: str) -> object:
+    return cast(dict[str, object], value).get(key) if isinstance(value, dict) else None
+
+
 def _count_opaque_values(conn: sqlite3.Connection) -> dict[str, int]:
-    counts = dict.fromkeys(("payload_digest", "downstream_request_digest", "root-key hashes", "hashed bindings",
+    counts: dict[str, int] = dict.fromkeys(("payload_digest", "downstream_request_digest", "root-key hashes", "hashed bindings",
                             "tombstoned, left unchanged"), 0)
     if "payload_digest" in _columns(conn, "records"):
         counts["payload_digest"] = conn.execute("SELECT count(*) FROM records WHERE payload_digest != ''").fetchone()[0]
@@ -195,7 +199,7 @@ def _count_opaque_values(conn: sqlite3.Connection) -> dict[str, int]:
             for key in keys:
                 value: object = metadata
                 for part in key.split("."):
-                    value = cast(dict[str, object], value).get(part) if isinstance(value, dict) else None
+                    value = _member(value, part)
                 if not isinstance(value, str) or not value:
                     continue
                 if key == "downstream_request_digest":
