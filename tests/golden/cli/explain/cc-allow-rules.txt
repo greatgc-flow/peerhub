@@ -6,19 +6,19 @@ cc-allow-rules: cc and cx permissions, sandbox limits and long asks
        - For cx role-file asks and batches, name the authorized workspace reads and pytest node.
          Grant python -m pyright explicitly when needed. Use --web for read-only research. Report
          unavailable operations. See docs/adapters/cli-options.md#named-options.
-       - For cx, report tmp_path tests as NOT RUN for the lead. In the cx Windows sandbox a bash
-         wrapper dies (Git Bash cannot map its shared memory) and tempfile.TemporaryDirectory
-         folders (mode 0o700) cannot be reopened: give tools a .cmd entry that does not start bash,
-         and run such suites in the lead session. `git clone` also fails there (exit 128, Git sh.exe
-         `CreateFileMapping ... access denied`, also from a Python subprocess; the same command
-         works outside the sandbox, with `--no-hardlinks` and `--shared` too, #547), so a check that
-         needs a fresh clone, an installer drill or a hook stays UNKNOWN in cx until it runs where
-         the clone works. Unelevated process and task enumeration can report UNKNOWN after a delay
-         on Windows. When cx sandbox lanes cannot open the peerhub store, reader asks must be
-         launched by the orchestrator. Give the lane the task directly in the query file to avoid
-         forwarding it as another ask. For long asks, use checkpoint receipts and a silence timeout.
-         A runtime_error can leave partial edits. See docs/adapters/cx.md#windows-sandbox-workflow.
-       - Size memory-heavy lanes from the load line in peerhub diag --plan. Run long jobs under a
-         background supervisor and check in short polls. If the supervisor is reaped, check peerhub
-         diag running and inspect receipts and partial effects before starting new work.
+       - Scratch: On Windows cx, owner-only tempfile directories can be inaccessible. If scratch is
+         unavailable, report affected tmp_path nodes as NOT RUN for the lead. See
+         docs/adapters/cx.md#windows-sandbox-workflow.
+       - Shell and clone: Git Bash can fail to map shared memory in the sandbox. Use a .cmd entry
+         that skips Bash. `git clone` can fail with exit 128 and `CreateFileMapping ... access
+         denied`, even through a Python subprocess. Clone, installer and hook checks that need a
+         clone stay UNKNOWN until run on a host where it works (#547).
+       - Store access: When cx sandbox lanes cannot open the peerhub store, reader asks must be
+         launched by the orchestrator. Give the lane its task in the query file to avoid forwarding
+         it as another ask.
+       - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial
+         edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise
+         long jobs and check in short polls. Unelevated Windows process and task enumeration can
+         report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect
+         receipts and partial effects before starting new work.
   Issue: #285, #286, #288, #303, #352, #391, #547; downstream lessons <DATE>

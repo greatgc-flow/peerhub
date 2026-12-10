@@ -244,9 +244,12 @@ def test_successful_ask_marker(capsys):
 def test_wait_guide(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
-    assert "background batch" in guide
+    assert "Wait for the host job receipt. Notices vary." in guide
+    assert "Lost caller? `peerhub diag running` (same store)." in guide
     assert "peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only" in guide
-    assert "Use the --response-out path you supplied" in guide
+    assert "up to 8 tasks" in guide and "Larger batch? Omit --receipt-only" in guide
+    assert "Ask --response-out FILE? Read FILE." in guide
+    assert "`peerhub result ID --full` uses receipt response_record_id." in guide
     assert "peerhub show" not in guide
     assert "peerhub wait" not in guide and "poll" not in guide
     assert len(guide.replace("\r\n", "\n").encode("utf-8")) <= 1600

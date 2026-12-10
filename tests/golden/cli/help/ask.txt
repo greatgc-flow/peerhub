@@ -69,8 +69,9 @@ options:
   --dry-run             Print the resolved ask without contacting a provider or writing the store
   --final-only          Print only the final response, status, ask ID and session handle as
                         compact JSON (execution only)
-  --receipt-only        Print bounded status, review evidence and a stored reply locator as
-                        compact JSON
+  --receipt-only        Print bounded status and review evidence as compact JSON. Read a stored
+                        reply with peerhub result ID --full, using rows[0].response_record_id or,
+                        if absent, rows[0].evidence_ref (the prompt ID).
   --quiet               Print one ASK-RESULT line and the final reply (execution only)
   --verbose             Show the reply and detailed execution notices
   --response-out FILE   Write the final reply as UTF-8 and suppress its text on stdout

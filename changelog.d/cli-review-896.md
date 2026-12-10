@@ -1,0 +1,1 @@
+- Clarify quota planning, batch votes, receipt lookup and interrupted asks in the CLI guide and lessons. Add runnable follow-up and run worker examples, and show why an empty brief plan has no eligible or blocked pools.

@@ -18,12 +18,24 @@ if TYPE_CHECKING:
 
 
 def register_run_parser(subparsers: Subparsers) -> None:
-    run = subparsers.add_parser("run", help="Submit detached runs and read the completion inbox (disabled by default)")
+    run = subparsers.add_parser(
+        "run", help="Submit detached runs and read the completion inbox (disabled by default)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Disabled by default. Set PEERHUB_RUN_WORKER=1 to enable.\n"
+               "Use the same caller and store throughout:\n"
+               "  peerhub run submit STREAM --request-key ID --ask-json JSON\n"
+               "  peerhub run work\n"
+               "  peerhub run await --timeout 30  (or peerhub run inbox)\n"
+               "  peerhub result RUN_ID --full\n"
+               "  peerhub run ack CURSOR          (from the last inbox row read)",
+    )
     actions = run.add_subparsers(dest="run_action", required=True, metavar="{submit,inbox,await,ack,work}")
     submit = actions.add_parser("submit", help="Commit an ask snapshot and print its run ID")
     submit.add_argument("stream", help="Stream the run belongs to")
     submit.add_argument("--request-key", required=True, help="Idempotency key; a retry returns the same run ID")
-    submit.add_argument("--ask-json", required=True, help="Immutable ask parameters as a JSON object")
+    submit.add_argument("--ask-json", required=True,
+                        help='Immutable ask parameters. Required strings: peer and prompt. '
+                             'Minimal JSON object: {"peer":"cx","prompt":"Summarize this task"}')
     inbox = actions.add_parser("inbox", help="List unread completions and holds for this caller")
     inbox.add_argument("--ack", action="store_true", help="Acknowledge every row shown")
     wait = actions.add_parser("await", help="Wait for completions after a cursor")

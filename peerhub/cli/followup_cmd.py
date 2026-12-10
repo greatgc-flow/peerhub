@@ -65,8 +65,15 @@ def register_followup_parser(subparsers: Subparsers) -> None:
         "followup", help="Queue follow-up prompts behind a stream's newest turn (never starts a provider)",
         usage=f"%(prog)s {action_choices} ...\n"
               "       %(prog)s STREAM --prompt-file F --request-id ID",
-        epilog=f"examples: peerhub followup s1 --prompt-file next.md --request-id f1 | peerhub followup list s1 | "
-               f"{DRAIN}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Queue and inspect in the same caller and store:\n"
+               "  peerhub followup s1 --prompt-file next.md --request-id f1\n"
+               "  peerhub followup list s1\n"
+               "Then deliver in PowerShell:\n"
+               "  $env:PEERHUB_RUN_WORKER = '1'\n"
+               "  peerhub run work\n"
+               "Or deliver in a POSIX shell:\n"
+               f"  {DRAIN}",
     )
     actions = followup.add_subparsers(dest="followup_action", required=True, metavar=action_choices)
     enqueue = actions.add_parser("enqueue", help="Queue a prompt; `followup STREAM ...` is the same command unless "
@@ -93,7 +100,8 @@ def register_followup_parser(subparsers: Subparsers) -> None:
     cancel = actions.add_parser("cancel", help="Cancel a pending or held entry at the expected revision")
     cancel.add_argument("queue_id", help="Queue ID")
     cancel.add_argument("--expected-revision", type=int, required=True, help="Revision shown by followup show")
-    imported = actions.add_parser("import", help="Import a legacy dedicated follow-up store; unproven entries hold")
+    imported = actions.add_parser(
+        "import", help="Import a legacy store. Entries without verified evidence are imported as held.")
     imported.add_argument("source", help="Path to the legacy follow-up database (opened read-only)")
 
 

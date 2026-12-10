@@ -7,5 +7,6 @@ options:
   -h, --help            show this help message and exit
   --request-key REQUEST_KEY
                         Idempotency key; a retry returns the same run ID
-  --ask-json ASK_JSON   Immutable ask parameters as a JSON object
+  --ask-json ASK_JSON   Immutable ask parameters. Required strings: peer and prompt. Minimal JSON
+                        object: {"peer":"cx","prompt":"Summarize this task"}
   --json                Machine-readable JSON output

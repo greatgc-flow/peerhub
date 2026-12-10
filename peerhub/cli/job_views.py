@@ -35,7 +35,11 @@ def register_show_parser(subparsers: Subparsers) -> None:
 
 
 def register_result_parser(subparsers: Subparsers) -> None:
-    result = subparsers.add_parser("result", help="Read a verified ask result")
+    result = subparsers.add_parser(
+        "result", help="Read a verified ask result",
+        description="Read a verified ask result. By default, a verified result shows its locator, prompt ID, "
+                    "usage and a short preview of the first nonblank reply line.",
+    )
     result.add_argument("record_id", metavar="ID", help="Prompt ID, reply ID, STREAM@POSITION or run ID")
     result.add_argument("--full", action="store_true", help="Include the full verified reply")
 
