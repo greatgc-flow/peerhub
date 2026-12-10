@@ -1,0 +1,338 @@
+{
+  "commands": {
+    "": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "135a4a64cb7c814b22f84daa7af82f4b031b7ded0248677627eb1ce59559d828"
+    },
+    "acp": {
+      "env_vars": [
+        "PATH"
+      ],
+      "flags": {
+        "--add-dir": null,
+        "--agent": null,
+        "--app-data-dir": null,
+        "--app_data_dir": null,
+        "--cli_dir_name": null,
+        "--cli_log_file": null,
+        "--cloud_code_endpoint": null,
+        "--dangerously-skip-permissions": null,
+        "--disable-telemetry": null,
+        "--disable_telemetry": null,
+        "--gemini-dir": null,
+        "--gemini_dir": null,
+        "--help": null,
+        "--ide-mcp-port": null,
+        "--ide_mcp_port": null,
+        "--include-default-customizations": null,
+        "--is_google3_workspace": null,
+        "--is_google_internal": null,
+        "--log-file": null,
+        "--login": null,
+        "--override_user_agent_name": null,
+        "--process-per-session": null,
+        "--sandbox": null,
+        "--stdio": null,
+        "--use_stubby_auth": null,
+        "--worker": null,
+        "-h": null
+      },
+      "help_sha256": "42be453285e4ca069a53944467824cee645d8b1c4294deb7441f1b3bcd029af1"
+    },
+    "agent": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a7094464add6c7c58bdb4fd263ec5bcc32996d8c26b9f715d7cbc5d0fb2d5f6f"
+    },
+    "agents": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a7094464add6c7c58bdb4fd263ec5bcc32996d8c26b9f715d7cbc5d0fb2d5f6f"
+    },
+    "changelog": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "2f5a9fff461b284247ef5d79ca98efadf41acec95596bf51599e8b74ffd7fed9"
+    },
+    "conversations": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "358befa08b6737b57dec9b2312c0ea1811785d419b5cc311b6c4dd8b09850f1e"
+    },
+    "conversations clean": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--keep-recent": null,
+        "--min-size": null,
+        "--older-than": null,
+        "--yes": null,
+        "-h": null,
+        "-y": null
+      },
+      "help_sha256": "fd17a214dc21fcd61094eb841a4d7787d5e0aae0b965ba35d025c69b792ceb46"
+    },
+    "conversations compact": {
+      "env_vars": [],
+      "flags": {
+        "--delete-backups": null,
+        "--dry-run": null,
+        "--help": null,
+        "--undo": null,
+        "--yes": null,
+        "-h": null,
+        "-y": null
+      },
+      "help_sha256": "b24c54b2b6edf516b6891e17c88c538109f7eb76dfb3ba648bcf9bf2e65a2eb7"
+    },
+    "conversations list": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--limit": null,
+        "--sort": null,
+        "-h": null
+      },
+      "help_sha256": "00a57668ffb01c58bad500f99c44c0d6ca2f0dbe9aef281491b49ceed7f73ad1"
+    },
+    "install": {
+      "env_vars": [],
+      "flags": {
+        "--dir": null,
+        "--help": null,
+        "--skip-aliases": null,
+        "--skip-path": null,
+        "-h": null
+      },
+      "help_sha256": "7dfdd55b3b3af19b78d80c5d6ac2cf0a15c1bb558f9cce49edddc6a037dea413"
+    },
+    "mcp": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "1b472c6eeac960f4e7836723cb0a9f6743863e55d7e1eaed17ca7055d2e72f72"
+    },
+    "mcp add": {
+      "env_vars": [
+        "GITHUB_TOKEN"
+      ],
+      "flags": {
+        "--env": null,
+        "--header": null,
+        "--help": null,
+        "--type": null,
+        "-H": null,
+        "-e": null,
+        "-h": null,
+        "-t": null
+      },
+      "help_sha256": "dae545666ac2ba2e5e2308ea6f6c0ac478880ceb5c9b1fd0619ee1f6d93a8026"
+    },
+    "mcp disable": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "255b5ea79298380904439e5aa50d362c1debc008ba5cbbae2034cb67312f5afe"
+    },
+    "mcp enable": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "2ba73d55fdbdf84dc0714171fa22f773a68ca6c62049fae457e97ad2928ad7d4"
+    },
+    "mcp list": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "c9f1801d35e0bc89a85d9853764abe0be19df95bcc4bb9615c59753b462c4461"
+    },
+    "mcp remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "33872d260d3b2d25da684da548dc7a89a7a69a346604d9530d40218b5ac64eea"
+    },
+    "mic-serve": {
+      "env_vars": [],
+      "flags": {
+        "--addr": null,
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "46265ba600fe57910d73f6b015e537ffe0112ff39930679a40a8ac41082c0a8c"
+    },
+    "models": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "7c01e36da218a1b48deb8067ae93d77b70b2d86bcf44afe6935ad7e69dee8f90"
+    },
+    "plugin": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "e8896b84e9920378fd0391dae624676ceec71582ee9c3a5d115a0b3ff1a5a197"
+    },
+    "plugin disable": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin disable --help: exit 1"
+    },
+    "plugin enable": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin enable --help: exit 1"
+    },
+    "plugin import": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin import --help: exit 1"
+    },
+    "plugin install": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin install --help: exit 1"
+    },
+    "plugin link": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin link --help: exit 1"
+    },
+    "plugin list": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugin list --help: exit 1"
+    },
+    "plugin uninstall": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "f41f9b225c2f443105bc25c429a44ba47f8026dc030b9ba939f9507a72b2d5a1"
+    },
+    "plugin validate": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--strict": null,
+        "-h": null
+      },
+      "help_sha256": "70f112ad22378743328723dca39d3b12d96e43ea41559e9153be5a5c8fa38d2d"
+    },
+    "plugins": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "e8896b84e9920378fd0391dae624676ceec71582ee9c3a5d115a0b3ff1a5a197"
+    },
+    "plugins disable": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins disable --help: exit 1"
+    },
+    "plugins enable": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins enable --help: exit 1"
+    },
+    "plugins import": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins import --help: exit 1"
+    },
+    "plugins install": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins install --help: exit 1"
+    },
+    "plugins link": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins link --help: exit 1"
+    },
+    "plugins list": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag plugins list --help: exit 1"
+    },
+    "plugins uninstall": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "f41f9b225c2f443105bc25c429a44ba47f8026dc030b9ba939f9507a72b2d5a1"
+    },
+    "plugins validate": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--strict": null,
+        "-h": null
+      },
+      "help_sha256": "70f112ad22378743328723dca39d3b12d96e43ea41559e9153be5a5c8fa38d2d"
+    },
+    "remote-control": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "9a0d800b01e9a616fa30298a5ac5f5ad0a2a466bf7c89e1392be9b34bd7fea1a"
+    },
+    "remote-control start": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--name": null,
+        "--session": null,
+        "-h": null
+      },
+      "help_sha256": "1e2866b946e86d4a1998765fca09a5c6a147523e362c70a627062695044c969c"
+    },
+    "remote-control status": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "f5f5d5a1d7a3d75583a7ada990931ba5ab3c3ad46385a9465cf09702b62d20b0"
+    },
+    "remote-control stop": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "7a8e0a0d163d2b3909209e543399d4a685b4989e0732229dcee829d0d6f113ac"
+    },
+    "update": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "error:ag update --help: exit 2"
+    },
+    "usage": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--output-format": null,
+        "-h": null
+      },
+      "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
+    }
+  },
+  "version": "1.5.27"
+}

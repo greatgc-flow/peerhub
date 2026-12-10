@@ -1,0 +1,1115 @@
+{
+  "commands": {
+    "": {
+      "env_vars": [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_SAFE_MODE",
+        "CLAUDE_CODE_SIMPLE"
+      ],
+      "flags": {
+        "--add-dir": "<directories...>",
+        "--agent": "<agent>",
+        "--agents": null,
+        "--allow-dangerously-skip-permissions": null,
+        "--allowed-tools": "<tools...>",
+        "--allowedTools": "<tools...>",
+        "--append-system-prompt": null,
+        "--autocompact": "<auto|tokens>",
+        "--ax-screen-reader": null,
+        "--background": null,
+        "--bare": null,
+        "--betas": "<betas...>",
+        "--bg": null,
+        "--brief": null,
+        "--chrome": null,
+        "--cloud": "[description|session_id|url]",
+        "--continue": null,
+        "--dangerously-skip-permissions": null,
+        "--debug": null,
+        "--debug-file": "<path>",
+        "--desktop": null,
+        "--disable-slash-commands": null,
+        "--disallowed-tools": "<tools...>",
+        "--disallowedTools": "<tools...>",
+        "--effort": "<level>",
+        "--environment": "<environment_id>",
+        "--exclude-dynamic-system-prompt-sections": null,
+        "--fallback-model": "<model>",
+        "--file": "<specs...>",
+        "--fork-session": null,
+        "--forward-subagent-text": null,
+        "--from-pr": "[value]",
+        "--help": null,
+        "--ide": null,
+        "--include-hook-events": null,
+        "--include-partial-messages": null,
+        "--input-format": "<format>",
+        "--json-schema": "<schema>",
+        "--max-budget-usd": "<amount>",
+        "--mcp-config": "<configs...>",
+        "--model": "<model>",
+        "--name": "<name>",
+        "--no-chrome": null,
+        "--no-session-persistence": null,
+        "--output-format": null,
+        "--permission-mode": "<mode>",
+        "--permission-prompt-tool": null,
+        "--permission-prompts": "<target>",
+        "--plugin-dir": "A",
+        "--plugin-url": "B",
+        "--print": null,
+        "--prompt-suggestions": "[value]",
+        "--remote-control": "[name]",
+        "--remote-control-session-name-prefix": "<prefix>",
+        "--replay-user-messages": null,
+        "--restricted": null,
+        "--resume": "[value]",
+        "--safe-mode": null,
+        "--session-id": "<uuid>",
+        "--setting-sources": "<sources>",
+        "--settings": "<file-or-json>",
+        "--strict-mcp-config": null,
+        "--system-prompt": "<prompt>",
+        "--system-prompt-snapshot": "<on|off>",
+        "--teleport": "[session]",
+        "--tmux": null,
+        "--tools": "<tools...>",
+        "--verbose": null,
+        "--version": null,
+        "--worktree": "[name]",
+        "-c": null,
+        "-d": "[filter]",
+        "-h": null,
+        "-n": "<name>",
+        "-p": null,
+        "-r": "[value]",
+        "-v": null,
+        "-w": "[name]"
+      },
+      "help_sha256": "27a364415f3176a346c5c2e6eaaec64bbfe6cebd5ee37ddbf6d2885b1a28329b"
+    },
+    "accept-program": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "9e55c4da1f9048b317a34c00835d9ae6af10066e77c59ee4eab89a93d82c862b"
+    },
+    "agents": {
+      "env_vars": [],
+      "flags": {
+        "--add-dir": "<directory>",
+        "--agent": "<agent>",
+        "--all": null,
+        "--allow-dangerously-skip-permissions": null,
+        "--cwd": "<path>",
+        "--dangerously-skip-permissions": null,
+        "--effort": "<level>",
+        "--help": null,
+        "--json": null,
+        "--mcp-config": "<config>",
+        "--model": "<model>",
+        "--permission-mode": "<mode>",
+        "--plugin-dir": "<path>",
+        "--restricted": null,
+        "--setting-sources": "<sources>",
+        "--settings": "<file-or-json>",
+        "--strict-mcp-config": null,
+        "-h": null
+      },
+      "help_sha256": "f2e97b81333820b5096d973b42f84aa18c925d917531fa48019339c4a9d51791"
+    },
+    "attach": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "aa3ebe9c3cc1eb22e9782cb588b6323bd2c3c7bced0d7374abb349004878a671"
+    },
+    "auth": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "d088c5129f775301e69467cf71e909cfd607b934f4ac6ddfe03f3ab5410ee937"
+    },
+    "auth login": {
+      "env_vars": [],
+      "flags": {
+        "--claudeai": null,
+        "--console": null,
+        "--email": "<email>",
+        "--help": null,
+        "--sso": null,
+        "-h": null
+      },
+      "help_sha256": "f9f83e8a0616feb6274907e7ce224506deb204d59f00d31b409ad5db5f609858"
+    },
+    "auth logout": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "6214ee419d2b0b3a5804fe11be55975fd0b4a2296b9aef995bacc5459b927818"
+    },
+    "auth status": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--text": null,
+        "-h": null
+      },
+      "help_sha256": "8fe44d139e6b57de509974c74235e4376beb555ec606b611767a442a0ff81c03"
+    },
+    "auto-mode": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "be42f221103085817cbcb3735a7f86cc4c76f64de37aaa9355b46ba6e061c674"
+    },
+    "auto-mode config": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "f6ecb0c8180fc21e74776ad690c5c92c791e4acc05053d220a4c8895cd765175"
+    },
+    "auto-mode critique": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--model": "<model>",
+        "-h": null
+      },
+      "help_sha256": "01873125fc5737e752c832ba498e4445e49af1c4538f7473fb39f8bbc013b88e"
+    },
+    "auto-mode defaults": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--label": "<prefix>",
+        "-h": null
+      },
+      "help_sha256": "c144d50a0833d99667713e754a41b4f4a35b511c2badcfb98954af8b4df0f17f"
+    },
+    "auto-mode reset": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--yes": null,
+        "-h": null,
+        "-y": null
+      },
+      "help_sha256": "dbf7e88540af80348a29bae9bcf468e27ada9c2c6616c4f292f257ae71cf8cfd"
+    },
+    "doctor": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a694a7dda93f084c2d30701ea7947cfc812b2684177540d090f276b28dfa01c9"
+    },
+    "gateway": {
+      "env_vars": [],
+      "flags": {
+        "--check": "<checks...>",
+        "--config": "<path>",
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a617d723de0a46d8d1785d5c93b0dd3b47abd88cac6a8c0b418e7187256b8a2b"
+    },
+    "import": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--yes": "<digest>",
+        "-h": null
+      },
+      "help_sha256": "fe4f768b040f2817312948fd1ec355ffb7bb693fb28f36444e39fb90b93b9f60"
+    },
+    "install": {
+      "env_vars": [],
+      "flags": {
+        "--force": null,
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "64a58e9630b8195a8ab8e4053108ec31b8ff130114c6cdbfb5be11b37eec6edb"
+    },
+    "kill": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "fe6d5cbedcc81bc3329353c957cf73177a5f97bc76bd2372ccf0da3c5f5c6072"
+    },
+    "logs": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "9af7fdee51cf54caf2b9f9298a167590fcf25a6347b256afe60a9dfcce282431"
+    },
+    "mcp": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "e6cf1c5c55f68294baee91599a97618fce0817f0195c83c7253cb6e29ceb08c8"
+    },
+    "mcp add": {
+      "env_vars": [
+        "API_KEY",
+        "MCP_CLIENT_SECRET"
+      ],
+      "flags": {
+        "--callback-port": "<port>",
+        "--client-id": "<clientId>",
+        "--client-secret": null,
+        "--env": "<env...>",
+        "--header": "<header...>",
+        "--help": null,
+        "--scope": "<scope>",
+        "--transport": "<transport>",
+        "--web": null,
+        "-H": "<header...>",
+        "-e": "<env...>",
+        "-h": null,
+        "-s": "<scope>",
+        "-t": "<transport>"
+      },
+      "help_sha256": "dd77f39888dd059bb182cf3f9a3b45bbcad0748b795be37e7457b6f2c8a055fe"
+    },
+    "mcp add-from-claude-desktop": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--scope": "<scope>",
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "3af45c385761a2f46eb9ec12dd0c860b3fafea66161e9d8a9cc5e618b40c20b6"
+    },
+    "mcp add-json": {
+      "env_vars": [
+        "MCP_CLIENT_SECRET"
+      ],
+      "flags": {
+        "--client-secret": null,
+        "--help": null,
+        "--scope": "<scope>",
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "dfdfbd1ae4c604f0978e5b1b65768eea5b7f05f85c7609fb41af7d8cc98bd5a2"
+    },
+    "mcp get": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "64047ce34c70991853e90f2cbbc9faba7c4df3f9f5707fba8459d6f07a705353"
+    },
+    "mcp list": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "f3af3cf4e0d23b4b119f62c404300a1b973146108a6b494b4ff0745a92d328af"
+    },
+    "mcp login": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--no-browser": null,
+        "-h": null
+      },
+      "help_sha256": "fc190e307b60fc8292a3a5935a42055ae09fc7bfbae8b3daa8b039110688282b"
+    },
+    "mcp logout": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "2f508e2982739842be84f056fe58e6675e5c3a91ad0d158789688fda37daf8bb"
+    },
+    "mcp remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--scope": "<scope>",
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "fc7e6044bc0952c81efeba45a8c25297f8e9cfd805984c2584963a6ae7acddd7"
+    },
+    "mcp reset-project-choices": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a6de2c7ed47dc539c656297094399bc246e8fdfa1057d9314e79879b396eeb04"
+    },
+    "mcp serve": {
+      "env_vars": [],
+      "flags": {
+        "--debug": null,
+        "--help": null,
+        "--verbose": null,
+        "-d": null,
+        "-h": null
+      },
+      "help_sha256": "ff20ea13af4cc6ea9ecf39fcc557936a62e7d2a55512c1626b86342de5f681e8"
+    },
+    "plugin": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "b06ae94f9869fb9f72e6d8109530f3b6bf9f1bf3bde5da35328a12c14feacda7"
+    },
+    "plugin autoremove": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "11a455e49fd76734f939383e1026d6a5bc7aef58ff5fb51cdce76271b5d3d0d4"
+    },
+    "plugin configure": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--values-stdin": null,
+        "-h": null
+      },
+      "help_sha256": "253dd8fd49e0ff99577d07699a090c1c8906c796b3b4673c9bb7be951ba1d4b0"
+    },
+    "plugin details": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "8dbcf5719c801867dc0b8f449859f2596d00d0bfd995a8a53ffe82834c88d8ed"
+    },
+    "plugin disable": {
+      "env_vars": [],
+      "flags": {
+        "--all": null,
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-a": null,
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "929b5a5f8207dad65ae769f72f75d75dfdd593f2a5f86760ccdb6cf03f862882"
+    },
+    "plugin enable": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "c95040c8315cc3c6c59be4ae2318b6cb71a14f17d3d395d4b2d89acf6a7c05cd"
+    },
+    "plugin eval": {
+      "env_vars": [],
+      "flags": {
+        "--ablation": "<mode>",
+        "--allow-real-servers": null,
+        "--allow-tools": null,
+        "--case": "<glob>",
+        "--concurrency": null,
+        "--disallow-tools": "<tools...>",
+        "--eval-dir": "<dir>",
+        "--help": null,
+        "--json": "[path]",
+        "--judge-model": "<model>",
+        "--keep-temp": null,
+        "--max-cost-usd": "<usd>",
+        "--mocks": "<mode>",
+        "--model": "<model>",
+        "--no-publish": null,
+        "--no-scaffold": null,
+        "--output-dir": "<dir>",
+        "--publish-report": null,
+        "--report": "<path>",
+        "--runs": "<n>",
+        "--scaffold": null,
+        "--tag": "<tag...>",
+        "--threshold": "<0..1>",
+        "--trust-plugin": null,
+        "--verbose": null,
+        "-h": null,
+        "-j": "<n>"
+      },
+      "help_sha256": "c7c9fb843cfa30404a51c9cf7d51a56c484e4748e19231994e89ce7016556444"
+    },
+    "plugin eval init": {
+      "env_vars": [],
+      "flags": {
+        "--bare": null,
+        "--eval-dir": "<dir>",
+        "--help": null,
+        "--interactive": null,
+        "-h": null,
+        "-i": null
+      },
+      "help_sha256": "760ebaba87531ee49bf91f27852ecf81b0239d1dded08cdf957e8c5ad2b4541f"
+    },
+    "plugin i": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--config": "<key=value>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<source>",
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "ed46a7b3ca1b50ac2d8b105a6cd02a8e86bc49231aea97b37ec78a652108e4b0"
+    },
+    "plugin init": {
+      "env_vars": [],
+      "flags": {
+        "--author": "<name>",
+        "--author-email": "<email>",
+        "--description": "<text>",
+        "--force": null,
+        "--help": null,
+        "--with": "<components...>",
+        "-f": null,
+        "-h": null
+      },
+      "help_sha256": "9aebfc1417e308f63fc2d59f9fafbc4e9aff1de43824c3305946f6f8055319ef"
+    },
+    "plugin install": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--config": "<key=value>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<source>",
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "ed46a7b3ca1b50ac2d8b105a6cd02a8e86bc49231aea97b37ec78a652108e4b0"
+    },
+    "plugin list": {
+      "env_vars": [],
+      "flags": {
+        "--available": null,
+        "--data-size": "[plugin]",
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "e3775e1442a5c773d0f6dbcd06bc0a053b90c8d2e04adf3a74c8a5a5c09f6bd8"
+    },
+    "plugin marketplace": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "01d0003d13f0fec4f7cff08d6db5c24a70a3998d6cd7a8480abe1141c93c5943"
+    },
+    "plugin marketplace add": {
+      "env_vars": [],
+      "flags": {
+        "--claudeai": null,
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "--sparse": "<paths...>",
+        "-h": null
+      },
+      "help_sha256": "0162625ece82ae5c86f14eb812969a8821cb5ce375a0de0f23c3ad28c0f6f776"
+    },
+    "plugin marketplace list": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "8ebf20c13986d8be15670f9bcd7e0f3c6a0a8e79f354c4bf14a69695d778743a"
+    },
+    "plugin marketplace remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null
+      },
+      "help_sha256": "32a610754afa858d6b562c6137a4ed772ecf85973d011cf01dd769ac7cdc8dc2"
+    },
+    "plugin marketplace rm": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null
+      },
+      "help_sha256": "32a610754afa858d6b562c6137a4ed772ecf85973d011cf01dd769ac7cdc8dc2"
+    },
+    "plugin marketplace update": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "dc42cb6ab7d2f6b43aa7a75f873bf1f81fcc08f0286cbcf46f13a9ed007d0195"
+    },
+    "plugin new": {
+      "env_vars": [],
+      "flags": {
+        "--author": "<name>",
+        "--author-email": "<email>",
+        "--description": "<text>",
+        "--force": null,
+        "--help": null,
+        "--with": "<components...>",
+        "-f": null,
+        "-h": null
+      },
+      "help_sha256": "9aebfc1417e308f63fc2d59f9fafbc4e9aff1de43824c3305946f6f8055319ef"
+    },
+    "plugin prune": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "11a455e49fd76734f939383e1026d6a5bc7aef58ff5fb51cdce76271b5d3d0d4"
+    },
+    "plugin remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--keep-data": null,
+        "--prune": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "01461e9d8c555ab36739c27e20e940a4024b42d1b6b5c6bbc408930775598491"
+    },
+    "plugin restore-set-aside": {
+      "env_vars": [],
+      "flags": {
+        "--discard": null,
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "1f1fc5c7659c1256be829db71b2dbe9e8703d095678d56fbca08b7bbe8c49c34"
+    },
+    "plugin tag": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--force": null,
+        "--help": null,
+        "--message": "<msg>",
+        "--push": null,
+        "--remote": "<name>",
+        "-f": null,
+        "-h": null,
+        "-m": "<msg>"
+      },
+      "help_sha256": "72e56ad2a3e149bbac1599f1d8e44504ce7db8fb1b6f79db27bd67d6db190010"
+    },
+    "plugin test": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "57e7493f66e13499e4dc03b152c00597763e6c611cb8a399b13f93b6f3f0b612"
+    },
+    "plugin uninstall": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--keep-data": null,
+        "--prune": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "01461e9d8c555ab36739c27e20e940a4024b42d1b6b5c6bbc408930775598491"
+    },
+    "plugin update": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "7c5f157b9e5358c10a9b4f8d65cb78075dab1b956dd0b0ef005a3e6f45c7947d"
+    },
+    "plugin validate": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--profile": "<name>",
+        "--strict": null,
+        "-h": null
+      },
+      "help_sha256": "a6cf2ba8254d7c82680ca65c09895c8e3d5faba5cdc438e102bd7606d7ac81c7"
+    },
+    "plugins": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "b06ae94f9869fb9f72e6d8109530f3b6bf9f1bf3bde5da35328a12c14feacda7"
+    },
+    "plugins autoremove": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "11a455e49fd76734f939383e1026d6a5bc7aef58ff5fb51cdce76271b5d3d0d4"
+    },
+    "plugins configure": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--values-stdin": null,
+        "-h": null
+      },
+      "help_sha256": "253dd8fd49e0ff99577d07699a090c1c8906c796b3b4673c9bb7be951ba1d4b0"
+    },
+    "plugins details": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "8dbcf5719c801867dc0b8f449859f2596d00d0bfd995a8a53ffe82834c88d8ed"
+    },
+    "plugins disable": {
+      "env_vars": [],
+      "flags": {
+        "--all": null,
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-a": null,
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "929b5a5f8207dad65ae769f72f75d75dfdd593f2a5f86760ccdb6cf03f862882"
+    },
+    "plugins enable": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null,
+        "-s": "<scope>"
+      },
+      "help_sha256": "c95040c8315cc3c6c59be4ae2318b6cb71a14f17d3d395d4b2d89acf6a7c05cd"
+    },
+    "plugins eval": {
+      "env_vars": [],
+      "flags": {
+        "--ablation": "<mode>",
+        "--allow-real-servers": null,
+        "--allow-tools": null,
+        "--case": "<glob>",
+        "--concurrency": null,
+        "--disallow-tools": "<tools...>",
+        "--eval-dir": "<dir>",
+        "--help": null,
+        "--json": "[path]",
+        "--judge-model": "<model>",
+        "--keep-temp": null,
+        "--max-cost-usd": "<usd>",
+        "--mocks": "<mode>",
+        "--model": "<model>",
+        "--no-publish": null,
+        "--no-scaffold": null,
+        "--output-dir": "<dir>",
+        "--publish-report": null,
+        "--report": "<path>",
+        "--runs": "<n>",
+        "--scaffold": null,
+        "--tag": "<tag...>",
+        "--threshold": "<0..1>",
+        "--trust-plugin": null,
+        "--verbose": null,
+        "-h": null,
+        "-j": "<n>"
+      },
+      "help_sha256": "c7c9fb843cfa30404a51c9cf7d51a56c484e4748e19231994e89ce7016556444"
+    },
+    "plugins eval init": {
+      "env_vars": [],
+      "flags": {
+        "--bare": null,
+        "--eval-dir": "<dir>",
+        "--help": null,
+        "--interactive": null,
+        "-h": null,
+        "-i": null
+      },
+      "help_sha256": "760ebaba87531ee49bf91f27852ecf81b0239d1dded08cdf957e8c5ad2b4541f"
+    },
+    "plugins i": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--config": "<key=value>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<source>",
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "ed46a7b3ca1b50ac2d8b105a6cd02a8e86bc49231aea97b37ec78a652108e4b0"
+    },
+    "plugins init": {
+      "env_vars": [],
+      "flags": {
+        "--author": "<name>",
+        "--author-email": "<email>",
+        "--description": "<text>",
+        "--force": null,
+        "--help": null,
+        "--with": "<components...>",
+        "-f": null,
+        "-h": null
+      },
+      "help_sha256": "9aebfc1417e308f63fc2d59f9fafbc4e9aff1de43824c3305946f6f8055319ef"
+    },
+    "plugins install": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--config": "<key=value>",
+        "--help": null,
+        "--json": null,
+        "--marketplace": "<source>",
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "ed46a7b3ca1b50ac2d8b105a6cd02a8e86bc49231aea97b37ec78a652108e4b0"
+    },
+    "plugins list": {
+      "env_vars": [],
+      "flags": {
+        "--available": null,
+        "--data-size": "[plugin]",
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "e3775e1442a5c773d0f6dbcd06bc0a053b90c8d2e04adf3a74c8a5a5c09f6bd8"
+    },
+    "plugins marketplace": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "01d0003d13f0fec4f7cff08d6db5c24a70a3998d6cd7a8480abe1141c93c5943"
+    },
+    "plugins marketplace add": {
+      "env_vars": [],
+      "flags": {
+        "--claudeai": null,
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "--sparse": "<paths...>",
+        "-h": null
+      },
+      "help_sha256": "0162625ece82ae5c86f14eb812969a8821cb5ce375a0de0f23c3ad28c0f6f776"
+    },
+    "plugins marketplace list": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "8ebf20c13986d8be15670f9bcd7e0f3c6a0a8e79f354c4bf14a69695d778743a"
+    },
+    "plugins marketplace remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null
+      },
+      "help_sha256": "32a610754afa858d6b562c6137a4ed772ecf85973d011cf01dd769ac7cdc8dc2"
+    },
+    "plugins marketplace rm": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "-h": null
+      },
+      "help_sha256": "32a610754afa858d6b562c6137a4ed772ecf85973d011cf01dd769ac7cdc8dc2"
+    },
+    "plugins marketplace update": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "-h": null
+      },
+      "help_sha256": "dc42cb6ab7d2f6b43aa7a75f873bf1f81fcc08f0286cbcf46f13a9ed007d0195"
+    },
+    "plugins new": {
+      "env_vars": [],
+      "flags": {
+        "--author": "<name>",
+        "--author-email": "<email>",
+        "--description": "<text>",
+        "--force": null,
+        "--help": null,
+        "--with": "<components...>",
+        "-f": null,
+        "-h": null
+      },
+      "help_sha256": "9aebfc1417e308f63fc2d59f9fafbc4e9aff1de43824c3305946f6f8055319ef"
+    },
+    "plugins prune": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--help": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "11a455e49fd76734f939383e1026d6a5bc7aef58ff5fb51cdce76271b5d3d0d4"
+    },
+    "plugins remove": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--keep-data": null,
+        "--prune": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "01461e9d8c555ab36739c27e20e940a4024b42d1b6b5c6bbc408930775598491"
+    },
+    "plugins restore-set-aside": {
+      "env_vars": [],
+      "flags": {
+        "--discard": null,
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "1f1fc5c7659c1256be829db71b2dbe9e8703d095678d56fbca08b7bbe8c49c34"
+    },
+    "plugins tag": {
+      "env_vars": [],
+      "flags": {
+        "--dry-run": null,
+        "--force": null,
+        "--help": null,
+        "--message": "<msg>",
+        "--push": null,
+        "--remote": "<name>",
+        "-f": null,
+        "-h": null,
+        "-m": "<msg>"
+      },
+      "help_sha256": "72e56ad2a3e149bbac1599f1d8e44504ce7db8fb1b6f79db27bd67d6db190010"
+    },
+    "plugins test": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "57e7493f66e13499e4dc03b152c00597763e6c611cb8a399b13f93b6f3f0b612"
+    },
+    "plugins uninstall": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--keep-data": null,
+        "--prune": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "01461e9d8c555ab36739c27e20e940a4024b42d1b6b5c6bbc408930775598491"
+    },
+    "plugins update": {
+      "env_vars": [],
+      "flags": {
+        "--accept-command": "<sha256>",
+        "--help": null,
+        "--json": null,
+        "--scope": "<scope>",
+        "--yes": null,
+        "-h": null,
+        "-s": "<scope>",
+        "-y": null
+      },
+      "help_sha256": "7c5f157b9e5358c10a9b4f8d65cb78075dab1b956dd0b0ef005a3e6f45c7947d"
+    },
+    "plugins validate": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--profile": "<name>",
+        "--strict": null,
+        "-h": null
+      },
+      "help_sha256": "a6cf2ba8254d7c82680ca65c09895c8e3d5faba5cdc438e102bd7606d7ac81c7"
+    },
+    "purge": {
+      "env_vars": [],
+      "flags": {
+        "--all": null,
+        "--dry-run": null,
+        "--help": null,
+        "--interactive": null,
+        "--yes": null,
+        "-h": null,
+        "-i": null,
+        "-y": null
+      },
+      "help_sha256": "adfea50d89810f25c929f1d107033ee1ab71d1fc9873204c010212f703c5b8b6"
+    },
+    "respawn": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "206d3926529d505bed1bc6b3158a22eaff8764df2db558fd1765b412b3b6c6ee"
+    },
+    "rm": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "331973e6fb6f32e0ccd3cf0c0584997958e359b057e51b8b38e7057d4ef9ac48"
+    },
+    "setup-token": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "e66f79a598120d0030cfc19aeeed06f1f162a929aa14b80b56b0f9ec8c74ff92"
+    },
+    "stop": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "fe6d5cbedcc81bc3329353c957cf73177a5f97bc76bd2372ccf0da3c5f5c6072"
+    },
+    "ultrareview": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--json": null,
+        "--no-post": null,
+        "--post": null,
+        "--timeout": "<minutes>",
+        "--trust-workspace": null,
+        "-h": null
+      },
+      "help_sha256": "ca7fa664eade2490e38ff2db21d8136fa6dc4a07ca3077dca6bd40574e3ba7a2"
+    },
+    "update": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "e340d3365198d4ac431676ab05a5d7095e2b950c693e60468228a0bc302cde24"
+    },
+    "upgrade": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "e340d3365198d4ac431676ab05a5d7095e2b950c693e60468228a0bc302cde24"
+    }
+  },
+  "version": "2.1.337"
+}

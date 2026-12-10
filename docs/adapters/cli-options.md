@@ -70,3 +70,14 @@ The command exits 1 for a failed check or 2 when it cannot save a result. Run it
 or its relevant permissions. The saved results are local; report any verified gap here.
 
 `--fallback-model` remains omitted so the recorded profile and pool retain their original attribution.
+
+## Re-scan on CLI change
+
+Use `python -m tools.cli_surface status` as a fast version check. When it reports a change or PeerHub reports
+`<peer>: version_drift`, run `python -m tools.cli_surface check` from the checkout with all three provider CLIs installed.
+The scan reads `--version` and `--help`, including advertised subcommands up to four levels deep, without sending model prompts.
+
+Review the diff and its `USED-BY` section, which points to matching flag and environment-variable references in
+adapter sources and packaged model defaults. Fix affected adapters, docs and profiles, then run
+`python -m tools.cli_surface update` and include the refreshed JSON under `docs/adapters/cli-surface/`.
+Use `update` on the provider host to create the initial baseline. Both checks exit 1 on drift and 2 if they cannot complete.
