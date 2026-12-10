@@ -10,6 +10,9 @@ import pytest
 from peerhub import _console
 from peerhub.cli import monitor
 from peerhub.cli.monitor_document import Row
+from peerhub.cli.monitor_view import document_rows
+from peerhub.cli.monitor_viewport import ViewState
+from tests.communication.diag.test_monitor_expand_rich import detail_payload
 from peerhub.cli.monitor_focus import FocusState, find_targets
 from peerhub.extensions import monitor_read_model
 from tests.communication.diag.fake_console import FakeKernel32, key
@@ -17,7 +20,6 @@ from tests.communication.diag.test_monitor_plain_golden import full_payload
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "frames.json"
 DASHBOARD = json.loads(FIXTURES.read_bytes())["full-dashboard"]
-EXPECTED_KINDS = {"attn", "db", "pools-help", "tokens", "group", "row", "result"}
 
 
 def _state(text: str = DASHBOARD, rows: int = 40) -> FocusState:
@@ -36,14 +38,22 @@ def test_parse_keys_maps_console_input():
 
 
 def test_tab_reaches_every_target_kind_without_mouse():
-    state = _state()
-    seen = []
-    for _ in state.targets:
-        seen.append(_focused(state))
+    rows = document_rows(detail_payload(), width=100)
+    state = ViewState(rows, height=16)
+    heads = [row.id for row in rows if row.kind == "heading"]
+    assert {"head:attn", "head:status", "head:pools", "head:running", "head:recent"} <= set(heads)
+    for head in heads:
+        assert state.focus_id == head
         state.handle("tab")
-    assert EXPECTED_KINDS <= set(seen) and _focused(state) == seen[0]
+    assert state.focus_id == heads[0]
     state.handle("shift-tab")
-    assert state.index == len(state.targets) - 1
+    assert state.focus_id == heads[-1]
+    state.handle("home")
+    state.handle("tab")
+    state.handle("enter")
+    assert state.pane and state.pane[0] == "DB detail"
+    state.handle("esc")
+    assert state.focus_id == "head:status"
 
 
 def test_arrows_and_pages_reach_the_last_row_including_gpus():
@@ -104,20 +114,20 @@ def test_focus_is_stable_across_ticks_and_resize():
 
 
 def test_click_runs_the_enter_action_once_and_hit_regions_follow_the_frame():
-    state = _state()
-    guide = next(t for t in state.targets if t.kind == "guide")
-    db = next(t for t in state.targets if t.kind == "db")
-    assert (guide.row, guide.start) != (db.row, db.start)
-    state.handle(f"click:{guide.row + 1}:{guide.start + 1}")
-    assert state.detail is not None and state.detail.kind == "guide"
+    rows = document_rows(detail_payload(), width=100)
+    state = ViewState(rows, height=16)
+    db = next(row for row in rows if row.id == "head:status")
+    state.handle(f"click:{state.window().index(db) + 1}:1")
+    assert state.focus_id == db.id and state.pane == list(db.details)
     state.handle("esc")
-    row = state.targets[3]
-    state.update("\n".join(["x"] * 3 + [row.text]), rows=40, columns=100)
-    state.handle(f"click:{4}:1")
-    assert state.detail is not None and state.detail.text == row.text
+    state.handle("end")
+    pool = next(row for row in rows if row.group == "pools" and row.kind == "row")
+    state.update([Row("head:status", "header", "heading", "DB env"), pool])
+    state.handle("click:2:1")
+    assert state.focus_id == pool.id and state.pane == list(pool.details)
     state.handle("esc")
-    state.handle(f"click:{40}:1")
-    assert state.detail is None
+    state.handle("click:40:1")
+    assert state.pane is None
 
 
 def test_header_guide_link_gets_its_own_span():

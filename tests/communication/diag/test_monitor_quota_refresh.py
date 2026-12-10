@@ -36,13 +36,17 @@ def _frame(items):
     (QUOTA_NOTICE_AGE_SECONDS + 1, "quota 1h old"), (5 * 3600, "quota 5h old"),
     (86400, "quota 1d old"), (8 * 86400, "quota: no reading"),
 ])
-def test_stale_notice_has_the_same_position_and_wording(age, notice, view, width):
+def test_stale_notice_and_refresh_command_are_separate_pool_notes(age, notice, view, width):
     payload = _frame([] if age is None else [_reading(age)])
     for expand in (False, True):
         rendered = monitor_view.render_grouped_frame(payload, view=view, width=width, height=12, expand=expand)
         rows = ANSI_ESCAPE.sub("", rendered).splitlines()
         if notice:
-            assert notice + " -> peerhub observation refresh" in " ".join(rows[2:])
+            assert rows.count(notice) == 1
+            command = "next: peerhub observation refresh"
+            assert " ".join(rows[rows.index(notice) + 1:]).count(command) == 1
+            if notice != "quota: no reading":
+                assert command + " --peers cc" in " ".join(rows)
         else:
             assert "quota 1h old" not in rendered
 
@@ -178,7 +182,7 @@ def test_monitor_and_profile_check_share_current_version_evidence(quota_age_conn
 
 
 @pytest.mark.parametrize("groups", [["capacity"], ["coverage"]])
-def test_stored_relative_reset_stops_aging_the_title(quota_age_connection, groups):
+def test_stored_relative_reset_stops_aging_the_live_status(quota_age_connection, groups):
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
     now = 1_800_000_000
@@ -186,11 +190,13 @@ def test_stored_relative_reset_stops_aging_the_title(quota_age_connection, group
     _store_quota(quota_age_connection, now, "cc", "C-7D", 60, "MEASURED",
                  {"remaining_fraction": .72, "reset_in_seconds": 95}, skew=-30)
     snapshot = render_monitor_frame(__file__, groups, human=True, read_at=now)
-    assert "quota age 1m" in monitor_view.render_grouped_frame(snapshot).splitlines()[1]
+    assert "oldest quota age 1m" in monitor_view.render_grouped_frame(
+        {**snapshot, "_live_refresh": {"heartbeat": 0}}, width=120).splitlines()[1]
     for frame in ({**snapshot, "display_elapsed_seconds": 6},
                   render_monitor_frame(__file__, groups, human=True, read_at=now + 6)):
-        screen = monitor_view.render_grouped_frame(frame, width=120, expand=True)
-        assert "quota age 16s" in screen.splitlines()[1]
+        screen = monitor_view.render_grouped_frame({**frame, "_live_refresh": {"heartbeat": 0}},
+                                                   width=120, expand=True)
+        assert "oldest quota age 16s" in screen.splitlines()[1]
         if groups == ["capacity"]:
             assert "C-7D" not in screen
 
@@ -235,7 +241,7 @@ def test_newer_probe_failure_cannot_retain_a_relative_reading_past_its_reset(quo
 
 
 @pytest.mark.parametrize("weekly_age, expected_age, expected_notice", [
-    (3780, "1h03m", "quota 1h old"), (570, "9m", None), (None, "?", "quota: no reading"),
+    (3780, "1h03m", "quota 1h old"), (570, "9m30s", None), (None, "?", "quota: no reading"),
 ])
 @pytest.mark.parametrize("groups", [["capacity"], ["coverage"]])
 def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, weekly_age, groups, expected_age, expected_notice):
@@ -243,15 +249,18 @@ def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, weekly_a
 
     snapshot = render_monitor_frame(__file__, groups, human=True, read_at=quota_age_store)
     for expand in (False, True):
-        rows = monitor_view.render_grouped_frame(snapshot, width=100, expand=expand).splitlines()
-        assert rows[1].endswith(f"quota age {expected_age}")
-        notes = [line for line in rows[2:] if " -> peerhub observation refresh" in line]
+        screen = monitor_view.render_grouped_frame({**snapshot, "_live_refresh": {"heartbeat": 0}},
+                                                   width=100, expand=expand)
+        rows = screen.splitlines()
+        assert rows[1].endswith(f"oldest quota age {expected_age}")
         if expected_notice is None:
-            assert not notes
+            assert "quota 1h old" not in rows and "quota: no reading" not in rows
         else:
-            note = next(line for line in notes if line.startswith(expected_notice))
-            if weekly_age is not None:
-                assert "--peers" in note and "C-7D" in note
+            assert rows.count(expected_notice) == 1
+            notes = [line for line in rows[2:] if line.startswith("next: peerhub observation refresh")]
+            assert len(notes) == 1
+            if weekly_age is not None and groups == ["capacity"]:
+                assert "--peers" in notes[0] and "C-7D" in notes[0]
 
 
 @pytest.mark.parametrize("weekly_age, expected_notice", [
@@ -446,6 +455,8 @@ def test_snapshot_and_diag_never_refresh_on_a_tty(monkeypatch, command):
     monkeypatch.setattr("peerhub.extensions.diag.ReadonlyDiag.render", lambda *a, **kw: rep)
     assert main(["--db", __file__, *command]) == 0
     expected = "Threats: unknown" if command == ["diag"] else "quota: no reading -> peerhub observation refresh"
+    if command[0] == "monitor":
+        expected = "quota: no reading\nnext: peerhub observation refresh"
     assert expected in terminal.getvalue()
 
 

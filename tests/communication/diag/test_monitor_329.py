@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -75,10 +76,9 @@ def account_row(store, capsys, peer="cc"):
     return next(line for line in out.splitlines() if re.match(rf"^{re.escape(peer)} (login|account) ", line))
 
 
-def verdict(store, capsys):
-    """Line 1 of the compact frame: account problems reach it as alerts (#374). `--group capacity`: this fixture has no
-    Bridge tables, so the default groups would name two store alerts first."""
-    return snapshot(store, capsys, "--group", "capacity").splitlines()[0]
+def capacity_alerts(store, capsys):
+    """Account alert subjects appear in expanded details for the capacity read."""
+    return snapshot(store, capsys, "--group", "capacity", "--expand")
 
 
 @pytest.mark.parametrize("quota_age,plan,peer,changed", [(20, "free", "cx", True), (40, "free", "cx", False),
@@ -142,7 +142,7 @@ def test_corrupt_quota_row_is_identified_as_quota(store, monkeypatch):
             raise ObservationCorruptError("invalid stored quota")
         return parse(row)
     monkeypatch.setattr(monitor_quota, "row_to_observation", corrupt_quota)
-    with sqlite3.connect(store.db) as conn:
+    with closing(sqlite3.connect(store.db)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM observations WHERE kind='account'").fetchall()
         with pytest.raises(sqlite3.DataError, match="invalid quota observation at capture_seq="):
@@ -161,16 +161,16 @@ def test_compact_has_no_accounts_line_and_expand_has_one_row_per_peer(store, cap
 
 
 @pytest.mark.parametrize("days,alert", [(40, False), (12, False), (1, True)])
-def test_token_expiry_reaches_line_1_only_within_48_hours_and_never_as_billing(store, capsys, days, alert):
+def test_token_expiry_reaches_alert_details_only_within_48_hours_and_never_as_billing(store, capsys, days, alert):
     populated(store, expires_in=days * DAY)
     out = snapshot(store, capsys)
-    assert ("token_expiring: cc" in verdict(store, capsys)) == alert
+    assert ("token_expiring: cc" in capacity_alerts(store, capsys)) == alert
     assert "billing" not in out.lower().replace("not billing", "")
 
 
 def test_expired_login_token_is_labelled_not_logged_out(store, capsys):
     populated(store, expires_in=-2 * DAY)
-    line = verdict(store, capsys)
+    line = capacity_alerts(store, capsys)
     assert "token_expired: cc" in line and "login: cc" not in line
     assert account_row(store, capsys, "cc").startswith("cc login ok | plan pro")
 
@@ -180,7 +180,7 @@ def test_expanded_rows_label_login_token_expiry_and_hide_identity(store, capsys)
     out = snapshot(store, capsys, "--expand")
     rows = [line for line in out.splitlines() if re.match(r"^(cc|cx|ag) .*login", line) or "credits endpoint" in line]
     text = "\n".join(rows)
-    assert "login token expiry" in out and "not billing" in out.lower()
+    assert "login token expiry" in out and "expiry is for the login token" in out
     assert datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d") in text
     assert "plan pro" in text and "plan prolite" in text and "credits endpoint ok" in text
     assert "@" not in out and "org" not in text.lower()
@@ -208,7 +208,7 @@ def test_unknown_and_not_applicable_are_distinct(store, capsys):
     account(store, "cx", logged_in=False, plan=None, plan_status="n/a")
     assert account_row(store, capsys, "cc").startswith("cc login ok | plan ?")
     assert account_row(store, capsys, "cx").startswith("cx login out | plan n/a")
-    assert "login: cx" in verdict(store, capsys) and "login: cc" not in verdict(store, capsys)
+    assert "login: cx" in capacity_alerts(store, capsys) and "login: cc" not in capacity_alerts(store, capsys)
 
 
 def test_probe_failure_renders_unknown_never_logged_out(store, capsys):
@@ -216,7 +216,7 @@ def test_probe_failure_renders_unknown_never_logged_out(store, capsys):
     account(store, "cc", state="ERROR", reason="timeout")
     out = snapshot(store, capsys)
     assert account_row(store, capsys, "cc").startswith("cc account ? | probe error: timeout")
-    assert "login out" not in out and "login:" not in out.splitlines()[0]
+    assert "login out" not in out and "login: cc" not in capacity_alerts(store, capsys)
     item = accounts_json(store, capsys)[0]
     assert item["logged_in"] == "UNKNOWN" and item["state"] == "ERROR" and item["probe_error"] == "timeout" and item["plan"] is None
     assert "timeout" in snapshot(store, capsys, "--expand")
@@ -340,7 +340,7 @@ def test_privacy_no_identity_or_binding_reaches_storage_or_any_view(store, capsy
     store.measured("cx", "X-7D", age=20, source="codex_app_server", evidence_ref="probe:cx:app-server")
     account(store, "cc", **parse_claude_auth_status(json.dumps(CC_AUTH)))
     account(store, "cx", **parse_codex_account(CX_ACCOUNT))
-    with sqlite3.connect(store.db) as c:
+    with closing(sqlite3.connect(store.db)) as c:
         stored = " ".join(row[0] for row in c.execute("SELECT payload_json FROM observations WHERE kind='account'"))
     views = [stored, snapshot(store, capsys), snapshot(store, capsys, "--expand"), snapshot(store, capsys, "--json"),
              json.dumps(render_monitor_frame(str(store.db), ["capacity", "peers"], read_at=store.now))]
@@ -421,7 +421,7 @@ def test_latest_observation_wins_and_history_is_kept(store, capsys):
     account(store, "cc", age=7200, plan="pro", plan_status="reported")
     account(store, "cc", age=10, plan="max", plan_status="reported")
     assert account_row(store, capsys, "cc").startswith("cc login ok | plan max")
-    with sqlite3.connect(store.db) as c:
+    with closing(sqlite3.connect(store.db)) as c:
         assert c.execute("SELECT COUNT(*) FROM observations WHERE kind='account'").fetchone()[0] == 2
 
 

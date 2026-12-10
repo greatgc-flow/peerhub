@@ -41,6 +41,10 @@ def quota_visual_frame():
             "groups": {"capacity": {"status": "OK", "data": {"observations": observations}}}}
 
 
+def pool_line(screen: str, peer: str, name: str) -> str:
+    return next(line for line in screen.splitlines() if line.startswith(f" {peer} {name} "))
+
+
 @pytest.mark.parametrize("color", [False, True])
 def test_quota_visual_snapshot_at_120_columns(quota_visual_frame, color, monkeypatch):
     from peerhub.cli.monitor_layout import cell_width
@@ -48,19 +52,16 @@ def test_quota_visual_snapshot_at_120_columns(quota_visual_frame, color, monkeyp
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     monkeypatch.delenv("NO_COLOR", raising=False)
-    # The grouped layout is the plain view's and is never painted, whatever the colour flag (the rich --expand frame
-    # and its palette are pinned in test_monitor_expand_rich.py).
-    # C1, M3–M5 and G: both tables share the state, bar, signed pace and duration pair.
-    # M9/G8 keep the shared gap and legend with the POOLS block.
     rendered = render_grouped_frame(quota_visual_frame, view="plain", color=color, width=120, height=60)
     snapshot = Path(__file__).with_name("fixtures") / "quota_s2_color_off.txt"
     assert rendered == snapshot.read_text(encoding="utf-8")
     assert all(cell_width(line) <= 119 for line in rendered.splitlines())
-    assert rendered.count("cc PROBE:") == 1
-    assert len(re.findall(r"(?m)^ag .*STALE:window$", rendered)) == 1
+    assert rendered.count("cc probe error") == 1
+    assert rendered.count("evidence STALE") == 1
     assert rendered.count("next: peerhub observation refresh") == 1
     assert "next: peerhub observation refresh --peers ag cc" in rendered
-    assert "soonest exhaust: ag P-4H 0% exhausted" in rendered  # C1: a fresh zero is already out.
+    assert "OUT/" in pool_line(rendered, "ag", "P-4H")
+    assert rendered.count("POOLS 8") == 1
     assert "duplicate" not in rendered
     assert POOL_LEGEND not in " ".join(rendered.split())
     assert "\x1b" not in rendered
@@ -72,15 +73,13 @@ def test_quota_color_suppression_preserves_identical_text(quota_visual_frame, mo
     monkeypatch.delenv("NO_COLOR", raising=False)
     options = {"width": 80, "height": 24, "unicode": False}
     off = render_grouped_frame(quota_visual_frame, view="plain", color=False, **options)
-    assert off.splitlines()[0].split() == ["OK", "00:16Z"] and "\x1b" not in off
+    assert "00:16Z" in off.splitlines()[0] and "\x1b" not in off
     assert render_grouped_frame(quota_visual_frame, view="plain", color=True, **options) == off
-    # The rich view: colour changes no text but the pill's padding, and NO_COLOR (even empty) removes every SGR code.
+    # Colour preserves visible text, and even an empty NO_COLOR removes every SGR code.
     bare_rich = render_grouped_frame(quota_visual_frame, view="rich", color=False, **options)
     on = render_grouped_frame(quota_visual_frame, view="rich", color=True, **options)
     bare = re.sub(r"\x1b\[[0-9;]*m", "", on)
-    assert "\x1b[" in on and bare.splitlines()[1:] == bare_rich.splitlines()[1:]
-    assert bare.splitlines()[0].split() == bare_rich.splitlines()[0].split() == ["OK", "00:16Z"]
-    assert bare.splitlines()[0].startswith(" OK ")  # P21: line 1 is a pill, with its padding
+    assert "\x1b[" in on and bare == bare_rich
     monkeypatch.setenv("NO_COLOR", "")
     assert render_grouped_frame(quota_visual_frame, view="rich", color=True, **options) == bare_rich
 
@@ -106,13 +105,12 @@ def test_soonest_exhaustion_ignores_stale_and_counts_down(quota_visual_frame):
     observations = quota_visual_frame["groups"]["capacity"]["data"]["observations"]
     observations[3]["state"] = "STALE"  # C1: the stale zero cannot win the caption.
     quota_visual_frame["display_elapsed_seconds"] = 60
-    rendered = render_grouped_frame(quota_visual_frame, view="plain", width=80, height=60)
-    assert rendered.splitlines()[0].startswith("OK")  # #374: line 1 is the verdict, then the expand header
-    assert rendered.splitlines()[1].startswith("PeerHub Monitor")
-    assert "soonest exhaust: ag P-3H 1% in 29m" in render_grouped_frame(quota_visual_frame, view="plain", width=120)
-    rich = render_grouped_frame(quota_visual_frame, view="rich", width=120)  # the same label in the rich QUOTA rule
-    assert "── QUOTA [OK] · measured remaining · soonest exhaust: ag P-3H 1% in 29m ─" in rich
-    assert "P-1H" in rendered and "P-6H" in rendered
+    for view in ("plain", "rich"):
+        rendered = render_grouped_frame(quota_visual_frame, view=view, width=120, height=60)
+        assert "29m/1h59m!" in pool_line(rendered, "ag", "P-3H")
+        stale_zero = pool_line(rendered, "ag", "P-4H")
+        assert "aged" in stale_zero.split() and "OUT/" not in stale_zero
+        assert "P-1H" in rendered and "P-6H" in rendered
 
 
 @pytest.mark.parametrize(("state", "seconds", "expected"), [
@@ -133,9 +131,7 @@ def test_quota_reset_countdown_plain_and_tty_parity(frame, state, seconds, expec
     for view, unicode_mode in [("plain", False), ("plain", True), ("rich", True)]:
         rendered = render_grouped_frame(frame, view=view, unicode=unicode_mode,
                                         width=120, height=24)
-        lines = rendered.splitlines()
-        quota = lines[next(i for i, line in enumerate(lines) if "PEER POOL" in line):]
-        row = next(line for line in quota if "cx 5h" in line)
+        row = pool_line(rendered, "cx", "5h")
         marker = missing_pool_fact(unicode_mode)
         assert f"{marker}/{marker if expected is None else expected}" in row  # G3
 
@@ -187,12 +183,12 @@ def test_rich_grouped_view_is_visual_and_never_dumps_json(frame):
     rendered = render_grouped_frame(frame, view="rich", color=False, unicode=True, width=100)
 
     for group_id in (g for g in frame["selected_groups"] if g not in {"overview", "coverage"}):
-        group_label = {"capacity": "QUOTA", "store": "DB read"}.get(group_id, group_id.upper())
+        group_label = {"capacity": "POOLS", "store": "DB "}.get(group_id, group_id.upper())
         assert group_label in rendered
     assert "OVERVIEW [" not in rendered
     assert "cx.standard" in rendered
     assert "75%" in rendered
-    assert "PACE(pp)" in rendered.split("QUOTA [")[1] and "30s" in rendered  # C1/G
+    assert "PACE(pp)" in next(line for line in rendered.splitlines() if "POOLS " in line) and "age 30s" in rendered  # C1/G
     assert "SAFE" not in rendered and "[█" not in rendered  # no upper-case state and no 8-cell bar in the rich view
     assert "█" in rendered and "░" in rendered
     assert "delivery" in rendered.lower() and "terminal" in rendered.lower()
@@ -206,7 +202,7 @@ def test_plain_grouped_view_is_aligned_ascii_without_terminal_controls(frame):
 
     rendered = render_grouped_frame(frame, view="plain", color=False, unicode=False, width=80)
 
-    assert "OVERVIEW" not in rendered and "QUOTA" in rendered
+    assert "OVERVIEW" not in rendered and "POOLS" in rendered and "QUOTA [" not in rendered
     assert "#" in rendered and "." in rendered
     assert "\x1b" not in rendered and "\r" not in rendered
     rendered.encode("ascii")
@@ -219,7 +215,7 @@ def test_compact_width_keeps_every_selected_group_visible(frame, width):
 
     rendered = render_grouped_frame(frame, view="plain", color=False, unicode=False, width=width)
 
-    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert all({"capacity": "POOLS", "store": "DB "}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
     assert "coverage" in rendered.lower()
     assert all(len(line) <= width for line in rendered.splitlines())
 
@@ -237,7 +233,7 @@ def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame)
 
     assert "CONTEXT [" not in rendered
     assert "no_context_measurement" not in rendered
-    assert "PARTIAL" in rendered
+    assert rendered.splitlines()[1].startswith("DB unknown partial")
     assert "Coverage: partial" in rendered
 
 
@@ -256,7 +252,7 @@ def test_rich_frame_respects_terminal_width_without_losing_groups(frame, width):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     rendered = render_grouped_frame(frame, view="rich", color=True, unicode=True, width=width)
-    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert all({"capacity": "POOLS", "store": "DB "}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
     assert all(cell_width(line) <= width for line in rendered.splitlines())
     if width >= 48:  # P21: the rule's line and its title are separate spans
         assert any(re.sub(r"\x1b\[[0-9;]*m", "", line).startswith("── ") for line in rendered.splitlines())
@@ -286,7 +282,7 @@ def test_height_aware_frame_stays_inside_viewport_and_discloses_overflow(frame, 
     if height == 2:
         assert not rendered
     elif height == 3:
-        assert "[DB:" in rendered.splitlines()[1]
+        assert rendered.splitlines()[1].startswith("DB unknown")
     elif height == 5:
         # a pool heading stays with its row (0.29.2: at 15-20 columns the row is the name and the bar, without LEFT)
         assert ("POOLS" in rendered) == bool(re.search(r"(?m)^ cx 5h ", rendered))
@@ -310,7 +306,7 @@ def test_a_bounded_height_cuts_the_sections_from_the_bottom_up_in_catalog_order(
     frame["groups"]["store"]["status"] = "ERROR"
     frame["groups"]["execution"]["status"] = "PARTIAL"
     tall = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=60)
-    assert tall.index("DB read") < tall.index("EXECUTION [PARTIAL]")
+    assert tall.index("DB unknown partial") < tall.index("EXECUTION [PARTIAL]")
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=7)
     assert len(rendered.splitlines()) <= 6 and "rows hidden" in rendered
     assert "OVERVIEW [" not in rendered.upper() and "COVERAGE [" not in rendered.upper()
@@ -328,7 +324,8 @@ def test_full_severity_classes_keep_catalog_order_when_every_summary_fits(frame)
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=100, height=28)
     headings = [line.split(" [", 1)[0].lstrip("-─ ").strip() for line in rendered.splitlines() if line.startswith(("-- ", "── ")) and " [" in line]
 
-    assert headings == ["QUOTA", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT", "RUNTIME"]
+    assert headings == ["EXECUTION", "SESSIONS", "USAGE", "CONTEXT", "RUNTIME"]
+    assert rendered.index("POOLS ") < rendered.index("EXECUTION ")
 
 
 def test_store_provenance_and_safe_read_error_are_visible(frame):
@@ -435,8 +432,8 @@ def test_append_only_renderer_keeps_full_legacy_human_frame(frame):
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80)
 
     assert len(rendered.splitlines()) > 10
-    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
-    assert "DB:unknown (path unknown)" in rendered
+    assert all({"capacity": "POOLS", "store": "DB "}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert rendered.splitlines()[1].startswith("DB unknown ") and "path ?" in rendered
 
 
 def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(frame):
@@ -450,14 +447,9 @@ def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(
     assert " | " in rendered
     assert "REFRESH PARTIAL | 1 warnings" in rendered  # the title of the compact frame keeps the live state as it is
     assert "1.50s avg | 2 samples" in rendered
-    assert "schema 7; size" in rendered
-    # Ensure no ? is produced from middle dot replacement
-    from peerhub.cli.monitor_legend import POOL_LEGEND
-
-    for line in rendered.splitlines():
-        # G/M5: an unknown family is a real fact; the legend explains the `?` cell on purpose.
-        if "cx 5h" not in line and line.strip() not in POOL_LEGEND:
-            assert " ? " not in line.replace("ctx ?", "ctx").replace("turns ?", "turns")
+    assert "schema  7" in rendered and "size    2.0 KB" in rendered
+    # Unknown facts legitimately use ?, but the known status and latency fields keep intact separators.
+    assert "? 1 warnings" not in rendered and "avg ? 2 samples" not in rendered
 
 
 def test_expand_renders_loaded_detail_rows_and_discloses_sessions_beyond_the_top_three(frame):
@@ -592,7 +584,7 @@ def test_detail_loop_stopping_early_emits_hidden_by_terminal_height(frame):
     # Height 7: verdict + title + the POOLS header, a row or two, and the count of what is hidden (#412)
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=7)
     assert "rows hidden" in rendered and "--expand" in rendered
-    assert rendered.splitlines()[0].startswith("OK") and "POOLS" in rendered
+    assert "0 alerts" in rendered.splitlines()[0] and "POOLS" in rendered
     assert len(rendered.splitlines()) <= 6
 
 
@@ -609,16 +601,21 @@ def test_warning_and_next_stop_overhead_accounted_for_without_clipping_quota(fra
     frame["refresh_state"] = "STOPPED · AGY TOKEN USE"
     frame["refresh_warnings"] = ["cx: probe_timeout"]
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=15)
-    assert "--allow-agy-token-use" in rendered
-    assert "Warning: cx probe_timeout" in rendered
+    from peerhub.cli.monitor_view import document_rows
+
+    assert "STOPPED" in rendered.splitlines()[1]
+    rows = document_rows(frame, view="plain", unicode=False, width=80, expand=True)
+    alerts = next(row.details for row in rows if row.id == "head:attn")
+    assert any("--allow-agy-token-use" in line for line in alerts)
+    assert any("Warning: cx probe_timeout" in line for line in alerts)
     # Quota rows must not be clipped
     for i in range(1, 5):
-        assert f"{i}h" in rendered, f"{i}h was clipped"
+        assert pool_line(rendered, "cx", f"{i}h")
     assert len(rendered.splitlines()) <= 14
 
 
 def test_capacity_rows_stay_contiguous_under_capacity_heading_and_usage_fallback(frame):
-    """#146 and #147: all CAPACITY rows render inside QUOTA [OK] (before RUNTIME/STORE), bar fills with remaining %, and USAGE computes input+output fallback when provider_total_tokens is None."""
+    """POOLS groups the quota rows before RUNTIME, and USAGE falls back to the sum of input and output tokens."""
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     frame["groups"]["capacity"]["data"]["observations"] = [
@@ -635,19 +632,15 @@ def test_capacity_rows_stay_contiguous_under_capacity_heading_and_usage_fallback
     ]
 
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=120, height=80)
-    cap_idx = rendered.index("QUOTA [OK]")
-    first_pool_idx = rendered.index("g-5h", cap_idx)  # POOLS above names the pools too
-    second_pool_idx = rendered.index("5h", cap_idx)
-    runtime_idx = rendered.index("RUNTIME [OK]")
-    store_idx = rendered.index("DB read")
+    from peerhub.cli.monitor_view import document_rows
 
-    # Contiguous inside QUOTA before RUNTIME and STORE
-    assert store_idx < cap_idx < first_pool_idx < second_pool_idx < runtime_idx
-    # 100% remaining has full # bar; 0% remaining has empty . bar (LEFT to up to two decimals)
-    assert "100%" in rendered and " 0%" in rendered
-    assert "FAMILY" in rendered  # M5
-    assert "2h05m" in rendered
-    assert "30m" in rendered
+    rows = document_rows(frame, view="plain", unicode=False, width=120, expand=True)
+    pools = [row for row in rows if row.group == "pools" and row.kind == "row"]
+    assert [row.id.rsplit(":", 1)[-1] for row in pools] == ["5h", "g-5h"]
+    assert "100%" in pools[0].text and "2h05m" in pools[0].text
+    assert " 0%" in pools[1].text and "30m" in pools[1].text
+    assert rendered.index("POOLS ") < rendered.index("RUNTIME [OK]")
+    assert "QUOTA [" not in rendered and "FAMILY" in rendered
     assert "cx provider-reported tokens: 1,250 | sessions 1 with/0 without usage | cache 80%" in rendered
 
 
@@ -667,7 +660,7 @@ def test_monitor_capacity_renders_argon_a_7d_pool_row_like_other_pools(frame):
     ]
 
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=100, height=28)
-    assert "QUOTA [OK]" in rendered
+    assert "QUOTA [" not in rendered and "POOLS " in rendered
     assert "A-7D" in rendered
     assert "40.6%" in rendered
     assert "ag" in rendered
@@ -740,12 +733,13 @@ def test_fixed_time_render_fixtures_viewport_matrix(color, monkeypatch):
                 assert cell_width(re.sub(r"\x1b\[[0-9;]*m", "", line)) <= width - 1, f"Line width exceeded at {width}x{height}: {line}"
 
             # #412: line 1, the title and POOLS (the quota) are always at the top, whatever the height
-            assert lines[0].startswith("OK") and lines[1].startswith("PeerHub Monitor")
+            assert lines[0].startswith("PeerHub ") and "0 alerts" in lines[0]
+            assert lines[1].startswith("DB workspace ok")
             assert any(line.startswith("POOLS ") for line in lines[2:])
             assert rendered.count("Coverage:") <= 1
 
             if height >= 40:  # the QUOTA details fit: whole columns go from the right and are named
-                assert "QUOTA [OK]" in rendered
+                assert "QUOTA [" not in rendered and "POOLS " in rendered
                 if width >= 120:
                     assert "EXH/RESET" in rendered and "FAMILY" in rendered  # G4/M5
                 else:
@@ -777,7 +771,7 @@ def test_append_frame_leaves_terminal_last_column_free(frame, width, expand, uni
 
 @pytest.mark.parametrize("width", [50, 60])
 @pytest.mark.parametrize("height", [None, 24])
-def test_narrow_quota_keeps_leftmost_columns_and_names_the_dropped_ones(frame, width, height):
+def test_narrow_pools_keep_the_state_and_reserve_columns(frame, width, height):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     frame["selected_groups"] = ["capacity"]
@@ -785,11 +779,10 @@ def test_narrow_quota_keeps_leftmost_columns_and_names_the_dropped_ones(frame, w
     item.update(pool_ref="quota:cx:X-7D", projection={"state": "exhausted"})
     item["measurements"]["reset_in_seconds"] = 90000
     rendered = render_grouped_frame(frame, view="plain", width=width, height=height, unicode=False)
-    header = next(line for line in rendered.splitlines() if "PEER" in line)
-    assert header.split()[:5] == ["PEER", "POOL", "STATE", "LEFT", "PACE(pp)"]  # G4
-    if "Columns omitted:" in rendered:
-        omitted = rendered.split("Columns omitted:", 1)[1].splitlines()[0]
-        assert "pace" not in omitted and "state" not in omitted and "left" not in omitted
+    header = next(line for line in rendered.splitlines() if line.startswith("POOLS "))
+    assert {"STATE", "LEFT"} <= set(header.split())
+    assert "FAMILY" not in header and "QUOTA [" not in rendered
+    assert pool_line(rendered, "cx", "X-7D")
 
 
 def test_g_expand_quota_bar_tick_and_painted_pace_preserve_plain_facts(monkeypatch):
@@ -799,15 +792,14 @@ def test_g_expand_quota_bar_tick_and_painted_pace_preserve_plain_facts(monkeypat
     monkeypatch.delenv("NO_COLOR", raising=False)
     payload = frame(reading("ag", "G-7D", .50, 12.5))
     plain = mv.render_grouped_frame(payload, view="plain", color=True, unicode=False, width=120, expand=True)
-    compact, quota = pool_cells(plain, "G-7D")
-    assert compact == quota[:-1]
+    [compact] = pool_cells(plain, "G-7D")
     bar = compact[1]
     assert monitor_format.BAR_CELLS <= len(bar) <= monitor_format.BAR_MAX_CELLS
     assert bar == monitor_format._bar_quota(.5, len(bar), unicode=False, even_burn=.625)[1:-1]
     assert (compact[0], *compact[2:4]) == ("ok", "50%", "+12.50")
     assert "\x1b" not in plain
     rich = mv.render_grouped_frame(payload, view="rich", color=True, width=120, expand=True)
-    assert rich.count(f"\x1b[{monitor_layout.RICH_SGR['ok']}m+12.50\x1b[0m") == 2  # M1
+    assert rich.count(f"\x1b[{monitor_layout.RICH_SGR['ok']}m+12.50\x1b[0m") == 1  # M1
     monkeypatch.setenv("NO_COLOR", "1")
     assert "\x1b" not in mv.render_grouped_frame(payload, view="rich", color=True, width=120, expand=True)
 
@@ -834,18 +826,17 @@ def test_a_bounded_frame_counts_exactly_the_lines_it_hides(frame, height):
 
 
 
-def test_c1_soonest_exhaust_header_says_exhausted_for_a_fresh_zero():
+def test_fresh_zero_is_out_in_pools():
     from peerhub.cli.monitor_expanded import render_expanded_frame
 
-    label = next(line for line in render_expanded_frame(_frame(0), view="plain", width=120).splitlines()
-                 if "QUOTA [" in line)
-    assert "ag G-7D 0% exhausted" in label
+    row = pool_line(render_expanded_frame(_frame(0), view="plain", width=120), "ag", "G-7D")
+    assert {"out", "0%"} <= set(row.split()) and "OUT/" in row
 
 
-@pytest.mark.parametrize("rem,elapsed,expected", [(0.25, 0, "past forecast"),
-                                                  (0.25, 60, "past forecast"),
-                                                  (0.0, 0, "exhausted")])
-def test_elapsed_forecast_is_not_measured_exhaustion(frame, rem, elapsed, expected):
+@pytest.mark.parametrize("rem,elapsed,expected_pair", [(0.25, 0, "past est./"),
+                                                  (0.25, 60, "past est./"),
+                                                  (0.0, 0, "OUT/")])
+def test_elapsed_forecast_is_not_measured_exhaustion(frame, rem, elapsed, expected_pair):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     frame["selected_groups"] = ["capacity"]
@@ -855,11 +846,7 @@ def test_elapsed_forecast_is_not_measured_exhaustion(frame, rem, elapsed, expect
     item["observed_at"] = datetime.fromtimestamp(970, timezone.utc).isoformat()
     item["measurements"].update(window_started_at=883, resets_at=1100)  # C1: a positive forecast passed at 999.
     rendered = render_grouped_frame(frame, view="plain", width=160, unicode=False)
-    assert expected in next(line for line in rendered.splitlines() if "soonest exhaust:" in line)
-    lines = rendered.splitlines()
-    at = next(i for i, line in enumerate(lines) if "PEER POOL" in line)
-    row = next(line for line in lines[at + 1:] if "cx 5h" in line)
-    assert ("past est./" if rem else "OUT/") in row  # M4
+    assert expected_pair in pool_line(rendered, "cx", "5h")
 
 
 def _frame(remaining, credits=None):
@@ -878,12 +865,10 @@ def _frame(remaining, credits=None):
                                              (0.0, "0%"), (0.01, "1%"), (1.0, "100%")])
 def test_less_than_one_percent_is_never_shown_as_zero(remaining, shown):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
-    plain = render_grouped_frame(_frame(remaining), view="plain", width=100, height=24).splitlines()
-    rows = [ln for ln in plain if ln.startswith("ag ")]  # the QUOTA row (a POOLS row starts with a space)
-    assert shown in [cell.rstrip("!") for cell in rows[0].split()]  # G7
-    rich = render_grouped_frame(_frame(remaining), view="rich", color=False, width=100, height=24).splitlines()
-    pools, detail = [ln.split() for ln in rich if ln.startswith(" ag ")]
-    assert pools[5].rstrip("!") == detail[5].rstrip("!") == shown
+    for view in ("plain", "rich"):
+        screen = render_grouped_frame(_frame(remaining), view=view, color=False, width=100, height=24)
+        row = pool_line(screen, "ag", "G-7D")
+        assert shown in [cell.rstrip("!") for cell in row.split()]
 
 
 @pytest.mark.parametrize("remaining,shown", [(0.0, "0%"), (0.000001, "<0.01%"), (0.0009, "0.09%"),
@@ -893,6 +878,7 @@ def test_less_than_one_percent_is_never_shown_as_zero(remaining, shown):
 def test_peer_and_capacity_remainders_agree_without_changing_raw_frame(remaining, shown, width, unicode_mode):
     import copy
     from peerhub.cli.monitor_sections import group_lines
+    from peerhub.cli.monitor_view import render_grouped_frame
 
     frame = _frame(remaining)
     peer_group = {"data": {"peers": [{"peer_id": "ag", "quota": {
@@ -900,9 +886,10 @@ def test_peer_and_capacity_remainders_agree_without_changing_raw_frame(remaining
     }}]}}
     frame["groups"]["peers"] = peer_group
     before = copy.deepcopy(frame)
-    for group_id in ("peers", "capacity"):
-        lines, _ = group_lines(group_id, frame["groups"][group_id], width=width, unicode=unicode_mode)
-        assert shown in "\n".join(lines)
+    lines, _ = group_lines("peers", peer_group, width=width, unicode=unicode_mode)
+    assert shown in "\n".join(lines)
+    screen = render_grouped_frame(frame, view="plain", width=width, unicode=unicode_mode, expand=True)
+    assert shown in [cell.rstrip("!") for cell in pool_line(screen, "ag", "G-7D").split()]
     assert frame == before
 
 
@@ -912,7 +899,7 @@ def test_reset_credits_line_uses_relative_time():
     out = render_grouped_frame(_frame(0.5, [credit]), view="plain", width=100, height=24)
     assert "cx reset credits: 2 | soonest in 8d22h [MEASURED] | 1970-01-09 22:16:40Z" in out
     rich = render_grouped_frame(_frame(0.5, [credit]), view="rich", color=False, width=100, height=24)
-    assert " cx reset credits: 2 · soonest in 8d22h [MEASURED] · 1970-01-09 22:16:40Z" in rich.splitlines()
+    assert "cx reset credits: 2 · soonest in 8d22h [MEASURED] · 1970-01-09 22:16:40Z" in rich.splitlines()
 
 
 @pytest.mark.parametrize("used,expected_state,alert", [(0.10, "on_pace", False), (0.60, "threat", True),
@@ -933,8 +920,7 @@ def test_exhaustion_alert_requires_within_window_risk(used, expected_state, aler
     item["measurements"].update(window_started_at=0, resets_at=1000)  # C1
     before = copy.deepcopy(frame)
     rendered = render_grouped_frame(frame, view="plain", width=160, unicode=False)
-    assert ("soonest exhaust:" in rendered) == alert
-    row = next(line for line in rendered.splitlines() if line.startswith("ag G-7D"))
+    row = pool_line(rendered, "ag", "G-7D")
     pair = next(cell for cell in row.split() if "/" in cell)
     if used == 1:
         assert pair.startswith("OUT/")
@@ -964,9 +950,9 @@ def test_capacity_short_codes_profiles_and_staleness(quota_visual_frame):
     quota_visual_frame["groups"]["capacity"]["data"]["observations"][-3]["age_seconds"] = 8 * 86400
     rich = render_grouped_frame(quota_visual_frame, view="rich", width=180)
     # C1/G: one state vocabulary and shared columns; evidence and drift still have detail notes.
-    for code in ("STALE:window", "PROBE:8d", "DRIFT:ag,cc,cx", "FAMILY"):
+    for code in ("evidence STALE", "cc probe error", "DRIFT ag: version_drift", "FAMILY"):
         assert code in rich and code in render_grouped_frame(quota_visual_frame, view="plain", width=180)
-    assert "ag P-5H evidence ERROR" in rich
+    assert "evidence ERROR" in rich
     assert rich.count("next: peerhub observation refresh") == 1
     assert "next: peerhub observation refresh --peers ag cc" in rich
     assert lookup_lessons("STALE:window")
@@ -981,7 +967,9 @@ def test_drift_footer_includes_unknown_pool_reason(quota_visual_frame):
     for view in ("plain", "rich"):
         lines = render_grouped_frame(quota_visual_frame, view=view, width=180).splitlines()
         footer = [line for line in lines if line.startswith("Coverage:")]
-        assert len(footer) == 1 and "DRIFT:ag" in footer[0]  # the plain frame's `Guide:` line (#414) follows it
+        assert len(footer) == 1
+        pools = "\n".join(lines).split("POOLS ", 1)[1].split("PEERS ", 1)[0]
+        assert "DRIFT ag: unknown_pool" in pools
 
 
 @pytest.mark.parametrize("height", [None, 40])
@@ -1024,7 +1012,8 @@ def _cx_plan_frame(absent_state="ABSENT", peer_quota=None):
 def test_not_reported_pool_is_hidden_but_peer_keeps_reported_quota():
     from peerhub.cli.monitor_view import render_grouped_frame
     rendered = render_grouped_frame(_cx_plan_frame(), view="plain", unicode=False, width=120, expand=True)
-    assert "X-5H" not in rendered
+    assert not any(line.startswith(" cx X-5H ") for line in rendered.splitlines())
+    assert "cx X-5H not reported (plan prolite)" in rendered
     assert "quota: 89% (X-7D)" in rendered and "plan prolite: no 5h window" not in rendered
     assert "incomplete" not in rendered
 
@@ -1039,9 +1028,12 @@ def test_all_pools_not_reported_is_question_mark_never_full():
 
 
 def test_aged_not_reported_pool_is_question_mark_with_refresh_hint():
-    from peerhub.cli.monitor_view import render_grouped_frame
-    rendered = render_grouped_frame(_cx_plan_frame(absent_state="STALE"), view="plain", unicode=False, width=120, expand=True)
-    assert "cx X-5H ? not reported (plan prolite), aged" in rendered
+    from peerhub.cli.monitor_view import document_rows
+    rows = document_rows(_cx_plan_frame(absent_state="STALE"), view="plain", unicode=False, width=120, expand=True)
+    child = next(row for row in rows if row.kind == "row" and row.id.endswith(":X-5H"))
+    assert {"aged", "?"} <= set(child.text.split())
+    rendered = "\n".join(row.text for row in rows)
+    assert "evidence ABSENT | not reported (plan prolite)" in rendered
     assert rendered.count("next: peerhub observation refresh") == 1
     assert "next: peerhub observation refresh --peers cx" in rendered
     assert "STALE:window" not in rendered
@@ -1054,7 +1046,7 @@ def test_g_even_burn_ignores_a_zero_length_window():
     item = reading("cx", "X-0H", .5, 0)
     item["payload"]["window_started_at"] = item["payload"]["resets_at"]
     rows = pool_cells(render_grouped_frame(frame(item), width=120, expand=True), "X-0H")
-    assert len(rows) == 2 and all("|" not in row[1] for row in rows)
+    assert len(rows) == 1 and "|" not in rows[0][1]
 
 
 def test_pipe_output_is_compact_static_and_has_no_input(monkeypatch):

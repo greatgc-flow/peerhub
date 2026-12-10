@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.cli import app, monitor
-from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.core.migrations import get_migration_registry
 from peerhub.extensions import lead_sessions, monitor_read_model, monitor_system, profile_stats
 from tests.communication.diag.test_monitor_expand_rich import heads
@@ -64,13 +64,12 @@ def monitor_cli(monkeypatch, capsys, tmp_path: Path):
 def test_system_band_bars_and_floor_tick(samples):
     payload = {"groups": {"system": monitor_system.system_group("fixture.db")}}
     lines = render_grouped_frame(payload, width=100).splitlines()
-    assert lines[0].endswith("PeerHub 0.31.0")
+    assert lines[0].startswith("PeerHub 0.31.0") and lines[1] == "DB unknown unknown"
     assert "RAM 6.6/32G free [####|.................] ok" in lines[2]
     assert "CPU 33% [#####......|..] warn 80%" in lines[2]
     assert "DISK 260/1900G free [###...................]" in lines[3]
-    short = render_grouped_frame(payload, width=100, height=3).splitlines()  # SYSTEM keeps its summary line while it fits (D1)
-    assert "RAM ok" in short[0] and short[0].endswith("PeerHub 0.31.0")
-    assert all("SYSTEM" not in line for line in short)
+    short = render_grouped_frame(payload, width=100, height=3).splitlines()
+    assert short == lines[:2]
 
 
 @pytest.mark.parametrize("width", [38, 39, 40, 41, 42])
@@ -81,10 +80,12 @@ def test_rich_ram_fallback_keeps_priority_over_clock(width: int):
         "groups": {"system": {"data": {"version": "0.32.0", "ram_free_gb": 0.1, "ram_total_gb": 32}}},
     }
     screen = render_grouped_frame(payload, width=width, height=3, view="rich")
-    verdict = screen.splitlines()[0]
-    assert "SYSTEM" not in heads(screen)
-    assert "RAM ! low" in verdict and "PeerHub 0.32.0" in verdict
-    assert "23:31Z" not in verdict and "23:31Z" in screen.splitlines()[1]
+    header = screen.splitlines()
+    assert len(header) == 2 and header[0].startswith("PeerHub 0.32.0")
+    assert header[1] == "DB unknown unknown"
+    assert "RAM" not in screen
+    host = render_grouped_frame(payload, width=width, view="rich", expand=True)
+    assert "RAM 0.1/32G" in host
 
 
 def test_live_cpu_sample_never_blocks(samples, monitor_cli):
@@ -135,7 +136,8 @@ def test_system_fits_after_alerts_and_pools(samples, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["selected_groups"].append("system")
     screen = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(screen)[:3] == ["POOLS", "RUNNING", "SYSTEM"]
+    assert heads(screen)[:4] == ["POOLS", "RUNNING", "RECENT", "SYSTEM"]
+    assert "1 running" in screen.splitlines()[0]
 
 
 def test_json_all_includes_system(samples, monitor_cli):
@@ -243,15 +245,17 @@ def test_sections_cut_by_priority(samples, token_rows, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["_usable_rows"] = token_rows
     full = render_grouped_frame(payload, width=100, expand=True)
-    assert heads(full)[:6] == ["POOLS", "RUNNING", "SYSTEM", "RECENT", "LEADS", "TOKENS"]
+    assert heads(full)[:6] == ["POOLS", "RUNNING", "RECENT", "SYSTEM", "LEADS", "TOKENS"]
     short = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(short)[:3] == ["POOLS", "RUNNING", "SYSTEM"]
-    assert "TOKENS" not in heads(short)
+    assert heads(short)[:4] == ["POOLS", "RUNNING", "RECENT", "SYSTEM"]
+    assert "gemini-api" not in short
     assert "PeerHub 0.31.0" in short.splitlines()[0]
-    heights = {section: min(height for height in range(1, 60) if section in heads(
-        render_grouped_frame(payload, width=100, height=height, expand=not adaptive, adaptive=adaptive)))
-               for section in ("LEADS", "TOKENS")}
-    assert heights["LEADS"] < heights["TOKENS"]
+
+    folded = [row for row in document_rows(payload, width=100, adaptive=adaptive) if row.group == "tokens"]
+    assert [(row.id, row.fold) for row in folded] == [("head:tokens", "closed")]
+    opened = document_rows(payload, width=100, adaptive=adaptive, folds={"tokens": True})
+    assert any(row.group == "tokens" and row.fold == "open" for row in opened)
+    assert any(row.group == "tokens" and "ga.effort" in row.text and "gemini-api" in row.text for row in opened)
 
 
 

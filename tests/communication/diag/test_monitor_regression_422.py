@@ -28,7 +28,7 @@ def test_active_work_survives_history_pressure(width, style, expand):
     activity["asks"].extend(ended(f"history-{i}", i) for i in range(monitor_recent_view.RECENT_EXPAND * 2))
     screen = mv.render_grouped_frame(payload, view=style, unicode=style == "rich", width=width, height=32, expand=expand)  # M9/G8 add quota lines.
     heads = head_names(screen)
-    assert screen.splitlines()[0].startswith("ATTN") and "RUNNING" in heads
+    assert "ATTN" in screen.splitlines()[0] and "RUNNING" in heads
     after_running = screen.split("RUNNING", 1)[1]
     next_heading = r"\n(?:── |-- )?(?:" + "|".join(map(re.escape, monitor_legend.FRAME_HEADS)) + r") "
     running = re.split(next_heading, after_running, maxsplit=1)[0]
@@ -36,7 +36,7 @@ def test_active_work_survives_history_pressure(width, style, expand):
     if "RECENT" in heads:
         assert heads.index("RUNNING") < heads.index("RECENT")
     if expand:
-        assert "[DB:env]" in screen.splitlines()[1]
+        assert screen.splitlines()[1].startswith("DB env ")
 
 
 @pytest.mark.parametrize("width", [60, 118])
@@ -61,15 +61,17 @@ def test_expanded_history_restores_finished_and_sampled_superseded_rows(width, s
 @pytest.mark.parametrize("width", [60, 118])
 @pytest.mark.parametrize("style", ["plain", "rich"])
 @pytest.mark.parametrize("expand", [False, True])
-def test_unavailable_pools_and_reasons_are_hidden(width, style, expand):
+def test_unavailable_windows_are_omitted_and_explained_in_expanded_pools(width, style, expand):
     payload = na_payload(selected_groups=["capacity"])
     observations = payload["groups"]["capacity"]["data"]["observations"]
     next(obs for obs in observations if obs["pool_ref"].endswith(":C-5H"))["reason"] = DISABLED_REASON
     screen = mv.render_grouped_frame(payload, view=style, unicode=style == "rich", width=width,
                                      expand=expand)
-    pools = screen.split("POOLS ", 1)[1].split("QUOTA [", 1)[0]
-    assert pools.startswith("2 ")
-    assert all(text not in screen for text in ("C-5H", "X-30D", "not reported (plan prolite)", DISABLED_REASON))
+    assert "POOLS 2 " in screen and "QUOTA [" not in screen
+    rows = mv.document_rows(payload, view=style, unicode=style == "rich", width=width, expand=expand)
+    assert not any(row.id.endswith((":C-5H", ":X-30D")) for row in rows if row.kind == "row")
+    for reason in (DISABLED_REASON, "not reported (plan prolite)"):
+        assert (reason in " ".join(screen.split())) is expand
 
 
 @pytest.mark.parametrize("width", [64, 118])
@@ -89,6 +91,10 @@ def test_only_newest_ask_uses_live_session_context(width, style, expand, peer):
          "telemetry": {"context": {**session(tokens=71_000, pct=7.0)["context"], "observed_at": NOW - 60}}},
     ]}}
     screen = mv.render_grouped_frame(payload, view=style, unicode=style == "rich", width=width, expand=expand)
+    if not expand:
+        assert "RECENT 2" in screen and not recent_rows(screen)
+        rows = mv.document_rows(payload, view=style, unicode=style == "rich", width=width, folds={"recent": True})
+        screen = "\n".join(row.text for row in rows)
     lines = recent_rows(screen)
     start = next(i for i, line in enumerate(lines) if " new " in line)
     prior = next(line for line in lines if " old " in line)

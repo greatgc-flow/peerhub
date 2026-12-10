@@ -61,7 +61,7 @@ def test_fable_is_nested_and_blocked_by_fresh_common_pool_showing_the_parents_le
     before = deepcopy(frame)
     screen = mv.render_grouped_frame(frame, view=view, expand=expand, unicode=unicode, color=True, width=160)
     rows = pool_rows(screen, "F-7D")
-    assert len(rows) == (2 if expand else 1)  # POOLS and QUOTA use the same dependency state
+    assert len(rows) == 1  # both modes use the same POOLS row
     # #394: effective left = the lower of the two (0% of the parent); the pool's own 26% stays in the POOLS note
     assert all("blocked" in row.split() and format_left_percent(0) in row.split() and "OUT/5h28m" in row.split()
                for row in rows)
@@ -133,10 +133,13 @@ def test_hidden_unavailable_pools_preserve_blocked_dependency(view, expand, reas
     frame["_human_observations"].append(omitted)
     before = deepcopy(frame)
     hidden = mv.render_grouped_frame(frame, view=view, expand=expand, width=180)
-    assert expected not in hidden
-    assert "C-30D" not in hidden
-    if view == "rich" or not expand:
-        assert "C-7D out" in hidden and "blocked" in pool_rows(hidden, "F-7D")[0]
+    for name in ("C-5H", "C-30D"):
+        lines = pool_rows(hidden, name)
+        if expand:
+            assert len(lines) == 1 and lines[0].startswith(f"cc {name} {expected}")
+        else:
+            assert not lines and name not in hidden and expected not in hidden
+    assert "C-7D out" in hidden and "blocked" in pool_rows(hidden, "F-7D")[0]
     assert frame == before
 
 

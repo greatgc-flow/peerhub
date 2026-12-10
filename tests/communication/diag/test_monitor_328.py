@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -183,7 +184,7 @@ def test_history_is_kept_in_the_store(store):
     store.measured("cx", "X-7D", age=30, **CX)
     store.capacity()
     import sqlite3
-    with sqlite3.connect(store.db) as c:
+    with closing(sqlite3.connect(store.db)) as c:
         assert c.execute("SELECT COUNT(*) FROM observations WHERE resource_pool_ref IS NULL").fetchone()[0] == 1
 
 
@@ -203,9 +204,8 @@ def test_superseded_failure_shows_no_probe_note_in_compact_or_expanded(store, ca
 def test_unsuperseded_failure_still_shows_probe_note(store, capsys):
     store.measured("cx", "X-7D", age=7200, **CX)
     store.add("cx", None, "ERROR", age=79200 // 100, **CX)
-    out = snapshot(store, capsys, "--expand")
-    assert "PROBE" in out
-    assert "probe error" in snapshot(store, capsys)
+    for flags in ((), ("--expand",)):
+        assert "cx probe error" in snapshot(store, capsys, *flags)
 
 
 # ---- A: disabled agy bucket -----------------------------------------------------------------
@@ -228,16 +228,22 @@ def test_disabled_bucket_is_hidden_at_each_width(width, expand):
     payload = _payload([], [pool("ag", "3P-7D", 0.0, pace=66.7, reset=7080), disabled],
                        selected_groups=["capacity"])
     screen = render_grouped_frame(payload, view="plain", unicode=False, width=width, expand=expand)
-    assert "3P-5H" not in screen and DISABLED not in screen
+    assert not any(line.startswith((" ag 3P-5H", "    └─ 3P-5H", "    `- 3P-5H")) for line in screen.splitlines())
+    notes = [line for line in screen.splitlines() if "3P-5H" in line]
+    if expand:
+        assert len(notes) == 1 and notes[0].startswith("ag 3P-5H disabled by provider")
+    else:
+        assert not notes
     weekly_rows = [line for line in screen.splitlines() if line.lstrip().startswith("ag 3P-7D ")]
-    assert len(weekly_rows) == (2 if expand else 1)
-    assert all("out" in line.split() for line in weekly_rows)
+    assert len(weekly_rows) == 1 and "out" in weekly_rows[0].split()
 
 
 def test_disabled_bucket_is_hidden_in_monitor_and_kept_in_json(store, capsys):
     disabled_store(store)
     assert "3P-5H" not in snapshot(store, capsys)
-    assert "3P-5H" not in snapshot(store, capsys, "--expand")
+    expanded = snapshot(store, capsys, "--expand")
+    notes = [line for line in expanded.splitlines() if "3P-5H" in line]
+    assert len(notes) == 1 and notes[0].startswith("ag 3P-5H disabled by provider:")
     main(["--db", str(store.db), "monitor", "--snapshot", "--json"])
     items = json.loads(capsys.readouterr().out)["groups"]["capacity"]["data"]["observations"]
     item = next(o for o in items if o["pool_ref"] == "quota:ag:3P-5H")
@@ -259,8 +265,7 @@ def test_old_disabled_fact_ages_to_stale_not_a_fresh_na(store, capsys):
     item = next(o for o in items if o["pool_ref"] == "quota:ag:3P-5H")
     assert item["state"] == "STALE" and item["stored_state"] == "ABSENT" and item["measurements"] is None
     assert "3P-5H" not in snapshot(store, capsys)  # #374: an aged 5-hour pool with no value never binds
-    line = row_with(snapshot(store, capsys, "--expand"), "3P-5H")
-    assert "n/a" not in line and format_left_percent(1.0) not in line
+    assert "3P-5H" not in snapshot(store, capsys, "--expand")
 
 
 def test_compact_refresh_hint_only_names_pools_with_a_last_reading():

@@ -1,32 +1,48 @@
-OK                                                                                                               00:16Z
-PeerHub Monitor | [DB:unknown] | quota age 30s
-── ATTN details | 0 alerts ────────────────────────────────────────────────────────────────────────────────────────────
-none
-DB:unknown (path unknown)
-DB read OK; schema ?; size ? bytes; read 1970-01-01 00:16Z
+PeerHub | 00:16Z | ? running | leads ?/? | 0 alerts
+DB unknown ok
+path ?
+schema  ?
+size    ?
+read    1970-01-01 00:16Z | ok
 POOLS 8    STATE                                            LEFT      PACE(pp)  MARGIN    EXH/RESET  FAMILY  use first
  ag P-3H   low    ▍|░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    1%!     +2.84     -1h30m    30m/2h!    ?
+  low · 1% left, pace +2.84 pp
+  age 30s · captured 1970-01-01T00:16:10+00:00 · expires ?
+  reset 1970-01-01 02:16:40Z
  ag P-1H   ok     ████████████████████████████████████████  100%      —         —         —/2h       ?
+  ok · 100% left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
  ag P-2H   ok     ████████████████████░░░░░░░░░░░░░░░░░░░░   50%      —         —         —/2h       ?
+  ok · 50% left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
  ag P-5H   ?      ────────────────────────────────────────     —      —         —         —/2h       ?
+  ? · ? left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
+  evidence ERROR
+  next: see refresh under POOLS
  ag P-6H   ?      ────────────────────────────────────────     —      —         —         —/2h       ?
+  ? · ? left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
+  evidence UNKNOWN
+  next: see refresh under POOLS
  ag P-7H   aged   ████████████████████████████████░░░░░░░░   80% ~0m  —         —         —/2h       ?
+  aged · 80% left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
+  evidence STALE
+  next: see refresh under POOLS
  ag P-8H   ok     ████████████████████████████████████░░░░   90%      —         —         —/2h       ?
+  ok · 90% left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
  ag P-4H   out    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    0%      —         —         OUT/2h     ?
+  out · 0% left, pace — pp
+  age 30s · captured ? · expires ?
+  reset 1970-01-01 02:16:40Z
 cc probe error (?)
 next: peerhub observation refresh --peers ag cc | last observed: ag:P-7H
-── QUOTA [OK] | measured remaining | soonest exhaust: ag P-4H 0% exhausted ────────────────────────────────────────────
-PEER POOL  STATE                                            LEFT      PACE(pp)  MARGIN    EXH/RESET  FAMILY  AGE
-ag P-3H    low    ▍|░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    1%!     +2.84     -1h30m    30m/2h!    ?       30s
-   P-1H    ok     ████████████████████████████████████████  100%      —         —         —/2h       ?       30s
-   P-2H    ok     ████████████████████░░░░░░░░░░░░░░░░░░░░   50%      —         —         —/2h       ?       30s
-   P-5H    ?      ────────────────────────────────────────     —      —         —         —/2h       ?       30s
-   P-6H    ?      ────────────────────────────────────────     —      —         —         —/2h       ?       30s
-   P-7H    aged   ████████████████████████████████░░░░░░░░   80% ~0m  —         —         —/2h       ?       30s
-   P-8H    ok     ████████████████████████████████████░░░░   90%      —         —         —/2h       ?       30s
-   P-4H    out    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    0%      —         —         OUT/2h     ?       30s
-ag P-5H evidence ERROR
-ag P-6H evidence UNKNOWN
-ag PROBE:34m last observed P-7H; STALE:window
-cc PROBE:2h57m PROBE:unknown
 Coverage: partial

@@ -35,16 +35,19 @@ def test_pools_use_parent_pace_keep_the_tree_and_cap_the_tail(view: str, expand:
     original = deepcopy(payload)
     render = {"view": view, "unicode": view == "rich", "expand": expand, "width": 100}
     screen = mv.render_grouped_frame(payload, **render)
-    pools = screen.split("QUOTA [", 1)[0].split(monitor_legend.FRAME_SECTIONS["pools"], 1)[1]
+    rows = mv.document_rows(payload, adaptive=False, **render)
+    pools = "\n".join(row.text for row in rows if row.group == "pools")
     direction = 1 if monitor_format.POOLS_USE_FIRST_ASCENDING else -1
     expected = [row[1] for row in sorted(known, key=lambda row: (direction * row[3], *row[:2]))]
     expected.extend(("U-7D", "E-7D", "C-7D", "C-5H", "F-7D", "O-7D"))
-    shown = re.findall(r"(?m)^ +(?:\S+ +)?([A-Z]+-(?:7D|5H))(?= +)", pools)
+    shown = [row.id.rsplit(":", 1)[-1] for row in rows if row.group == "pools" and row.kind == "row"]
     assert shown == (expected if expand else expected[:7])
     assert (re.findall(r"(?m)^\+(\d+) pools \((\d+) families\)", pools) ==
             ([] if expand else [("4", "2")]))
     assert ("needs C-7D" in pools) == expand
-    assert "ATTN 1" in screen and "pool_out: cc C-5H" in screen
+    assert "ATTN 1" in screen.splitlines()[0]
+    alerts = rows[0].details
+    assert any("pool_out: cc C-5H" in line for line in alerts)
     assert payload == original
 
 
@@ -78,15 +81,11 @@ def test_quota_groups_peers_and_families_by_pools_rank(view: str) -> None:
                             pool("ag", "G-7D", .50, pace=-20), pool("cx", "X-7D", .50, pace=-30)])
     for expand in (False, True):
         screen = mv.render_grouped_frame(payload, view=view, unicode=True, expand=expand, width=140)
-        heads = monitor_legend.FRAME_SECTIONS
-        pools = screen.split("QUOTA [", 1)[0].split(heads["pools"], 1)[1]
+        assert "QUOTA [" not in screen
+        pools = screen.split("POOLS ", 1)[1]
         assert re.findall(r"(?m)^ +(?:\S+ +)?([A-Z]+-(?:30D|7D|5H)) +", pools) == [
             "X-7D", "G-7D", "G-5H", "C-7D", "A-7D", "X-30D"]
-        if expand:
-            quota = screen.split(heads["capacity"], 1)[1].split(heads["peers"], 1)[0]
-            assert re.findall(r"(?m)^ *(?:(\w+) +|([└├]─) )?([A-Z]+-(?:30D|7D|5H)) +", quota) == [
-                ("cx", "", "X-7D"), ("", "", "X-30D"), ("ag", "", "G-7D"), ("", "└─", "G-5H"),
-                ("", "", "A-7D"), ("cc", "", "C-7D")]
+
 
 
 def test_quota_does_not_nest_ag_weekly_families_without_cap_evidence() -> None:
@@ -125,12 +124,12 @@ def test_quota_nests_same_named_windows_under_their_own_accounts(view: str) -> N
     ]
     payload = _payload([], observations)
     screen = mv.render_grouped_frame(payload, view=view, unicode=True, expand=True, width=140)
-    pools, quota = screen.split("QUOTA [", 1)
+    assert "QUOTA [" not in screen
+    pools = screen.split("POOLS ", 1)[1]
     # Rows of two accounts that share peer and pool carry the account (`a:C-7D`), as the LEFT step legend names them.
     pattern = r"(?m)^ *(?:cc +)?(└─ )?(?:[a-z]+:)?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
     expected = [("", "C-7D", "80"), ("└─ ", "C-5H", "40"), ("", "C-7D", "60"), ("└─ ", "C-5H", "20")]
     assert re.findall(pattern, pools) == expected
-    assert re.findall(pattern, quota) == expected
 
 
 @pytest.mark.parametrize("layout", ["compact", "expand", "adaptive"])
