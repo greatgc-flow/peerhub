@@ -22,8 +22,14 @@ A6 also takes merged_b. Set tradeoffs to a task-to-owner-approval map for read
 or byte increases. `merged-b` takes the operator's merge JSON with
 reviewed_sha, reviewed_tree, merged_sha and merged_tree. Its --review is a full B
 capture or a JSON index with capture, plus optional annotation_captures and
-verdicts from B1. Use --merged-capture for a sealed recapture, or --frames for
-native evidence when recapturing. A recapture is retained at OUT/capture for
+verdicts in review order (B1 batches, then B3 rounds, then any --verdict inputs).
+The latest verdict matching the current visual identity wins. The proof lists
+earlier verdicts in superseded.jsonl. Use --waivers FILE with a JSON list of
+{case, defect, issue, reason} for reviewed defects approved for release. Each
+waiver must match a winning defect by exact case and defect ID, give a non-empty
+reason and reference an issue such as "#877". The proof seals the waiver file
+and records its SHA-256. Use --merged-capture for a sealed recapture, or --frames
+for native evidence when recapturing. A recapture is retained at OUT/capture for
 replay with --merged-capture. --read-root publishes the pending F0a packet.
 """
 from __future__ import annotations
@@ -444,10 +450,16 @@ def _annotation_paths(paths: Sequence[Path], captures: list[Capture], columns: l
                         or meta["defects"]):
                     raise ValueError("field annotation source or instance provenance mismatch")
                 audit._rule(row["rule"])
-            elif (row["case"] != case or row["sources"] != expected_sources
-                  or evidence["line"] != packet_lines[line] or row["verdict"] not in {"pass", "defect"}
-                  or (row["verdict"] == "pass") != (row["finding"] is None)):
-                raise ValueError("invalid visual annotation provenance")
+            else:
+                finding = row["finding"]
+                if (row["case"] != case or row["sources"] != expected_sources
+                        or evidence["line"] != packet_lines[line] or row["verdict"] not in {"pass", "defect"}
+                        or (row["verdict"] == "pass") != (finding is None)):
+                    raise ValueError("invalid visual annotation provenance")
+                if finding is not None and (not isinstance(finding, dict) or finding.keys() != {"id", "detail"}
+                                            or not audit._identifier(finding["id"])
+                                            or not isinstance(finding["detail"], str) or not finding["detail"].strip()):
+                    raise ValueError("invalid defect finding")
             yield capture, seal, row
 
 
@@ -641,24 +653,76 @@ def _sha_sensitive(capture: Capture, case_id: str) -> bool:
             or sha[:7] in audit.json_bytes(capture.evidence(case_id)).decode().lower())
 
 
-def _visual_notes(paths: Sequence[Path], captures: list[Capture]) -> dict[str, tuple[Capture, str, dict[str, Any]]]:
+VisualNote = tuple[Capture, str, dict[str, Any]]
+WaiverKey = tuple[str, str]
+
+
+def _visual_notes(paths: Sequence[Path], captures: list[Capture]) -> dict[str, VisualNote]:
     return _index(_annotation_paths(paths, captures, audit.B_COLUMNS), lambda item: item[2]["case"]["id"])
 
 
+def _load_waivers(path: Path) -> tuple[dict[WaiverKey, dict[str, str]], bytes]:
+    raw = audit._checked_path(path, directory=False).read_bytes()
+    rows = audit.load_json(raw)
+    if not isinstance(rows, list):
+        raise ValueError("visual waivers must be a JSON list")
+    for row in rows:
+        if (not isinstance(row, dict) or row.keys() != {"case", "defect", "issue", "reason"}
+                or any(not isinstance(value, str) or not value.strip() for value in row.values())
+                or not audit._identifier(row["defect"]) or not re.fullmatch(r"#[1-9][0-9]*", row["issue"])):
+            raise ValueError("invalid visual waiver: expected case, defect, #issue and non-empty reason")
+    return _index(rows, lambda row: (row["case"], row["defect"])), raw
+
+
+def _verdict_evidence(entry: VisualNote) -> dict[str, str]:
+    capture, seal, note = entry
+    result = {"capture_sha256": capture.seal, "ingest_sha256": seal,
+              "source_sha": capture.meta["source_sha"], "verdict": note["verdict"]}
+    if note["finding"] is not None:
+        result["defect"] = note["finding"]["id"]
+    return result
+
+
+def _covered_verdict(entry: VisualNote, waivers: dict[WaiverKey, dict[str, str]],
+                     used_waivers: set[WaiverKey]) -> dict[str, Any] | None:
+    evidence: dict[str, Any] = _verdict_evidence(entry)
+    if evidence["verdict"] == "pass":
+        return evidence
+    key = (entry[2]["case"]["id"], evidence["defect"])
+    if key not in waivers:
+        return None
+    used_waivers.add(key)
+    evidence["waiver"] = waivers[key]
+    return evidence
+
+
 def _reviewed_coverage(reviewed: Capture, verdicts: Sequence[Path], partitions: list[Capture],
-                       baseline: Sequence[Path]) -> dict[str, dict[str, str]]:
-    inherited = _visual_notes(baseline, partitions)
-    exact = _visual_notes(verdicts, [reviewed])
+                       baseline: Sequence[Path], waivers: dict[WaiverKey, dict[str, str]],
+                       used_waivers: set[WaiverKey]) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
+    histories: dict[str, list[VisualNote]] = defaultdict(list)
+    for paths, captures in ((baseline, partitions), (verdicts, [reviewed])):
+        for path in paths:
+            for case_id, entry in _visual_notes([path], captures).items():
+                histories[case_id].append(entry)
     result = {}
-    for case_id, (capture, seal, note) in {**inherited, **exact}.items():
-        if (case_id in reviewed.cases and _same_contract(capture, reviewed) and note["verdict"] == "pass"
-                and _visual_identity(capture, case_id) == _visual_identity(reviewed, case_id)
-                and (capture.meta["source_sha"] == reviewed.meta["source_sha"] or not _sha_sensitive(capture, case_id))):
-            result[case_id] = {"capture_sha256": capture.seal, "ingest_sha256": seal,
-                               "source_sha": capture.meta["source_sha"]}
+    superseded = []
+    for case_id in sorted(reviewed.cases):
+        identity = _visual_identity(reviewed, case_id)
+        history = histories[case_id]
+        for index in reversed(range(len(history))):
+            capture, seal, _ = history[index]
+            if (not _same_contract(capture, reviewed) or _visual_identity(capture, case_id) != identity
+                    or (capture.meta["source_sha"] != reviewed.meta["source_sha"] and _sha_sensitive(capture, case_id))):
+                continue
+            covered = _covered_verdict(history[index], waivers, used_waivers)
+            if covered is not None:
+                result[case_id] = covered
+            superseded.extend({"case": case_id, **_verdict_evidence(entry), "superseded_by_ingest_sha256": seal}
+                              for entry in history[:index])
+            break
     if result.keys() != reviewed.cases.keys():
         raise ValueError(f"missing clean reviewed visual verdicts: {sorted(reviewed.cases.keys() - result.keys())}")
-    return result
+    return result, superseded
 
 
 def _merge_binding(record: dict[str, Any], git: Path, expect_sha: str) -> dict[str, str]:
@@ -677,8 +741,9 @@ def _merge_binding(record: dict[str, Any], git: Path, expect_sha: str) -> dict[s
     return {"reviewed_sha": reviewed, "reviewed_tree": reviewed_tree, "merged_sha": merged, "merged_tree": merged_tree}
 
 
-def _visual_delta(reviewed: Capture, current: Capture, accepted: dict[str, dict[str, str]],
-                  fresh: dict[str, tuple[Capture, str, dict[str, Any]]], merged_sha: str) -> list[dict[str, Any]]:
+def _visual_delta(reviewed: Capture, current: Capture, accepted: dict[str, dict[str, Any]],
+                  fresh: dict[str, VisualNote], merged_sha: str, waivers: dict[WaiverKey, dict[str, str]],
+                  used_waivers: set[WaiverKey]) -> list[dict[str, Any]]:
     delta = []
     for case_id in sorted(reviewed.cases.keys() | current.cases.keys()):
         if case_id not in current.cases:
@@ -690,22 +755,20 @@ def _visual_delta(reviewed: Capture, current: Capture, accepted: dict[str, dict[
                 and (merged_sha == reviewed.meta["source_sha"] or not _sha_sensitive(reviewed, case_id)))
         item = {"id": case_id, "before_sha256": before, "after_sha256": after}
         if same:
+            if case_id in fresh:
+                raise ValueError(f"merged delta verdict has an unexpected case: {case_id}")
             item.update(status="reuse", verdict=accepted[case_id])
-        elif case_id in fresh and fresh[case_id][2]["verdict"] == "pass":
-            capture, seal, _ = fresh[case_id]
-            item.update(status="reviewed", verdict={"capture_sha256": capture.seal, "ingest_sha256": seal,
-                                                     "source_sha": merged_sha})
+        elif case_id in fresh and (covered := _covered_verdict(fresh[case_id], waivers, used_waivers)) is not None:
+            item.update(status="reviewed", verdict=covered)
         else:
             item["status"] = "pending"
-        if case_id in fresh and same:
-            raise ValueError(f"merged delta verdict has an unexpected case: {case_id}")
         delta.append(item)
     return delta
 
 
 def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, candidate: Path, expect_sha: str,
              out: Path, *, merged_capture: Path | None = None, delta_verdicts: Sequence[Path] = (),
-             frames: Path | None = None, read_root: Path | None = None) -> dict[str, Any]:
+             frames: Path | None = None, read_root: Path | None = None, waivers: Path | None = None) -> dict[str, Any]:
     git, _, _ = audit._checkout(candidate, expect_sha)
     binding = _merge_binding(_json(merge), git, expect_sha)
     review_path = review
@@ -721,7 +784,13 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
     reviewed = _capture(review_path, git, {"B"}, bundle)
     if (reviewed.meta["source_sha"], reviewed.meta["tree"]) != (binding["reviewed_sha"], binding["reviewed_tree"]):
         raise ValueError("review capture does not match the merge receipt")
-    accepted = _reviewed_coverage(reviewed, verdicts, [reviewed, *partitions], baseline)
+    waiver_rows, waiver_bytes = _load_waivers(waivers) if waivers is not None else ({}, None)
+    used_waivers: set[WaiverKey] = set()
+    accepted, superseded = _reviewed_coverage(reviewed, verdicts, [reviewed, *partitions], baseline,
+                                             waiver_rows, used_waivers)
+    ingest_paths = [path.absolute() for path in (*verdicts, *baseline)]
+    if len(set(ingest_paths)) != len(ingest_paths):
+        raise ValueError("the same visual verdict ingest is listed more than once")
     roots = [git, bundle, review_path, *verdicts, *baseline, *delta_verdicts, *(c.root for c in partitions)]
     if merged_capture is not None:
         roots.append(merged_capture)
@@ -746,13 +815,23 @@ def merged_b(bundle: Path, review: Path, verdicts: Sequence[Path], merge: Path, 
         if current is not reviewed and (current.meta["source_sha"], current.meta["tree"]) != (expect_sha, binding["merged_tree"]):
             raise ValueError("recapture does not match the expected squash SHA and tree")
         fresh = _visual_notes(delta_verdicts, [current])
-        delta = _visual_delta(reviewed, current, accepted, fresh, expect_sha)
+        delta = _visual_delta(reviewed, current, accepted, fresh, expect_sha, waiver_rows, used_waivers)
+        # A waiver counts only when the proof row that finally covers the case carries it.
+        used_waivers = {(row["id"], row["verdict"]["defect"]) for row in delta
+                        if isinstance(row.get("verdict"), dict) and "waiver" in row["verdict"]}
+        if unused := waiver_rows.keys() - used_waivers:
+            raise ValueError(f"unused visual waivers: {sorted(unused)}")
         pending = [row["id"] for row in delta if row["status"] == "pending"]
         meta = {**binding, **{name: current.meta[name] for name in CONTRACT}, "status": "hold" if pending else "pass",
                 "review_capture_sha256": reviewed.seal, "capture_sha256": current.seal,
                 "capture_source_sha": current.meta["source_sha"], "count": len(current.cases), "pending": len(pending)}
         files = {"cases.jsonl": audit.json_lines(delta), "assignments.json": audit.json_bytes(pending),
                  "inventory.json": current.files["inventory.json"], "commands.jsonl": current.files["commands.jsonl"]}
+        if superseded:
+            files["superseded.jsonl"] = audit.json_lines(superseded)
+        if waiver_bytes is not None:
+            meta["waivers_sha256"] = audit.digest(waiver_bytes)
+            files["waivers.json"] = waiver_bytes
         if scratch is not None:
             # Keep the original manifest bytes so packet and replay share the seal.
             files.update({f"capture/{name}": data for name, data in current.files.items()})
@@ -911,6 +990,7 @@ def main(argv: list[str] | None = None) -> int:
     merged.add_argument("--expect-sha", required=True)
     for option in ("merged-capture", "frames", "read-root"):
         merged.add_argument(f"--{option}", type=Path)
+    merged.add_argument("--waivers", type=Path, help="JSON waivers for exact reviewed cases and defect IDs")
     for option in ("verdict", "delta-verdict"):
         merged.add_argument(f"--{option}", type=Path, action="append", default=[])
     args = parser.parse_args(argv)
@@ -927,7 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
             case "merged-b":
                 result = merged_b(args.bundle, args.review, args.verdict, args.merge, args.candidate, args.expect_sha,
                                   args.out, merged_capture=args.merged_capture, delta_verdicts=args.delta_verdict,
-                                  frames=args.frames, read_root=args.read_root)
+                                  frames=args.frames, read_root=args.read_root, waivers=args.waivers)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError) as exc:
         print(f"residual view field: {exc}", file=sys.stderr)
         return 1
