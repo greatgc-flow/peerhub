@@ -99,7 +99,9 @@ def test_review_summary_expected_sha(monkeypatch, capsys, trailer, reason):
 
 def test_review_summary_rejects_invalid_expected_sha(capsys):
     assert main(["review", "summary", "unused", "--expect-sha", "HEAD"]) == 2
-    assert capsys.readouterr() == ("", "[invalid_arguments] --expect-sha requires 7 to 40 hexadecimal digits\n")
+    assert capsys.readouterr() == ("", "[invalid_arguments] --expect-sha requires exactly 40 hexadecimal digits\n")
+    assert main(["review", "summary", "unused", "--expect-sha", "a" * 7]) == 2
+    assert capsys.readouterr() == ("", "[invalid_arguments] --expect-sha requires exactly 40 hexadecimal digits\n")
 
 
 def test_review_summary_rejects_duplicate_sha_lines(monkeypatch, capsys):

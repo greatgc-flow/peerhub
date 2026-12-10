@@ -618,7 +618,7 @@ REGISTRY["review_sha_unverified"] = GuidanceEntry(
     why="The review frame omits the Reviewed-SHA line or names a different commit.",
     recover=[{"argv": ["peerhub", "review", "summary", "--expect-sha", "SHA", "PATH"],
               "purpose": "Verify a saved review against the current PR head",
-              "prereqs": "Use the current full PR head SHA and the saved review file path."}],
+              "prereqs": "Get a review of the current PR head, then rerun with its full 40-digit SHA and the saved review file path."}],
     avoid="Reusing a prior review after the PR head changes.",
     docs="docs/commands.md#ask",
     exits=[{"code": 2, "context": "A review's Reviewed-SHA is missing or differs from --expect-sha."}],

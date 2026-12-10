@@ -84,8 +84,8 @@ def run_review_summary(
     """Print ordered summaries once every file has been validated."""
     if expect_sha is not None:
         expect_sha = expect_sha.lower()
-        if not re.fullmatch(_SHA_VALUE, expect_sha):
-            print("[invalid_arguments] --expect-sha requires 7 to 40 hexadecimal digits", file=sys.stderr)
+        if not re.fullmatch(r"(?i)[0-9a-f]{40}", expect_sha):
+            print("[invalid_arguments] --expect-sha requires exactly 40 hexadecimal digits", file=sys.stderr)
             return 2
 
     summaries: list[tuple[str, int, int, int, int, str, str | None]] = []
