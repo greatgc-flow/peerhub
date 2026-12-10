@@ -106,7 +106,7 @@ def test_cross_view_health_equivalence() -> None:
             assert line.startswith(row["action"] + ":")
         else:
             assert f"  {left}  " in line and "PACE(pp)" in plan
-        for screen, count in ((compact, 1), (expanded, 2)):
+        for screen, count in ((compact, 1), (expanded, 1)):
             cells = pool_cells(screen, name)
             assert len(cells) == (0 if name == expired else count)
             assert all((row_cells[0], row_cells[2:6]) == (state, [monitor_left, pace_cell, margin_cell, exhaust_cell])
@@ -135,7 +135,7 @@ def test_cross_view_health_equivalence() -> None:
     expected_pair = f"{monitor_format.missing_pool_fact()}/{expected_reset}"
     assert json_rows[relative_pool]["health"]["effective_reset_in_seconds"] == relative_reset
     assert decision_line(relative_pool).startswith("unknown (refresh:")
-    for screen, count in ((compact, 1), (expanded, 2)):
+    for screen, count in ((compact, 1), (expanded, 1)):
         cells = pool_cells(screen, relative_pool)
         assert len(cells) == count and all(expected_pair in row for row in cells)
 
@@ -146,15 +146,13 @@ def test_even_burn_tick_replaces_filled_cell_on_collision() -> None:
     collisions = 0
     for width in range(80, 121):  # every bar size from the narrow stage to BAR_MAX_CELLS
         screen = mv.render_grouped_frame(data, view="plain", unicode=False, expand=True, width=width)
-        compact, expanded = pool_cells(screen, pool)
-        assert compact == expanded[:len(compact)]  # QUOTA adds AGE once it fits
-        for cells in (compact, expanded):
-            bar = cells[1]
-            filled, tick = int(LOW_QUOTA_FRACTION * len(bar) + .5), int(LOW_QUOTA_FRACTION * len(bar))
-            expected = list("#" * filled + "." * (len(bar) - filled))
-            expected[tick] = "|"
-            assert bar == "".join(expected), width
-        collisions += tick < filled  # the tick took a filled cell
+        [cells] = pool_cells(screen, pool)
+        bar = cells[1]
+        filled, tick = int(LOW_QUOTA_FRACTION * len(bar) + .5), int(LOW_QUOTA_FRACTION * len(bar))
+        expected = list("#" * filled + "." * (len(bar) - filled))
+        expected[tick] = "|"
+        assert bar == "".join(expected), width
+        collisions += tick < filled
     assert collisions
 
 
@@ -169,7 +167,7 @@ def test_near_tie_exhaustion_and_reset_show_minutes(exhaust_minutes: int, reset_
     assert f"EXH in {expected.replace('/', ' | RESET in ')}" in text
     for expand in (False, True):
         rows = pool_cells(mv.render_grouped_frame(frame(item), expand=expand), pool)
-        assert len(rows) == (2 if expand else 1)
+        assert len(rows) == 1
         assert all(expected in cells for cells in rows)
 
 
@@ -182,7 +180,7 @@ def test_early_burn_forecast_matches_monitor_and_plan() -> None:
     for expand in (False, True):
         screen = mv.render_grouped_frame(frame(item), view="plain", width=120, expand=expand)
         rows = pool_cells(screen, pool)
-        assert len(rows) == (2 if expand else 1)
+        assert len(rows) == 1
         assert all(cells[4:6] == [margin, pair] for cells in rows)
 
     assert "rest: ag G-7D" in render_plan(report)
@@ -203,13 +201,13 @@ def test_profile_added_in_models_toml_appears_in_both_family_cells(monkeypatch: 
     data["store_selection"] = {"path": str(folder / "store.db"), "source": "env"}
     options = {"view": "rich", "width": 120, "height": None, "color": False, "expand": True, "links": True}
     before = pool_cells(monitor._render_human_frame(data, **options), pool)
-    assert len(before) == 2 and all(not any(profile in cell for cell in row) for row in before)
+    assert len(before) == 1 and all(not any(profile in cell for cell in row) for row in before)
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(config.parent))
     screen = monitor._render_human_frame(data, **options)
     after = pool_cells(screen, pool)
     # The cell is width-limited and lists names in order: the first name always shows (a second does not at the longer
     # packaged names, so the old `name,` form pinned the packaged profile list instead of the models.toml overlay).
-    assert len(after) == 2 and all(any(f"gemini: {profile}" in cell for cell in row) for row in after)
+    assert len(after) == 1 and all(any(f"gemini: {profile}" in cell for cell in row) for row in after)
     assert sum(monitor_links.osc_link(config.as_uri(), profile) in line
                for line in screen.splitlines() if "gemini:" in line) == len(after)
 
@@ -235,10 +233,8 @@ def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) 
     compact = mv.render_grouped_frame(data, view=view, width=width)
     expanded = mv.render_grouped_frame(data, view=view, width=width, expand=True)
     [compact_cells] = pool_cells(compact, pool)
-    expanded_top, quota = pool_cells(expanded, pool)
-    assert compact_cells == expanded_top
-    header = next(line for line in expanded.splitlines() if line.lstrip().startswith("PEER POOL"))
-    assert (quota[:-1] if "AGE" in header.split() else quota) == compact_cells
+    [quota] = pool_cells(expanded, pool)
+    assert quota == compact_cells
     assert {format_left_percent(.17), "+3.80"} <= set(quota)
     assert "|" in quota[1]  # M3/G: the even-burn tick in both bars
     if width == 120:
@@ -263,7 +259,7 @@ def test_g_pace_precision_and_m1_independent_colours(pace: float, colour: str, s
     screen = mv.render_grouped_frame(data, view="rich", color=True, width=120, expand=True)
     expected = format_pace(pace) + suffix
     assert all(expected in cells for cells in pool_cells(screen, pool))
-    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR[colour]}m{expected}\x1b[0m") == 2
+    assert screen.count(f"\x1b[{monitor_layout.RICH_SGR[colour]}m{expected}\x1b[0m") == 1
     left = re.escape(format_left_percent(.17))
     assert re.findall(rf"\x1b\[([0-9;]*)m{left}", screen) == [monitor_layout.RICH_SGR["title"]]
 
@@ -314,7 +310,7 @@ def test_margin_matches_all_four_views(margin: float, expected: str, monkeypatch
     for expand in (False, True):
         screen = mv.render_grouped_frame(frame(item), view="rich", color=True, width=120, expand=expand)
         rows = pool_cells(screen, pool)
-        assert len(rows) == (2 if expand else 1)
+        assert len(rows) == 1
         assert all(expected in cells and (expected + "!") not in cells for cells in rows)
         assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['warn']}m{expected}\x1b[0m") == (len(rows) if margin < 0 else 0)
 
@@ -325,7 +321,7 @@ def test_m5_child_lists_configured_top_profiles_and_omitted_count() -> None:
     data = frame(reading("ag", parent, .5, 0), reading("ag", child, .05, 5, span=5 * 3600),
                  profiles=profiles)
     children = pool_cells(mv.render_grouped_frame(data, width=118, expand=True), child)  # 0.29.2: the 24-cell bar
-    assert len(children) == 2
+    assert len(children) == 1
     for cells in children:
         assert any(re.fullmatch(r"gemini: ag\.neon(?:,.*)? \+\d+", cell) for cell in cells)
 
@@ -341,21 +337,23 @@ def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.Mon
                        if "G-7D" in (p["fields"]["pools"]["value"] or []))
     assert "ag.neon" in consumers  # the packaged neon profile is a G-7D consumer (M5)
     shown = f"{consumers[0]} +{len(consumers) - 1}"  # this width fits one profile and the remaining count
-    assert len(rows) == 2 and all(any(shown in cell for cell in cells) for cells in rows)
+    assert len(rows) == 1 and all(any(shown in cell for cell in cells) for cells in rows)
 
 
 def test_g_width_ladder_drops_static_details_first_alike_in_both_tables() -> None:
     data = frame(reading("ag", "G-7D", .17, 3.8), profiles={"ag.neon": ["G-7D"]})
     margin = monitor_legend.POOL_MARGIN_COLUMN
-    drop_order = ("FAMILY", "AGE", margin, "EXH/RESET", "PACE(pp)", "STATE", "LEFT")  # first dropped first (0.29.2)
+    drop_order = ("FAMILY", margin, "EXH/RESET", "PACE(pp)", "STATE", "LEFT")
     seen: set[str] = set()
     pair_only = False
     for width in range(36, 221):
-        screen = mv.render_grouped_frame(data, view="plain", width=width, expand=True)
-        compact = next(line for line in screen.splitlines() if line.startswith("POOLS ")).split()
-        quota = next(line for line in screen.splitlines() if line.startswith("PEER POOL")).split()
+        compact, quota = (
+            next(line for line in mv.render_grouped_frame(data, view="plain", width=width, expand=expand).splitlines()
+                 if line.startswith("POOLS ")).split()
+            for expand in (False, True)
+        )
         for column in drop_order:
-            assert column == "AGE" or (column in compact) == (column in quota)
+            assert (column in compact) == (column in quota)
             if column in quota:
                 seen.add(column)
             else:
@@ -397,7 +395,7 @@ def test_projection_placeholder_is_explained_within_the_118_by_37_budget(expand:
     lines = screen.splitlines()
     assert not any(line.startswith("PACE(pp)=") for line in lines)
     shown = pool_cells(screen, "G-7D")
-    assert len(shown) == (2 if expand else 1)
+    assert len(shown) == 1
     assert all(cells[4] == "?" and cells[5].startswith("?/") for cells in shown)
     assert len(lines) <= rows - monitor_layout.FRAME_TRAILING_ROWS
 
@@ -437,23 +435,6 @@ def test_missing_pool_cells_match_the_record_and_docs(unicode: bool) -> None:
     assert f"unknown (refresh: peerhub observation refresh --peers ag): ag {pool}" in plan
 
 
-def test_quota_age_yields_before_the_bar() -> None:
-    pool = "G-7D"
-    data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool]})
-    def quota(width: int) -> tuple[list[str], list[str]]:
-        screen = mv.render_grouped_frame(data, expand=True, width=width, view="plain", unicode=False)
-        header = next(line for line in screen.splitlines() if line.startswith("PEER POOL"))
-        return header.split(), pool_cells(screen, pool)[-1]
-    wide, full = quota(104)
-    assert "AGE" in wide and len(full[1]) >= monitor_format.BAR_MIDDLE_CELLS
-    assert "AGE" not in quota(75)[0]  # 0.29.2: AGE goes before the bar gives up its middle stage
-    for width in range(45, 105):
-        header, cells = quota(width)
-        assert len(cells[1]) >= monitor_format.BAR_CELLS, width
-        if "AGE" in header:
-            assert len(cells[1]) >= monitor_format.BAR_MIDDLE_CELLS, width
-
-
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
     parent, child = "C-7D", "F-7D"
@@ -469,11 +450,11 @@ def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
         compact, expanded = (mv.render_grouped_frame(data, view=view, width=width, unicode=False, expand=expand)
                              for expand in (False, True))
         assert all(monitor_layout.cell_width(line) < width for screen in (compact, expanded) for line in screen.splitlines())
-        header = next(line for line in expanded.splitlines() if line.lstrip().startswith("PEER POOL"))
+        header = next(line for line in expanded.splitlines() if "POOLS " in line)
         for pool in (parent, child):
             [cells] = pool_cells(compact, pool)
-            pools, quota = pool_cells(expanded, pool)
-            assert cells == pools == (quota[:-1] if "AGE" in header else quota), (width, pool)
+            [quota] = pool_cells(expanded, pool)
+            assert cells == quota, (width, pool)
             bar = next((cell for cell in cells if re.fullmatch(r"[#.:=|-]+", cell)), "")
             if pool == parent:
                 lengths.append(len(bar))
@@ -519,7 +500,7 @@ def test_full_family_appears_as_soon_as_it_fits_with_middle_bar() -> None:
     family = FAMILIES["G"] + ": " + ",".join(profiles)
     options = {"view": "plain", "unicode": False}
     wide = mv.render_grouped_frame(data, expand=True, width=200, **options)
-    header = next(line for line in wide.splitlines() if line.startswith("PEER POOL"))
+    header = next(line for line in wide.splitlines() if "POOLS " in line)
     bar = pool_cells(wide, pool)[-1][1]
     # Replace the wide bar with the middle size, then allow for AGE, the row indent and autowrap.
     first_fit = (header.index("FAMILY") - len(bar) + monitor_format.BAR_MIDDLE_CELLS + len(family)

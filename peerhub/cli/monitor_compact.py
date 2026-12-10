@@ -172,7 +172,9 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     failed = sorted(clean_text(key) for key in errors if key != "scope_cap")
     sampled = errors.get("scope_cap") == "truncated"
     status = str(payload.get("status") or "unknown").lower()
-    if sampled and not failed and status == "partial":
+    if failed and status not in {"failed", "error"}:
+        status = "partial"
+    elif sampled and not failed and status == "partial":
         status = "ok"
     db_state = status + (f" ({', '.join(failed)})" if failed else "")
     db_label = f"DB {source}"
@@ -222,6 +224,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         title = sep.join(("PeerHub", f"{count} running", health))
     if cell_width(title) > width:
         title = sep.join((health, f"{count} running"))
+    if cell_width(title) > width:
+        title = health
     if guide_url := payload.get("_guide_url"):
         gap = width - cell_width(title) - cell_width(GUIDE_TEXT)
         if gap >= 2:

@@ -562,7 +562,7 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
     """A frame printed at a height without a viewport (no key reader): the top of the document, cut from the bottom
     at entry boundaries with a hint that counts every row left out. The coverage line gives way first, then the detail
     rows; then the alerts, and the blocks from the bottom down to the first RUNNING row (RECENT one line per ask,
-    `shorten`); then the DB lines and the rest. The verdict and status line stay, and the final pool row with its gap
+    `shorten`); then the DB lines and inline pool details. The two header rows stay, and the final pool row with its gap
     stays ahead of the hint when nothing below them fits."""
     if limit < 2:
         return []
@@ -581,6 +581,9 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
         blocks_pieces = [piece for block in blocks for piece in _pieces(block)]
         pieces = [*blocks_pieces, *_detail_pieces(details)]
         total = len(header) + sum(map(len, pieces))
+        if number == len(stages) - 1:
+            pieces = [[row for row in piece if not (row.group == "pools" and row.kind == "note"
+                                                    and row.id.startswith("pool:"))] for piece in pieces]
         pools = sum(piece[0].group == "pools" for piece in blocks_pieces)
         gap = [row for row in pieces[pools - 1] if row.id.startswith("line:pools:gap")] if pools else []
 
