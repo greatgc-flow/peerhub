@@ -1,2 +1,3 @@
 - Re-verify all four packaged cx profiles on `codex` 0.175.0 (defaults revision `2026-12-10.1`). Each profile returned `PONG` with its existing model and effort.
 - Record `PONG` probes for `ag.sonnet` and `ag.opus` on `agy` 1.5.27. The packaged ag version stays unchanged until the G-pool ag profiles are probed on the same version.
+- Re-verify all 15 packaged cx, ag and cc profiles on `codex` 0.175.0, `agy` 1.5.27 and `claude` 2.1.337 (defaults revision `2026-12-10.2`). Each returned `PONG` with its existing binding, and the packaged ag observed version advances to 1.5.27.

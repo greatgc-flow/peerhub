@@ -2,6 +2,6 @@ Profile: cc.fable (claude-fable-5-2 / medium)
 use_for:       opt-in, one seat for hard analysis, design or review beyond the stage tier  [packaged]
 avoid_for:     routine work; Bash-heavy headless tasks  [packaged]
 traits:        45/45, hard 100, regex 115; one headless Bash deny (#303, 5.1); regex run 946s vs 5.1 169s (1 run)  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-<DATE>.md; #303; cc-allow-rules; docs/history/quota-efficiency-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-<DATE>.md; #303; cc-allow-rules; docs/history/quota-efficiency-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:  <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): medium to reduce token use  [packaged]

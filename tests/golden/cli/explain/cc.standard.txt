@@ -2,6 +2,6 @@ Profile: cc.standard (claude-haiku-5-5 / low)
 use_for:       cheap triage, short summaries, simple lookups, self-contained code  [packaged]
 avoid_for:     design decisions, code review (not benchmarked)  [packaged]
 traits:        effort low accepted <DATE>; no gh/git or reads outside -w; hard 100/100/98, regex 115/115  [packaged]
-evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/model-profiles.json; docs/adapters/peer-cli-reference.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/model-profiles.json; docs/adapters/peer-cli-reference.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:  <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): low for short triage  [packaged]
