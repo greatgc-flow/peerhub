@@ -7,9 +7,11 @@ when the first-party extensions are disabled (core-only mode).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from collections.abc import Mapping
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Literal, Protocol, cast
 
 WorkspaceAccess = Literal["none", "read", "write"]  # the most a provider can do to the workspace it runs in
 ReadOnlyIsolation = Literal["os_sandbox", "provider_policy", "none"]  # what keeps a read-only ask from writing
@@ -41,6 +43,13 @@ _QUOTA_CONFIG_ROOTS: dict[str, tuple[str, str | None, str | None]] = {
     "ag": ("~/.gemini/antigravity-cli", None, None),
 }
 
+_QUOTA_AUTH_FIELDS = {
+    "cx": ("auth.json", "tokens", "account_id"),
+    "cc": (".claude.json", "oauthAccount", "accountUuid"),
+}
+QUOTA_ACCOUNT_SCOPE_PREFIX = "account-v1:"
+_MAX_QUOTA_AUTH_BYTES = 16 * 1024 * 1024
+
 ALIASES = {
     **{name: kind for kind, alias in CLI_PEER_ALIASES.items() for name in (alias, kind)},
     **{kind: kind for kind in API_PEER_KINDS},
@@ -62,6 +71,87 @@ def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool =
     if probe and probe_var and (override := env.get(probe_var)):
         return override
     return (env.get(runtime_var) if runtime_var else None) or default
+
+
+def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str) -> Path | None:
+    if env is None:
+        return root.expanduser().resolve()
+    if root.parts[:1] == ("~",):
+        if os_name == "nt":
+            windows_env = {name.upper(): value for name, value in env.items()}
+            home = windows_env.get("USERPROFILE")
+            if home is None:
+                drive, path = windows_env.get("HOMEDRIVE"), windows_env.get("HOMEPATH")
+                home = drive + path if drive and path else windows_env.get("HOME")
+        else:
+            home = env.get("HOME")
+        if home is None or not Path(home).is_absolute():
+            return None
+        root = Path(home).joinpath(*root.parts[1:])
+    return root.resolve() if root.is_absolute() else None
+
+
+def _quota_auth_identity(kind: str, root: Path, *, default_root: bool, env: Mapping[str, str]) -> str | None:
+    fields = _QUOTA_AUTH_FIELDS.get(kind)
+    if fields is None:
+        return None
+    if kind == "cc" and any(env.get(name) for name in (
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    )):
+        return None
+    filename, section, key = fields
+    try:
+        path = root / filename
+        if default_root:
+            home_file = root.parent / filename  # Claude's default state file may live beside ~/.claude.
+            if home_file.exists():
+                path = home_file
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_QUOTA_AUTH_BYTES + 1)
+        if len(data) > _MAX_QUOTA_AUTH_BYTES:
+            return None
+        document: object = json.loads(data)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    top = cast(dict[str, object], document)
+    if kind == "cx" and top.get("auth_mode") not in (None, "chatgpt"):
+        return None
+    account = top.get(section)
+    identity = cast(dict[str, object], account).get(key) if isinstance(account, dict) else None
+    if (isinstance(identity, str) and 0 < len(identity) <= 256 and identity.isascii()
+            and identity.isprintable() and identity.strip() == identity):
+        return identity
+    return None
+
+
+def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
+                        env: Mapping[str, str] | None = None, probe: bool = False,
+                        os_name: str = os.name) -> str | None:
+    """Resolve a quota scope from local auth state, with the existing root digest as fallback."""
+    try:
+        kind = ALIASES.get(peer)
+        active_env = os.environ if env is None else env
+        selected = quota_config_root(kind, active_env, probe=probe)
+        if kind is None or selected is None:
+            return None
+        root = _quota_root_path(Path(config_root or selected), env, os_name=os_name)
+        if root is None:
+            return None
+        try:
+            default = _QUOTA_CONFIG_ROOTS[kind][0]
+            default_root = kind == "cc" and selected == default and (
+                config_root is None or root == _quota_root_path(Path(default), env, os_name=os_name))
+            identity = _quota_auth_identity(kind, root, default_root=default_root, env=active_env)
+        except (OSError, RuntimeError, ValueError):
+            identity = None
+        value = os.path.normcase(str(root)) if identity is None else identity
+        digest = hashlib.sha256(json.dumps([kind, value], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        return digest if identity is None else QUOTA_ACCOUNT_SCOPE_PREFIX + digest
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
 
 
 def peer_kind(adapter_ref: str | None, peer_id: str) -> str | None:

@@ -15,7 +15,7 @@ from typing import cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.core.load_limits import free_ram_bytes
-from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
+from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS, quota_account_scope
 from peerhub.extensions.adapters.profiles import DISPATCH_KEY, inspect_profile, known_model_pools, profile_pool_mapping
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.diag import ReadonlyDiag
@@ -254,7 +254,8 @@ def stale_pool_warning(db: str | Path, profiles: Iterable[tuple[str, str, str, P
                 refs[pool if pool.startswith("quota:") else f"quota:{kind}:{pool}"] = kind
         if not refs:
             return None
-        report = ReadonlyDiag(db, connection_factory=lambda path: open_snapshot(Path(path).resolve())).render(
+        report = ReadonlyDiag(db, connection_factory=lambda path: open_snapshot(Path(path).resolve()),
+                              quota_scope=lambda peer: quota_account_scope(peer, probe=True)).render(
             ["resource_pools", "observations"])
         stale = sorted(str(row["resource_pool_ref"]) for _, row, health in plan_pools(report)
                        if health["stale"] and row["resource_pool_ref"] in refs)

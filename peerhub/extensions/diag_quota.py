@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -17,8 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub.core.models import iso_timestamp, json_digest
-from peerhub.core.peer_kinds import ALIASES, quota_config_root
+from peerhub.core.models import iso_timestamp
+from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX, quota_account_scope
 from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.scalars import finite_number
@@ -59,35 +60,8 @@ SOURCE_FUTURE_TOLERANCE_S = 2
 
 def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
                         env: Mapping[str, str] | None = None) -> str | None:
-    """Fingerprint the selected runtime config root without exposing its path."""
-    try:
-        kind = ALIASES.get(peer)
-        default_root = quota_config_root(kind, os.environ if env is None else env)
-        if default_root is None:
-            return None
-        root = Path(config_root or default_root)
-        if env is None:
-            root = root.expanduser()
-        elif root.parts[:1] == ("~",):
-            if os.name == "nt":
-                windows_env = {name.upper(): value for name, value in env.items()}
-                home = windows_env.get("USERPROFILE")
-                if home is None:
-                    drive, path = windows_env.get("HOMEDRIVE"), windows_env.get("HOMEPATH")
-                    home = drive + path if drive and path else windows_env.get("HOME")
-            else:
-                home = env.get("HOME")
-            if home is None:
-                return None
-            home_root = Path(home)
-            if not home_root.is_absolute():
-                return None
-            root = home_root.joinpath(*root.parts[1:])
-        if env is not None and not root.is_absolute():
-            return None
-        return json_digest([kind, os.path.normcase(str(root.resolve()))])
-    except (OSError, RuntimeError, ValueError, TypeError):
-        return None
+    """Resolve the launch environment's quota scope."""
+    return quota_account_scope(peer, config_root=config_root, env=env, os_name=os.name)
 
 
 def quota_capture_fields(row: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -136,14 +110,8 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
 
 
 def probe_quota_scope(peer: str) -> str | None:
-    """Fingerprint the config root selected by this process's probe environment.
-
-    A collector and reader can select different roots through CODEX_HOME,
-    CLAUDE_CONFIG_DIR, PEERHUB_CLAUDE_CONFIG_DIR, or their effective home.
-    This can mismatch a fresh capture even when the store has no account bindings.
-    """
-    root = quota_config_root(ALIASES.get(peer), os.environ, probe=True)
-    return runtime_quota_scope(peer, config_root=root) if root else None
+    """Resolve the local probe account, honoring probe-only config overrides."""
+    return quota_account_scope(peer, probe=True)
 
 
 def foreign_scope(payload: Mapping[str, Any], scope: str | None) -> bool:
@@ -155,6 +123,8 @@ def foreign_scope(payload: Mapping[str, Any], scope: str | None) -> bool:
 def quota_scope_reason(recorded: object, expected: str | None) -> str | None:
     if not expected or not isinstance(recorded, str) or not recorded:
         return "scope_unverified"
+    if expected.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX) and re.fullmatch(r"[0-9a-f]{64}", recorded):
+        return "legacy_scope"
     return "scope_mismatch" if recorded != expected else None
 
 
@@ -358,7 +328,7 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
                 continue
         meas = _measurements(it["payload"])
         der = _derived(meas)
-        proj = projection(it, now)
+        evidence_state = it["state"]
         provenance: dict[str, Any] = {}
         if it["kind"] == "quota":
             provenance = quota_capture_fields(it, it["payload"])
@@ -367,15 +337,18 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             state, reason = quota_verdict(quota_capture_row(it), account_scope=scope, now=frame_time, max_age_s=ttl)
             if id(it) not in current_probes and not foreign_scope(it["payload"], scope):
                 state, reason = "unknown", "capture_superseded"
+            if reason == "legacy_scope" and evidence_state == "MEASURED":
+                evidence_state = "STALE"
             provenance.update(quota_state=state, quota_reason=reason,
                               account_match=(scope == provenance["account_scope"] if scope and provenance["account_scope"] else None))
         items.append({
-            "subject_ref": it["subject_ref"], "resource_pool_ref": it["resource_pool_ref"], "kind": it["kind"], "state": it["state"],
+            "subject_ref": it["subject_ref"], "resource_pool_ref": it["resource_pool_ref"], "kind": it["kind"], "state": evidence_state,
             "age_seconds": it["age_seconds"], "source": it["source"], "measurements": meas, "derived": der,
             "window": {k: it["payload"][k] for k in ("window_started_at", "resets_at") if k in it["payload"]},
-            "projection": proj,
+            "projection": projection({**it, "state": evidence_state}, now),
             **provenance,
-            **({"historical_only": True} if (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
+            **({"historical_only": True} if provenance.get("quota_reason") == "legacy_scope"
+               or (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
             **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
                or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {})})
     if peer is None:  # a registered pool with no quota/rate_limit evidence is explicit UNKNOWN (never unlimited)
