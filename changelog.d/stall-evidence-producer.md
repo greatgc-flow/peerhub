@@ -1,1 +1,0 @@
-- Writable asks retain invocation-scoped output activity and bounded worktree comparisons for stall triage (#841). Writer registrations use the local PeerHub cache. If registration, the claim, or provider tree exit cannot be verified, the comparison is unknown.
