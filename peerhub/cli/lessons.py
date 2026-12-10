@@ -90,7 +90,7 @@ def lookup_lessons(query: str) -> list[Lesson]:
 
 
 def render_lesson(lesson: Lesson) -> str:
-    fix_lines = []
+    fix_lines: list[str] = []
     # Preserve authored paragraphs and align each wrapped bullet under its text.
     fix = lesson["fix"].replace("–", "-") if lesson["id"] == "orchestrator-check" else lesson["fix"]
     for index, line in enumerate(fix.split("\n")):
