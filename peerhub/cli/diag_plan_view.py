@@ -55,7 +55,7 @@ def _pick_ready(row: Mapping[str, Any]) -> bool:
 
 
 def _pick_pool_blocker(row: Mapping[str, Any]) -> str:
-    return (_PICK_QUOTA_BLOCKERS.get(row.get("quota_reason"))
+    return (_PICK_QUOTA_BLOCKERS.get(str(row.get("quota_reason") or ""))
             or _PICK_POOL_BLOCKERS.get(row["group"], "unmeasured pool"))
 
 
