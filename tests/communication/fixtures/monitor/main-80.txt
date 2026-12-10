@@ -1,0 +1,12 @@
+PeerHub 0.38.0 · 13:05Z · 4 running · leads ?/? · 0 alerts
+DB env ok · history sampled · refresh failed 23s ago
+── POOLS 7 ── STATE ─────────────────── LEFT  PACE(pp)  MARGIN    EXH/RESET ───
+ cx X-7D      ● ok    ████████████▊|     91%  +6.48     —         —/6d19h
+ ag G-7D      ▲ fast  ███▊░|░░░░░░░░  27.14%  +9.26     -21h20m   1d15h/2d13h!
+    └─ G-5H   ● ok    ▬▬▬▬▬▬|▬▬▬▬▬▬▬  97.56%  -49.60    —         —/2h23m
+ cc C-7D      ▲ fast  ████████░|░░░░     57%  +14.40    -2d08h    2d15h/4d23h!
+    └─ F-7D   ▲ fast  ▬▬▬▬▬▬▬▬╌|╌╌╌╌     57%  +14.40    -2d08h    2d15h/4d23h!
+       limited by C-7D (own 78%)
++2 pools (1 family)
+── RUNNING 4 [Enter for details]
+HEADER 1/3 · rows 1–11/11 · Tab focus · Enter open · ↑↓ scroll · ? help

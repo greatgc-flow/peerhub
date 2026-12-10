@@ -127,9 +127,11 @@ def live_quota_status(status: Mapping[str, Any], state: str, unicode: bool) -> s
     elif peers:
         fields.append(f"refreshing {' '.join(clean_text(peer) for peer in peers)} {_live_duration(finite_number(status.get('elapsed')))}")
     else:
-        retry = _live_duration(retry_in, countdown=True) if failed_ago is not None else None
+        retry = _live_duration(retry_in, countdown=True) if failed_ago is not None and retry_in is not None else None
         if failed_ago is not None:
-            fields.extend((f"refresh failed {_live_duration(failed_ago)} ago", f"retry {retry}"))
+            fields.append(f"refresh failed {_live_duration(failed_ago)} ago")
+            if retry is not None:
+                fields.append(f"retry {retry}")
         if next_in is not None:
             next_refresh = _live_duration(next_in, countdown=True)
             if next_refresh != retry:
@@ -215,17 +217,17 @@ def format_count(value: object) -> str:
     return f"{int(number):,}" if number is not None and number >= 0 else "?"
 
 
-def format_size(value: object) -> str:
-    number = finite_number(value)
-    if number is None or number < 0:
-        return "unknown size"
-    units = ("B", "KiB", "MiB", "GiB")
-    amount = number
-    for unit in units:
-        if amount < 1024 or unit == units[-1]:
-            return f"{amount:.0f} {unit}" if unit == "B" else f"{amount:.1f} {unit}"
-        amount /= 1024
-    return "unknown size"
+def format_bytes(value: object) -> str:
+    amount = finite_number(value)
+    if amount is None or amount < 0:
+        return "?"
+    if amount < 1000:
+        return f"{amount:.0f} B"
+    for unit in ("KB", "MB", "GB", "TB", "PB", "EB"):
+        amount /= 1000
+        if round(amount, 1) < 1000 or unit == "EB":
+            return f"{amount:.1f} {unit}"
+    return "?"
 
 
 def peer_label(item: dict[str, Any]) -> str:

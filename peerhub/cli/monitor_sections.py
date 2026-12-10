@@ -16,7 +16,7 @@ from peerhub.cli.monitor_layout import (
     dict_items,
     fit_text,
     format_count,
-    format_size,
+    format_bytes,
     omitted_rows,
     peer_label,
     visible_fields,
@@ -24,7 +24,6 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import CONTEXT_ESTIMATE_LABEL, FRAME_DETAIL_ORDER, FRAME_SECTIONS
-from peerhub.cli.monitor_quota_view import quota_label, quota_rows
 from peerhub.cli.monitor_leads_view import context_cell
 from peerhub.cli.quota_format import format_left_percent
 from peerhub.core.monitor_groups import GROUP_IDS
@@ -43,8 +42,6 @@ def _sample_note(gid: str, data: dict[str, Any]) -> str:
 
 
 def group_label(gid: str, group: dict[str, Any], status: str) -> str:
-    if gid == "capacity":
-        return quota_label(status, group)
     if gid == "alerts":
         return alert_label(as_dict(group.get("data")))
     head = FRAME_SECTIONS[gid] if gid in FRAME_DETAIL_ORDER else gid.upper()
@@ -463,12 +460,6 @@ def _context_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     return rows
 
 
-def _capacity_rows(data: dict[str, Any], style: SectionStyle) -> tuple[list[str], int]:
-    return quota_rows(data, width=style.width, unicode=style.unicode, elapsed_seconds=style.elapsed_seconds,
-                      read_at=style.read_at, color=style.color, keep=style.keep, rich=style.rich, bar=style.bar,
-                      guide_url=style.guide_url, profile_urls=style.profile_urls)
-
-
 def _runtime_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     sep, expand = style.sep, style.expand
     rows: list[str] = []
@@ -486,20 +477,19 @@ def _runtime_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
 
 
 def _store_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
-    return [f"Schema {format_count(data.get('schema_version'))}{style.sep}database {format_size(data.get('database_size_bytes'))}"]
+    return [f"Schema {format_count(data.get('schema_version'))}{style.sep}database {format_bytes(data.get('database_size_bytes'))}"]
 
 
 def _alerts_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     return alert_rows(data, style.unicode, style.keep, style.bar)
 
 
-_SECTION_ROWS: dict[str, Callable[[dict[str, Any], SectionStyle], list[str] | tuple[list[str], int]]] = {
+_SECTION_ROWS: dict[str, Callable[[dict[str, Any], SectionStyle], list[str]]] = {
     "peers": _peers_rows,
     "execution": _execution_rows,
     "sessions": _sessions_rows,
     "usage": _usage_rows,
     "context": _context_rows,
-    "capacity": _capacity_rows,
     "runtime": _runtime_rows,
     "store": _store_rows,
     "alerts": _alerts_rows,
@@ -511,16 +501,15 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 expand: bool = False, color: bool = False, bounded: bool = False,
                 keep: str | None = None, rich: bool = False, guide_url: str | None = None,
                 profile_urls: Mapping[str, Any] | None = None, adaptive: bool = False) -> tuple[list[str], int]:
-    """Render a section's rows and return the length of the QUOTA table prefix."""
+    """Render a detail section, with the reserved table prefix length."""
     data = as_dict(group.get("data"))
     if group.get("data") is None:
         return ["data unavailable"], 0
     style = SectionStyle(width, unicode, elapsed_seconds, read_at, expand, color, bounded, keep, rich, guide_url,
                          profile_urls, adaptive)
     builder = _SECTION_ROWS.get(group_id)
-    result = builder(data, style) if builder else _fallback_rows(data)
-    rows, table_size = result if isinstance(result, tuple) else (result, 0)
-    return [row for row in rows if not row.startswith("Coverage:")] or ["No data"], table_size
+    rows = builder(data, style) if builder else _fallback_rows(data)
+    return [row for row in rows if not row.startswith("Coverage:")] or ["No data"], 0
 
 
 def _fallback_rows(data: dict[str, Any], prefix: str = "", depth: int = 0) -> list[str]:

@@ -349,8 +349,7 @@ def test_expanded_refresh_instruction_covers_each_affected_peer_once(view, monke
     ]
     payload["groups"]["capacity"]["data"]["observations"] = observations
     command = "next: peerhub observation refresh"
-    reasons = ("ag last observed A-7D; STALE:window", "ag 3P-7D evidence ERROR",
-               "cx X-5H ? not reported (plan prolite), aged")
+    reasons = ("evidence STALE", "evidence ERROR", "not reported (plan prolite)")
 
     for width, height in ((140, None), (60, None), (118, 37)):
         options = dict(view=view, width=width, height=height, expand=True)
@@ -369,7 +368,7 @@ def test_expanded_refresh_instruction_covers_each_affected_peer_once(view, monke
             assert all(cell_width(line) <= width - 1 for line in screen.splitlines())
             if height is None:
                 for reason in reasons:
-                    assert reason in logical, (width, reason, block(screen, "capacity"))
+                    assert reason in logical, (width, reason, block(screen, "pools"))
             else:
                 assert len(screen.splitlines()) <= height - 1
         assert heads(visible) == heads(bare)
@@ -394,7 +393,7 @@ def test_expanded_refresh_instruction_empty_and_probe_only(view):
         assert [line.strip().split("; ")[-1] for line in screen.splitlines() if command in line] == (
             [targets] if targets else [])
         if targets.endswith("--peers ag"):
-            assert "ag PROBE:30s" in screen
+            assert "ag probe error (30s)" in screen
 
     data["observations"] = [pool("cc", "C-7D", .8), {"peer_id": "cc", "state": "ERROR", "age_seconds": 5}]
     screen = render_grouped_frame(payload, view=view, expand=True, width=140)

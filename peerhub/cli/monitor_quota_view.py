@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
@@ -12,13 +11,10 @@ from peerhub.cli.monitor_format import (
     display_min_quota,
     is_reset_pending,
     na_reason,
-    ordered_pools,
     pool_heading,
     pool_order,
-    pool_key,
     pool_table,
     pool_tree_prefix,
-    quota_layout,
 )
 from peerhub.cli.monitor_layout import (
     RULE_MIN_TAIL_WIDTH,
@@ -30,22 +26,19 @@ from peerhub.cli.monitor_layout import (
     dict_items,
     heading_rule,
     group_data,
-    omitted_rows,
     pack_fields,
-    paint_role,
     peer_label,
     utc_text,
     wrap_text,
 )
 from peerhub.cli.monitor_links import osc_link
-from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
-from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, quota_fact_stamp
+from peerhub.cli.monitor_legend import QUOTA_NA, RESET_PENDING_NOTE
+from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, format_pool_pace, quota_fact_stamp
 from peerhub.core.peer_kinds import ALIASES
 from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_scope_reason
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
 from peerhub.extensions.observation_model import (
-    ABSENT_FACT_REASONS,
     QUOTA_MAX_AGE_SECONDS,
     QUOTA_PROBE_LOAD_DELAY,
     QUOTA_PROBE_LOAD_LABEL,
@@ -54,7 +47,7 @@ from peerhub.extensions.observation_model import (
 from peerhub.extensions.pool_health import PoolHealth
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, monitor_reading, project_pool_rows
 from peerhub.extensions.quota_restarts import available_credit_count
-from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, FAMILIES, omitted_plan_windows, pool_family, quota_window_timing
+from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, FAMILIES, omitted_plan_windows, pool_family, quota_reset_at, quota_window_timing
 
 
 POOLS_CAP = 8
@@ -125,13 +118,13 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
     return heading.replace(marker, osc_link(f"{guide_url.partition('#')[0]}#pools", marker), 1) if guide_url else heading
 
 
-def pool_section(shown: list[tuple[dict[str, Any], int]], rows: list[dict[str, Any]],
+def pool_section(shown: list[tuple[dict[str, Any], int]], ordered: list[tuple[dict[str, Any], int]],
                  width: int, unicode: bool, keep: str | None = None, *,
-                 total: int, rich: bool = False, paint: bool = False, guide_url: str | None = None,
+                 rich: bool = False, paint: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
                  ) -> tuple[list[str], list[list[str]], bool]:
     """Render reported pools and reset placeholders."""
-    head = pool_heading(total)
+    head = pool_heading(len(ordered))
     entries: list[PoolEntry] = []
     qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row, _ in shown)
     for index, (row, depth) in enumerate(shown):
@@ -144,8 +137,8 @@ def pool_section(shown: list[tuple[dict[str, Any], int]], rows: list[dict[str, A
             entries.append((" " + name, {}, depth > 0, note))
         else:
             entries.append((" " + name, row, depth > 0, ""))
-    table = pool_table(entries, rows, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
-                       guide_url=guide_url, profile_urls=profile_urls, highlight_left=True)
+    table = pool_table(entries, ordered, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
+                       guide_url=guide_url, profile_urls=profile_urls)
     headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family, guide_url=guide_url),
                 *table.headers[1:]]
     return headings, table.rows, table.notes
@@ -181,7 +174,7 @@ def _compact_pool(row: PoolRow) -> dict[str, Any]:
     state, left, stale = facts["state"], facts["left_pct"], facts["stale"]
     family = pool_family(source["pool"])
     return {"peer": source["peer"], "pool": source["pool"], "pool_ref": source["pool_ref"],
-            "reading": reading, "health": facts, "family": family, "meaning": FAMILIES.get(family, "?"),
+            "reading": reading, "health": facts, "own_health": row.own_health, "family": family, "meaning": FAMILIES.get(family, "?"),
             "remaining": None if left is None else left / 100,
             "remaining_step": facts["remaining_step"],
             "pace_pt": facts["pace_pt"], "reset_seconds": facts["reset_in_seconds"],
@@ -403,138 +396,64 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
             "groups": {**groups, "capacity": {**capacity, "data": {**data, "observations": details}}}}
 
 
-def quota_label(status: str, group: dict[str, Any]) -> str:
-    label = f"{FRAME_SECTIONS['capacity']} [{status}] | measured remaining"
-    candidates: list[tuple[float, str]] = []
-    pool_rows = list(as_dict(as_dict(group.get("data")).get("_pool_rows")).values())
-    qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row in pool_rows)
-    for row, qualifier in zip(pool_rows, qualifiers):
-        facts: PoolHealth = row["health"]
-        left, exhaust = facts["left_pct"], facts["exhaust_in_seconds"]
-        if facts["stale"] or left is None:
-            continue
-        if facts["reserve"] == "out":
-            when = "exhausted"
-        elif exhaust is not None and facts["exhaust_before_reset"]:
-            when = "past forecast" if exhaust <= 0 else f"in {format_duration(exhaust)}"
-        else:
-            continue
-        candidates.append((exhaust or 0, f"{row['peer']} {qualifier or row['pool']} {format_left_percent(left / 100)} {when}"))
-    return f"{label} | soonest exhaust: {min(candidates)[1]}" if candidates else label
+def pool_detail_lines(row: dict[str, Any], *, now: float, unicode: bool) -> list[str]:
+    """Details for the focused row, from the same evidence as its table cells."""
+    peer, pool = row["peer"], row["pool"]
+    reading = as_dict(row["reading"])
+    own: PoolHealth = row.get("own_health", row["health"])
+    health: PoolHealth = row["health"]
+
+    def value(facts: PoolHealth) -> str:
+        left = facts["left_pct"]
+        return (f"{'?' if left is None else format_left_percent(left / 100)} left, "
+                f"pace {format_pool_pace(facts['pace_pt'], unicode=unicode)} pp")
+
+    lines = [f"{peer} {pool} detail", f"{health['state']} · {value(health)}"]
+    if parent := row.get("depends_on"):
+        lines.append(f"parent {parent} · own {value(own)}")
+    age = compact_age(finite_number(row.get("age_seconds")))
+    capture = clean_text(reading.get("captured_at") or reading.get("observed_at") or "?")
+    ttl = finite_number(reading.get("ttl_seconds"))
+    age_number = finite_number(row.get("age_seconds"))
+    effective_us = finite_number(reading.get("effective_at_us"))
+    expiry = (effective_us / 1_000_000 + ttl if effective_us is not None and ttl is not None
+              else now - age_number + ttl if age_number is not None and ttl is not None else None)
+    lines.append(f"age {age} · captured {capture} · expires {quota_fact_stamp(expiry, full_date=True) or '?'}")
+    own_reset = quota_reset_at(reading, as_dict(reading.get("payload")), now)
+    remaining = health["reset_in_seconds"]
+    reset = quota_fact_stamp(now + remaining if remaining is not None else None, full_date=True) or "?"
+    if health["limited_by"]:
+        reset += f" (own {quota_fact_stamp(own_reset, full_date=True) or '?'})"
+    lines.append(f"reset {reset}" + (f" · source {clean_text(reading['source'])}" if reading.get("source") else ""))
+    stored_state = clean_text(reading.get("stored_state") or reading.get("state") or "?")
+    if stored_state == "ABSENT" and row["reason"]:
+        lines.append(f"evidence {stored_state} · {na_reason(row, row['reason'])}")
+    elif stored_state != "MEASURED" or row["aged"]:
+        lines.append(f"evidence {'STALE' if stored_state == 'MEASURED' else stored_state}")
+    if row["reason"] and stored_state != "ABSENT":
+        lines.append(f"reason {clean_text(row['reason'])}")
+    if is_reset_pending(row) or row["needs_refresh"]:
+        lines.append("next: see refresh under POOLS")
+    return lines
 
 
-@dataclass
-class QuotaRefreshFacts:
-    rows: list[dict[str, Any]]
-    notes: list[str]
-    peers: list[str]
-
-
-def quota_refresh_facts(observations: list[dict[str, Any]], pool_rows: dict[tuple[str, str], dict[str, Any]],
-                        *, elapsed_seconds: float, read_at: float | None) -> QuotaRefreshFacts:
-    """Collect the detailed QUOTA rows, refresh reasons and named targets before fitting either view."""
-    probe_notes: dict[str, set[str]] = {}
-    stale_pools: dict[str, set[str]] = {}
-    evidence_notes: list[str] = []
-    aged_absence_notes: list[str] = []
-    targets: set[str] = set()
-    available: list[dict[str, Any]] = []
-    for item in sorted(observations, key=lambda item: pool_order(
-            peer_label(item), str(item.get("pool_ref") or item.get("pool_kind") or "").rsplit(":", 1)[-1])):
-        peer = peer_label(item)
-        target = clean_text(item.get("peer_id") or "")
-        pool_ref = str(item.get("pool_ref") or "")
-        state = clean_text(item.get("state") or "UNKNOWN")
-        age = finite_number(item.get("age_seconds"))
-        if not pool_ref or pool_ref == "quota" and state != "MEASURED":
-            code = (f"probe {QUOTA_PROBE_LOAD_LABEL}" if item.get("reason") == QUOTA_PROBE_LOAD_DELAY
-                    else f"PROBE:{compact_age(age + elapsed_seconds) if age is not None else 'unknown'}")
-            probe_notes.setdefault(peer, set()).add(code)
-            targets.add(target)
-            continue
-        row = pool_rows.get((peer, clean_text(pool_ref)))
-        if row is None:
-            now = read_at or 0
-            source = _pool_source(item, now, elapsed_seconds, {})
-            row = _compact_pool(project_pool_rows([source], now + elapsed_seconds)[0])
-        if row["retired"] or row["state"] == QUOTA_NA:
-            continue
-        available.append(row)
-        pool, reason = row["pool"], row["reason"]
-        if reason.startswith(ABSENT_FACT_REASONS) and state in {"ABSENT", "STALE"}:
-            if not row["aged"]:
-                continue
-            aged_absence_notes.append(f"{peer} {pool} ? {na_reason(row, reason)}, aged")
-        elif row["aged"]:
-            stale_pools.setdefault(peer, set()).add(pool)
-        elif state != "MEASURED":
-            explanation = "scope mismatch" if reason == "scope_mismatch" else state
-            evidence_notes.append(f"{peer} {pool} evidence {explanation}")
-        else:
-            continue
-        targets.add(target)
-    for peer, pools in stale_pools.items():
-        probe_notes.setdefault(peer, set()).add(f"last observed {', '.join(sorted(pools))}; STALE:window")
-    notes = [*aged_absence_notes, *evidence_notes,
-             *(f"{peer} {' '.join(sorted(codes))}" for peer, codes in probe_notes.items())]
-    return QuotaRefreshFacts(available, notes, sorted(targets - {"", "?"}))
-
-
-def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_seconds: float, read_at: float | None,
-               color: bool, keep: str | None, rich: bool, bar: str, guide_url: str | None,
-               profile_urls: Mapping[str, Any] | None) -> tuple[list[str], int]:
-    """Return QUOTA rows and the length of their table prefix."""
+def quota_detail_notes(payload: dict[str, Any], data: dict[str, Any], *, width: int,
+                       read_at: float | None, elapsed: float, sep: str) -> list[str]:
+    """Shared pool evidence that belongs to the section, including account-wide credits."""
     rows: list[str] = []
-    observations = dict_items(data.get("observations"))
-    if observations:
-        pool_rows = cast(dict[tuple[str, str], dict[str, Any]], data.get("_pool_rows") or {})
-        facts = data.get("_quota_refresh_facts")
-        if not isinstance(facts, QuotaRefreshFacts):
-            facts = quota_refresh_facts(observations, pool_rows, elapsed_seconds=elapsed_seconds, read_at=read_at)
-        available = facts.rows
-        position = {pool_key(row): index
-                    for index, (row, _) in enumerate(ordered_pools(available))}
-        layout = quota_layout(available, unicode, order=position)
-        entries = [
-            (f"{row['display_peer'] or ' ' * cell_width(row['peer'])} {row['display_pool']}",
-             row, row["display_child"], "")
-            for row in layout
-        ]
-        table_rows = list(pool_rows.values()) or available
-        omitted: list[str] = []
-        if entries:
-            table = pool_table(entries, table_rows, width - 1, unicode, keep, rich=rich, paint=color, details=True,
-                               guide_url=guide_url, profile_urls=profile_urls)
-            omitted = table.omitted
-            rows.extend(table.headers)
-            previous_peer = ""
-            for row, rendered_entry in zip(layout, table.rows):
-                if previous_peer and previous_peer != row["peer"] and not rich:
-                    rows.append("")
-                previous_peer = row["peer"]
-                rows.extend(rendered_entry)
-
-        table_size = len(rows)
-        dim = "dim" if color else None
-        rows.extend(paint_role(part, dim) for note in facts.notes for part in wrap_text(note, max(1, width - 1)))
-        rows.extend(omitted_rows(omitted, width - 1))
-    else:
-        rows = ["Quota capacity: no observations"]
-        table_size = 1
     for credit in dict_items(data.get("reset_credits")):
         count = available_credit_count(credit.get("available_count"))
         expires = finite_number(credit.get("nearest_expires_at")) if count else None
         stamp = quota_fact_stamp(expires, full_date=True)
-        left = None if stamp is None or expires is None or read_at is None else expires - read_at - elapsed_seconds
+        left = None if stamp is None or expires is None or read_at is None else expires - read_at - elapsed
         expiry = f"in {format_duration(left)}" if left and left > 0 else stamp or "-"
         state = clean_text(credit.get("state") or "UNKNOWN")
-        date = f"{bar}{stamp}" if left and left > 0 else ""
+        date = f"{sep}{stamp}" if left and left > 0 else ""
         shown = str(count) if count is not None else "?"
-        rows.extend(wrap_text(f"{peer_label(credit)} reset credits: {shown}{bar}soonest {expiry} [{state}]{date}", max(1, width - 1)))
-    account_items = dict_items(data.get("accounts"))
-    if account_items:
-        label = "ACCOUNTS (plan is display data; the expiry is the login token's, not billing)"
-        rows.extend(wrap_text(label, max(1, width)) if rich else [label])
-        rows.extend(line for entry in account_rows(account_items, elapsed_seconds, bar, max(1, width) if rich else None)
-                    for line in entry)
-    return rows, table_size
+        rows.append(f"{peer_label(credit)} reset credits: {shown}{sep}soonest {expiry} [{state}]{date}")
+    if accounts := dict_items(data.get("accounts")):
+        rows.append("ACCOUNTS (plan is display data; expiry is for the login token)")
+        rows.extend(line for entry in account_rows(accounts, elapsed, sep, width) for line in entry)
+    report = as_dict(group_data(as_dict(payload.get("groups")), "peers").get("facts_report"))
+    rows.extend(f"DRIFT {clean_text(reason)}" for reason in cast(list[object], report.get("reasons") or []))
+    return rows

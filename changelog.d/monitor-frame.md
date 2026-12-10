@@ -1,0 +1,1 @@
+- Make the monitor frame quota-first with a single DB row, human-readable store size and one POOLS table. Open details from the focused row or use `--expand` for a static snapshot.

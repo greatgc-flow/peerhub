@@ -105,7 +105,7 @@ def test_full_dashboard_fixture_pins_new_rows_only(monkeypatch):
     fixtures = json.loads(GOLDEN.read_bytes())
     screen = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
     assert screen.encode("utf-8") == fixtures["full-dashboard"].encode("utf-8")
-    assert screen.splitlines()[0].endswith("PeerHub 0.0.1.dev0 | 23:46Z")
+    assert screen.splitlines()[0].startswith("PeerHub 0.0.1.dev0 | 23:46Z")
     assert "[#########.] 91%" in screen and "47/52" in screen
     assert "80k/200k" in screen and "mock-cx" in screen and "8/12 GiB" in screen
     assert_dashboard_rows_preserved(screen, fixtures["pipe-expand"])
@@ -157,7 +157,7 @@ def test_adaptive_pools_claim_rows_before_recent(pool_count: int) -> None:
     assert ("3P-7D" in pool_rows) == (pool_count <= POOLS_CAP)
     if pool_count <= POOLS_CAP:
         assert pool_rows[-1] == "3P-7D"
-    assert "done-000" in screen and "done-149" not in screen and "+145 recent" in lines  # RECENT_CAP (D1)
+    assert "RECENT 150" in screen and "done-000" not in screen and "done-149" not in screen
     folds = [line for line in lines if re.match(r"\+\d+ pools", line)]
     assert folds == ([f"+{pool_count - POOLS_CAP} pools (2 families)"] if pool_count > POOLS_CAP else [])
 
@@ -221,10 +221,13 @@ def test_adaptive_usable_and_account_problems_claim_space_before_detail():
         {"peer_id": "ag", "logged_in": True, "stored_state": "MEASURED"},
         {"peer_id": "cx", "logged_in": False, "stored_state": "MEASURED"},
     ]
-    screen = render_grouped_frame(payload, width=100, height=27, adaptive=True)
-    assert "usable 24h" in screen and "cx.effort 100%" in screen
-    assert screen.index("RECENT 4") < screen.index("usable 24h") < screen.index("cx login out")  # D1: under RECENT
-    assert "ag login ok" not in screen and "SESSIONS" not in screen
+    from peerhub.cli.monitor_view import document_rows
+
+    rows = document_rows(payload, width=100, height=32)
+    assert next(row for row in rows if row.id == "head:recent").fold == "closed"
+    assert not any("cx login out" in row.text or "ag login ok" in row.text for row in rows)
+    details = next(row.details for row in rows if row.id == "head:pools")
+    assert any("cx login out" in line for line in details) and any("ag login ok" in line for line in details)
 
 
 def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
@@ -232,7 +235,7 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
         return _console.ANSI_ESCAPE.sub("", snapshot(monkeypatch, "tty100", "default", height=height))
 
     short, tall = frame(19), frame(37)
-    assert "pool_out: cx X-5H" in tall.splitlines()[0]
+    assert "ATTN 2" in tall.splitlines()[0]
     assert "+2 pools (1 family)" in tall.splitlines()
     assert re.search(r"(?m)^ cc C-7D .*\n +└─ C-5H ", tall)
     assert re.search(r"(?m)^ ag A-7D .*~9m", tall)
