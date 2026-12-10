@@ -69,6 +69,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     review_actions = review.add_subparsers(dest="review_action", required=True, metavar="{summary}")
     summary = review_actions.add_parser("summary", help="Summarize scores and finding counts")
     summary.add_argument("paths", nargs="+", metavar="PATH", help="UTF-8 review file paths in output order")
+    summary.add_argument("--expect-sha", metavar="SHA", help="Require every review's Reviewed-SHA to match SHA")
 
     def configure_options(node: argparse.ArgumentParser) -> None:
         if "--json" not in node._option_string_actions:
@@ -127,7 +128,7 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         case "review":
             from peerhub.cli.review import run_review_summary
 
-            return run_review_summary(args.paths, json_output=args.json)
+            return run_review_summary(args.paths, json_output=args.json, expect_sha=args.expect_sha)
         case "guide":
             return run_guide(args)
         case _:

@@ -476,6 +476,11 @@ def _standalone_validation_error_codes() -> set[str]:
         check(["--db", missing, "peer", "list"], "store_missing")
         assert not Path(missing).exists()
 
+        review = Path(scratch) / "review.txt"
+        review.write_text("VERDICT: AGREE\nSCORE: 95/100\nREPORT\nSAFETY: none\nPRE-EXISTING: none\nEDGE: none\nEND REPORT\n",
+                          encoding="utf-8")
+        check(["review", "summary", str(review), "--expect-sha", "a" * 40], "review_sha_unverified")
+
         # A missing model reaches the profile check error renderer.
         with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({"other-model": None}, None)), \
                 patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):

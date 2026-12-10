@@ -51,8 +51,15 @@ Keep the same body, timestamp, and idempotency key when retrying an append.
 | `show ask` | Read a scoped, verified reply with `show ask PROMPT_ID --full`. |
 | `result` | Read a verified ask result by prompt ID, reply ID or `STREAM@POSITION`. Use `--full` for the reply and `--json` for attempt usage when recorded. |
 | `review` | Inspect framed scoring reviews. |
-| `review summary` | Print one score and finding-count line per UTF-8 review file, in input order. Use `--json` for an array of the summaries. |
+| `review summary` | Print verdicts, scores, finding counts and available reviewed SHAs for UTF-8 review files in input order. Use `--json` for an array of summaries and `--expect-sha SHA` to verify each review against the expected head. |
 | `outcome` | Record whether an ask was accepted, rejected, or retried. |
+
+Use `peerhub review summary --expect-sha SHA PATH [PATH ...]` with the current
+full PR head SHA. Each review must end its report body with an unindented
+`Reviewed-SHA: SHA` line immediately before `END REPORT`. The comparison ignores
+hexadecimal case and requires the entire value to match. A missing or different
+SHA yields exit 2, a reason on stderr, and no summaries, including with `--json`.
+The SHA check is optional for historical and non-commit reviews.
 
 `peerhub ask PEER "prompt"` accepts positional text or UTF-8 files supplied with `--query-file PATH`, `--prompt-file`, `--brief-file` or `--delta-file`. Repeat or mix these options to join files in command-line order with one blank line between them. When the last file is eligible, the monitor uses it for its prompt link. Use `--dry-run` to inspect the resolved ask without writing or contacting a provider.
 

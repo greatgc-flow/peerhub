@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
+from peerhub.cli.app import main
 from peerhub.cli.review import run_review_summary
 from tools import release_flow
 
@@ -53,17 +55,61 @@ def test_mixed_findings(monkeypatch, capsys):
 
 def test_verdict_and_reviewed_sha_in_text_and_json(monkeypatch, capsys):
     sha = "a1b2c3d4e5f6789012345678901234567890abcd"
-    content = _review(95).replace("AGREE", "OBJECT").replace("EDGE: none", f"EDGE: none\nReviewed-SHA: {sha}")
+    body = f"SAFETY: none\nPRE-EXISTING: none\nEDGE:\n- The prior review had SHA: {'b' * 40}\nReviewed-SHA: {sha}"
+    content = _review(95, body).replace("AGREE", "OBJECT")
+
     def read_text(path: Path, *, encoding: str) -> str:
         assert encoding == "utf-8"
         return content
 
     monkeypatch.setattr(Path, "read_text", read_text)
     assert run_review_summary(["review.txt"]) == 0
-    assert capsys.readouterr().out == f"review.txt VERDICT OBJECT SCORE 95 SAFETY 0 PRE 0 EDGE 0 SHA {sha}\n"
+    assert capsys.readouterr().out == f"review.txt VERDICT OBJECT SCORE 95 SAFETY 0 PRE 0 EDGE 1 SHA {sha}\n"
     assert run_review_summary(["review.txt"], json_output=True) == 0
-    row, = __import__("json").loads(capsys.readouterr().out)
+    row, = json.loads(capsys.readouterr().out)
     assert row["verdict"] == "OBJECT" and row["reviewed_sha"] == sha
+
+
+@pytest.mark.parametrize(("trailer", "reason"), [
+    pytest.param("\nReviewed-SHA: " + "A" * 40, None, id="match"),
+    pytest.param("", "missing or invalid Reviewed-SHA line", id="missing"),
+    pytest.param("\nReviewed-SHA:", "missing or invalid Reviewed-SHA line", id="empty"),
+    pytest.param("\nSHA: " + "a" * 40, "missing or invalid Reviewed-SHA line", id="legacy-label"),
+    pytest.param("\nReviewed-SHA: " + "a" * 7, "found " + "a" * 7, id="abbreviated"),
+    pytest.param("\nReviewed-SHA: " + "b" * 40, "found " + "b" * 40, id="stale"),
+])
+def test_review_summary_expected_sha(monkeypatch, capsys, trailer, reason):
+    sha = "a" * 40
+    findings = _EMPTY.replace("EDGE: none", f"EDGE:\n- The brief mentioned Reviewed-SHA: {sha}")
+    reviews = {
+        "first": _review(95, _EMPTY + f"\nReviewed-SHA: {sha}"),
+        "second": _review(91, findings + trailer),
+        "second.json": json.dumps({"note": f"Reviewed-SHA: {sha}"}),
+    }
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: reviews[str(path)])
+    rc = main(["review", "summary", "first", "second", "--expect-sha", sha, "--json"])
+    out, err = capsys.readouterr()
+    if reason is None:
+        assert rc == 0 and not err
+        assert [(row["path"], row["reviewed_sha"]) for row in json.loads(out)] == [("first", sha), ("second", sha)]
+    else:
+        assert (rc, out) == (2, "")
+        assert err == f"[review_sha_unverified] second: expected Reviewed-SHA {sha}, {reason}\n"
+
+
+def test_review_summary_rejects_invalid_expected_sha(capsys):
+    assert main(["review", "summary", "unused", "--expect-sha", "HEAD"]) == 2
+    assert capsys.readouterr() == ("", "[invalid_arguments] --expect-sha requires exactly 40 hexadecimal digits\n")
+    assert main(["review", "summary", "unused", "--expect-sha", "a" * 7]) == 2
+    assert capsys.readouterr() == ("", "[invalid_arguments] --expect-sha requires exactly 40 hexadecimal digits\n")
+
+
+def test_review_summary_rejects_duplicate_sha_lines(monkeypatch, capsys):
+    sha = "a" * 40
+    body = f"{_EMPTY}\nReviewed-SHA: {'b' * 40}\nReviewed-SHA: {sha}"
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: _review(95, body))
+    assert main(["review", "summary", "unused", "--expect-sha", sha]) == 2
+    assert capsys.readouterr() == ("", "review_format_invalid\n")
 
 
 def test_review_score_out_of_range(monkeypatch, capsys):

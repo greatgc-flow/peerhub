@@ -223,6 +223,12 @@ merge. Docs-only work stops at merge. The `main-ci-pass` ruleset requires
 `ci-pass` and permits merges from branches behind main. A release requires
 green CI on its exact main SHA.
 
+For a PR that requires review, give the reviewer the frozen full PR head SHA
+and save each framed reply with its `Reviewed-SHA` line. Before merging, run
+`peerhub review summary --expect-sha SHA PATH [PATH ...]` with the current full
+PR head SHA. If a check fails or the head changes, obtain a review of the
+current head and verify it before merging.
+
 Follow the [release workflow](docs/release-workflow.md) to prepare, verify,
 publish or resume a cut.
 

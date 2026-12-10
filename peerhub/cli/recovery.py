@@ -612,6 +612,18 @@ for _code, _exit, _meaning, _argv in (
         docs="docs/config-hierarchy.md", exits=[{"code": value, "context": _meaning} for value in ((4, 5) if _code == "diag_unavailable" else (_exit,))],
     )
 
+REGISTRY["review_sha_unverified"] = GuidanceEntry(
+    code="review_sha_unverified",
+    meaning="A scoring review lacks a Reviewed-SHA line that matches the expected head.",
+    why="The review frame omits the Reviewed-SHA line or names a different commit.",
+    recover=[{"argv": ["peerhub", "review", "summary", "--expect-sha", "SHA", "PATH"],
+              "purpose": "Verify a saved review against the current PR head",
+              "prereqs": "Get a review of the current PR head, then rerun with its full 40-digit SHA and the saved review file path."}],
+    avoid="Reusing a prior review after the PR head changes.",
+    docs="docs/commands.md#ask",
+    exits=[{"code": 2, "context": "A review's Reviewed-SHA is missing or differs from --expect-sha."}],
+)
+
 REGISTRY["dispatch_excluded"] = GuidanceEntry(
     code="dispatch_excluded",
     meaning="Owner policy excluded the resolved adapter kind before dispatch.",
