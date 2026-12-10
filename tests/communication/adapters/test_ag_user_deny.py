@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.runtime_contract import PrespawnError
 
@@ -76,3 +76,41 @@ def test_invalid_settings_refuses_before_launch(
         list(target.deliver("session", SimpleNamespace(body="question"), []))
     assert str(settings_path) in str(error.value)
     assert reason in str(error.value)
+
+
+def test_oversized_deny_refuses_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ag, "sys", SimpleNamespace(platform="win32"))
+    deny = ["read_file(" + "é" * 1500 + ")"]
+    settings_path.write_text(json.dumps({"permissions": {"deny": deny}}, ensure_ascii=False), encoding="utf-8")
+
+    def unexpected_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("agy was launched with an oversized deny list")
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", unexpected_launch)
+    target = CliRuntimeTarget("ag", settings_path.parent, command=["fake-agy"])
+    with pytest.raises(PrespawnError, match="deny list .* is too large") as error:
+        list(target.deliver("session", SimpleNamespace(body="x" * 24_000), []))
+    assert str(settings_path) in str(error.value)
+
+
+def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings_path.write_text('{"permissions":', encoding="utf-8")
+    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision",
+                        lambda self: ag_transport.AgTransport("stream", "help", "1.5.27"))
+
+    def unexpected_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("agy stream was launched with invalid user settings")
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", unexpected_launch)
+    target = CliRuntimeTarget("ag", settings_path.parent, command=["fake-agy"])
+    with pytest.raises(PrespawnError, match="invalid JSON") as error:
+        list(target.deliver("session", SimpleNamespace(body="question"), []))
+    assert str(settings_path) in str(error.value)
+
+
+def test_invalid_settings_refuses_read_only_chain_binding(settings_path: Path) -> None:
+    settings_path.write_text('{"permissions":', encoding="utf-8")
+    target = CliRuntimeTarget("ag", settings_path.parent, command=["fake-agy"])
+    with pytest.raises(PrespawnError, match="invalid JSON") as error:
+        target.read_only_chain_binding()
+    assert str(settings_path) in str(error.value)

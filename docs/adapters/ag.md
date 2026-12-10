@@ -104,6 +104,8 @@ On agy 1.5.27, per-ask `--settings` replaces the user's permission lists. PeerHu
 copies `permissions.deny` unchanged from `~/.gemini/antigravity-cli/settings.json`
 and uses only its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
+On Windows, PeerHub also refuses the ask if the deny list makes the inline
+settings exceed the command-line budget.
 An absent file leaves the ask with no extra deny rules.
 [Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
 
