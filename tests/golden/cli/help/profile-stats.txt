@@ -1,6 +1,8 @@
 usage: peerhub profile stats [-h] [--class {vote,review,lookup,plan,implement,other}]
                              [-w WORKSPACE] [--json]
 
+OK% denominator is usable + failed + unverified finished asks; refused and open asks are excluded.
+
 options:
   -h, --help            show this help message and exit
   --class {vote,review,lookup,plan,implement,other}

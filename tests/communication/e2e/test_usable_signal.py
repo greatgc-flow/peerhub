@@ -49,7 +49,7 @@ def test_aggregate_counts_usable_replies_and_marks_override_them() -> None:
         {"reply": "open", "outcome": "unknown", "pool_delta_pp": None},
     ]
     result = aggregate_profile(rows)
-    assert result["replies"] == {"usable": 2, "failed": 2, "open": 1, "refused": 0}
+    assert result["replies"] == {"usable": 2, "failed": 2, "open": 1, "refused": 0, "unverified": 0}
     assert result["usable_pct"] == 50  # 2 usable of 4 finished asks; the open ask is not counted
     assert result["pool_pct_per_usable_answer"] == 4  # 8 pp over 2 usable answers
     assert result["outcomes"] == {"unknown": 3, "accepted": 1, "rejected": 1, "retried": 0}  # the marks themselves
@@ -69,7 +69,7 @@ def test_profile_stats_reports_usable_and_failed_replies_end_to_end(tmp_path: Pa
     capsys.readouterr()
     assert main(["--db", str(db), "profile", "stats", "--json"]) == 0
     row = next(r for r in json.loads(capsys.readouterr().out)["profiles"] if r["profile"] == "cx.standard")
-    assert row["n"] == 3 and row["replies"] == {"usable": 1, "failed": 2, "open": 0, "refused": 0}
+    assert row["n"] == 3 and row["replies"] == {"usable": 1, "failed": 2, "open": 0, "refused": 0, "unverified": 0}
     assert row["usable_pct"] == pytest.approx(100 / 3)
     assert usable["response"] == "ok"
     assert main(["--db", str(db), "profile", "stats"]) == 0
@@ -77,6 +77,34 @@ def test_profile_stats_reports_usable_and_failed_replies_end_to_end(tmp_path: Pa
     header = text.splitlines()[0].split()
     assert "OK%" in header and "33%" in next(line for line in text.splitlines() if line.startswith("cx.standard")).split()
     assert "OK% = finished asks with a usable reply" in text
+
+
+def test_profile_stats_separates_legacy_unverified_replies(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "no-global"))
+    db = tmp_path / "core.db"
+    ask(db, "cx", "usable", runtime=ScriptedCodex().script_deliver(("started", "u"), ("terminal", {"response": "ok"})))
+    ask(db, "cx", "failed", stream_id="failed", runtime=ScriptedCodex().script_deliver(
+        ("started", "f"), ("terminal", {"response": "", "empty_response": True})))
+    legacy = ask(db, "cx", "legacy", stream_id="legacy", runtime=ScriptedCodex().script_deliver(
+        ("started", "l"), ("terminal", {"response": "looks fine"})))
+    with sqlite3.connect(db) as conn:
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='bridge_deliveries'").fetchall():
+            conn.execute(f' DROP TRIGGER "{name}"')
+        delivery_id = conn.execute("SELECT delivery_id FROM bridge_deliveries WHERE record_id=? ORDER BY attempt DESC LIMIT 1",
+                                   (legacy["requested_record_id"],)).fetchone()[0]
+        conn.execute("UPDATE bridge_deliveries SET response_record_id=NULL, result_json=? WHERE delivery_id=?",
+                     (json.dumps({"response": "looks fine", "error": None}), delivery_id))
+        conn.commit()
+    assert main(["--db", str(db), "profile", "stats", "--json"]) == 0
+    row = next(r for r in json.loads(capsys.readouterr().out)["profiles"] if r["profile"] == "cx.standard")
+    assert row["replies"] == {"usable": 1, "failed": 1, "open": 0, "refused": 0, "unverified": 1}
+    assert row["usable_pct"] == pytest.approx(100 / 3)
+    assert main(["--db", str(db), "profile", "stats"]) == 0
+    text = capsys.readouterr().out
+    header, line = text.splitlines()[:2]
+    cells = dict(zip(header.split(), line.split()))
+    assert cells["FAIL"] == "0" and cells["UNV"] == "0"
+    assert "OK% denominator: usable + failed + unverified" in text
 
 
 @pytest.mark.parametrize("changed", ["missing", "body"])

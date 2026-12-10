@@ -17,7 +17,8 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
 PROFILE_STATS_LEGEND = ("IN/ASK includes cache reads and writes. IN/ASK and OUT/ASK average measured tokens. "
                         "TOK% = asks with both counts / all.")
 USABLE_LEGEND = ("OK% = finished asks with a usable reply (verified, nonempty, no error or rejection/retry mark)\n"
-                 "REF = refused before work (excluded from finished asks)")  # two lines under 120
+                 "UNV = nonempty, error-free replies without materialized proof; REF = refused before work\n"
+                 "OK% denominator: usable + failed + unverified finished asks (REF and open excluded)")
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
 
 
@@ -54,13 +55,15 @@ def render_profile_stats(stats: list[dict[str, Any]]) -> str:
 
     if not stats:
         return "(no profiles)"
-    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "OK%", "REF", "POOL/OK", "BENCH", "STALE", "TOK%")]
+    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "OK%", "FAIL", "UNV", "REF", "POOL/OK", "BENCH", "STALE", "TOK%")]
     for row in stats:
         tokens = row["tokens_per_ask"]
         rows.append((row["profile"], str(row["n"]), _duration_cell(row["p50_wall_seconds"]),
                      _percent_cell(row["cache_read_pct"]), _tokens_cell(tokens["input_tokens"]),
                      _tokens_cell(tokens["output_tokens"]), _percent_cell(row.get("usable_pct")),
-                     str(row.get("replies", {}).get("refused") or "-"),
+                     str(row.get("replies", {}).get("failed", "-")),
+                     str(row.get("replies", {}).get("unverified", "-")),
+                     str(row.get("replies", {}).get("refused", "-")),
                      metric_cell(row.get("pool_pct_per_usable_answer"), "pp"),
                      (row["last_benchmark_run"] or "-")[:10], "yes" if row["stale"] else "-",
                      _percent_cell(row["token_coverage_pct"])))

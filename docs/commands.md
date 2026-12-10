@@ -218,7 +218,7 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 | `profile check` | Check models, efforts, fallback seats and measurement age. Report installed CLI versions with local and packaged profile revisions. Version drift alone warns and exits successfully. `--offline` skips provider CLI probes. |
 | `profile list` | List effective profiles. |
 | `profile show` | Display one profile's resolved values and their sources. |
-| `profile stats` | Read stored ask measurements by profile (usable replies `OK%`, pool points per usable reply); `--class C` counts only asks of that task class. |
+| `profile stats` | Read stored ask measurements by profile (`OK%`, failed, unverified and refused columns; `OK%` denominator is usable + failed + unverified finished asks, excluding refused and open asks; pool points per usable reply); `--class C` counts only asks of that task class. |
 | `session` | Inspect retained sessions. |
 | `session list` | List retained sessions, optionally filtered by peer or stream. |
 | `session show` | Show the retained session for one handle. |
