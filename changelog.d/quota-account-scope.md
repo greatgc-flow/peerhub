@@ -1,0 +1,2 @@
+- Match Codex and Claude quota readings by a fingerprint of the authenticated account, so fresh captures remain usable across config roots for the same login. Fall back to a config-root fingerprint when identity is unavailable and treat previous root-scoped captures as aged when the account fingerprint becomes available (#856, #863).
+- Name the profiles’ actual blockers in an empty `diag --plan --pick`, including unverified pool mappings and account scope mismatches. The compact plan shows elapsed resets and uses consistent quota precision and units (#857, #877).

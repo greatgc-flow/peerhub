@@ -19,8 +19,8 @@ from threading import Thread
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Mapping, Sequence, cast
 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
-from peerhub.core.models import json_digest, utc_now_iso
-from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_config_root
+from peerhub.core.models import utc_now_iso
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_account_scope, quota_config_root
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
@@ -269,16 +269,11 @@ class _ProviderResult:
     account_scope: str | None
 
 
-def _probe_account_scope(kind: str) -> str | None:
-    """Fingerprint the actual probe config, including any probe-only override."""
+def _probe_account_scope(kind: str, *, workspace: Path | None = None) -> str | None:
+    """Resolve the quota account used by the actual probe."""
     root = quota_config_root(kind, os.environ, probe=True)
-    if root is None:
-        return None
-    try:
-        # Keep this fingerprint compatible with diag_quota.runtime_quota_scope.
-        return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
-    except (OSError, RuntimeError, ValueError):
-        return None
+    config_root = (workspace / root if workspace is not None and root and not root.startswith("~") else root)
+    return quota_account_scope(kind, config_root=config_root, probe=True)
 
 
 def _complete_capture(readings: Sequence[UsageObserved | ResetCreditObserved]) -> bool:
@@ -324,6 +319,9 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
         kinds.append(kind)
     timeout_factor = probe_timeout_factor(resource_reader)
     deadline_sec *= timeout_factor
+    from peerhub.extensions.quota_probes import common
+
+    probe_workspace = common.resolve_workspace_root(common.resolve_sys_dir(sys_dir))
     injected_pollers = pollers is not None
     if pollers is None:
         from peerhub.extensions.quota_probes import poll_agy_usage, poll_claude_usage, poll_codex_usage
@@ -348,7 +346,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
-            account_scope = _probe_account_scope(kind)
+            account_scope = _probe_account_scope(kind, workspace=probe_workspace)
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadline_sec, timeout)
@@ -370,8 +368,13 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                                               sys_dir=sys_dir, **probe_options, **pool_options)
                 except Exception as exc:
                     readings[i] = exc
+            account_readings = accounts.finish(kind)
             _check_cancelled(cancellation)
-            return _ProviderResult(version, readings, accounts.finish(kind), account_scope)
+            if account_scope != _probe_account_scope(kind, workspace=probe_workspace):
+                failure = RuntimeError("quota account changed during collection")
+                failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
+                return _ProviderResult(version, failed, {}, None)
+            return _ProviderResult(version, readings, account_readings, account_scope)
 
         def commit(results: dict[str, _ProviderResult]) -> dict[str, Any]:
             readings = {i: reading for result in results.values() for i, reading in result.readings.items()}

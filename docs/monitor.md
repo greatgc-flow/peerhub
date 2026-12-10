@@ -26,6 +26,8 @@ Continuous watch, automatic collection in scripted watch and ask dispatch share 
 `quota-refresh.lock` in the store's scratch directory. After three seconds of contention they continue with committed
 evidence. Automatic collection rechecks quota under the lock before probing.
 
+Codex and Claude quota readings follow the authenticated account across config roots when both roots expose the same account ID. PeerHub stores a fingerprint and falls back to hashing the config root when account identity is unavailable. After switching to an account fingerprint, refresh quota to populate the current scope. The older root-scoped readings remain in diagnostic history.
+
 Press `q` or Ctrl-C to leave the continuous terminal watch. To diagnose missing keys, set
 `PEERHUB_MONITOR_KEY_TRACE=1`, run the watch and reproduce the input before exiting. After console cleanup, stderr
 receives up to 256 JSON events covering input mode, key decoding, focus, resize and repaint counts. Row references

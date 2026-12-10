@@ -527,17 +527,25 @@ def _plan_reading_key(item: Obj) -> tuple[str, object]:
 
 
 def _local_plan_readings(readings: list[Obj], scopes: Mapping[str, str | None]) -> tuple[list[Obj], list[Obj]]:
-    from peerhub.extensions.diag_quota import foreign_scope
+    from peerhub.extensions.diag_quota import foreign_scope, quota_scope_reason
 
     rejected: dict[object, Obj] = {}
     local: list[Obj] = []
     for item in readings:
         subject, ref = _plan_reading_key(item)
-        if not foreign_scope(as_object(item.get("payload")), scopes[subject]):
+        payload = as_object(item.get("payload"))
+        if not foreign_scope(payload, scopes[subject]):
             local.append(item)
         elif ref:
-            rejected[ref] = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
-                             "state": "UNKNOWN", "payload": {}, "quota_reason": "scope_mismatch"}
+            reason = quota_scope_reason(payload.get("account_scope"), scopes[subject])
+            if reason == "legacy_scope":
+                # A path hash cannot prove which account produced the reading. Keep only its age.
+                rejected.setdefault(ref, {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
+                                          "state": "STALE", "payload": {}, "quota_reason": reason,
+                                          "age_seconds": item.get("age_seconds")})
+            else:
+                rejected[ref] = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
+                                 "state": "UNKNOWN", "payload": {}, "quota_reason": reason}
     local_refs = {row.get("resource_pool_ref") for row in local}
     return local, [item for ref, item in rejected.items() if ref not in local_refs]
 

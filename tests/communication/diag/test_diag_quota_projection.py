@@ -33,6 +33,57 @@ def test_ambient_config_root_change_mismatches_a_fresh_capture(monkeypatch, peer
     monkeypatch.setenv(env_var, str(Path.cwd() / "capture-config"))
     assert diag_quota.quota_verdict(capture, account_scope=diag_quota.probe_quota_scope(peer),
                                    now=now, max_age_s=60) == ("available", None)
+    monkeypatch.setenv(env_var, "nested-config")
+    workspace = Path.cwd() / "probe-workspace"
+    assert _probe_account_scope(peer, workspace=workspace) == diag_quota.runtime_quota_scope(
+        peer, config_root=workspace / "nested-config")
+    assert _probe_account_scope(peer, workspace=workspace) != diag_quota.probe_quota_scope(peer)
+
+
+def test_root_scoped_history_projects_as_aged_after_account_scope_is_available(monkeypatch):
+    from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
+
+    stamp = "1970-01-01T00:04:00Z"
+    payload = {"account_scope": "a" * 64, "window_started_at": 0, "resets_at": 1000,
+               "remaining_fraction": .24, "capture_complete": True, "quota_capture_id": "before"}
+    item = {"kind": "quota", "state": "MEASURED", "stored_state": "MEASURED", "payload": payload,
+            "subject_ref": "cx", "resource_pool_ref": "quota:cx:X-7D", "source": "codex_app_server",
+            "observed_at": stamp, "captured_at": stamp, "age_seconds": 10}
+    report = DiagnosticReport("OK", 250, {}, {"observations": Section("observations", "OK", {"items": [item]}),
+                                             "resource_pools": Section("resource_pools", "OK")})
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _: QUOTA_ACCOUNT_SCOPE_PREFIX + "b" * 64)
+    [group] = diag_quota.quota_report(__file__, read_at=250)["pools"]
+    [row] = group["items"]
+    assert row["state"] == "STALE" and row["historical_only"] and row["account_match"] is False
+    assert (row["quota_state"], row["quota_reason"]) == ("unknown", "legacy_scope")
+    assert row["projection"]["state"] == "stale" and row["projection"]["exhaustion_at"] is None
+    assert item["state"] == "MEASURED" and item["payload"]["account_scope"] == "a" * 64
+
+
+def test_collector_drops_readings_if_the_account_changes_during_the_probe(monkeypatch):
+    from peerhub.core.load_limits import ResourceSample
+    from peerhub.extensions import quota_capture
+
+    scope = "account-v1:before"
+
+    def poll(**_options):
+        nonlocal scope
+        scope = "account-v1:after"
+        return ()
+
+    def commit(_store, targets, accounts, _versions, *, account_scopes, **_options):
+        [(peer, kind, result)] = targets
+        assert peer == kind == "cx" and isinstance(result, RuntimeError)
+        assert accounts == {} and account_scopes == {"cx": None}
+        return {"status": "FAILED"}
+
+    monkeypatch.setattr(quota_capture, "ObservationStore", lambda *a, **kw: object())
+    monkeypatch.setattr(quota_capture, "_probe_account_scope", lambda *a, **kw: scope)
+    monkeypatch.setattr(quota_capture, "_commit_quota", commit)
+    result = quota_capture.refresh_quota(__file__, ["cx"], pollers={"cx": poll}, version_checker=lambda _: None,
+                                         resource_reader=lambda: ResourceSample(16 * 1024**3, 33.0, 12))
+    assert result == {"status": "FAILED"}
 
 
 @pytest.mark.parametrize("used,measured,frame,evidence,anchors,state", [

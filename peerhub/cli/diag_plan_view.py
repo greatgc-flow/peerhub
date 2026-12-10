@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from peerhub.cli.monitor_format import ordered_pools
 from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
-from peerhub.core.quota_policy import format_left_percent
+from peerhub.core.quota_policy import format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions.dispatch_policy import StartDecision
@@ -34,10 +34,15 @@ def _reset_text(read_at: float, seconds: float | None) -> str:
     if seconds is None:
         return "?"
     at = datetime.fromtimestamp(read_at + seconds, timezone.utc)
-    return f"in {format_duration(max(0.0, seconds))} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
+    return f"in {format_duration(seconds)} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
 
 
-NO_PICK_REASON = "no profile has eligible measured pools"
+NO_PICK_REASON = "no profiles in scope"
+
+_PICK_QUOTA_BLOCKERS = {"scope_mismatch": "account scope mismatch", "legacy_scope": "aged account scope",
+                        "no_observation": "unmeasured pool", "probe_failed": "quota probe failed",
+                        "probe_incomplete": "quota probe incomplete", "reset_elapsed": "quota reset elapsed"}
+_PICK_POOL_BLOCKERS = {"stale": "aged quota", "rest": "quota pace calls for rest", "blocked": "blocked pool"}
 
 
 def _pick_ready(row: Mapping[str, Any]) -> bool:
@@ -47,6 +52,11 @@ def _pick_ready(row: Mapping[str, Any]) -> bool:
         return True
     left = finite_number(row.get("effective_left_pct", row.get("left_pct")))
     return row["group"] == "stale" and row.get("action") == "hold" and left is not None and left > 0
+
+
+def _pick_pool_blocker(row: Mapping[str, Any]) -> str:
+    return (_PICK_QUOTA_BLOCKERS.get(row.get("quota_reason"))
+            or _PICK_POOL_BLOCKERS.get(row["group"], "unmeasured pool"))
 
 
 def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
@@ -68,7 +78,7 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
                   else "unverified mapping" if facts.get("mapping") != "verified"
                   else "top tier" if facts.get("tier") == "top" and not include_top
                   else "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
-                  else f"pool {unready[0]['group']}" if unready else None)
+                  else _pick_pool_blocker(unready[0]) if unready else None)
         if reason is not None:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
@@ -91,7 +101,7 @@ def plan_candidates(data: Mapping[str, object], *, deferred_kinds: frozenset[str
 def no_pick_reason(skipped: Mapping[str, int]) -> str:
     """The empty PICK names why profiles were skipped, most frequent first."""
     counts = sorted(skipped.items(), key=lambda item: (-item[1], item[0]))
-    return NO_PICK_REASON + (" (" + ", ".join(f"{reason} {count}" for reason, count in counts) + ")" if counts else "")
+    return ", ".join(f"{reason} {count}" for reason, count in counts) if counts else NO_PICK_REASON
 
 
 def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int]], int]:
@@ -109,7 +119,7 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
         seen.add(ref)
         health = row["health"]
         left = finite_number(row.get("effective_left_pct"))
-        state = str(health["state"])
+        state = "aged" if row.get("quota_reason") == "legacy_scope" else str(health["state"])
         rows.append({"peer": row["peer"], "pool": row["pool"], "pool_ref": ref, "state": state,
                      "aged": bool(row["stale"]), "reason": "", "retired": False, "family": pool_family(str(row["pool"])),
                      "profiles": row.get("profiles") or [], "pace_pt": row.get("pace_pt"),
@@ -122,7 +132,7 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
 def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
-    countdown = None if reset is None or plan.get("quota_reason") == "reset_elapsed" else int(reset)
+    countdown = None if reset is None or reset <= 0 else int(reset)
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
@@ -261,12 +271,12 @@ def _gib(value: object) -> str:
 def _host_line(host: Mapping[str, Any]) -> str:
     cpu = finite_number(host["cpu_pct"])
     parts = [f"HOST  peerhub {clean_text(host['version'])} (update check n/a)", f"CPU {'?' if cpu is None else f'{cpu:.0f}%'}",
-             f"RAM {_gib(host['ram_free_gib'])}/{_gib(host['ram_total_gib'])}G free"]
+             f"RAM {_gib(host['ram_free_gib'])}/{_gib(host['ram_total_gib'])} GiB free"]
     gpus = cast(list[dict[str, Any]], host["gpus"])
     for gpu in gpus:
         util = finite_number(gpu["util_pct"])
         parts.append(f"GPU{_count(gpu['index'])} {'?' if util is None else f'{util:.0f}%'} "
-                     f"{_gib(gpu['vram_used_gib'])}/{_gib(gpu['vram_total_gib'])}G")
+                     f"{_gib(gpu['vram_used_gib'])}/{_gib(gpu['vram_total_gib'])} GiB")
     if not gpus:
         parts.append("GPU n/a")
     return "  ".join(parts)
@@ -276,13 +286,17 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
     labels = [("  " * pool["depth"]) + f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
               for pool in pools]
     width = max([len("POOL"), *map(len, labels)])
-    lines = [f"{'POOL':<{width}}  STATE  {'LEFT':>6}  {'PACE':>4}  {'RESET':<22}  DO"]
-    for label, pool in zip(labels, pools):
+    states = [clean_text(pool["state"]) for pool in pools]
+    state_width = max([len("STATE"), *map(len, states)])
+    lines = [f"{'POOL':<{width}}  {'STATE':<{state_width}}  {'LEFT':>7}  {'PACE(pp)':>8}  {'RESET':<22}  DO"]
+    for label, state, pool in zip(labels, states, pools):
         left = finite_number(pool["left_pct"])
-        pace = finite_number(pool["pace_pp"])
-        lines.append(f"{label:<{width}}  {clean_text(pool['state']):<5}  "
-                     f"{'?' if left is None else f'{left:.1f}%':>6}  {'?' if pace is None else f'{pace:+.0f}':>4}  "
-                     f"{_reset_text(read_at, pool['resets_in_s']):<22}  {pool['action']}"
+        pace = "?" if finite_number(pool["pace_pp"]) is None else format_pace(pool["pace_pp"])
+        reset = ("passed" if pool["resets_in_s"] is None and pool["resets_at"] is not None
+                 else _reset_text(read_at, pool["resets_in_s"]))
+        lines.append(f"{label:<{width}}  {state:<{state_width}}  "
+                     f"{'?' if left is None else format_left_percent(left / 100):>7}  "
+                     f"{pace:>8}  {reset:<22}  {pool['action']}"
                      f"{_pool_evidence_text(pool)}")
     return lines
 
@@ -328,10 +342,10 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
     """HOST, RUN, START, ALERT, POOL, PICK; USABLE is always the last line."""
     read_at = float(decision["read_at"])
-    peers = " ".join(f" {clean_text(row['peer'])} {_used(row)}" for row in decision["peers"])
+    peers = "  ".join(f"{clean_text(row['peer'])} {_used(row)}" for row in decision["peers"])
     running = decision["running"]
     total = _count(running["used"]) + (" (cap n/a)" if running["cap"] is None else f"/{running['cap']}")
-    lines = [_host_line(decision["host"]), f"RUN   {total} {peers}", *admission_lines]
+    lines = [_host_line(decision["host"]), f"RUN   {total}" + (f"  {peers}" if peers else ""), *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")
@@ -345,9 +359,9 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
     candidates = cast(list[dict[str, Any]], decision["candidates"])
     if candidates:
         best = candidates[0]
-        pace = finite_number(best["pace_pp"])
+        pace = "" if finite_number(best["pace_pp"]) is None else f"  pace={format_pace(best['pace_pp'])}pp"
         lines.append(f"PICK  {clean_text(best['profile'])}  pool={clean_text(best['pool'])}  "
-                     f"left={format_left_percent(best['left_pct'] / 100)}" + ("" if pace is None else f"  pace={pace:+.0f}")
+                     f"left={format_left_percent(best['left_pct'] / 100)}{pace}"
                      + ("  aged; refresh" if best.get("aged") else ""))
     else:
         lines.append(f"PICK  -  {decision.get('no_pick_reason') or NO_PICK_REASON}")

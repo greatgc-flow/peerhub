@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -274,10 +275,8 @@ def test_scoped_elapsed_reset_uses_observed_time_without_countdown(monkeypatch, 
     text = render_plan_text(decision, admission_lines=[])
     [pool] = decision["pools"]
     assert instant_us(pool["resets_at"]) == round(reading["payload"]["resets_at"] * 1e6)
-    if scoped:
-        assert pool["resets_in_s"] is None and "reset elapsed" in text and "next: unknown" in text
-    else:
-        assert pool["resets_in_s"] == -10 and "next: cc C-7D resets in 0m" in text
+    assert pool["resets_in_s"] is None and "passed" in text and "next: unknown" in text
+    assert ("reset elapsed" in text) is scoped
 
 
 def test_scoped_plan_preserves_observed_zero_and_provider_absence(monkeypatch):
@@ -320,30 +319,79 @@ def _observation_connection():
     return conn
 
 
+def test_dispatch_stale_warning_retains_the_readers_scope_behind_a_foreign_rollup(monkeypatch):
+    from peerhub.extensions import dispatch_policy
+    from peerhub.extensions.diag_quota import probe_quota_scope
+
+    monkeypatch.setenv("CODEX_HOME", str(Path.cwd() / "dispatch-config"))
+    monkeypatch.setattr("peerhub.extensions.diag.time.time", lambda: NOW)
+    monkeypatch.setattr(dispatch_policy, "inspect_profile", lambda *a, **k: {"fields": {}})
+    monkeypatch.setattr(dispatch_policy, "known_model_pools", lambda *a: {})
+    monkeypatch.setattr(dispatch_policy, "profile_pool_mapping", lambda *a: (["X-7D"], "verified"))
+    ref = "quota:cx:X-7D"
+    scope = probe_quota_scope("cx")
+    assert scope is not None
+
+    def open_snapshot(_):
+        conn = _observation_connection()
+        conn.execute("CREATE TABLE observation_rollups (subject_ref, kind, pool_key, latest_capture_seq)")
+        conn.execute("INSERT INTO observation_rollups VALUES ('cx', 'quota', ?, 2)", (ref,))
+        for seq, account, age in ((1, scope, AGED + 10), (2, "foreign", AGED)):
+            stamp = epoch_to_iso(NOW - age)
+            payload = {"account_scope": account, "remaining_fraction": .4, "resets_at": NOW + HOUR}
+            conn.execute("INSERT INTO observations VALUES (?, ?, 'cx', ?, 'quota', 'codex_app_server', 'MEASURED', ?, ?, ?, ?)",
+                         (seq, str(seq), ref, json.dumps(payload), stamp, stamp, instant_us(stamp)))
+        return conn
+
+    assert dispatch_policy.stale_pool_warning(__file__, [("cx", "cx", "cx.standard", Path.cwd())], open_snapshot) == (
+        "Warning: stale pool reading: quota:cx:X-7D. Refresh: peerhub observation refresh --peers cx")
+
+
 @pytest.mark.parametrize("peer,pool,env_var,source", [("cx", "X-7D", "CODEX_HOME", "codex_app_server"),
                                                        ("cc", "C-7D", "CLAUDE_CONFIG_DIR", "claude_cli_usage"),
                                                        ("cc", "C-7D", "PEERHUB_CLAUDE_CONFIG_DIR", "claude_cli_usage")])
-@pytest.mark.parametrize("same_root", [False, True], ids=["other-root", "same-root"])
-def test_plan_reads_fresh_capture_from_collector_environment(monkeypatch, peer, pool, env_var, source, same_root):
+@pytest.mark.parametrize("relation", ["same-account", "other-account", "switched-account", "legacy-root"])
+def test_plan_reads_fresh_capture_from_collector_environment(monkeypatch, peer, pool, env_var, source, relation):
     from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
     from peerhub.extensions import diag_quota
     from peerhub.extensions.quota_capture import _probe_account_scope  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
-    collector_root = str(Path.cwd() / "collector-config")
-    reader_root = str(Path.cwd() / "reader-config")
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+        monkeypatch.delenv(var, raising=False)
+    collector_root = Path.cwd() / "collector-config"
+    reader_root = Path.cwd() / "reader-config"
+    filename, section, field = (("auth.json", "tokens", "account_id") if peer == "cx"
+                                else (".claude.json", "oauthAccount", "accountUuid"))
+    raw_id = "fictional-account-123"
+    auth_files = {reader_root / filename: {section: {field: "other-account" if relation == "other-account" else raw_id}}}
+    if relation != "legacy-root":
+        auth_files[collector_root / filename] = {section: {field: raw_id}}
+    real_open = Path.open
+
+    def open_auth(path, *args, **kwargs):
+        if path in auth_files:
+            return BytesIO(json.dumps(auth_files[path]).encode())
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_auth)
     ref = f"quota:{peer}:{pool}"
     conn = _observation_connection()  # Only observations are stored, with no account bindings table.
     with monkeypatch.context() as collector:
-        collector.setenv(env_var, collector_root)
+        collector.setenv(env_var, str(collector_root))
         scope = _probe_account_scope(peer)
         assert scope is not None
         payload = {"account_scope": scope, "capture_complete": True, "quota_capture_id": "capture",
                    "remaining_fraction": .8, "resets_at": NOW + WEEK / 2, "window_started_at": NOW - WEEK / 2}
+        assert raw_id not in json.dumps(payload)
         stamp = epoch_to_iso(NOW - 10)
         conn.execute("INSERT INTO observations VALUES (1, 'reading', ?, ?, 'quota', ?, 'MEASURED', ?, ?, ?, ?)",
                      (peer, ref, source, json.dumps(payload), stamp, stamp, round((NOW - 10) * 1e6)))
-    monkeypatch.setenv(env_var, collector_root if same_root else reader_root)
+    if relation == "switched-account":
+        auth_files[collector_root / filename] = {section: {field: "other-account"}}
+        reader_root = collector_root
+    monkeypatch.setenv(env_var, str(reader_root))
     reader = ReadonlyDiag(":memory:", connection_factory=lambda _: conn, quota_scope=diag_quota.probe_quota_scope)
     report = reader.render(["observations"], NOW, include_quota_samples=True)
     assert report.sections["observations"].data["items"][0]["state"] == "MEASURED"
@@ -352,12 +400,18 @@ def test_plan_reads_fresh_capture_from_collector_environment(monkeypatch, peer, 
     row, = data["pools"]
     decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
     text = render_plan_text(decision, admission_lines=[])
-    if same_root:
+    if relation == "same-account":
+        assert scope == diag_quota.probe_quota_scope(peer)
         assert row["left_pct"] == 80 and decision["pick"]["profile"] == f"{peer}.standard"
-        assert "80.0%" in text
+        assert "80%" in text
     else:
         assert row["left_pct"] is row["last_observation"] is decision["pick"] is None
-        assert row["quota_reason"] == "scope_mismatch" and "scope mismatch" in text and "80.0%" not in text
+        assert "80%" not in text
+        if relation == "legacy-root":
+            assert row["quota_reason"] == "legacy_scope" and row["group"] == "stale" and row["age_seconds"] == 10
+            assert decision["pools"][0]["state"] == "aged" and "PICK  -  aged account scope 1" in text
+        else:
+            assert row["quota_reason"] == "scope_mismatch" and "PICK  -  account scope mismatch 1" in text
 
 
 @pytest.mark.parametrize("history,remaining,age,fast", [
@@ -1056,6 +1110,7 @@ def _step_rows(*, alt_step):
 @pytest.mark.parametrize("left,elapsed", [(0.23492063492063492, 523200), (0.26666666666666666, 504000)])
 def test_displayed_pace_never_contradicts_the_hold_decision(left, elapsed):
     """Exact PACE is just above -10, so the plan holds; every PACE display takes the exact value and reads -9.99, not -10.00."""
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
     from peerhub.cli.monitor_view import render_grouped_frame
     from tests.communication.diag.test_monitor_pool_health import frame
 
@@ -1065,6 +1120,10 @@ def test_displayed_pace_never_contradicts_the_hold_decision(left, elapsed):
     assert format_pace(row["pace_pt"]) == "-9.99"
     text = render_plan(_report(item), width=120)
     assert "-9.99" in text and "-10.00" not in text
+    data = plan_data(_report(item), {}, profile_facts={"cc.standard": {"mapping": "verified", "pools": ["C-7D"]}})
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    compact = render_plan_text(decision, admission_lines=[])
+    assert "-9.99pp" in compact and "-10.00" not in compact
     for expand in (False, True):
         screen = render_grouped_frame(frame(item), view="plain", unicode=False, width=120, expand=expand)
         assert "-10.00" not in screen and "-9.99" in screen
