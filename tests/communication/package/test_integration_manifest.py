@@ -293,7 +293,7 @@ def test_two_files_two_lines(monkeypatch, capsys):
     monkeypatch.setattr(Path, "read_text", lambda path, **kw: reviews[str(path)])
     monkeypatch.setattr(app, "select_store", lambda *a, **kw: pytest.fail("unexpected store selection"))
     assert app.main(["review", "summary", "a", "b"]) == 0
-    assert capsys.readouterr() == ("a SCORE 95 SAFETY 0 PRE 0 EDGE 0\nb SCORE 91 SAFETY 0 PRE 0 EDGE 0\n", "")
+    assert capsys.readouterr() == ("a VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\nb VERDICT AGREE SCORE 91 SAFETY 0 PRE 0 EDGE 0\n", "")
     reviews["b"] = "malformed"
     assert app.main(["review", "summary", "a", "b"]) == 2
     assert capsys.readouterr() == ("", "review_format_invalid\n")
