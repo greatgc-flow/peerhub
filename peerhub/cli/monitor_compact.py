@@ -200,9 +200,14 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     busy_leads = sessions.leads if sessions else None
     counts = as_dict(group_data(groups, "activity").get("counts"))
     count = format_count(counts.get("running"))
-    if busy_leads is None or (count not in {"?", "0"} and not busy_leads[1]):
-        leads = "?/?"
-    else:
+    lead_tally = as_dict(as_dict(payload.get("decision")).get("leads"))
+    coverage = lead_tally.get("coverage")
+    leads = "?/?"
+    if coverage in ("complete", "partial"):
+        leads = f"{format_count(lead_tally.get('verified_busy'))}/{format_count(lead_tally.get('verified_live'))}"
+        if coverage == "partial":
+            leads += "+?"
+    elif not lead_tally and busy_leads is not None and (busy_leads[1] or count in {"?", "0"}):
         leads = f"{busy_leads[0]}/{busy_leads[1]}" + ("+?" if sessions and sessions.partial else "")
     system = group_data(groups, "system")
     version = clean_text(system.get("version") or payload.get("_peerhub_version") or "")
@@ -340,10 +345,13 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         frame.pool_facts.insert(0, group_error(payload, "capacity"))
     if not rows:
         frame.pool_facts.insert(0, "no quota evidence")
-    global_details = quota_detail_notes(payload, capacity, width=width, read_at=read_at, elapsed=elapsed, sep=sep)
-    global_details.extend(f"{row['peer']} {row['pool']} {na_reason(row, row['reason'])}"
-                          for row in rows if row["state"] == QUOTA_NA and row["reason"] and not row["retired"])
-    frame.pool_details["head:pools"] = tuple(dict.fromkeys([*frame.pool_facts, *global_details]))
+    omitted_notes = dict.fromkeys(f"{row['peer']} {row['pool']} {na_reason(row, row['reason'])}"
+                                  for row in rows if row["state"] == QUOTA_NA and row["reason"] and not row["retired"])
+    frame.pool_details["head:pools"] = (
+        *dict.fromkeys(frame.pool_facts),
+        *quota_detail_notes(payload, capacity, width=width, read_at=read_at, elapsed=elapsed, sep=sep),
+        *omitted_notes,
+    )
     if expand:
         frame.pool_facts = list(frame.pool_details["head:pools"])
     else:

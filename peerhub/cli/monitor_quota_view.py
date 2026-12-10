@@ -73,7 +73,11 @@ def account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | 
     def add(fields: list[str]) -> None:
         rows.append([sep.join(fields)] if wrap is None else pack_fields(fields, wrap, sep))
 
+    seen: list[dict[str, Any]] = []
     for item in accounts:
+        if item in seen:
+            continue
+        seen.append(item)
         peer = clean_text(item.get("peer_id") or "?")
         age = finite_number(item.get("age_seconds"))
         tail = f"age {compact_age(age + elapsed if age is not None else None)} [{clean_text(item.get('state') or 'UNKNOWN')}]"
@@ -451,9 +455,10 @@ def quota_detail_notes(payload: dict[str, Any], data: dict[str, Any], *, width: 
         date = f"{sep}{stamp}" if left and left > 0 else ""
         shown = str(count) if count is not None else "?"
         rows.append(f"{peer_label(credit)} reset credits: {shown}{sep}soonest {expiry} [{state}]{date}")
+    rows = list(dict.fromkeys(rows))
     if accounts := dict_items(data.get("accounts")):
         rows.append("ACCOUNTS (plan is display data; expiry is for the login token)")
         rows.extend(line for entry in account_rows(accounts, elapsed, sep, width) for line in entry)
     report = as_dict(group_data(as_dict(payload.get("groups")), "peers").get("facts_report"))
-    rows.extend(f"DRIFT {clean_text(reason)}" for reason in cast(list[object], report.get("reasons") or []))
+    rows.extend(dict.fromkeys(f"DRIFT {clean_text(reason)}" for reason in cast(list[object], report.get("reasons") or [])))
     return rows

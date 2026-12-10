@@ -360,6 +360,8 @@ def test_e3_legend_pointer_target_prints_the_complete_legend(
 @pytest.mark.parametrize("width", [60, 80, 120])
 def test_e2_accounts_wrap_complete_fields(round2_frame: dict[str, Any], width: int) -> None:
     round2_frame["selected_groups"] = ["capacity"]
+    accounts = round2_frame["groups"]["capacity"]["data"]["accounts"]
+    accounts.append(dict(accounts[0]))  # An exact duplicate should appear only once.
     screen = render_grouped_frame(round2_frame, width=width, height=200, view="plain", expand=True)
     section = screen.split("ACCOUNTS", 1)[1]
     rows = [row for row in re.split(r"(?m)^(?:cc|cx|ag) login ok", section)[1:]]

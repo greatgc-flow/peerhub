@@ -82,6 +82,17 @@ def _solo(frame, drop=":G-7D", **kw):
     return render_grouped_frame(frame, **kw)
 
 
+@pytest.mark.parametrize(("coverage", "label"), [("complete", "1/2"), ("partial", "1/2+?")])
+def test_header_uses_shared_lead_tally(compact_frame, coverage, label):
+    compact_frame["groups"]["activity"] = {"status": "OK", "data": {
+        "counts": {"running": 4},
+        "lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage},
+    }}
+
+    title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100).splitlines()[0]
+    assert f" | leads {label} | " in title
+
+
 def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
     # G4: POOLS uses the shared columns and includes the nonbinding short window. 0.29.2: FAMILY needs the 24-cell bar.
     screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=120)

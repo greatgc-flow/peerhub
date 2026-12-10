@@ -72,8 +72,8 @@ def test_system_band_bars_and_floor_tick(samples):
     assert short == lines[:2]
 
 
-@pytest.mark.parametrize("width", [38, 39, 40, 41, 42])
-def test_rich_ram_fallback_keeps_priority_over_clock(width: int):
+@pytest.mark.parametrize("width", [38, 39, 40, 41, 42, 80])
+def test_rich_header_keeps_ram_in_system(width: int):
     payload = {
         "read_at": 1234567890,
         "alert_sources": dict.fromkeys(("activity", "capacity", "accounts", "facts"), "read"),
@@ -82,6 +82,7 @@ def test_rich_ram_fallback_keeps_priority_over_clock(width: int):
     screen = render_grouped_frame(payload, width=width, height=3, view="rich")
     header = screen.splitlines()
     assert len(header) == 2 and header[0].startswith("PeerHub 0.32.0")
+    assert ("23:31Z" in header[0]) == (width == 80)
     assert header[1] == "DB unknown unknown"
     assert "RAM" not in screen
     host = render_grouped_frame(payload, width=width, view="rich", expand=True)

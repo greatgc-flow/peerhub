@@ -504,7 +504,7 @@ def _shorten_recent(blocks: list[_Block], frame: CompactFrame, facts: FrameFacts
 
 def _pieces(block: _Block) -> list[list[Row]]:
     """A block's rows in the pieces a bounded cut keeps whole: the heading with the first entry, each further entry,
-    and the fold line and hints with the last entry."""
+    and the fold line and hints with the last entry. POOLS keeps its section-wide notes in a separate piece."""
     rows = block.rows()
     sizes = [len(unit) for unit in block.units[:block.shown]]
     if not sizes:
@@ -516,7 +516,10 @@ def _pieces(block: _Block) -> list[list[Row]]:
         pieces.append(rows[at:at + size])
         at += size
     pieces[0] = [*rows[:start], *pieces[0]]
-    pieces[-1] = [*pieces[-1], *rows[at:]]
+    if block.group == "pools" and at < len(rows):
+        pieces.append(rows[at:])
+    else:
+        pieces[-1].extend(rows[at:])
     return pieces
 
 
