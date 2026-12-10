@@ -25,7 +25,7 @@ def test_inventory_file_equals_the_real_parser():
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
-        "run ack", "run await", "run inbox", "run submit", "run work", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "run ack", "run await", "run inbox", "run submit", "run work", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -318,6 +318,36 @@ def diag_stale_roots_effect(e):
     assert overridden["stale_prefixes"] == []
 
 
+def store_retarget_effect(e, key):
+    from peerhub.core.store import CoreStore
+
+    db = e.fresh()
+    old, new = e.tmp / "old", e.tmp / "new"
+    new.mkdir()
+    CoreStore(db).append_record(stream_id="s", author_peer_id="a", kind="prompt", body="fixture",
+                                metadata={"ask_workspace": str(old)}, idempotency_key="retarget", created_at=CT)
+    before = db.read_bytes()
+    command = ("store", "retarget", "--from", str(old), "--to", str(new))
+    column = "records.metadata_json.ask_workspace"
+    if key == "--from":
+        result = e.j(db, *_swap(command, "--from", str(old.with_name("other"))))
+        assert result["columns"][column]["count"] == 0
+    elif key == "--to":
+        other = new.with_name("other")
+        result = e.j(db, *_swap(command, "--to", str(other)))
+        assert result["columns"][column]["samples"] == [{"before": str(old), "after": str(other)}]
+    elif key == "--apply":
+        result = e.j(db, *command, "--apply")
+        assert Path(result["backup_path"]).read_bytes() == before
+        assert result["remaining_stale_count"] == 0 and db.read_bytes() != before
+        return
+    else:
+        argv = ("store", "--json", *command[1:]) if key == "group JSON" else (*command, "--json")
+        code, out, err = e.run(db, *argv)
+        assert code == 0 and not err and json.loads(out)["columns"][column]["count"] == 1
+    assert db.read_bytes() == before
+
+
 def dq_obsdb(e):
     db, q = e.fresh(), _quota_world(e)
     assert e.j(db, "diag", "quota", "--json", code=5)["status"] == "UNAVAILABLE"
@@ -384,6 +414,9 @@ EFFECT = {
     "offset get --peer": og_peer, "offset get --stream": og_stream, "offset advance --peer": oa_peer, "offset advance --stream": oa_stream,
     "offset advance --position": oa_position, "offset advance --revision": oa_revision,
     "diag --stale-roots": diag_stale_roots_effect,
+    "store --json": lambda e: store_retarget_effect(e, "group JSON"),
+    **{f"store retarget {flag}": lambda e, flag=flag: store_retarget_effect(e, flag)
+       for flag in ("--from", "--to", "--apply", "--json")},
     "diag health --stream": dh_stream, "diag health --observation-db": dh_obsdb, "diag health --touches": dh_touches,
     "diag quota --observation-db": dq_obsdb, "diag quota --peer": dq_peer, "diag quota --pool": dq_pool, "diag quota --json": dq_json,
     "update --check": lambda e: update_effect(e, "--check"),

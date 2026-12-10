@@ -12,6 +12,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
 from peerhub.cli import (
     account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, followup_cmd, observation_cmd, profile_cmd, run_cmd, session_cmd,
+    store_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
@@ -58,6 +59,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     observation_cmd.register_observation_parser(subparsers)
     register_monitor_parser(subparsers)
     diag_cmd.register_diag_parser(subparsers)
+    store_cmd.register_store_parser(subparsers)
     register_update_parser(subparsers)
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
@@ -112,6 +114,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return observation_cmd.run_observation(args)
         case "diag":
             return diag_cmd.run_diag(args, parser)
+        case "store":
+            return store_cmd.run_store(args)
         case "update":
             return run_update(args)
         case "explain":

@@ -1,0 +1,1 @@
+- Add `peerhub store retarget` to preview stored path changes after a workspace move and apply them to a settled store after verifying a backup (#842).

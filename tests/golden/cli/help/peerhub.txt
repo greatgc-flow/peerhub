@@ -17,6 +17,7 @@ positional arguments:
     observation      Explicit observation collection (mutating)
     monitor          Watch committed quota evidence and diagnostics
     diag             Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)
+    store            Maintain a settled store
     update           Check versions or print an upgrade plan (read-only)
     explain          Explain outcome codes or look up operational lessons
     guide            Print the offline quick reference
