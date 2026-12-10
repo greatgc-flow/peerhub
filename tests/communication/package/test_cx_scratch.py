@@ -171,6 +171,41 @@ def test_failed_restricted_token_probe_reports_tmp_path_not_run(
     assert "--add-dir" not in process.call_args.args[0]
 
 
+@pytest.mark.parametrize("returncode, echoed_nonce, available", [
+    (0, True, True),
+    (0, False, False),
+    (2, True, False),
+])
+def test_scratch_probe_argv_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, echoed_nonce: bool, available: bool,
+) -> None:
+    workspace = str(_CHECKOUT)
+    child = _CHECKOUT.parent / "synthetic-scratch-child"
+    roots = (str(child),)
+    env: dict[str, str] = {}
+    nonce = "ab" * 16
+    monkeypatch.setattr(cx, "uuid4", lambda: SimpleNamespace(bytes=bytes.fromhex(nonce)))
+    monkeypatch.setattr(cx, "sys", SimpleNamespace(_base_executable="base-python", executable="venv-python"))
+    worker = Mock(job_name="probe-job", wait=Mock(return_value=SimpleNamespace(
+        returncode=returncode, timed_out=False, drain_timed_out=False,
+        stdout=nonce.encode("ascii") + b"\n" if echoed_nonce else b"",
+    )))
+    spawn = Mock(return_value=worker)
+    monkeypatch.setattr(cx, "BoundedProcess", spawn)
+    monkeypatch.setattr(cx, "open_ask_job", Mock())
+    scratch = cx._AskScratch(child, (1, 2, 3))  # pyright: ignore[reportPrivateUsage]
+    probe_script = cx._SCRATCH_PROBE  # pyright: ignore[reportPrivateUsage]
+
+    assert scratch.verify(["codex"], workspace, env, roots) is available
+
+    spawn.assert_called_once_with([
+        "codex", "-c", 'sandbox_mode="workspace-write"',
+        "-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(child)]),
+        "sandbox", "--", "base-python", "-B", "-I", "-S", "-c", probe_script, str(child), nonce,
+    ], stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
+    worker.start.assert_called_once_with(suspended=True)
+
+
 def _assert_no_scratch_allocations(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> Path | None:

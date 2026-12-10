@@ -58,6 +58,22 @@ def test_packaged_launch_options_are_named_switchable_and_gated(monkeypatch):
         runtime.validate_execution_policy()
 
 
+def test_cx_config_override_argv() -> None:
+    cx = SPECS["cx"]
+    options = frozenset({"disable_analytics", "disable_workspace_network"})
+    assert cx.launch_prefix(options=options) == [
+        "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
+    ]
+    assert cx.chain_launch_args == ("-c", 'approval_policy="never"')
+    argv = cx.argv("model", "high", "question", writable=True, vendor_session_id="session",
+                  options=options, add_dirs=("extra",), web=True)
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"] == [
+        'sandbox_mode="workspace-write"', "model_reasoning_effort=high",
+        'sandbox_workspace_write.writable_roots=["extra"]', 'web_search="live"',
+        "sandbox_workspace_write.network_access=false",
+    ]
+
+
 @pytest.mark.parametrize("selectors", [["cx.standard"], ["--peer", "cx", "--model", "example"]])
 def test_structured_ping_resolves_options_for_the_selected_workspace(monkeypatch, selectors):
     from contextlib import nullcontext
