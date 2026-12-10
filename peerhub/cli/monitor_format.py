@@ -182,7 +182,10 @@ def has_pool_value(row: dict[str, Any]) -> bool:
 def display_min_quota(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The POOLS `min quota` note (P9): the lowest 7-day pool that has a percent at the time of
     this redraw, with the state the table shows. The rule is monitor_quota.min_quota's."""
-    weekly = [(float(row["remaining"]) * 100, f"{row['peer']} {row.get('pool_ref') or row['pool']}", row) for row in rows
+    # Two accounts of one peer and pool carry the same qualifier as their POOLS rows (`cx first:X-7D`).
+    qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row in rows)
+    weekly = [(float(row["remaining"]) * 100, f"{row['peer']} {qualifier or row['pool']}", row)
+              for row, qualifier in zip(rows, qualifiers, strict=True)
               if str(row["pool"]).rpartition("-")[1:] == ("-", "7D") and has_pool_value(row)]
     if not weekly:
         return None
