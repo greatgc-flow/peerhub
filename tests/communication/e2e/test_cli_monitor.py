@@ -135,8 +135,8 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
             assert entered.wait(10)
             running = monitor("--expand")
             assert file_link in running and "RUNNING 1" in running and "lease confirmed" in running
-            running_json = json.loads(monitor("--json"))
-            assert running_json["groups"]["activity"]["data"]["asks"][0]["state"] == "run"
+            running_ask = json.loads(monitor("--json"))["groups"]["activity"]["data"]["asks"][0]
+            assert running_ask["state"] == "run" and running_ask["stall"] is None
         finally:
             finish.set()
         assert pending.result(timeout=10) == 0
@@ -167,11 +167,12 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
     public = monitor("--json")
     ended_json = json.loads(public)["groups"]["activity"]["data"]["asks"][0]
     assert ended_json["state"] == "ok"
-    assert set(ended_json) == set(running_json["groups"]["activity"]["data"]["asks"][0]) == {
+    assert set(ended_json) == {
         "state", "superseded", "alive", "alive_reason", "peer", "profile", "model", "effort", "stream", "name", "lead",
         "started_at", "elapsed_s", "ended_at", "ended_exact", "age_s", "lease_left_s", "tokens", "ask_line", "reply_line",
         "ask_line_long", "reply_line_long", "note", "reasons", "session", "ask",  # `ask`: the ID `monitor open` reads (#544)
     }
+    assert set(running_ask) == set(ended_json) | {"stall"}
     assert json.dumps(str(query.resolve()), ensure_ascii=False)[1:-1] not in public and all(f'"{key}"' not in public for key in ("query_file", "stream_file", "caller_file"))
 
     query.unlink()

@@ -28,6 +28,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_links import link_query, query_painter
+from peerhub.extensions.diag_running import STALL_HINT
 from peerhub.extensions.liveness import ORPHAN_RUNNING
 
 
@@ -40,7 +41,7 @@ _RUNNING_COLUMNS = (
     Column("name", kind="text"),
 )
 _RUN_MARKS = {"": ("run", "", "ok"), "!gone": ("gone", " gone", "bad"), "!overdue": ("", "! overdue", "warn"),
-              "!orphan": ("gone", " orphan", "bad"), "?": ("", "?", "warn")}  # glyph, word, colour
+              "!orphan": ("gone", " orphan", "bad"), "stall": ("", "stall", "warn"), "?": ("", "?", "warn")}  # glyph, word, colour
 
 
 def _flag(row: dict[str, Any]) -> str:
@@ -48,6 +49,8 @@ def _flag(row: dict[str, Any]) -> str:
         return "!orphan"
     if row.get("state") == "overdue":
         return "!overdue"
+    if row.get("stall") is True:
+        return "stall"
     if row.get("alive") is False:
         return "!gone"
     return "?" if row.get("alive") is None else ""
@@ -94,7 +97,7 @@ def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = No
     left = finite_number(row.get("lease_left_s"))
     reason = (f"lease expired {compact_age(-left)} ago" if flag == "!overdue" and left is not None and left < 0
               else "lease expired" if flag == "!overdue" else "caller process gone" if flag == "!gone"
-              else "provider process still alive" if flag == "!orphan"
+              else "provider process still alive" if flag == "!orphan" else STALL_HINT if flag == "stall"
               else txt(row.get("alive_reason"), "liveness unknown") if flag == "?" else "caller alive")
     if not flag and left is not None and left > 0:
         reason = sep.join(("lease active", "caller alive", "provider liveness unknown"))

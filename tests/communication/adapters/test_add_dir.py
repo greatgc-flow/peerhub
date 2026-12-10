@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -44,8 +46,6 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     root = str(lane.resolve())
     assert fresh[fresh.index("--add-dir") + 1] == root and fresh[-2:] == ["--json", "-"]
     assert "resume" in resumed and f"sandbox_workspace_write.writable_roots={json.dumps([root])}" in resumed
-    import sqlite3
-    from contextlib import closing
     with closing(sqlite3.connect(db)) as conn:
         metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt' LIMIT 1").fetchone()[0])
     assert metadata["add_dirs"] == [root]
@@ -63,9 +63,85 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
                     stream_id="lane", request_id="a3")
 
 
-def test_cli_rejects_add_dir_without_writable(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("flags", [[], ["--quiet"], ["--verbose"], ["--json"]],
+                         ids=["default", "compact", "verbose", "json"])
+def test_cli_rejects_add_dir_without_writable(flags, capsys, monkeypatch) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import ask_cmd
     from peerhub.cli.app import main
 
-    (tmp_path / "lane").mkdir()
-    code = main(["--db", str(tmp_path / "core.db"), "ask", "cx", "x", "--add-dir", str(tmp_path / "lane"), "--json"])
-    assert code != 0 and "writable cx" in capsys.readouterr().out + capsys.readouterr().err
+    db = Path(__file__).with_name("s2-uninitialized.db")
+    assert not db.exists()
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda *_: pytest.fail("ask dispatch reached"))
+    code = main(["--db", str(db), "ask", "cx", "review this", "-p", "cx.standard", "--class", "review",
+                 "--add-dir", str(Path(__file__).parent), *flags])
+    assert not db.exists()
+    output = capsys.readouterr()
+    assert code == INVALID_ARGUMENTS_EXIT
+    message = "--add-dir needs a writable cx ask"
+    if "--json" in flags:
+        assert json.loads(output.out)["error"] == {"code": "invalid_arguments", "message": message}
+    elif "--quiet" in flags:
+        assert "class=invalid_arguments" in output.out and message in output.out
+        assert "remove --add-dir" in output.out and not output.err
+    else:
+        assert message in output.err and "remove --add-dir" in output.err
+
+
+@pytest.mark.parametrize("profile", [["-p", "cx.standard"], []], ids=["qualified-profile", "no-profile"])
+def test_locked_cx_alias_with_extra_root_stops_before_dispatch(profile, monkeypatch, capsys) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import ask_cmd
+    from peerhub.cli.app import main
+
+    db = Path(__file__).with_name("s2-locked.db").resolve()
+    path_is_file = Path.is_file
+    connect = sqlite3.connect
+    memory_uri = "file:s2-locked-alias?mode=memory&cache=shared"
+    reads: list[str] = []
+
+    def open_selected_store(path, *args, **kwargs):
+        if path == db.as_uri() + "?mode=ro":
+            reads.append(path)
+            return connect(memory_uri, uri=True)
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", lambda path: path == db or path_is_file(path))
+    monkeypatch.setattr(ask_cmd.sqlite3, "connect", open_selected_store)
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda *_: pytest.fail("locked alias reached ask dispatch"))
+    with closing(connect(memory_uri, uri=True, isolation_level=None)) as registry:
+        registry.execute("CREATE TABLE peers(peer_id TEXT PRIMARY KEY, adapter_ref TEXT)")
+        registry.execute("INSERT INTO peers VALUES ('review-lane', 'cx')")
+        assert ask_cmd.resolve_peer_kind(str(db), "review-lane", require_read=True) == "cx"
+        reads.clear()
+        registry.execute("BEGIN EXCLUSIVE")
+        code = main(["--db", str(db), "ask", "review-lane", "review this", *profile, "--class", "review",
+                     "--add-dir", str(db.parent), "--json"])
+    error = json.loads(capsys.readouterr().out)["error"]
+    if profile:
+        assert code == INVALID_ARGUMENTS_EXIT
+        assert error == {"code": "invalid_arguments", "message": "--add-dir needs a writable cx ask"}
+        assert len(reads) == 1
+    else:
+        assert code != 0 and "locked" in error["message"]
+
+
+def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsys, monkeypatch) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli.app import main
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask
+
+    db, log = tmp_path / "core.db", tmp_path / "launch.jsonl"
+    CoreStore(db).register_peer(Peer(peer_id="review-lane", adapter_ref="cx"))
+    monkeypatch.setattr(ask, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120,
+        env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}))
+    args = ["--db", str(db), "ask", "review-lane", "review this", "-p", "cx.standard", "--class", "review",
+            "--workspace", str(tmp_path), "--json"]
+    assert main([*args, "--add-dir", str(tmp_path)]) == INVALID_ARGUMENTS_EXIT
+    assert json.loads(capsys.readouterr().out)["error"]["message"] == "--add-dir needs a writable cx ask"
+    assert not log.exists()
+    assert main(args) == 0
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
