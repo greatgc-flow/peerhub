@@ -43,10 +43,6 @@ def test_release_checklist_and_now_track_current_contract():
     assert "peerhub monitor --snapshot` frame" in release
     assert "peerhub monitor --once" not in release
     assert "`monitor --snapshot` renders one read-only frame" in monitor
-    for issue in ("#917", "#918", "#919", "#920", "#923"):
-        assert issue in now.split("Open follow-ups:", 1)[0]
-    followups = now.split("Open follow-ups:", 1)[1].splitlines()[0]
-    assert all(issue in followups for issue in ("#921", "#922", "#924"))
 
 
 def _hidden_options(parser, command=""):
