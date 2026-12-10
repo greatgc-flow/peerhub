@@ -16,6 +16,17 @@ from tests.communication.harness.observation import ObservationHarness
 pytestmark = [pytest.mark.integration, pytest.mark.diag]
 
 
+def test_quota_text_keeps_refresh_copyable_and_rounds_derived_fraction():
+    from peerhub.extensions.diag_quota import format_quota_table
+
+    row = {"subject_ref": "cx", "kind": "quota", "state": "STALE", "age_seconds": 1200, "source": "fixture",
+           "measurements": {"remaining_fraction": .93}, "derived": {"used_fraction": 1 - .93}}
+    report = {"source_db": "fixture", "status": "OK", "overall": "OK", "error": None, "reset_credits": [],
+              "pools": [{"resource_pool_ref": "quota:cx:X-7D", "items": [row]}]}
+    line = next(line for line in format_quota_table(report).splitlines() if "used_fraction" in line)
+    assert line.endswith("remaining_fraction=0.93 used_fraction=0.07 (derived) | refresh: peerhub observation refresh --peers cx")
+
+
 def iso(offset_s):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset_s))
 

@@ -201,6 +201,16 @@ def frame(report, width):
     return render_view(report, width=width, tz=TZ, store_path=STORE, store_source="explicit")
 
 
+def test_bare_diag_shares_one_refresh_command_across_a_peers_aged_pools():
+    report = snapshot_report()
+    for item in report.sections["observations"].data["items"]:
+        if item["subject_ref"] == "cc" and item["kind"] == "quota":
+            item.update(state="STALE", age_seconds=3600)
+    text = frame(report, 160)
+    assert "cc C-5H last observed 1h00m ago, C-7D last observed 1h00m ago" in text
+    assert text.count("peerhub observation refresh --peers cc") == 1
+
+
 @pytest.mark.parametrize("width", [80, 100, 120])
 def test_plain_diag_snapshot(width):
     out = frame(snapshot_report(), width)

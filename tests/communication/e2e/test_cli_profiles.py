@@ -363,6 +363,8 @@ def test_profile_list_fits_terminal_and_preserves_guidance(columns, capsys, monk
     assert main(args) == 0
     lines = capsys.readouterr().out.splitlines()
     assert all(len(line) <= columns for line in lines)
+    assert lines[0] == "Profile details: peerhub profile show ID"
+    assert "STATS (asks)" in " ".join(lines) and "no model measurement" in " ".join(lines)
     assert use_for in " ".join(" ".join(lines).split())
     if columns == 60:
         assert any(line.startswith("    ") and previous.startswith("  USE FOR")

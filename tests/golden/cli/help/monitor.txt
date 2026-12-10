@@ -48,8 +48,8 @@ options:
                         With --snapshot --json, continue from
                         groups.context.data.session_page.next_before
   --compact             Show fewer details (default for pipes)
-  --expand              Show ATTN and DB details, quota notes and detailed groups. Use Guide for
-                        pool help
+  --expand              Show ATTN and DB details, quota notes and detailed groups. Use peerhub
+                        guide for pool help
 
 Group meanings (--group):
   overview: Snapshot status and alerts
@@ -69,14 +69,15 @@ Group meanings (--group):
 PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest!
 EXH/RESET ! = early | MARGIN=EXH-RESET, - = early
 ? = too little data | EVN=even-burn left
-ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | aged stale | reset passed |
-n/a plan no longer reports it (diag quota may keep an older value) | ? unknown
+ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | blocked parent pool out | aged
+stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value) | ?
+unknown
 TIME: the header time is the snapshot time (when the store was read), not the time quota was
 measured
 LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity |
-ctx = context of the model's maximum input (! 80% or more; 106k = window unknown; ? unknown) |
-running asks | model | title | cache r/w and out = latest measured turn tokens | start = first
-measured turn input + output
+ctx = context of the model's maximum input (! 80% or more; 106k = token count in thousands when
+window size is unknown; ? no estimate) | running asks | model | title | cache r/w and out = latest
+measured turn tokens | start = first measured turn input + output
 TOKENS: per-profile window | in/out and wr = input/output and cache write totals | cache read =
 share of prompt tokens read from cache | hit = asks with cache reads / all asks | uses = asks per
 fresh session | fresh-in = median fresh prompt tokens

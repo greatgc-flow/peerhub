@@ -80,14 +80,14 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--cx-account", metavar="PEER", help="Use this account-bound Codex peer for instruction files")
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
-                                  "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
+                                  "PACE(pp) is JSON pace_pt. The target to reset (%%/h) appears only in JSON as target_pct_per_hour.")
     diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
                              help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
                                   "one monitor group, or print only the decision summary (VIEW summary)")
     diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
     diag_parser.add_argument("--tier", choices=("top",), help="With --plan, also consider top-tier profiles for PICK")
     diag_parser.add_argument("--all", dest="show_all", action="store_true",
-                             help="With --plan text, print the full plan, n/a pools included")
+                             help="With --plan text, print a compact pool summary including n/a pools")
     diag_parser.add_argument("--brief", action="store_true", help="With --plan, print only usable and blocked pools")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
                              help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
@@ -133,9 +133,10 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "Read-only check of cached profile readiness (never probes providers; delivery certainty only). "
             "UNKNOWN and UNVERIFIED mean a check is uncached or stale, not that the profile is broken. "
             "STATE: READY (cached criteria satisfied), UNVERIFIED (no cached terminal ask), "
-            "UNKNOWN (missing/stale quota or unresolved stream), EXHAUSTED (0% quota left before reset). "
+            "UNKNOWN (unverified pool mapping, missing/stale quota or unresolved stream), EXHAUSTED (0% quota left before reset). "
             "NEXT remediation: ok (ready to ask), facts (run `peerhub observation refresh`), "
-            "health (run `peerhub diag health --stream STREAM`), "
+            "mapping (run `peerhub profile show PROFILE`), delivery (see `peerhub explain ask-basics`), "
+            "health (run `peerhub diag health --stream STREAM` using the stream shown), "
             "refusal (inspect `peerhub diag quota`), consent (inspect execution policy), wait (wait for pool reset)."
         ),
     )
@@ -149,7 +150,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "Static check of the tool rules each peer CLI reads: agy command rules that can chain a second command or "
             "read any path, a writable Codex sandbox with network, broad Claude allow rules that write or publish, and "
             "whether this workspace is under agy trustedWorkspaces. Never runs a provider or edits a file. "
-            "See docs/permissions.md for the per-ask web and ag command grants."
+            "Exit: 0 OK, 4 WARN (permission findings). "
+            "See `peerhub explain cc-allow-rules` and `peerhub explain ag-recipe` for per-ask grants."
         ),
     )
     d_permissions.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -505,9 +507,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         for profile in rep["profiles"]:
             action = profile.pop("action")
             stream = profile.pop("stream_id")
-            if action:
-                entry = get_guidance("ask_refusal" if action == "wait_reset" else
-                                     "ask_delivery_failed" if action == "inspect_facts" else action,
+            if action == "inspect_facts":
+                profile["next"] = {"code": action, "argv": ["peerhub", "--db", args.db, "observation", "refresh"]}
+            elif action == "inspect_mapping":
+                profile["next"] = {"code": action, "argv": ["peerhub", "profile", "show", profile["id"]]}
+            elif action == "verify_delivery":
+                profile["next"] = {"code": action, "argv": ["peerhub", "explain", "ask-basics"]}
+            elif action:
+                entry = get_guidance("ask_refusal" if action == "wait_reset" else action,
                                      db_path=args.db, stream_id=stream)
                 if entry is not None:
                     profile["next"] = {"code": action, "argv": entry.recover[0]["argv"]}

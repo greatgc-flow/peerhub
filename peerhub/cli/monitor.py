@@ -87,7 +87,7 @@ def register_monitor_parser(subparsers: Any) -> None:
                         help="With --snapshot --json, continue from groups.context.data.session_page.next_before")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
-    layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use Guide for pool help")
+    layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use peerhub guide for pool help")
     actions = p.add_subparsers(dest="monitor_action", metavar="[ACTION]")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")

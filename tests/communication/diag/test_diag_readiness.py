@@ -9,7 +9,7 @@ import pytest
 
 from peerhub.cli.app import build_parser, main
 from peerhub.extensions.diag import ReadonlyDiag
-from peerhub.extensions.diag_readiness import configured_profiles, format_readiness, readiness_report
+from peerhub.extensions.diag_readiness import compose, configured_profiles, format_readiness, readiness_report
 from tests.communication.harness.observation import ObservationHarness, T0
 
 
@@ -366,6 +366,75 @@ def test_readiness_help_prints_a_single_percent_sign(capsys):
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
     assert "EXHAUSTED (0% quota left before reset)" in help_text
+
+
+def test_readiness_uses_aged_current_scope_and_shows_the_childs_own_quota(monkeypatch):
+    from peerhub.extensions.observation_model import epoch_to_iso
+
+    scope = "account-v1:" + "a" * 64
+    monkeypatch.setattr("peerhub.extensions.diag_readiness.probe_quota_scope", lambda _: scope)
+    parent, child = "quota:cc:C-7D", "quota:cc:F-7D"
+
+    def reading(ref, remaining, age, account, state):
+        stamp = epoch_to_iso(T0 - age)
+        return {"resource_pool_ref": ref, "kind": "quota", "subject_ref": "cc",
+                "captured_at": stamp, "observed_at": stamp, "capture_seq": age,
+                "observation_id": f"age-{age}", "state": state, "age_seconds": age,
+                "payload": {"remaining_fraction": remaining, "account_scope": account, "resets_at": T0 + 3600}}
+
+    def project(rows):
+        profiles = [{"id": "cc.fable", "pools": [parent, child], "mapping": "verified", "binding": "cc.fable/m/e", "policy": None},
+                    {"id": "cc.standard", "pools": [parent], "mapping": "verified", "binding": "cc.standard/m/e", "policy": None}]
+        delivery = {"metadata_json": '{"binding":"cc.fable/m/e"}', "delivery_id": "d1", "stream_id": "s1",
+                    "result_json": '{"response":"ok"}', "detail": "{}", "kind": "terminal",
+                    "certainty": "TERMINAL", "terminal_at": epoch_to_iso(T0 - 1)}
+        return compose(profiles, rows, [delivery], T0, complete=True)
+
+    recent_legacy = [reading(child, .1, 12, "b" * 64, "MEASURED"),
+                     reading(parent, .2, 12, "b" * 64, "MEASURED")]
+    own_stale = [reading(child, .79, 3000, scope, "STALE"), reading(parent, .61, 3000, scope, "STALE")]
+    aged = project([*own_stale, *recent_legacy])
+    assert aged["pools"][child]["state"] == "STALE"
+    assert aged["pools"][child]["evidence"] == "observation:age-3000"
+    assert aged["pools"][child]["remaining"] is None and aged["pools"][child]["last_remaining"] == .79
+    assert "age=50m STALE last_REM=79%" in format_readiness(aged)
+    assert aged["profiles"][0]["state"] == "UNKNOWN"
+    assert project(recent_legacy)["pools"][child]["state"] == "STALE"
+
+    subjectless = reading(child, .95, 1, scope, "MEASURED")
+    del subjectless["subject_ref"]
+    assert project([subjectless])["pools"][child]["state"] == "UNKNOWN"
+    assert project([subjectless, *own_stale])["pools"][child] == aged["pools"][child]
+
+    measured = project([reading(child, .79, 13, scope, "MEASURED"), reading(parent, .61, 13, scope, "MEASURED")])
+    assert measured["profiles"][0]["state"] == "READY"
+    assert "REM=79% reset=1h00m age=13s MEASURED effective=61% limited_by=1" in format_readiness(measured)
+
+
+def test_readiness_next_commands_match_text_and_json(monkeypatch, capsys):
+    cases = [("ag.opus", "ask_uncertain", "health stream=res:opus", ["diag", "health", "--stream", "res:opus"]),
+             ("ag.neon", "inspect_mapping", "mapping", ["profile", "show", "ag.neon"]),
+             ("cx.effort", "verify_delivery", "delivery", ["explain", "ask-basics"]),
+             ("cc.fable", "inspect_facts", "facts", ["observation", "refresh"])]
+
+    def report(_db):
+        return {"status": "OK", "error": None, "pools": {},
+                "profiles": [{"id": name, "pools": [], "state": "UNKNOWN", "action": action, "next": None,
+                              "stream_id": "res:opus" if action == "ask_uncertain" else None,
+                              "last": {"age": None, "error_class": "UNKNOWN", "outcome": "unverified"}}
+                             for name, action, _, _ in cases]}
+
+    monkeypatch.setattr("peerhub.extensions.diag_readiness.readiness_report", report)
+    args = ["--db", __file__, "diag", "readiness"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert main([*args, "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    for row, (name, action, label, suffix) in zip(rep["profiles"], cases, strict=True):
+        assert f"{name} ? UNKNOWN - {label}\n" in text
+        argv = row["next"]["argv"]
+        assert row["next"]["code"] == action and argv[-len(suffix):] == suffix
+        build_parser().parse_args(argv[1:])
 
 
 def test_readiness_help_and_output_explain_states_next_and_human_durations(store, capsys):

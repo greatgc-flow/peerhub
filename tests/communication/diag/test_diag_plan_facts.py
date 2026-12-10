@@ -534,6 +534,53 @@ def test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown(capsys, mon
     assert (stale["action"], stale["reason"]) == ("hold", "(stale) quota reading aged; refresh")
     assert stale["exhaust_margin_seconds"] is stale["exhaust_before_reset"] is None
     assert rows["X-7D"]["action"] == "spend" and rows["X-7D"]["exhaust_before_reset"] is False
+    assert main(["--db", str(Path(__file__).resolve()), "diag", "--plan"]) == 0
+    row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("ag G-7D"))
+    assert " aged " in row and "  hold |" in row
+    assert row.endswith("| peerhub observation refresh --peers ag")
+
+
+def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+
+    report = _report(_item("ag", "G-7D", 0, span=WEEK, elapsed=WEEK / 2),
+                     _item("cc", "F-7D", .84, span=WEEK, elapsed=WEEK / 2))
+    profiles = {"ag.standard": {"pools": ["G-7D"], "mapping": "unverified"},
+                "cc.fable": {"pools": ["F-7D"], "mapping": "verified", "tier": "top"}}
+    frame = {"alerts": [{"code": "a1", "kind": "empty", "subject": "ag.standard", "ask": "rec-empty"},
+                        {"code": "a2", "kind": "overdue", "subject": "cx.standard", "ask": "rec-running"}]}
+    data = plan_data(report, {}, profile_facts=profiles)
+    decision = plan_decision(data, frame=frame, admission={}, deferred_kinds=frozenset(), version="fixture")
+    lines = render_plan_text(decision, admission_lines=[]).splitlines()
+    assert "ALERT ag.standard: empty -> peerhub result rec-empty" in lines
+    assert "ALERT cx.standard: overdue -> peerhub monitor open rec-running" in lines
+    assert lines[-2] == ("PICK  -  top tier 1, unverified mapping 1 | peerhub diag --plan --pick --tier top"
+                         " | pool mappings: peerhub explain parallel-quota")
+    assert lines[-1] == "USABLE 0/2 profiles; next: unknown"
+    profiles["ag.standard"]["mapping"] = "verified"
+    data = plan_data(report, {}, profile_facts=profiles)
+    decision = plan_decision(data, frame=frame, admission={}, deferred_kinds=frozenset(), version="fixture")
+    assert "next: ag G-7D resets in" in render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+
+
+def test_plan_next_reset_is_the_earliest_that_clears_a_profiles_blockers():
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+
+    report = _report(_item("ag", "3P-5H", .5, span=SHORT, elapsed=HOUR),
+                     _item("ag", "3P-7D", 0, span=WEEK, elapsed=5 * DAY),
+                     _item("cc", "C-7D", 0, span=WEEK, elapsed=6 * DAY))
+    profiles = {"ag.third": {"pools": ["3P-5H", "3P-7D"], "mapping": "verified"}}
+
+    def footer():
+        data = plan_data(report, {}, profile_facts=profiles)
+        decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+        return render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+
+    assert "next: ag 3P-7D resets in" in footer()
+    profiles["cc.standard"] = {"pools": ["C-7D"], "mapping": "verified"}
+    assert "next: cc C-7D resets in" in footer()
+    profiles["cc.standard"]["pools"].append("C-5H")
+    assert "next: ag 3P-7D resets in" in footer()
 
 
 def test_a_stale_window_keeps_its_own_stale_flag_when_a_sibling_decides_the_reason():

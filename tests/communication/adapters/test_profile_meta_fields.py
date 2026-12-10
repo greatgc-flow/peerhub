@@ -253,16 +253,18 @@ def test_profile_list_shows_alias_and_measurement_but_ignores_suggest(columns, s
     assert main(["--db", str(workspace / "unused.db"), "profile", "list", "--workspace", str(workspace)]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
+    assert lines[0] == "Profile details: peerhub profile show ID"
     expected = {"cx.deepthink": "same model as cx.effort, effort override high",
                 "cc.deepthink": "-", "ag.effort": "-",
-                "ca.standard": "unmeasured", "oa.effort": "unmeasured", "ga.effort": "unmeasured",
+                "ca.standard": "no model measurement", "oa.effort": "no model measurement",
+                "ga.effort": "no model measurement",
                 "cx.standard": "-"}
     if stacked:
         for pid, notes in expected.items():
             block = next(block for block in out.split("\n\n") if block.startswith(pid + "\n"))
             assert f"  NOTES: {notes}" in block.splitlines()
     else:
-        header = lines[0]
+        header = lines[1]
         assert "USE FOR" in header
         notes_start, notes_end = header.index("NOTES"), header.index("STATS")
         for pid, notes in expected.items():

@@ -308,9 +308,9 @@ def test_plan_text_ends_with_usable_line(diag_plan_fixture, capsys, monkeypatch)
     pick = next(line for line in lines if line.startswith("PICK"))
     assert pick.split()[1] == usable[3] == data["pick"]["profile"]
     for name in list(PROFILES):
-        monkeypatch.setitem(PROFILES, name, ["3P-5H", "3P-7D"])
+        monkeypatch.setitem(PROFILES, name, ["quota:ag:3P-5H", "quota:ag:3P-7D"])
     last = _run(diag_plan_fixture, capsys, "--plan").splitlines()[-1]
-    assert re.fullmatch(r"USABLE 0/8 profiles; next: \S+ \S+ resets in \S+ \(.+Z\)", last), last
+    assert re.fullmatch(r"USABLE 0/8 profiles; next: ag 3P-7D resets in \S+ \(.+Z\)", last), last
 
 
 def test_pick_output_shape_is_unchanged(diag_plan_fixture, capsys):

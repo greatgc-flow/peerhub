@@ -59,7 +59,7 @@ def test_instruction_diag_text_and_json_without_a_store(monkeypatch, capsys):
     assert section["comparison"]["path"] == str(CLAUDE)
     assert section["peers"][0]["collected_at"] == "1970-01-01T00:01:40Z"
     assert main(["diag", "--instructions", "--workspace", str(CWD)]) == 0
-    assert "Instruction files   cwd=<repo>/sub   scope=startup" in capsys.readouterr().out
+    assert f"Instruction files   cwd={CWD}   scope=startup" in capsys.readouterr().out
 
 
 def test_dashboard_includes_instruction_section_in_json_and_text(monkeypatch, capsys):
@@ -79,6 +79,7 @@ def test_dashboard_includes_instruction_section_in_json_and_text(monkeypatch, ca
     code = main(["--db", __file__, "diag"])
     captured = capsys.readouterr()
     assert code == 0, captured.err
+    assert f"Instruction files   cwd={CWD}   scope=startup" in captured.out
     assert "Differs across peers: yes" in captured.out
 
 

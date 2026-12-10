@@ -8,11 +8,15 @@ parallel-quota: Size parallel work: policy, freshness, task fit, then PACE
        per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all.
        Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run.
        Validation makes no provider calls. Execution spends quota.
-       - Refresh and reread if a launch depends on stale quota. Use peerhub observation refresh
-         --peers PEER. Refresh selects a peer even when one pool drives the decision. Defer
-         exhausted pools and reconcile uncertain work before retrying. Use spare quota near reset on
-         needed review or preparation. See docs/batch.md#parallel-work-over-the-least-quota for load
-         thresholds and wave sizing.
+       - Refresh and reread if a launch depends on stale quota. Use the plan's peerhub observation
+         refresh --peers PEER command. Refresh selects a peer even when one pool drives the
+         decision. Defer exhausted pools and reconcile uncertain work before retrying. Use spare
+         quota near reset on needed review or preparation. See
+         docs/batch.md#parallel-work-over-the-least-quota for load thresholds and wave sizing.
+       - For an unverified mapping, use peerhub profile show PROFILE to inspect the effective model
+         and its declared pools. Verify the model-to-pool mapping with measured evidence before
+         recording it in the model configuration. Refreshing quota updates readings for pools
+         already known to the provider. See docs/model-profiles/README.md.
        - Brief lanes from the repository, not the prompt: keep current state and next steps in a
          short root file and shared lane rules in the repository AGENTS.md (cx/cc read it
          themselves; ag reads files under a trusted -w). A lane prompt then carries only the task;

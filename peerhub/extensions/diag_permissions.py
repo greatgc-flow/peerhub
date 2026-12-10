@@ -161,7 +161,8 @@ def permissions_report(*, env: Mapping[str, str] | None = None, home: Path | Non
 
 def format_permissions(report: Mapping[str, Any]) -> str:
     lines = [f"Peer permissions: {report['status']} (static read of each CLI's settings; never runs a provider; "
-             "--json gives each fix; check: docs/permissions.md)"]
+             "--json gives each fix)"]
+    lines.append("Per-ask grants: peerhub explain cc-allow-rules | peerhub explain ag-recipe")
     for peer in report["peers"]:
         files = len(peer["files"])
         head = f"{peer['peer']:<3} {peer['status']:<7} {files} settings file{'s' if files != 1 else ''}"

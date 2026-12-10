@@ -64,7 +64,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Diag
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
     "diag_instructions": {"accounts", "adapters", "instruction_evidence", "quota_probes"},
-    "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
+    "diag_readiness": {"adapters", "diag", "diag_quota", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "delivery_reads", "diag", "liveness", "workspace_changes"},
     "dispatch_policy": {"accounts", "adapters", "caller", "diag", "diag_read_model", "liveness"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},

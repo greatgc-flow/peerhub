@@ -21,7 +21,7 @@ POOL_LEGEND = (
 
 POOL_STATE_LEGEND = (
     f"ok enough | low >0-{LOW_QUOTA_FRACTION:.0%} | fast >{LOW_QUOTA_FRACTION:.0%} + threat (2+ samples)"
-    " | out 0% | aged stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value)"
+    " | out 0% | blocked parent pool out | aged stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value)"
     " | ? unknown"
 )
 
@@ -36,7 +36,7 @@ _MONITOR_LEGEND = (
     "TIME: the header time is the snapshot time (when the store was read), not the time quota was measured",
     "LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity"
     f" | ctx = context of the model's maximum input (! {LEAD_CONTEXT_MARK_PCT}% or more; "
-    "106k = window unknown; ? unknown) | running asks | model | title"
+    "106k = token count in thousands when window size is unknown; ? no estimate) | running asks | model | title"
     " | cache r/w and out = latest measured turn tokens | start = first measured turn input + output",
 )
 

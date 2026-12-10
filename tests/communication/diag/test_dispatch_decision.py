@@ -150,7 +150,8 @@ def test_quota_distinguishes_historical_stale_zero_and_unreported(monkeypatch):
     assert "historical_only" not in items["quota:ag:G-7D"]
     text = format_quota_table(data)
     assert "historical only; last observed remaining_fraction=0.93" in text
-    assert "last observed remaining_fraction=0.12 | refresh: peerhub observation refresh --peers ag" in text
+    assert ("last observed remaining_fraction=0.12 used_fraction=0.88 (derived)"
+            " | refresh: peerhub observation refresh --peers ag") in text
     assert "remaining_fraction=0 " in text and "not reported by provider" in text
 
 

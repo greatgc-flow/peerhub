@@ -433,9 +433,12 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         lines.extend(_wrap(strip_controls(store_note), width))
     lines.extend(_wrap(alert, width))
     lines.extend(_quota_table(rows, width, now=report.read_at, tz=tz))
+    stale_by_peer: dict[str, list[str]] = {}
     for row in rows:
         if row.state == "STALE" and not row.na:
-            lines.extend(_wrap(f"{row.peer} {row.pool} last observed {human_duration(row.age)} ago; refresh: peerhub observation refresh --peers {row.peer}", width))
+            stale_by_peer.setdefault(row.peer, []).append(f"{row.pool} last observed {human_duration(row.age)} ago")
+    for peer, stale_pools in stale_by_peer.items():
+        lines.extend(_wrap(f"{peer} {', '.join(stale_pools)}; refresh: peerhub observation refresh --peers {peer}", width))
     for line in [*credits, *_ask_lines(report, items)]:
         lines.extend(_wrap(line, width))
     lines.extend(part for event in early_restart_lines(diagnostic_early_restarts(report), report.read_at, tz)
