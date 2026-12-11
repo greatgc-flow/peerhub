@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from peerhub.cli.monitor_refresh import RefreshSchedule
@@ -64,6 +66,30 @@ def test_monitor_probe_outcome_retry_and_recovery():
     schedule.completed(("ag",), {"status": "OK", "observations": [measurement]}, 105)
     assert schedule.outcomes(105)["ag"] == {"state": "measured", "reason": None, "age_s": 0, "retry_in_s": None}
     assert not schedule.failed("ag")
+
+
+def test_monitor_decision_quota_error_preserves_legacy_json(tmp_path, monkeypatch):
+    from peerhub.cli.monitor_view import decision_payload
+    from peerhub.extensions import monitor_quota
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+    from tests.communication.harness.observation import ObservationHarness
+
+    harness = ObservationHarness(tmp_path / "quota")
+
+    def fail_quota_read(*_args):
+        raise sqlite3.OperationalError("decision quota query failed")
+
+    monkeypatch.setattr(monitor_quota, "read_human_quota", fail_quota_read)
+    db = str(harness.db_path)
+    before = render_monitor_frame(db, ["capacity"], read_at=1796913000)
+    assert before["status"] == before["groups"]["capacity"]["status"] == "OK"
+    frame = render_monitor_frame(db, ["capacity"], read_at=1796913000, decision_evidence=True)
+    wire = decision_payload(frame, [])
+    decision = wire.pop("decision")
+    assert wire == before
+    assert decision["db_read"] == {"state": "partial", "affected": ["capacity"], "history_sampled": False,
+                                  "errors": {"capacity": "OperationalError"}}
+    assert decision["coverage"]["capacity"] == "query_error"
 
 
 def test_monitor_shared_pool_uses_own_reading_behind_foreign_rollup(tmp_path, monkeypatch):

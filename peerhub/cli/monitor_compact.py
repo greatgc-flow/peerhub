@@ -172,11 +172,15 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     refresh_reasons: list[str] = []
     for peer, outcome in outcomes.items():
         item = as_dict(outcome)
-        if reason := item.get("reason"):
+        if (reason := item.get("reason")) and item.get("state") != "lock_deferred":
             state = clean_text(item.get("state") or "unknown").replace("_", " ")
+            label = {QUOTA_PROBE_LOAD_DELAY: QUOTA_PROBE_LOAD_LABEL,
+                     "worker_exception": "failed (worker error)",
+                     "missing_windows": "incomplete (missing windows)",
+                     "stale_commit": "incomplete (stale reading)"}.get(reason, state)
             outcome_age = finite_number(item.get("age_s"))
             when = f" {compact_age(outcome_age)} ago" if outcome_age is not None else ""
-            refresh_reasons.append(f"refresh {clean_text(peer)} {state}{when} ({clean_text(reason)})")
+            refresh_reasons.append(f"refresh {clean_text(peer)} {label}{when}")
     progress = (live_quota_status({"age": age, **live_refresh}, refresh_state, unicode).partition(" ")[2].split(" | ")
                 if live_refresh else [refresh_state, f"refresh in {max(0, int(next_refresh))}s" if next_refresh is not None else ""])
     if refresh_reasons:
@@ -190,7 +194,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     db_url = payload.get("_db_url")
     quota_age = progress.pop() if live_refresh.get("failed_ago") is not None else ""
     db_line, *overflow_status = pack_fields(
-        [f"{db_label} {db_state}", *(["history sampled"] if sampled else []),
+        [f"{db_label} {db_state}", *([quota_age] if quota_age else []), *(["history sampled"] if sampled else []),
          *(field for field in progress if field)], width, sep)
 
     if db_url and db_line.startswith(db_label):
@@ -265,9 +269,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     if quota_selected or not expand:
         pool_notices.extend(cast(list[str], payload.get("_quota_probe_notes", [])))
     pool_notices.extend(overflow_status)
-    if quota_age:
-        pool_notices.append(quota_age)
-    elif not live_refresh and "capacity" in selected_ids and age is not None:
+    if not live_refresh and "capacity" in selected_ids and age is not None:
         pool_notices.append(f"oldest quota age {compact_age(age)}")
     if "capacity" in selected_ids and (minimum := display_min_quota(rows)):
         value = format_left_percent(minimum["left_pct"] / 100)

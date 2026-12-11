@@ -1,5 +1,5 @@
 PeerHub 0.38.0 · 13:05Z · 4 running · leads ?/? · 0 alerts
-DB env ok · history sampled · refresh ag failed 23s ago (probe_failed)
+DB env ok · oldest quota age 10s · history sampled · refresh ag failed 23s ago
 ── POOLS 7 ── STATE ─────────────────── LEFT  PACE(pp)  MARGIN    EXH/RESET ───
  cx X-7D      ● ok    ████████████▊|     91%  +6.48     —         —/6d19h
  ag G-7D      ▲ fast  ███▊░|░░░░░░░░  27.14%  +9.26     -21h20m   1d15h/2d13h!

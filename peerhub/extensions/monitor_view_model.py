@@ -61,8 +61,10 @@ def monitor_read_state(snapshot: Mapping[str, Any]) -> tuple[dict[str, Any], dic
     """Classify read faults and evidence coverage independently of the frame clock."""
     groups = _mapping(snapshot.get("groups"))
     errors = _mapping(snapshot.get("errors"))
+    decision_errors = _mapping(snapshot.get("_decision_read_errors"))
     faults = sorted({key for key, value in errors.items() if value != "truncated" or key != "scope_cap"}
-                    | {key for key, section in groups.items() if _mapping(section).get("status") == "ERROR"})
+                    | {key for key, section in groups.items() if _mapping(section).get("status") == "ERROR"}
+                    | decision_errors.keys())
     selected = snapshot.get("selected_groups", groups)
     status = snapshot.get("status")
     coverage: dict[str, str] = {}
@@ -76,7 +78,8 @@ def monitor_read_state(snapshot: Mapping[str, Any]) -> tuple[dict[str, Any], dic
                                          for key in ("activity", "execution", "sessions", "context"))
     state = ("failed" if status in {"FAILED", "ERROR"} else "partial" if faults else
              "unknown" if status is None else "ok")
-    return {"state": state, "affected": faults, "history_sampled": sampled}, coverage
+    return {"state": state, "affected": faults, "history_sampled": sampled,
+            **({"errors": decision_errors} if decision_errors else {})}, coverage
 
 
 def refresh_outcome(state: object, reason: object) -> tuple[str, str | None]:
