@@ -1,4 +1,5 @@
 import json
+import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +15,28 @@ from peerhub.extensions.runtime_contract import PrespawnError
 def test_refuses_temp_parent_inside_workspace(monkeypatch: pytest.MonkeyPatch, extra_root: bool) -> None:
     root = Path.cwd()
     monkeypatch.setattr(ag.tempfile, "gettempdir", lambda: str(root / "nested"))
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(root / "config"))
     workspace, extra = (root / "primary", (str(root),)) if extra_root else (root, ())
-    with ExitStack() as invocation, pytest.raises(PrespawnError, match="outside the ask workspace"):
-        ag.ask_settings_file(invocation, workspace, extra, writable=False, web=False)
+    with ExitStack() as invocation, pytest.raises(PrespawnError, match="set TEMP/TMP .*outside the ask workspace"):
+        ag.ask_settings_file(invocation, workspace, extra, writable=False, web=False, note=pytest.fail)
+
+
+@pytest.mark.parametrize("location", ["workspace", "add-dir", "unusable"])
+def test_settings_fall_back_to_config_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str) -> None:
+    workspace, extra = tmp_path / "workspace", tmp_path / "extra"
+    workspace.mkdir()
+    extra.mkdir()
+    unusable = tmp_path / "file"
+    unusable.touch()
+    temp = {"workspace": workspace, "add-dir": extra, "unusable": unusable}[location]
+    monkeypatch.setattr(ag.tempfile, "gettempdir", lambda: str(temp))
+    state = tmp_path / "config"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(state))
+    with ExitStack() as invocation:
+        path = ag.ask_settings_file(invocation, workspace, (str(extra),), writable=False, web=False, note=pytest.fail)
+        assert path.parent.parent == state and path.parent.name.startswith("peerhub-ag-")
+        assert json.loads(path.read_text(encoding="ascii"))["permissions"]["allow"]
+    assert not path.parent.exists()
 
 
 @pytest.mark.parametrize("transport", ["argv", "stream"])
@@ -40,6 +60,7 @@ def test_settings_file_argv_and_cleanup(tmp_path: Path, monkeypatch: pytest.Monk
         path = Path(argv[argv.index("--settings") + 1])
         paths.append(path)
         assert path.is_absolute() and not path.is_relative_to(workspace) and path != user_settings
+        assert path.parent.parent == tmp_path and path.parent.name.startswith("peerhub-ag-")
         permissions = json.loads(path.read_text(encoding="ascii"))["permissions"]
         assert permissions["deny"] == deny
         assert ("search_web(*)" in permissions["allow"]) == web
@@ -52,3 +73,25 @@ def test_settings_file_argv_and_cleanup(tmp_path: Path, monkeypatch: pytest.Monk
         list(target.deliver("session", SimpleNamespace(body="question", metadata={"web": web}), []))
     [path] = paths
     assert not path.parent.exists()
+
+
+def test_settings_cleanup_failure_preserves_finished_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.communication.adapters.test_native_delivery_characterization import AG, Tape
+
+    cleanup = tempfile.TemporaryDirectory.cleanup
+    allocations: list[str] = []
+
+    def failed_cleanup(directory: tempfile.TemporaryDirectory[str]) -> None:
+        cleanup(directory)
+        allocations.append(Path(directory.name).name)
+        raise PermissionError("settings directory is busy")
+
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", failed_cleanup)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Tape(AG.encode()))
+    target = CliRuntimeTarget("ag", Path(__file__).parent, command=["fake-agy"])
+    events = list(target.deliver("session", SimpleNamespace(body="question"), []))
+    kind, result = events[-1]
+    assert kind == "terminal" and result["response"] == "OK"
+    [allocation] = allocations
+    assert allocation.startswith("peerhub-ag-")
+    assert [e["allocation"] for e in target.evidence if e["event"] == "ag_settings_cleanup_failed"] == [allocation]

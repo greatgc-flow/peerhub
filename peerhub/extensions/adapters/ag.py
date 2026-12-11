@@ -7,12 +7,13 @@ import re
 import string
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
+from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
@@ -260,19 +261,36 @@ def _permission_json(*, writable: bool, web: bool) -> str:
     return json.dumps({"permissions": permissions}, separators=(",", ":"))
 
 
-def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *, writable: bool, web: bool) -> Path:
+def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
+    try:
+        directory.cleanup()
+    except Exception:
+        note("ag_settings_cleanup_failed", allocation=Path(directory.name).name)
+
+
+def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
+                      writable: bool, web: bool, note: Callable[..., None]) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
     content = _permission_json(writable=writable, web=web)
     try:
-        parent = Path(tempfile.gettempdir()).resolve()
-        if any(parent.is_relative_to(root.resolve()) for root in (workspace, *map(Path, add_dirs))):
-            raise PrespawnError("agy needs a temporary directory outside the ask workspace for its settings file")
-        directory = invocation.enter_context(tempfile.TemporaryDirectory(dir=parent))
-        path = Path(directory) / "settings.json"
-        path.write_text(content, encoding="ascii")
-    except OSError as exc:
-        raise PrespawnError("cannot write the agy launch settings file") from exc
-    return path
+        roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
+    except (OSError, RuntimeError) as exc:
+        raise PrespawnError("cannot resolve the ask workspace roots for the agy settings file") from exc
+    for locate in (tempfile.gettempdir, config_home):
+        try:
+            parent = Path(locate()).resolve()
+            if any(parent.is_relative_to(root) for root in roots):
+                continue
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory = tempfile.TemporaryDirectory(prefix="peerhub-ag-", dir=parent)
+            invocation.callback(_cleanup_settings, directory, note)
+            path = Path(directory.name) / "settings.json"
+            path.write_text(content, encoding="ascii")
+            return path
+        except (OSError, RuntimeError):
+            continue
+    raise PrespawnError("cannot write agy settings. To retry, set TEMP/TMP to a writable directory "
+                        "outside the ask workspace and all added roots")
 
 
 def check_windows_argv(argv: list[str]) -> None:

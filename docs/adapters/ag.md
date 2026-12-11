@@ -114,7 +114,7 @@ unchanged from `~/.gemini/antigravity-cli/settings.json` into the per-ask settin
 alongside its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
 An absent file leaves the ask with no extra deny rules.
-PeerHub passes `--settings` a private file outside the workspace and removes it when the ask finishes.
+PeerHub passes `--settings` a file in a private `peerhub-ag-*` directory outside all workspace roots, trying the system temp directory first and the PeerHub config home second. A cleanup failure records the directory name.
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in

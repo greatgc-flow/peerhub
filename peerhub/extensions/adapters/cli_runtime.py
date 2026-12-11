@@ -453,7 +453,8 @@ class CliRuntimeTarget:
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
             if is_ag:
-                settings_path = ag.ask_settings_file(invocation, Path(self._workspace), roots, writable=self._writable, web=web)
+                settings_path = ag.ask_settings_file(invocation, Path(self._workspace), roots, writable=self._writable,
+                                                     web=web, note=self._note)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)

@@ -1,2 +1,2 @@
-- Pass ag permissions and copied user denies in a private per-ask settings file to free Windows command-line space (#884).
+- Pass ag permissions and copied user denies in a private per-ask settings file to free Windows command-line space, with a fallback to the PeerHub config home when the temp directory is unsuitable (#884).
 - Recognize `none` as an effort suffix in ag model slugs (#884).
