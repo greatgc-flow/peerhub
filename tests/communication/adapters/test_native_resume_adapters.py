@@ -350,7 +350,8 @@ def test_cc_brief_names_command_grant_classes() -> None:
     read_only = common.assemble_brief("Reviewer", "Review the adapter.", spec.brief_tools_for(writable=False))
     grant = ("TOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
              "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
-             "git log --no-ext-diff --no-textconv ARGS, guard first.")
+             "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
+             "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
     assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
     assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [grant + " Workspace edits allowed."]
     assert common.launch_environment(spec, {"RIPGREP_CONFIG_PATH": "rg.conf"}, model_turn=True)["RIPGREP_CONFIG_PATH"] == ""

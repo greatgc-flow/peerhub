@@ -131,7 +131,8 @@ class CcSpec(ProviderSpec):
     supports_web = True
     brief_tools = ("Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
                    "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
-                   f"git log {_GIT_PATCH_GUARD} ARGS, guard first.")
+                   f"git log {_GIT_PATCH_GUARD} ARGS, guard first. Grep and Glob may skip directory junctions (#854): "
+                   "a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     needs_rules_preflight = True
