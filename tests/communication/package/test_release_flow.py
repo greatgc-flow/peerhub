@@ -1629,7 +1629,7 @@ def test_prepare_cut_deletes_fragments_in_the_release_tree(monkeypatch):
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
-    monkeypatch.setattr(flow, "api", lambda _: [])
+    monkeypatch.setattr(flow, "api", lambda _, *flags: [[]] if flags else [])
     monkeypatch.setattr(flow, "check_main", lambda: None)
     monkeypatch.setattr(flow, "classify_head", lambda *_: {})
     monkeypatch.setattr(flow, "git", lambda *_: "base-tree")
@@ -1664,8 +1664,8 @@ def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):
     monkeypatch.setattr(Path, "is_file", lambda path: False)
     monkeypatch.setattr(flow, "release", lambda: None)
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
-    monkeypatch.setattr(flow, "api", lambda endpoint: (
-        [pr] if endpoint.startswith("pulls?") else [{"ref": ref, "object": {"sha": OTHER_SHA}}]
+    monkeypatch.setattr(flow, "api", lambda endpoint, *flags: (
+        [[pr]] if endpoint.startswith("pulls?") else [{"ref": ref, "object": {"sha": OTHER_SHA}}]
     ))
     monkeypatch.setattr(flow, "post_json", lambda *args: pytest.fail("created a duplicate release PR or ref"))
     verified, merged = [], []
@@ -1693,6 +1693,7 @@ class Reached(Exception):
     (False, False, False, "--abandon-stale"),
     (False, False, True, "create"),
     (False, True, True, "still exists"),
+    (False, True, True, "resume"),
     (True, True, False, "wait #9"),
 ])
 def test_release_preparation_recuts_closed_pr_only_when_branch_is_gone(
@@ -1704,16 +1705,21 @@ def test_release_preparation_recuts_closed_pr_only_when_branch_is_gone(
     rows = [{"number": 8, "state": "closed"}] + ([{"number": 9, "state": "open"}] if has_open else [])
     full = {8: {"number": 8, "state": "closed", "merged": False},
             9: {"number": 9, "state": "open", "merged": False, "head": {"sha": OTHER_SHA}, "auto_merge": {"merge_method": "squash"}}}
+    # The interrupted re-cut left the branch at a new commit; the still-exists case reuses the closed head.
+    full[8]["head"] = {"sha": SHA if outcome == "resume" else OTHER_SHA}
     monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
     monkeypatch.setattr(flow, "check_main", Mock(side_effect=Reached("create")))
     monkeypatch.setattr(flow, "git", lambda *_: "")
-    monkeypatch.setattr(flow, "verify_cut_commit", lambda *_: None)
+    if outcome == "resume":
+        monkeypatch.setattr(flow, "verify_cut_commit", lambda *_: (_ for _ in ()).throw(Reached("resume")))
+    else:
+        monkeypatch.setattr(flow, "verify_cut_commit", lambda *_: None)
     monkeypatch.setattr(flow, "pr", full.__getitem__)
     monkeypatch.setattr(flow, "sleep", Mock(side_effect=Reached("wait #9")))
-    monkeypatch.setattr(flow, "api", lambda endpoint: rows if endpoint.startswith("pulls?") else
+    monkeypatch.setattr(flow, "api", lambda endpoint, *flags: ([rows] if flags else rows) if endpoint.startswith("pulls?") else
                         ([{"ref": ref, "object": {"sha": OTHER_SHA}}] if branch_exists else []))
-    expected = Reached if outcome in ("create", "wait #9") else release_flow.FlowError
+    expected = Reached if outcome in ("create", "wait #9", "resume") else release_flow.FlowError
     with pytest.raises(expected, match=outcome):
         flow.prepare_cut(abandon_stale=abandon)
 
@@ -1724,12 +1730,29 @@ def test_release_preparation_resumes_a_merged_pr_listed_as_closed(monkeypatch):
     merged = {"number": 7, "state": "closed", "merged": True}
     monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
-    monkeypatch.setattr(flow, "api", lambda _: [{"number": 7, "state": "closed"}])
+    monkeypatch.setattr(flow, "api", lambda _, *flags: [[{"number": 7, "state": "closed"}]] if flags else [{"number": 7, "state": "closed"}])
     monkeypatch.setattr(flow, "pr", lambda _: merged)
     update = Mock()
     monkeypatch.setattr(flow, "update_to_prepared_cut", update)
     flow.prepare_cut()
     update.assert_called_once_with(merged)
+
+
+def test_release_preparation_finds_merged_pr_on_second_page(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    rows = [[{"number": 8, "state": "closed"}], [{"number": 7, "state": "closed"}]]
+    merged = {"number": 7, "state": "closed", "merged": True}
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    calls = []
+    monkeypatch.setattr(flow, "api", lambda endpoint, *flags: calls.append((endpoint, flags)) or rows)
+    monkeypatch.setattr(flow, "pr", lambda number: merged if number == 7 else {"number": number, "state": "closed", "merged": False})
+    update = Mock()
+    monkeypatch.setattr(flow, "update_to_prepared_cut", update)
+    flow.prepare_cut()
+    update.assert_called_once_with(merged)
+    assert calls[0][1] == ("--paginate", "--slurp")
 
 
 def mock_stale_files(flow, state):
@@ -1760,7 +1783,7 @@ def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch):
     monkeypatch.setattr(flow, "check_checkout", lambda: None)
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
     pr = {"number": 9, "merged": True}
-    monkeypatch.setattr(flow, "api", lambda _: [pr])
+    monkeypatch.setattr(flow, "api", lambda _, *flags: [[pr]] if flags else [pr])
     monkeypatch.setattr(flow, "pr", lambda _: pr)
 
     def resume(row):

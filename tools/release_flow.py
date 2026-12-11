@@ -569,8 +569,10 @@ class ReleaseFlow:
         title = f"chore(release): prepare {self.tag}"
         owner = self.repo.split("/")[0]
         # The list endpoint reports merged PRs as closed without `merged`, so read each PR.
-        pulls = [self.pr(row["number"]) for row in
-                 self.api(f"pulls?state=all&base={BRANCH}&head={quote(f'{owner}:{branch}', safe='')}")]
+        pull_pages = self.api(
+            f"pulls?state=all&base={BRANCH}&head={quote(f'{owner}:{branch}', safe='')}",
+            "--paginate", "--slurp")
+        pulls = [self.pr(row["number"]) for page in pull_pages for row in page]
         live = [row for row in pulls if row.get("merged") is True or row.get("state") == "open"]
         if len(live) > 1:
             raise FlowError("multiple preparation PRs for this version")
@@ -584,7 +586,9 @@ class ReleaseFlow:
         if pr is None and closed_pulls:
             if not abandon_stale:
                 raise FlowError("the preparation PR was closed before merge; use --abandon-stale to re-cut")
-            if refs:
+            # A closed PR without a readable head counts as matching, so an unknown branch is never reused.
+            closed_heads = {(row.get("head") or {}).get("sha") for row in pulls if row not in live}
+            if refs and (None in closed_heads or refs[0]["object"]["sha"] in closed_heads):
                 raise FlowError("the closed preparation PR's branch still exists; refusing to re-cut")
         date = datetime.now(timezone.utc).date().isoformat()
         if refs:
