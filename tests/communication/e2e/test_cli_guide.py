@@ -18,7 +18,7 @@ import pytest
 
 from peerhub.cli.app import build_parser, main
 from peerhub.cli.lessons import lesson_by_id, load_lessons
-from peerhub.cli.guide import GUIDE_MAX_BYTES
+from peerhub.cli.guide import GUIDE_MAX_BYTES, GUIDE_WIDTH
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from tools import release_flow
 from tools.release_notes import release_notes
@@ -51,8 +51,21 @@ def test_guide_is_at_most_1600_bytes_of_lf_text(capsys):
     assert out.splitlines()[0] == "PeerHub guide (decisions only)"
     assert len(out.encode("utf-8")) <= GUIDE_MAX_BYTES, f"{len(out.encode('utf-8'))} bytes"
     assert "\r" not in out and out.isascii()
-    assert len(out.splitlines()) <= 14
-    assert all(len(line) <= 96 for line in out.splitlines() if not line.startswith("More: "))
+    assert len(out.splitlines()) <= 20
+    assert all(len(line) <= GUIDE_WIDTH for line in out.splitlines())
+
+
+def test_guide_topic_index_wraps_between_whole_commands(capsys):
+    """#877 B:default: the More index fit 100 columns, and no pointer command splits across lines."""
+    lines = _guide(capsys).splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith("More: "))
+    index = lines[start:lines.index("Full index: `peerhub explain lessons`")]
+    assert len(index) > 1 and all(line.startswith("      `") for line in index[1:])
+    assert all(line.count("`") % 2 == 0 for line in index)
+    assert all(line.endswith("` |") for line in index[:-1]) and index[-1].endswith("`")
+    assert _topics_named_by("\n".join(index)) == [
+        "setup", "ask-basics", "independent-peer-votes", "orchestrator-check", "parallel-quota", "api-peers",
+        "ask-timeouts"]
 
 
 def test_guide_does_not_read_profiles_and_ignores_a_hostile_overlay(capsys, monkeypatch, tmp_path):

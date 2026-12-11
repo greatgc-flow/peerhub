@@ -1,8 +1,8 @@
 usage: peerhub monitor inspect-efficiency [-h] [--json] actor_ref
 
 positional arguments:
-  actor_ref   Opaque actor reference: the value after `inspect` on an actor row of `peerhub
-              monitor --expand`
+  actor_ref   Opaque actor reference from `peerhub monitor --expand`: the value after `inspect` on
+              an actor row
 
 options:
   -h, --help  show this help message and exit

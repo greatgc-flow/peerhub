@@ -123,7 +123,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                   formatter_class=_LineHelpFormatter,
                                   description="Latest quota/rate_limit observation per peer/pool as Diag evaluates it "
                                               "(MEASURED/STALE/ABSENT/ERROR/UNKNOWN/UNAVAILABLE). Missing evidence is UNKNOWN, never unlimited. "
-                                              "Exit: 0 ok, 4 storage fault/corrupt evidence, 5 database or observation tables unavailable, 6 schema version.")
+                                              "Exit: 0 ok, 4 storage fault/corrupt evidence, 5 database or observation tables unavailable, "
+                                              "6 unsupported store schema version.")
     d_quota.add_argument("--observation-db", dest="obs_db", default=None, metavar="PATH",
                          help="Read observations from this OTHER PeerHub workspace database (opened read-only, never created); default: the --db database")
     d_quota.add_argument("--peer", default=None, help="Only this peer (exact match, e.g. ag, cc, cx)")
@@ -171,7 +172,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                                 "and nothing is written or refreshed. A lease is not proof a process is alive; "
                                                 "elapsed time comes from recorded start evidence and is null without it. "
                                                 "Claims are matched to the workspace.generation file beside the database; without that file all generations match. "
-                                                "Rows are oldest first. Exit: 0 ok, 4 storage fault, 5 database unavailable, 6 schema version.")
+                                                "Rows are oldest first. Exit: 0 ok, 4 storage fault, 5 database unavailable, "
+                                                "6 unsupported store schema version.")
     d_running.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     d_running.add_argument("--peer", help="Only this peer (exact match, e.g. cx)")
     d_running.add_argument("--limit", type=int, default=None, help="Maximum rows to read, 1 or more.")

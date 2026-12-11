@@ -369,6 +369,17 @@ def test_profile_list_fits_terminal_and_preserves_guidance(columns, capsys, monk
     if columns == 60:
         assert any(line.startswith("    ") and previous.startswith("  USE FOR")
                    for previous, line in zip(lines, lines[1:]))
+    if columns < 240:
+        # #877 B:profile-list: a wrapped value continues under the value, not under the label.
+        label = None
+        for line in lines:
+            if line.startswith("  ") and not line.startswith("   ") and ": " in line:
+                label = line[:line.index(": ") + 2]
+            elif line.startswith("   ") and label is not None:
+                indent = len(label) if len(label) <= columns // 2 else 4
+                assert line.startswith(" " * indent) and line[indent] != " ", (label, line)
+            else:
+                label = None
 
 
 def test_profile_show_reports_invalid_config_in_json(tmp_path, capsys):

@@ -4,7 +4,7 @@ usage: peerhub diag quota [-h] [--observation-db PATH] [--peer PEER] [--pool POO
 Latest quota/rate_limit observation per peer/pool as Diag evaluates it
 (MEASURED/STALE/ABSENT/ERROR/UNKNOWN/UNAVAILABLE). Missing evidence is UNKNOWN, never unlimited.
 Exit: 0 ok, 4 storage fault/corrupt evidence, 5 database or observation tables unavailable, 6
-schema version.
+unsupported store schema version.
 
 options:
   -h, --help            show this help message and exit

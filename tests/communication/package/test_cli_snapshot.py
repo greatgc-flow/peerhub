@@ -67,6 +67,15 @@ def test_missing_command_names_accepted_values(command, required, capsys):
     assert f"the following arguments are required: {required}" in capsys.readouterr().err
 
 
+def test_help_rows_from_issue_877_stay_fixed():
+    outputs = cli_snapshot.capture()
+    for name in ("help/diag-quota.txt", "help/diag-running.txt"):
+        assert "6 unsupported store schema version." in " ".join(outputs[name].split()), name
+    lines = outputs["help/monitor-inspect-efficiency.txt"].splitlines()
+    assert any("`peerhub monitor --expand`" in line for line in lines)
+    assert all(line.count("`") % 2 == 0 for line in lines)
+
+
 def test_check_prints_only_changed_outputs(monkeypatch, capsys):
     outputs = cli_snapshot.capture()
     outputs["help/peerhub.txt"] = "Changed root help\n"
