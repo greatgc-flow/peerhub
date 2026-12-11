@@ -1100,8 +1100,13 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     with pytest.raises(ValueError, match="source_revision"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
-    # Wrong attempt.
+    # An earlier stamp requires a suite from the protected shard partition.
     write_report(last_cell, attempt="1")
+    with pytest.raises(ValueError, match="protected shard partition"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # A suite cannot come from a future attempt.
+    write_report(last_cell, attempt="3")
     with pytest.raises(ValueError, match="attempt"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 

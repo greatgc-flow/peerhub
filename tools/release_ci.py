@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
@@ -478,6 +478,33 @@ def verify_push_record(
         raise ValueError(f"Push record run/attempt mismatch: {record.get('run_id')}/{record.get('attempt')} != {run_id}/{attempt}")
 
 
+def job_execution_key(job: Mapping[str, Any]) -> tuple[str, ...] | None:
+    # GitHub can copy a completed job into a rerun with a new ID and unchanged timestamps.
+    times = job.get("started_at"), job.get("completed_at")
+    if not all(isinstance(value, str) and value for value in times):
+        return None
+    return tuple(str(job.get(field)) for field in (
+        "name", "run_id", "head_sha", "status", "conclusion", "started_at", "completed_at",
+    ))
+
+
+def record_job_attempt(
+    job: dict[str, Any], listing_attempt: int, executions: dict[str, tuple[str, ...] | None],
+    attempts: dict[str, int],
+) -> None:
+    """Resolve the latest execution's attempt while reading job listings newest first."""
+    name = job["name"]
+    execution = job_execution_key(job)
+    if name in executions and (execution is None or execution != executions[name]):
+        return
+    reported = job.get("run_attempt")
+    producing = listing_attempt if reported is None else int(reported)
+    if not 1 <= producing <= listing_attempt:
+        raise ValueError(f"CI run {job.get('run_id')} job {name!r} has invalid producing attempt {producing}")
+    executions[name] = execution
+    attempts[name] = min(attempts.get(name, producing), producing)
+
+
 def _effective_run_job_attempts(
     repo: str, run: dict[str, Any], commit: str, required: set[str], *, tested: str = "",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, int]] | None:
@@ -485,6 +512,7 @@ def _effective_run_job_attempts(
     actions = f"repos/{repo}/actions"
     latest: dict[str, dict[str, Any]] = {}
     job_attempts: dict[str, int] = {}
+    executions: dict[str, tuple[str, ...] | None] = {}
     # A failed-only rerun leaves successful jobs in earlier attempts; reuse runs never qualify.
     for attempt in range(int(run["run_attempt"]), 0, -1):
         seen: set[str] = set()
@@ -497,11 +525,9 @@ def _effective_run_job_attempts(
                 if name in seen:
                     raise ValueError(f"CI run {run_id} has duplicate job {name} in attempt {attempt}")
                 seen.add(name)
-                if name not in latest:
-                    latest[name] = job
-                    # A carried-over job may be listed under a later attempt; trust its own attempt.
-                    job_attempts[name] = int(job.get("run_attempt") or attempt)
-        if latest.keys() == required:
+                latest.setdefault(name, job)
+                record_job_attempt(job, attempt, executions, job_attempts)
+        if latest.keys() == required and not any(executions[name] and job_attempts[name] > 1 for name in required):
             break
     if latest.keys() != required:
         return None
@@ -1140,6 +1166,29 @@ class Report:
     root: ET.Element
 
 
+def candidate_shard_history(
+    repo: str, run_id: int, tested: str, plan: dict[str, Any], *, pr_tree: bool = False,
+) -> Callable[[str, int], dict[str, frozenset[str]]]:
+    from tools.ci_platform import candidate_shard_attempts
+
+    job_head = ""
+
+    def history(cell: str, attempt: int) -> dict[str, frozenset[str]]:
+        nonlocal job_head
+        if pr_tree and not job_head:
+            # Tree selection already verified that the second parent is the PR head.
+            checkout = github_object(f"repos/{repo}/git/commits/{tested}")
+            parents = checkout.get("parents", [])
+            if checkout.get("sha") != tested or len(parents) != 2 or not is_commit_sha(parents[1].get("sha")):
+                raise ValueError(f"invalid PR merge commit {tested}")
+            job_head = parents[1]["sha"]
+        return candidate_shard_attempts(
+            repo, run_id=run_id, attempt=attempt, tested=tested, cell=cell, plan=plan, job_head=job_head,
+        )
+
+    return history
+
+
 def verify_candidate_reports(
     paths: list[Path],
     *,
@@ -1149,9 +1198,20 @@ def verify_candidate_reports(
     required_cases: Path,
     merge_cells: dict[str, str],
     expected_reports: dict[str, str] | None = None,
+    shard_plan: dict[str, Any] | None = None,
+    shard_history: Callable[[str, int], Mapping[str, frozenset[str]]] | None = None,
 ) -> dict[str, str]:
     """Verify the same report bytes that are hashed for the release receipt."""
     from tools.ci_platform import verify_candidate_report
+
+    def read_history(cell: str, limit: int) -> Mapping[str, frozenset[str]]:
+        assert shard_history is not None
+        try:
+            return shard_history(cell, limit)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CandidateVerificationError(
+                "report_provenance_mismatch", f"{cell}: could not read CI shard history: {exc}",
+            ) from exc
 
     if not is_commit_sha(tested) or type(run_id) is not int or run_id < 1:
         raise CandidateVerificationError("report_provenance_mismatch", "Invalid candidate tested SHA or run ID.")
@@ -1179,8 +1239,11 @@ def verify_candidate_reports(
             verify_candidate_report(
                 report.root, report.path, tested=tested, run_id=run_id,
                 attempt=attempt if type(attempt) is int and attempt > 0 else None,
-                cell=report.cell, required_cases=required_cases,
+                cell=report.cell, required_cases=required_cases, shard_plan=shard_plan,
+                shard_history=None if shard_history is None else lambda limit: read_history(report.cell, limit),
             )
+        except CandidateVerificationError:
+            raise
         except (ET.ParseError, ValueError) as exc:
             # ci_platform chains the manifest error after all suite identities pass.
             reason = "required_case_missing" if isinstance(exc.__cause__, ValueError) else "report_provenance_mismatch"
@@ -1197,8 +1260,11 @@ def verify_ci_reports(
     job_attempts: object,
     required_cases: Path,
     topology: CandidateTopology,
+    shard_attempts: object = None,
 ) -> None:
     """Verify downloaded reports against the selected receipt and protected topology."""
+    from tools.ci_platform import candidate_shard_filenames
+
     if not isinstance(receipt, dict) or receipt.get("head") != head:
         raise CandidateVerificationError("report_provenance_mismatch", "Selected receipt must name the candidate SHA.")
     raw_candidate = receipt.get("candidate")
@@ -1215,10 +1281,23 @@ def verify_ci_reports(
     ):
         raise CandidateVerificationError("report_provenance_mismatch", "Invalid selected candidate job attempts.")
     source = candidate.get("tree_source")
+    histories: dict[str, dict[str, frozenset[str]]] = {}
+    if shard_attempts is not None:
+        if not isinstance(shard_attempts, dict):
+            raise CandidateVerificationError("report_provenance_mismatch", "Invalid selected candidate shard attempts.")
+        for cell, history in shard_attempts.items():
+            if (cell not in topology.merge_cells or not isinstance(history, dict)
+                or history.keys() - candidate_shard_filenames(topology.plan, cell)
+                or any(not isinstance(attempts, list) or not all(isinstance(attempt, str) for attempt in attempts)
+                       for attempts in history.values())
+            ):
+                raise CandidateVerificationError("report_provenance_mismatch", "Invalid selected candidate shard attempts.")
+            histories[cell] = {name: frozenset(attempts) for name, attempts in history.items()}
     verify_candidate_reports(
         matrix_junit_paths(ci_dir), tested=source["tested"] if source is not None else head,
         run_id=candidate["run_id"], job_attempts=job_attempts, required_cases=required_cases,
-        merge_cells=topology.merge_cells, expected_reports=candidate["reports"],
+        merge_cells=topology.merge_cells, expected_reports=candidate["reports"], shard_plan=topology.plan,
+        shard_history=(lambda cell, _limit: histories.get(cell, {})) if histories else None,
     )
 
 
@@ -1426,6 +1505,7 @@ def main() -> None:
                 head=args.commit,
                 receipt=state.get("receipt"),
                 job_attempts=state.get("job_attempts"),
+                shard_attempts=state.get("shard_attempts"),
                 required_cases=args.required_cases,
                 topology=topology,
             )
@@ -1503,6 +1583,17 @@ def main() -> None:
                 draft_snapshot=draft_snapshot,
             )
             if args.candidate_out is not None:
+                candidate = selected["receipt"]["candidate"]
+                tree_source = candidate.get("tree_source")
+                history = candidate_shard_history(
+                    args.repo, candidate["run_id"], tree_source["tested"] if tree_source else args.commit,
+                    topology.plan, pr_tree=tree_source is not None,
+                )
+                selected["shard_attempts"] = {
+                    cell: {name: sorted(attempts) for name, attempts in history(cell, limit).items()}
+                    for cell, merge_job in topology.merge_cells.items()
+                    if (limit := selected["job_attempts"][merge_job]) > 1
+                }
                 args.candidate_out.parent.mkdir(parents=True, exist_ok=True)
                 args.candidate_out.write_text(json.dumps(selected), encoding="utf-8")
             run_id = int(selected["run_id"])

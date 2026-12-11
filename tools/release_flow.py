@@ -1229,6 +1229,7 @@ class ReleaseFlow:
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
         required = self.required_jobs()
         latest: dict[str, str] = {}
+        executions: dict[str, tuple[str, ...] | None] = {}
         # A failed-only rerun keeps successful jobs from previous attempts.
         for number in range(attempt, 0, -1):
             pages = self.api(f"actions/runs/{run_id}/attempts/{number}/jobs", "--paginate", "--slurp")
@@ -1244,8 +1245,15 @@ class ReleaseFlow:
                     seen.add(name)
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
-                        attempts.setdefault(name, int(job.get("run_attempt") or number))
-            if required <= latest.keys():
+                        if (reported := job.get("run_attempt")) is not None:
+                            positive_id(reported, "CI job attempt")
+                        try:
+                            release_ci.record_job_attempt(job, number, executions, attempts)
+                        except (TypeError, ValueError) as exc:
+                            raise FlowError(str(exc)) from exc
+            if required <= latest.keys() and (
+                attempts is None or not any(executions[name] and attempts[name] > 1 for name in required)
+            ):
                 break
         return latest
 
@@ -1469,11 +1477,15 @@ class ReleaseFlow:
     ) -> dict[str, str]:
         if not isinstance(topology, release_ci.CandidateTopology):
             raise TypeError("topology required")
+        tested_sha = tested or self.head
         try:
             return release_ci.verify_candidate_reports(
-                reports, tested=tested or self.head, run_id=run_id, job_attempts=attempts,
+                reports, tested=tested_sha, run_id=run_id, job_attempts=attempts,
                 required_cases=self.root / release_ci.REQUIRED_CASES_REL, merge_cells=topology.merge_cells,
-                expected_reports=expected_reports,
+                expected_reports=expected_reports, shard_plan=topology.plan,
+                shard_history=release_ci.candidate_shard_history(
+                    self.repo, run_id, tested_sha, topology.plan, pr_tree=tested is not None,
+                ),
             )
         except release_ci.CandidateVerificationError as exc:
             raise FlowError(str(exc)) from exc

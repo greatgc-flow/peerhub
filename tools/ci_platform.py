@@ -10,7 +10,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from pathlib import Path
 from typing import Any
 
@@ -470,12 +470,14 @@ def verify_reuse(
         raise ValueError("candidate run_id or attempt mismatch")
     _verify_frozen_candidate(root, cand, integration_base=base)
     merge_attempts = _effective_merge_attempts(repo, run_id=run_id, attempt=attempt, commit=commit, root=root)
+    plan_path = root / DEFAULT_SHARD_PLAN
+    plan = load_shard_plan(plan_path) if plan_path.is_file() else None
     expected_paths = list(zip(release_ci.CELLS, release_ci.matrix_junit_paths(junit_dir), strict=True))
     for (os_name, version), xml_path in expected_paths:
         if not xml_path.is_file():
             raise ValueError(f"missing candidate JUnit artifact for {os_name}-py{version}: {xml_path}")
         xml_root = ET.parse(xml_path).getroot()
-        props = _suite_properties(xml_root)
+        props = _suite_properties(xml_root, ignore={"shard.attempt"})
         if props.get("candidate.source_revision") != commit:
             raise ValueError(f"{xml_path}: candidate source_revision mismatch")
         expected_cell = f"{os_name}-py{version}"
@@ -488,7 +490,10 @@ def verify_reuse(
                 raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
         verify_candidate_report(
             xml_root, xml_path, tested=commit, run_id=run_id, attempt=expected_attempt,
-            cell=expected_cell, required_cases=root / release_ci.REQUIRED_CASES_REL,
+            cell=expected_cell, required_cases=root / release_ci.REQUIRED_CASES_REL, shard_plan=plan,
+            shard_history=lambda limit: candidate_shard_attempts(
+                repo, run_id=run_id, attempt=limit, tested=commit, cell=expected_cell, plan=plan or {},
+            ),
         )
     policy_path = root / release_evidence.RELEASE_POLICY_REL
     errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
@@ -667,16 +672,18 @@ def _shard_bindings(commit: str, run_id: str, attempt: str, cell: str) -> dict[s
     }
 
 
-def _suite_properties(root: ET.Element) -> dict[str, str]:
+def _suite_properties(root: ET.Element, *, ignore: Set[str] = frozenset()) -> dict[str, str]:
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     if not suites:
         raise ValueError("JUnit contains no testsuite element")
-    first = {e.get("name", ""): e.get("value", "") for e in suites[0].findall("properties/property")}
-    for suite in suites[1:]:
-        cur = {e.get("name", ""): e.get("value", "") for e in suite.findall("properties/property")}
-        if cur != first:
-            raise ValueError("provenance properties disagree across testsuites")
-    return first
+    properties = [
+        {e.get("name", ""): e.get("value", "") for e in suite.findall("properties/property")
+         if e.get("name", "") not in ignore}
+        for suite in suites
+    ]
+    if any(props != properties[0] for props in properties[1:]):
+        raise ValueError("provenance properties disagree across testsuites")
+    return properties[0]
 
 
 def _testcase_node_id(case: ET.Element) -> str:
@@ -738,6 +745,7 @@ def _successful_shard_attempts(
     required_jobs = set(report_jobs.values())
     jobs_by_attempt: dict[str, dict[int, dict[str, Any]]] = {name: {} for name in required_jobs}
     first_attempt_by_id: dict[int, int] = {}
+    first_attempt_by_execution: dict[tuple[str, ...], int] = {}
     for att in range(1, max_attempt + 1):
         jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
         for job in jobs:
@@ -749,8 +757,11 @@ def _successful_shard_attempts(
             if not 1 <= producing_attempt <= att:
                 raise ValueError(f"job {name!r} has invalid producing attempt {producing_attempt} in attempt {att}")
             job_id = job.get("id")
+            execution = release_ci.job_execution_key(job)
+            if execution is not None:
+                producing_attempt = first_attempt_by_execution.setdefault(execution, producing_attempt)
             if isinstance(job_id, int):
-                # A carried-over job keeps its ID across attempt listings.
+                # Some listings also repeat the same ID for a carried-over job.
                 producing_attempt = first_attempt_by_id.setdefault(job_id, producing_attempt)
             elif reported is None:
                 raise ValueError(f"job {name!r} is missing its ID and producing attempt")
@@ -797,6 +808,44 @@ def verify_required_cases(report: ET.Element, manifest: Path = REQUIRED_RELEASE_
         raise ValueError(f"missing passing required release cases: {missing}")
 
 
+def candidate_shard_attempts(
+    repo: str, *, run_id: int, attempt: int, tested: str, cell: str, plan: dict[str, Any], job_head: str = "",
+) -> dict[str, frozenset[str]]:
+    return _successful_shard_attempts(
+        repo, run_id=str(run_id), max_attempt=attempt, commit=tested, cell=cell,
+        report_paths=[Path(name) for name in candidate_shard_filenames(plan, cell)], job_head=job_head,
+    )
+
+
+def candidate_shard_filenames(plan: dict[str, Any], cell: str) -> list[str]:
+    names = [f"shard-{index}.xml" for index in release_ci.shard_indices(plan)]
+    if any(entry.get("serial") for entry in plan["cells"] if f"{entry['os']}-py{entry['python']}" == cell):
+        names.append("monitor-timing.xml")
+    return names
+
+
+def _candidate_suite_sources(
+    suites: list[ET.Element], plan: dict[str, Any], cell: str, path: Path,
+) -> list[str]:
+    # Suites carrying producer stamps have no shard index. Recreate the protected
+    # partition from their union to identify each suite's producing job.
+    case_groups = [[_testcase_node_id(case) for case in suite.findall("testcase")] for suite in suites]
+    serial = [suite.get("name") == "monitor-timing" for suite in suites]
+    node_ids = [node for ids, is_serial in zip(case_groups, serial, strict=True) if not is_serial for node in ids]
+    indices = release_ci.shard_indices(plan)
+    partitions = pack_shards(
+        node_ids, weights=plan.get("weights", {}), default_weight=float(plan.get("default_weight", 0.5)),
+        shard_count=len(indices),
+    )
+    filenames = {frozenset(nodes): f"shard-{index}.xml" for index, nodes in enumerate(partitions, 1)}
+    sources = ["monitor-timing.xml" if is_serial else filenames.get(frozenset(ids), "")
+               for ids, is_serial in zip(case_groups, serial, strict=True)]
+    expected = set(candidate_shard_filenames(plan, cell))
+    if len(sources) != len(expected) or set(sources) != expected:
+        raise ValueError(f"{path.name}: JUnit suites do not match the protected shard partition for {cell}")
+    return sources
+
+
 def verify_candidate_report(
     report: ET.Element,
     path: Path,
@@ -806,6 +855,8 @@ def verify_candidate_report(
     attempt: int | str | None,
     cell: str,
     required_cases: Path,
+    shard_plan: dict[str, Any] | None = None,
+    shard_history: Callable[[int], Mapping[str, frozenset[str]]] | None = None,
 ) -> None:
     """Check every suite against the expected merge and require the pinned release cases."""
     if attempt is None:
@@ -814,12 +865,26 @@ def verify_candidate_report(
     if not suites:
         raise ValueError(f"{path.name}: JUnit contains no testsuite element")
     expected = _shard_bindings(tested, str(run_id), str(attempt), cell)
+    can_verify_shards = shard_history is not None and shard_plan is not None and shard_plan.get("schema_version") == 2
+    attempts: list[str] = []
     for suite in suites:
-        props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
+        props = {prop.get("name", ""): prop.get("value", "") for prop in suite.findall("properties/property")}
         for key, value in expected.items():
-            if props.get(key) != value:
-                raise ValueError(f"{path.name} report differs from its effective run, attempt or cell: "
-                                 f"{key} {props.get(key)!r} != {value!r}")
+            if props.get(key) == value:
+                continue
+            if key == "shard.attempt" and can_verify_shards:
+                producing = props.get(key, "")
+                if re.fullmatch(r"[1-9][0-9]*", producing) and int(producing) < int(attempt):
+                    continue
+            raise ValueError(f"{path.name} report differs from its effective run, attempt or cell: "
+                             f"{key} {props.get(key)!r} != {value!r}")
+        attempts.append(props["shard.attempt"])
+    if shard_history is not None and shard_plan and any(value != str(attempt) for value in attempts):
+        sources = _candidate_suite_sources(suites, shard_plan, cell, path)
+        history = shard_history(int(attempt))
+        for source, producing in zip(sources, attempts, strict=True):
+            if producing not in history.get(source, frozenset()):
+                raise ValueError(f"{path.name}: {source} shard.attempt {producing!r} has no matching successful job")
     try:
         verify_required_cases(report, required_cases)
     except ValueError as exc:
@@ -871,6 +936,7 @@ def verify_and_merge_shards(
                 if nid in seen_ids:
                     raise ValueError(f"{path}: duplicate testcase node ID {nid}")
                 seen_ids.add(nid)
+            # The merged artifact carries the merge attempt. Producer stamps were checked above.
             _set_suite_property(suite, "shard.attempt", attempt)
             merged.append(suite)
     missing = sorted(expected_set - seen_ids)
