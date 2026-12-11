@@ -1,1 +1,0 @@
-- Monitor snapshots and watch JSON add shared decision facts for verified busy and live leads, open asks, effective quota pools, and separate database coverage and quota refresh states. Diagnostic plan JSON uses the same monitor facts.

@@ -1,1 +1,0 @@
-- Correct release handoff and lane guidance, align docs with PICK behavior, and pin NOW next steps against merged work.

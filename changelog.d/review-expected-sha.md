@@ -1,1 +1,0 @@
-- Use `peerhub review summary --expect-sha SHA` to verify each review's `Reviewed-SHA` against the current PR head. A missing or different SHA fails the command before it prints summaries.

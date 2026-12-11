@@ -1,1 +1,0 @@
-- Pin the Codex scratch probe's fail-closed behavior and legacy configuration arguments. Document how to diagnose Claude Code program refusals and ignored settings files (#884).

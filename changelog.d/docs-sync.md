@@ -1,2 +1,0 @@
-- Correct the Windows live checklist snapshot command and reconcile the current release and follow-up issue status.
-- Consolidate the changelog fragment and review-round instructions into their canonical locations.
