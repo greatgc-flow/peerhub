@@ -148,7 +148,7 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
-            "pick_ready": _pick_ready(plan),
+            "pick_ready": _pick_ready(plan), "age_seconds": plan.get("age_seconds"),
             "binding_ref": f"{row['pool_ref'].rpartition(':')[0]}:{plan['binding']}",
             "own_blocked": own_action in {"blocked", "rest"},
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
@@ -400,6 +400,13 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
     if names:
         shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
         return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
+    if pools and all(pool["state"] == "aged" and pool["group"] == "stale" and pool["pick_ready"]
+                     and pool["age_seconds"] is not None
+                     and (pool["resets_at"] is None or pool["resets_in_s"] is not None) for pool in pools):
+        best = min(pools, key=lambda pool: (pool["age_seconds"], -pool["left_pct"], pool["ref"]))
+        label = f"{clean_text(best['peer'])} {clean_text(best['ref'].rsplit(':', 1)[-1])}"
+        peers = " ".join(sorted({clean_text(pool["peer"]) for pool in pools}))
+        return f"{count} confirmed; all pool readings aged; next: refresh {label} | peerhub observation refresh --peers {peers}"
     by_ref = {pool["ref"]: pool for pool in pools}
     timed = [pool for refs in decision["reset_profiles"] if (pool := _profile_reset(refs, by_ref)) is not None]
     if not timed:
