@@ -157,15 +157,19 @@ def orphan_override(db: Path, delivery: str, invocation: int, *, apply: bool = F
         return dict(status="applied", audit_id=audit.lastrowid, **result)
 
 
-def _dead_owner(row: sqlite3.Row, now: float) -> bool:
+def _dead_owner(row: sqlite3.Row, now: float, *, explain_hold: bool = False) -> bool:
     generation = row["invocation_generation"] or row["delivery_generation"]
     if generation != row["generation"]:
+        if explain_hold:
+            raise ValueError("The replacement owner has no matching invocation. Retry after its lease expires.")
         return False
     if row["claim_detail"] is not None:
         if claim_wrapper_alive(row["claim_detail"], reused_is_gone=True) is not False:
             return False
         if row["job_exit"]:
-            return True
+            if recorded_job_name(row["launch_detail"]) is not None or recorded_job_name(row["provider_detail"]) is not None:
+                return True
+            return ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD
     return bool(BridgeLedger.dead_ask_candidates([row], now))
 
 
@@ -174,7 +178,7 @@ def _claim_fence(conn: sqlite3.Connection, stream: str, peer: str) -> str | None
     return json_digest([row["workspace_generation"], row["owner_id"], row["generation"]]) if row is not None else None
 
 
-def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
+def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str, *, explain_hold: bool = False) -> sqlite3.Row | None:
     row = _open_delivery(conn, stream, peer)
     if row is None:
         return None
@@ -191,7 +195,7 @@ def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) 
                         and launch.wrapper_alive(fence["claim_detail"]) is not False):
                     return None
                 return row if launch.hold_reason(fence["caller_detail"]) == "tree_exit_observed" else None
-        if claim["expires_at"] > now and not any(_dead_owner(fence, now) for fence in activity):
+        if claim["expires_at"] > now and not any(_dead_owner(fence, now, explain_hold=explain_hold) for fence in activity):
             return None
     return row if invocation_stopped(conn, row["delivery_id"]) else None
 
@@ -214,7 +218,7 @@ def preview(conn: sqlite3.Connection, stream: str, record: str, generation: str)
     saved = json.loads(delivery["result_json"] or "{}")
     if delivery["acked"] and saved.get("disposition") == "abandoned":
         return {"status": "abandoned", **saved["closure"]}
-    row = stranded(conn, stream, delivery["peer_id"], generation)
+    row = stranded(conn, stream, delivery["peer_id"], generation, explain_hold=True)
     if row is None or row["delivery_id"] != delivery["delivery_id"]:
         raise ValueError("This ask has no stranded STARTED delivery available to close with confirmed process cleanup")
     metadata = json.loads(row["metadata_json"])
@@ -267,7 +271,7 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
     claims = ClaimStore(db, generation=lambda: read_abandon_generation(db))
     now = claims.now()
     with claims.snapshot() as conn:
-        row = stranded(conn, stream, peer, generation)
+        row = stranded(conn, stream, peer, generation, explain_hold=True)
         if row is None or row["delivery_id"] != inspection["delivery_id"]:
             raise ValueError("The inspected delivery is no longer stranded with confirmed process cleanup")
         fence = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchone()
@@ -284,6 +288,9 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
                 if not released:
                     raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
             elif dead and not BridgeLedger.release_dead_asks(conn, generation, now, [fence]):
+                claim = ClaimStore.read_claim(conn, peer, stream)
+                if claim is not None and claim["expires_at"] <= now:
+                    raise ValueError("The claim lease expired since inspection. Retry to re-inspect the delivery.")
                 raise ValueError("Claim or invocation changed since inspection")
         if not invocation_stopped(conn, inspection["delivery_id"]):
             raise ValueError("Process cleanup could not be confirmed for the inspected delivery")

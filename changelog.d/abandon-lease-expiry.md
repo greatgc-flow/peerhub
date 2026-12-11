@@ -1,0 +1,1 @@
+- `peerhub monitor abandon` explains when to retry after lease expiry and checks for surviving descendants before recording process death for a non-job launch (#964).

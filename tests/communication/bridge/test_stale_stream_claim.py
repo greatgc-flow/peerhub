@@ -1,6 +1,7 @@
 """Operator recovery of a stopped ask before its stream lease expires."""
 import json
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,3 +106,64 @@ def test_job_exit_rechecked_at_takeover(stopped, monkeypatch, expired):
     with pytest.raises(ValueError, match="Process cleanup could not be confirmed" if expired else "Claim or invocation changed"):
         bridge_recovery.apply_abandon(DB, inspection, "stopped ask", "keep")
     assert stopped.state() == before
+
+
+def test_lease_expires_between_snapshot_and_prepare(stopped, monkeypatch):
+    exit_event(stopped)
+    inspection = bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+    before = stopped.state()
+    acquire = ClaimStore.acquire
+
+    def acquire_at_expiry(self, *args, **kwargs):
+        monkeypatch.setattr(self, "_clock", lambda: 1e12)
+        return acquire(self, *args, **kwargs)
+
+    monkeypatch.setattr(ClaimStore, "acquire", acquire_at_expiry)
+    with pytest.raises(ValueError, match=r"lease expired.*[Rr]etry.*re-inspect"):
+        bridge_recovery.apply_abandon(DB, inspection, "stopped ask", "keep")
+    assert stopped.state() == before
+
+
+def test_dead_replacement_without_invocation_holds_until_expiry(stopped, monkeypatch):
+    exit_event(stopped)
+    inspection = bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+    clock = SimpleNamespace(time=lambda: 1e12)
+    monkeypatch.setattr(bridge_recovery, "time", clock)
+    claims = ClaimStore(DB, lambda: "workspace", clock=clock.time)
+    owner = {"v": 1, "host": "local", "ns": "local", "ask_pid": 43, "ask_created": 14.0}
+    assert claims.acquire("cx", "s", "replacement", 60, caller=owner).generation == 2
+    before = stopped.state()
+    assert bridge_recovery.stranded(stopped.conn, "s", "cx", "workspace") is None
+    with pytest.raises(ValueError, match=r"replacement owner.*invocation.*lease expir"):
+        bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+    with pytest.raises(ValueError, match=r"replacement owner.*invocation.*lease expir"):
+        bridge_recovery.apply_abandon(DB, inspection, "stopped ask", "keep")
+    assert stopped.state() == before
+    clock.time = lambda: 1e12 + 60
+    assert bridge_recovery.preview(stopped.conn, "s", "r", "workspace")["status"] == "preview"
+
+
+@pytest.mark.parametrize("descendant", [True, None, False])
+def test_non_job_exit_checks_descendants_before_recording_processes_dead(stopped, monkeypatch, descendant):
+    with stopped.conn:
+        stopped.conn.execute("INSERT INTO bridge_invocations (delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
+                             "VALUES ('d',2,'s','cx',1)")
+        owner = json.loads(stopped.conn.execute("SELECT detail FROM bridge_claim_callers").fetchone()[0])
+        stopped.conn.executemany("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                                 "VALUES ('d','s','cx',?,?,?)", [
+                                     ("about_to_invoke", "NOT_STARTED", json.dumps({"invocation_no": 2, "caller": owner})),
+                                     ("started", "STARTED", json.dumps({"invocation_no": 2, "provider_pid": 43,
+                                                                        "provider_created": 13.0})),
+                                 ])
+    exit_event(stopped, invocation=2)
+    monkeypatch.setattr(process_tree, "process_created", lambda pid: None)
+    monkeypatch.setattr(process_tree, "provider_descendant", lambda *args: descendant)
+    if descendant is False:
+        inspection = bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+        assert bridge_recovery.apply_abandon(DB, inspection, "stopped ask", "keep")["status"] == "abandoned"
+    else:
+        before = stopped.state()
+        with pytest.raises(ValueError, match="confirmed process cleanup"):
+            bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+        assert stopped.state() == before
+    assert [event[4] for event in stopped.evidence()].count("processes_dead") == (1 if descendant is False else 0)
