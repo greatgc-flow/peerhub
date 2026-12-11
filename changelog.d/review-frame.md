@@ -1,1 +1,0 @@
-- `peerhub review summary` accepts fenced frames and a standalone `none` after a findings heading. Invalid frames identify the file, line, and expected form.

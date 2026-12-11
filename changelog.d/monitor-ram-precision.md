@@ -1,1 +1,0 @@
-- Monitor shows free and total system RAM to one decimal place at every screen width.
