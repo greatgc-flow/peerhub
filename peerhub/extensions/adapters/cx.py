@@ -322,7 +322,11 @@ class CxSpec(ProviderSpec):
             granted = (*roots, str(child))
             if not scratch.verify(base, workspace, env, granted):
                 return roots, None, "restricted_token_access", allocation
-            env[_SCRATCH_ENV] = str(child)
+            # Windows treats environment names case-insensitively, including caller overrides.
+            for name in tuple(env):
+                if name.upper() in {"TEMP", "TMP"}:
+                    del env[name]
+            env[_SCRATCH_ENV] = env["TEMP"] = env["TMP"] = str(child)
             return granted, scratch, None, allocation
         except (OSError, ValueError, subprocess.SubprocessError, WorkerStartFailure):
             reason = "allocation_failed" if scratch is None else "restricted_token_access"
