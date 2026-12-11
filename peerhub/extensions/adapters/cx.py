@@ -323,10 +323,11 @@ class CxSpec(ProviderSpec):
             if not scratch.verify(base, workspace, env, granted):
                 return roots, None, "restricted_token_access", allocation
             # Windows treats environment names case-insensitively, including caller overrides.
+            scratch_env = dict.fromkeys((_SCRATCH_ENV, "TEMP", "TMP", "TMPDIR"), str(child))
             for name in tuple(env):
-                if name.upper() in {"TEMP", "TMP"}:
+                if name.upper() in scratch_env:
                     del env[name]
-            env[_SCRATCH_ENV] = env["TEMP"] = env["TMP"] = str(child)
+            env.update(scratch_env)
             return granted, scratch, None, allocation
         except (OSError, ValueError, subprocess.SubprocessError, WorkerStartFailure):
             reason = "allocation_failed" if scratch is None else "restricted_token_access"

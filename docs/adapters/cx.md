@@ -78,8 +78,9 @@ source checkout and its worktrees. Use a directory with inheritable permissions
 and no symlinks or junctions in its path. PeerHub creates a unique child, checks
 read/write access through the Codex Windows sandbox, and passes the child as
 `PEERHUB_TEST_SCRATCH` and as a workspace-write root on both fresh and resumed
-asks. After the probe passes, PeerHub also sets the cx child's `TEMP` and `TMP`
-to that directory. If the probe fails, the child inherits its original temp
+asks. After the probe passes, PeerHub sets `TMPDIR`, `TEMP`, and `TMP` to that
+directory. The Codex process itself and the sandboxed commands it launches use
+this temp directory. If the probe fails, the child inherits its original temp
 settings. Leave `cx.add_dir` enabled. Read-only asks receive no scratch grant.
 For existing Windows setups, move the lead's scratch setting to
 `PEERHUB_TEST_SCRATCH_PARENT`.
