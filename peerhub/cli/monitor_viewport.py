@@ -28,7 +28,8 @@ LEGEND_HELP = ("Pool legend",
                "  EXH/RESET: forecast time until exhaustion and until reset; ! = exhaustion is earlier than reset",
                "  MARGIN=EXH-RESET, - = early; ? = too little data; EVN=even-burn left",
                "States: active (a process works now), idle (live, quiet up to 300 s), retained (stored, no live process)",
-               "leads busy/total: leads with a running ask over all leads of the workspace")
+               "leads busy/total: leads with a running ask over all leads of the workspace;",
+               "  +N? = N callers without a registered session, +? = lead discovery read only in part")
 HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP)
 _FOCUSABLE = {"heading", "row", "fold", "action"}
 

@@ -219,7 +219,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     if coverage in ("complete", "partial"):
         leads = f"{format_count(lead_tally.get('verified_busy'))}/{format_count(lead_tally.get('verified_live'))}"
         if coverage == "partial":
-            leads += "+?"
+            unregistered = lead_tally.get("unregistered")
+            leads += f"+{unregistered}?" if isinstance(unregistered, int) and unregistered > 0 else "+?"
     elif not lead_tally and busy_leads is not None and (busy_leads[1] or count in {"?", "0"}):
         leads = f"{busy_leads[0]}/{busy_leads[1]}" + ("+?" if sessions and sessions.partial else "")
     system = group_data(groups, "system")

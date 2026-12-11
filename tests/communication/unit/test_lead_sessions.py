@@ -123,6 +123,8 @@ def test_nine_folders_read_eight_and_count_one_not_read(tmp_path: Path):
            "PEERHUB_LEAD_DIRS": os.pathsep.join(str(tmp_path / f"d{i}") for i in range(1, 9))}
     dirs = real_lead_dirs(env)
     assert len(dirs) == 9
+    for folder in dirs[:8]:
+        Path(folder, "sessions").mkdir(parents=True)
     write_session(Path(dirs[8]))  # the ninth folder is never opened
     sessions, state = ls.read_leads(dirs, now=NOW, text_on=True, secrets=[], created=lambda pid: STARTED,
                                     ticks=lambda pid: TICKS, os_name="win32", host=HOST)
@@ -131,8 +133,11 @@ def test_nine_folders_read_eight_and_count_one_not_read(tmp_path: Path):
 
 
 # 2-3. folders ---------------------------------------------------------------------------------------------------------
-def test_no_sessions_folder_is_an_empty_read(tmp_path: Path):
-    assert read([tmp_path / "absent"]) == ([], clean_read())
+def test_a_missing_sessions_folder_counts_not_read_and_an_empty_one_is_a_full_read(tmp_path: Path):
+    # #948: a monitor outside Claude Code may read the wrong config folder; discovery must not claim a full read.
+    assert read([tmp_path / "absent"]) == ([], clean_read(not_read=1))
+    assert read([tmp_path]) == ([], clean_read(not_read=1))
+    tmp_path.joinpath("sessions").mkdir()
     assert read([tmp_path]) == ([], clean_read())
 
 
@@ -1098,5 +1103,6 @@ def test_the_autouse_fixture_gives_the_reader_one_empty_temporary_folder(monkeyp
     monkeypatch.setenv("PEERHUB_LEAD_DIRS", os.path.expanduser("~"))
     assert ls.lead_dirs is not real_lead_dirs
     dirs = ls.lead_dirs(os.environ)
-    assert len(dirs) == 1 and os.path.isdir(dirs[0]) and os.listdir(dirs[0]) == []
+    assert len(dirs) == 1 and os.path.isdir(dirs[0]) and os.listdir(dirs[0]) == ["sessions"]
+    assert os.listdir(os.path.join(dirs[0], "sessions")) == []
     assert os.path.normcase(os.path.expanduser("~/.claude")) != os.path.normcase(dirs[0])
