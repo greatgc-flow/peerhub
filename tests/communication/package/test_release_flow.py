@@ -321,13 +321,14 @@ def fake_host_upgrade(monkeypatch):
     trace = []
     sleeps = []
     pip_timeouts = []
+    pip_envs = []
     version_timeouts = []
     elapsed = 0.0
     version = Mock(return_value=old)
     lease = Mock(return_value=clear)
     pip = Mock(return_value=(1, b"", PIN_MISSING))
 
-    def runner(cmd, *, cwd, timeout):
+    def runner(cmd, *, cwd, timeout, env=None):
         assert timeout > 0
         if cmd == [str(cli), "--version"]:
             assert cwd == scripts
@@ -345,6 +346,7 @@ def fake_host_upgrade(monkeypatch):
         assert cwd == scripts
         trace.append("pip")
         pip_timeouts.append(timeout)
+        pip_envs.append(env)
         return subprocess.CompletedProcess(cmd, *pip())
 
     def advance(seconds):
@@ -360,8 +362,9 @@ def fake_host_upgrade(monkeypatch):
     monkeypatch.setattr(Path, "is_file", lambda path: path in host_files or is_file(path))
     monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [])
     return SimpleNamespace(python=python, expected=expected, old=old, clear=clear, trace=trace, sleeps=sleeps,
-                           pip_timeouts=pip_timeouts, version_timeouts=version_timeouts, version=version, lease=lease,
-                           pip=pip, runner=runner, advance=advance, sleep=sleep, clock=lambda: elapsed)
+                           pip_timeouts=pip_timeouts, pip_envs=pip_envs, version_timeouts=version_timeouts,
+                           version=version, lease=lease, pip=pip, runner=runner, advance=advance, sleep=sleep,
+                           clock=lambda: elapsed)
 
 
 @pytest.mark.parametrize("start_minute,pips,message", [
@@ -481,17 +484,15 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
 
 @pytest.mark.parametrize(("stderr", "stdout"), [
     (b"ERROR: [Errno 13] Permission denied", b""),
-    (b"ERROR: No matching distribution found for dependency==1.0 (from peerhub)", b""),
-    (b"ERROR: No matching distribution found for peerhub==0.0.0", b""),
-    (PIN_MISSING + b"\nERROR: THESE PACKAGES DO NOT MATCH THE HASHES", b""),
-    (PIN_MISSING, b"WARNING: Retrying after SSLCertVerificationError"),
+    (b"ERROR: THESE PACKAGES DO NOT MATCH THE HASHES", b""),
+    (b"WARNING: Retrying after SSLCertVerificationError\nERROR: certificate verify failed", b""),
     (b"ERROR: Keine passende Distribution fuer peerhub gefunden", b""),
-    (PIN_MISSING + b"\nERROR: Ignored the following versions that require a different python version", b""),
-    (PIN_SUMMARY + f" (from versions: {VERSION}.0)\n".encode() + PIN_MISSING, b""),
-    (PIN_MISSING + b"\nERROR: Cannot install peerhub because its dependencies conflict", b""),
+    (b"ERROR: Ignored the following versions that require a different python version", b""),
+    (b"ERROR: Cannot install peerhub because its dependencies conflict", b""),
     (b"", b""),
-], ids=["permission", "dependency", "other-pin", "hash", "certificate", "locale", "incompatible-python",
-        "already-visible", "dependency-conflict", "empty-output"])
+    (PIN_MISSING, b"Installing collected packages: peerhub\n"),
+], ids=["permission", "hash", "certificate", "locale", "incompatible-python",
+        "dependency-conflict", "empty-output", "mutation-overrides-allowlist"])
 def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, capsys, stderr, stdout):
     host = fake_host_upgrade
     host.pip.return_value = (1, stdout, stderr)
@@ -501,20 +502,19 @@ def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, capsys, 
         flow.upgrade_host()
     assert not isinstance(exc.value, release_flow.HostUpgradePending)
     message = str(exc.value)
-    assert f"host pip attempt 8 exited 1 ({release_flow.HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted)." in message
+    assert "host pip attempt 1 exited 1" in message
     assert f"--version {VERSION} --publish --host-python" in message
-    retry_out = capsys.readouterr().out
+    assert capsys.readouterr().out == ""
     expected_lines = [line.rstrip() for line in b"\n".join(p for p in (stdout, stderr) if p).decode("utf-8", errors="replace").splitlines() if line.strip()]
     for line in expected_lines[-release_flow.HOST_INSTALL_OUTPUT_TAIL_LINES:]:
         assert line in message
-        assert line in retry_out
-    assert host.trace == ["version", "lease", "pip"] * 8
-    assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
+    assert host.trace == ["version", "lease", "pip"]
+    assert host.sleeps == []
 
 
 @pytest.mark.parametrize("case", [
-    "recover-unrecognized", "exhaust-bounded-tail", "mutated-old-version", "mutated-target-version",
-    "winerror-32", "wrong-version",
+    "recover-missing-dist", "recover-unsatisfied", "recover-network", "exhaust-bounded-tail",
+    "mutated-old-version", "mutated-target-version", "scrub-pip-quiet", "winerror-32", "wrong-version",
 ])
 def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, capsys, fake_host_upgrade, case):
     host = fake_host_upgrade
@@ -528,12 +528,19 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
     stdout = "\n".join(f"stdout line {index}" for index in range(1, 16)).encode()
     stderr = b"\n".join(
         [f"stderr line {index}".encode() for index in range(16, 29)]
-        + [b"ERROR: transient CDN mismatch \xff\xfe", b"ERROR: final diagnostic line 30"]
+        + [b"ERROR: HTTP error 503 while getting wheel \xff\xfe", b"ERROR: Read timed out (line 30)"]
     )
-    if case == "recover-unrecognized":
+    if case in {"recover-missing-dist", "recover-unsatisfied", "recover-network"}:
+        first_err = {
+            "recover-missing-dist": PIN_MISSING + b"\nWARNING: index cache stale",
+            "recover-unsatisfied": PIN_SUMMARY + f" (from versions: {VERSION}.0)".encode(),
+            "recover-network": stderr,
+        }[case]
+        first_out = stdout if case == "recover-network" else b""
+
         def install_after_retry():
             if host.pip.call_count == 1:
-                return 1, stdout, stderr
+                return 1, first_out, first_err
             host.version.return_value = host.expected
             return 0, b"", b""
 
@@ -541,10 +548,11 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert release_flow.main(args) == 0
         output = capsys.readouterr()
         assert "Host pip attempt 1 exited 1. Retrying in 5 s." in output.out
-        assert "stdout line 10" not in output.out
-        assert "stdout line 11" in output.out
-        assert "ERROR: transient CDN mismatch \ufffd\ufffd" in output.out
-        assert "ERROR: final diagnostic line 30" in output.out
+        if case == "recover-network":
+            assert "stdout line 10" not in output.out
+            assert "stdout line 11" in output.out
+            assert "ERROR: HTTP error 503 while getting wheel \ufffd\ufffd" in output.out
+            assert "ERROR: Read timed out (line 30)" in output.out
         assert "verified" in output.out
         assert host.sleeps == [5]
         assert host.trace == ["version", "lease", "pip", "version", "lease", "pip", "version"]
@@ -558,8 +566,8 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert f"host pip attempt 8 exited 2 ({release_flow.HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted)." in output.err
         assert "stdout line 10" not in output.err
         assert "stdout line 11" in output.err
-        assert "ERROR: transient CDN mismatch \ufffd\ufffd" in output.err
-        assert "ERROR: final diagnostic line 30" in output.err
+        assert "ERROR: HTTP error 503 while getting wheel \ufffd\ufffd" in output.err
+        assert "ERROR: Read timed out (line 30)" in output.err
         assert f"--version {VERSION} --publish --host-python" in output.err
         assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
     elif case in {"mutated-old-version", "mutated-target-version"}:
@@ -567,7 +575,7 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
             if case == "mutated-target-version":
                 host.version.return_value = host.expected
             return (1, b"Collecting peerhub\nInstalling collected packages: peerhub, broken-dep\n",
-                    b"ERROR: Could not install broken-dep")
+                    b"ERROR: Read timed out after starting install")
 
         host.pip.side_effect = mutated_install
         assert release_flow.main(args) == 1
@@ -575,10 +583,30 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert output.out == ""
         assert "host pip attempt 1 exited 1 after mutating the host venv." in output.err
         assert "Installing collected packages: peerhub, broken-dep" in output.err
-        assert "ERROR: Could not install broken-dep" in output.err
+        assert "ERROR: Read timed out after starting install" in output.err
         assert f"--version {VERSION} --publish --host-python" in output.err
         assert host.sleeps == []
         assert host.trace == ["version", "lease", "pip"]
+    elif case == "scrub-pip-quiet":
+        monkeypatch.setenv("PIP_QUIET", "1")
+        monkeypatch.setenv("PIP_VERBOSE", "2")
+        monkeypatch.setenv("PEERHUB_PARENT_MARKER", "present")
+        captured_envs = []
+
+        def fake_subprocess_run(cmd, *, cwd, env=None, **kwargs):
+            if "-m" in cmd and "pip" in cmd:
+                captured_envs.append(env)
+                host.version.return_value = host.expected
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+            return host.runner(cmd, cwd=cwd, timeout=kwargs["timeout"])
+
+        monkeypatch.setattr(release_flow.subprocess, "run", fake_subprocess_run)
+        flow.run = release_flow.run
+        assert release_flow.main(args) == 0
+        assert len(captured_envs) == 1 and captured_envs[0] is not None
+        assert "PIP_QUIET" not in {key.upper() for key in captured_envs[0]}
+        assert "PIP_VERBOSE" not in {key.upper() for key in captured_envs[0]}
+        assert captured_envs[0]["PEERHUB_PARENT_MARKER"] == "present"
     elif case == "winerror-32":
         monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt", environ=os.environ))
         host.pip.return_value = (1, b"", b"ERROR: Could not install packages due to an OSError: [WinError 32] in use")
@@ -588,19 +616,20 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert host.sleeps == []
         assert host.trace == ["version", "lease", "pip"]
     else:
-        host.pip.return_value = (1, b"", b"ERROR: pre-install failure\xff")
+        host.pip.return_value = (1, b"", b"ERROR: Read timed out\xff")
         host.version.side_effect = [host.old, b"peerhub 0.2.0\n"]
         assert release_flow.main(args) == 1
         output = capsys.readouterr()
         assert "host peerhub --version returned b'peerhub 0.2.0'" in output.err
-        assert "ERROR: pre-install failure\ufffd" in output.err
+        assert "ERROR: Read timed out\ufffd" in output.err
         assert f"--version {VERSION} --publish --host-python" in output.err
         assert host.sleeps == [5]
         assert host.trace == ["version", "lease", "pip", "version"]
 
 
 @pytest.mark.parametrize("case", [
-    "rc0-probe-nonzero", "rc0-probe-timeout", "rc0-retry-budget-cap", "retry-probe-nonzero", "retry-probe-timeout",
+    "rc0-probe-nonzero", "rc0-probe-timeout", "rc0-retry-budget-cap", "rc0-retry-budget-exhausted",
+    "retry-probe-nonzero", "retry-probe-timeout",
 ])
 def test_host_upgrade_post_pip_version_probe_bounds_and_resume(fake_host_upgrade, case):
     host = fake_host_upgrade
@@ -621,7 +650,7 @@ def test_host_upgrade_post_pip_version_probe_bounds_and_resume(fake_host_upgrade
         host.version.side_effect = [host.old, subprocess.TimeoutExpired("peerhub", 30)]
         with pytest.raises(release_flow.FlowError) as exc:
             flow.upgrade_host()
-        assert "host peerhub --version timed out after pip attempt 1." in str(exc.value)
+        assert "host pip attempt 1 succeeded, but host peerhub --version verification timed out." in str(exc.value)
         assert f"--version {VERSION} --publish --host-python" in str(exc.value)
     elif case == "rc0-retry-budget-cap":
         def second_attempt_near_budget():
@@ -634,6 +663,23 @@ def test_host_upgrade_post_pip_version_probe_bounds_and_resume(fake_host_upgrade
         host.version.side_effect = [host.old, host.old, host.expected]
         flow.upgrade_host()
         assert host.version_timeouts == [30, 30, 12]
+    elif case == "rc0-retry-budget-exhausted":
+        def second_attempt_uses_remaining_budget():
+            if host.pip.call_count == 1:
+                return 1, b"", b"ERROR: HTTP error 503 while getting wheel"
+            host.advance(175)  # 180 - 5 (sleep) - 175 = 0 s left after pip succeeds
+            return 0, b"", b""
+
+        host.pip.side_effect = second_attempt_uses_remaining_budget
+        host.version.side_effect = [host.old, host.old]
+        with pytest.raises(release_flow.FlowError) as exc:
+            flow.upgrade_host()
+        assert not isinstance(exc.value, release_flow.HostUpgradePending)
+        message = str(exc.value)
+        assert "host pip attempt 2 succeeded, but host peerhub --version verification timed out" in message
+        assert "503" not in message and "exited 1" not in message
+        assert f"--version {VERSION} --publish --host-python" in message
+        assert host.version_timeouts == [30, 30]
     elif case == "retry-probe-nonzero":
         def lag_near_budget():
             if host.pip.call_count == 2:
@@ -664,10 +710,11 @@ def test_host_upgrade_caps_tail_bytes_and_escapes_for_cp1252(monkeypatch, fake_h
     monkeypatch.setattr(flow, "lock", nullcontext)
     monkeypatch.setattr(flow, "release_run", lambda **kw: flow.upgrade_host())
 
-    long_malformed = b"HEAD_OMITTED_" + (b"x" * 6000) + b"_BAD_\xff\xfe_TAIL_KEPT"
+    # 1,000 malformed bytes are < 4 KiB in raw/UTF-8 but expand 6x to > 6 KiB in CP1252 backslashreplace.
+    long_malformed = b"HTTP error 503: HEAD_OMITTED_" + (b"\xff" * 1000) + b"_BAD_\xff\xfe_TAIL_KEPT"
     sample = subprocess.CompletedProcess(["pip"], 1, b"", long_malformed)
-    tail = release_flow._pip_output_tail(sample)
-    assert len(tail.encode("utf-8")) <= release_flow.HOST_INSTALL_OUTPUT_TAIL_BYTES
+    tail = release_flow._pip_output_tail(sample, encoding="cp1252")
+    assert len(tail.encode("cp1252", errors="backslashreplace")) <= release_flow.HOST_INSTALL_OUTPUT_TAIL_BYTES
     assert "HEAD_OMITTED_" not in tail
     assert tail.endswith("_BAD_\ufffd\ufffd_TAIL_KEPT")
 
@@ -682,6 +729,10 @@ def test_host_upgrade_caps_tail_bytes_and_escapes_for_cp1252(monkeypatch, fake_h
     assert release_flow.main(args) == 1
     strict_out.flush()
     strict_err.flush()
+    out_lines = raw_out.getvalue().splitlines()
+    err_lines = raw_err.getvalue().splitlines()
+    assert all(len(line) <= release_flow.HOST_INSTALL_OUTPUT_TAIL_BYTES for line in out_lines)
+    assert all(len(line) <= release_flow.HOST_INSTALL_OUTPUT_TAIL_BYTES for line in err_lines)
     out_text = raw_out.getvalue().decode("cp1252")
     err_text = raw_err.getvalue().decode("cp1252")
     assert "HEAD_OMITTED_" not in out_text and "HEAD_OMITTED_" not in err_text

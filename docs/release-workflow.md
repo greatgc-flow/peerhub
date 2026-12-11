@@ -47,16 +47,19 @@ passes, send the NW session this live checklist:
 
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
-The first pip attempt has a 300-second timeout. A pre-mutation nonzero pip exit
-other than a Windows sharing violation starts a 180-second retry budget covering
-backoff, version and lease checks, and subsequent installs (#850, #968). Delays
-are 5, 10, 20, then 30 seconds, and each retry prints a 20-line, 4 KiB-bounded
-tail of pip output. The flow rechecks the installed version and leases before
-each retry and stops immediately if pip reported installing collected packages,
-if the version check fails or times out, or if a different version was
-installed. Missing-pin budget exhaustion exits 3 with a pinned resume command;
-other persistent or post-mutation pip failures exit 1 with the bounded pip
-output tail and resume command.
+The first pip attempt has a 300-second timeout, scrubbing `PIP_QUIET` and
+`PIP_VERBOSE` overrides from the pip child environment. Allowlisted pre-mutation
+pip failures (missing distribution or version satisfaction diagnostics and
+transient connection, timeout or HTTP 5xx fetch errors, without pip's
+`"Installing collected packages"` marker or a Windows sharing violation) start a
+180-second retry budget covering backoff, version and lease checks, and
+subsequent installs (#850, #968). Delays are 5, 10, 20, then 30 seconds, and
+each retry prints a 20-line, 4 KiB stream-encoded tail of pip output. The flow
+rechecks the installed version and leases before each retry and stops
+immediately on any unallowlisted or post-mutation exit, failed or timed-out
+version check, or wrong installed version. Missing-pin budget exhaustion exits 3
+with a pinned resume command; other failures exit 1 with the bounded pip output
+tail and resume command.
 
 Timeouts stop the upgrade and may leave a partial
 install. If the host CLI cannot report its version or leases, restore it in the

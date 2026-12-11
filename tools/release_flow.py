@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -10,7 +11,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
@@ -251,8 +252,26 @@ class Runner(Protocol):
 PREPARED_KEEP = 4
 
 
-def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
-    return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+def run(
+    cmd: list[str], *, cwd: Path, timeout: float | None = None, env: Mapping[str, str] | None = None,
+) -> CommandResult:
+    return subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+
+
+_PIP_VERBOSITY_ENV_VARS = frozenset({"PIP_QUIET", "PIP_VERBOSE"})
+
+
+def _pip_install_env(environ: Mapping[str, str]) -> dict[str, str]:
+    return {key: value for key, value in environ.items() if key.upper() not in _PIP_VERBOSITY_ENV_VARS}
+
+
+def _run_with_env(runner: Runner, cmd: list[str], *, cwd: Path, timeout: float, env: dict[str, str]) -> CommandResult:
+    params = inspect.signature(runner).parameters
+    if "env" in params or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
+        return Any(runner)(cmd, cwd=cwd, timeout=timeout, env=env) if False else getattr(runner, "__call__")(
+            cmd, cwd=cwd, timeout=timeout, env=env
+        )
+    return runner(cmd, cwd=cwd, timeout=timeout)
 
 
 def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> HostUpgradePending:
@@ -268,6 +287,28 @@ _PIP_INDEX_INFO = re.compile(
 
 
 _PIP_MUTATION_MARKER = "Installing collected packages"
+_PIP_RETRYABLE_FAILURE = re.compile(
+    r"No matching distribution found"
+    r"|Could not find a version that satisfies"
+    r"|NewConnectionError|MaxRetryError|ConnectTimeoutError|ReadTimeoutError"
+    r"|Connection(?:Error|ResetError|RefusedError|AbortedError)"
+    r"|RemoteDisconnected|IncompleteRead|ProtocolError|NameResolutionError"
+    r"|Failed to establish a new connection|Temporary failure in name resolution"
+    r"|Connection (?:aborted|reset|timed out)|Read timed out"
+    r"|HTTP error 5[0-9]{2}\b|\bHTTP 5[0-9]{2}\b|\b5[0-9]{2} Server Error\b"
+    r"|\b50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b"
+)
+
+
+def _stream_encoding(stream: Any) -> str:
+    encoding = getattr(stream, "encoding", None)
+    if isinstance(encoding, str) and encoding:
+        try:
+            "".encode(encoding)
+            return encoding
+        except LookupError:
+            pass
+    return "utf-8"
 
 
 def _pip_output_tail(
@@ -275,14 +316,24 @@ def _pip_output_tail(
     *,
     limit: int = HOST_INSTALL_OUTPUT_TAIL_LINES,
     max_bytes: int = HOST_INSTALL_OUTPUT_TAIL_BYTES,
+    encoding: str | None = None,
 ) -> str:
     raw = b"\n".join(part for part in (result.stdout, result.stderr) if part)
     lines = [line.rstrip() for line in raw.decode("utf-8", errors="replace").splitlines() if line.strip()]
     text = "\n".join(lines[-limit:])
-    encoded = text.encode("utf-8")
-    if len(encoded) > max_bytes:
-        text = encoded[-max_bytes:].decode("utf-8", errors="ignore").lstrip("\n")
-    return text
+    if len(text) > max_bytes:
+        text = text[-max_bytes:]
+    target = encoding or "utf-8"
+    if len(text.encode(target, errors="backslashreplace")) > max_bytes:
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if len(text[mid:].encode(target, errors="backslashreplace")) <= max_bytes:
+                hi = mid
+            else:
+                lo = mid + 1
+        text = text[lo:]
+    return text.lstrip("\n")
 
 
 def _pip_mutated_venv(result: CommandResult) -> bool:
@@ -290,10 +341,19 @@ def _pip_mutated_venv(result: CommandResult) -> bool:
     return _PIP_MUTATION_MARKER in raw.decode("utf-8", errors="replace")
 
 
+def _pip_failure_is_retryable(result: CommandResult, version: str) -> bool:
+    if _pip_mutated_venv(result):
+        return False
+    if _pinned_distribution_missing(result, version):
+        return True
+    raw = b"\n".join(part for part in (result.stdout, result.stderr) if part)
+    return _PIP_RETRYABLE_FAILURE.search(raw.decode("utf-8", errors="replace")) is not None
+
+
 def _safe_print(text: object, *, file: Any = None, flush: bool = False) -> None:
     stream = sys.stdout if file is None else file
     rendered = str(text)
-    encoding = getattr(stream, "encoding", None)
+    encoding = _stream_encoding(stream) if getattr(stream, "encoding", None) else None
     if encoding:
         rendered = rendered.encode(encoding, errors="backslashreplace").decode(encoding)
     print(rendered, file=stream, flush=flush)
@@ -1933,7 +1993,8 @@ class ReleaseFlow:
                 return cap
             remaining = retry_deadline - self.clock()
             if remaining <= before_sleep:
-                tail = _pip_output_tail(last_result) if last_result is not None else ""
+                tail = (_pip_output_tail(last_result, encoding=_stream_encoding(sys.stderr))
+                        if last_result is not None else "")
                 detail = f"\n{tail}\n" if tail else " "
                 if last_result is not None and not _pinned_distribution_missing(last_result, self.version):
                     raise FlowError(
@@ -1945,22 +2006,33 @@ class ReleaseFlow:
                                          f"exhausted after {attempts} pip attempts).{detail}Resume with:\n{resume}")
             return min(cap, remaining)
 
-        def probe_version() -> bytes:
-            probe_timeout = install_timeout(30)
+        def probe_version(*, pip_succeeded: bool = False) -> bytes:
+            if pip_succeeded and retry_deadline is not None:
+                remaining = retry_deadline - self.clock()
+                if remaining <= 0:
+                    raise FlowError(
+                        f"host pip attempt {attempts} succeeded, but host peerhub --version verification timed out "
+                        f"({HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted). "
+                        f"Check the selected venv, then resume with:\n{resume}"
+                    )
+                probe_timeout = min(30.0, remaining)
+            else:
+                probe_timeout = install_timeout(30)
             try:
                 probe = self.run(version_cmd, cwd=cli.parent, timeout=probe_timeout)
             except subprocess.TimeoutExpired:
-                raise FlowError(
-                    f"host peerhub --version timed out after pip attempt {attempts}. "
-                    f"Check the selected venv, then resume with:\n{resume}"
-                ) from None
+                prefix = (
+                    f"host pip attempt {attempts} succeeded, but host peerhub --version verification timed out"
+                    if pip_succeeded else f"host peerhub --version timed out after pip attempt {attempts}"
+                )
+                raise FlowError(f"{prefix}. Check the selected venv, then resume with:\n{resume}") from None
             except OSError as exc:
                 raise FlowError(
                     f"could not run host peerhub --version after pip attempt {attempts} (errno {exc.errno}). "
                     f"Check the selected venv, then resume with:\n{resume}"
                 ) from None
             if probe.returncode:
-                probe_tail = _pip_output_tail(probe)
+                probe_tail = _pip_output_tail(probe, encoding=_stream_encoding(sys.stderr))
                 probe_detail = f"\n{probe_tail}\n" if probe_tail else " "
                 raise FlowError(
                     f"host peerhub --version exited {probe.returncode} after pip attempt {attempts}."
@@ -1985,8 +2057,9 @@ class ReleaseFlow:
                 raise _host_upgrade_blocked(command, processes)
             timeout = install_timeout()
             attempts += 1
+            pip_env = _pip_install_env(os.environ)
             try:
-                result = self.run(pip, cwd=python.parent, timeout=timeout)
+                result = _run_with_env(self.run, pip, cwd=python.parent, timeout=timeout, env=pip_env)
             except subprocess.TimeoutExpired:
                 raise FlowError(f"host pip attempt {attempts} timed out. The host install may be partial. "
                                 f"If the host CLI cannot report its version or leases, restore it in the selected venv. "
@@ -2000,20 +2073,21 @@ class ReleaseFlow:
             if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
                 raise _host_upgrade_blocked(command, update.blocking_processes(cli))
             if not result.returncode:
-                actual = probe_version()
+                actual = probe_version(pip_succeeded=True)
                 if actual != expected:
-                    tail = _pip_output_tail(result)
+                    tail = _pip_output_tail(result, encoding=_stream_encoding(sys.stderr))
                     detail = f"\n{tail}\n" if tail else " "
                     raise FlowError(
                         f"host peerhub --version returned {actual!r}; expected {expected!r}."
                         f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
                     )
                 break
-            tail = _pip_output_tail(result)
-            if _pip_mutated_venv(result):
-                detail = f"\n{tail}\n" if tail else " "
+            err_tail = _pip_output_tail(result, encoding=_stream_encoding(sys.stderr))
+            if not _pip_failure_is_retryable(result, self.version):
+                detail = f"\n{err_tail}\n" if err_tail else " "
+                suffix = " after mutating the host venv" if _pip_mutated_venv(result) else ""
                 raise FlowError(
-                    f"host pip attempt {attempts} exited {result.returncode} after mutating the host venv."
+                    f"host pip attempt {attempts} exited {result.returncode}{suffix}."
                     f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
                 )
             last_result = result
@@ -2021,14 +2095,17 @@ class ReleaseFlow:
                 retry_deadline = self.clock() + HOST_INSTALL_RETRY_BUDGET_SECONDS
             delay = HOST_INSTALL_RETRY_DELAYS[min(attempts, len(HOST_INSTALL_RETRY_DELAYS)) - 1]
             install_timeout(before_sleep=delay)
+            out_tail = _pip_output_tail(result, encoding=_stream_encoding(sys.stdout))
             reason = (f"could not see peerhub=={self.version}" if _pinned_distribution_missing(result, self.version)
                       else f"exited {result.returncode}")
-            _safe_print(f"Host pip attempt {attempts} {reason}. Retrying in {delay} s." + (f"\n{tail}" if tail else ""),
-                        flush=True)
+            _safe_print(
+                f"Host pip attempt {attempts} {reason}. Retrying in {delay} s." + (f"\n{out_tail}" if out_tail else ""),
+                flush=True,
+            )
             self.sleep(delay)
             current = probe_version()
             if current not in {initial, expected}:
-                detail = f"\n{tail}\n" if tail else " "
+                detail = f"\n{err_tail}\n" if err_tail else " "
                 raise FlowError(
                     f"host peerhub --version returned {current!r}; expected {expected!r} "
                     f"after pip attempt {attempts} exited {result.returncode}."
