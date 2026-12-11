@@ -582,6 +582,33 @@ def test_duplicate_labels_get_unique_id_suffix():
     assert not any("build#" in row.text for row in rows)
 
 
+@pytest.mark.parametrize("label", ["out", "out-with-a-long-directory-name"])
+def test_live_and_unregistered_leads_share_the_short_id_rule(label):
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
+
+    actors = [actor(label, "active", role="lead", key="abcd1111"),
+              actor(label, "unknown", role="lead", key="abcd2222")]
+    payload = doc_payload(actors=actors)
+    live, = with_id(document(payload), "actor:")
+    assert re.search(r"lead out\S*#abcd1\b", live.text)
+    live, unregistered = with_id(document(payload, layout="expand"), "actor:")
+    assert re.search(r"lead out\S*#abcd1\b", live.text) and re.search(r"lead out\S*#abcd2\b", unregistered.text)
+
+
+@pytest.mark.parametrize(("count", "suffix"), [(6, "+6?"), (0, "+?")])
+@pytest.mark.parametrize("group", ["activity", "context"])
+def test_expanded_frame_explains_title_lead_suffixes(frame, group, count, suffix):
+    frame["selected_groups"] = [group]
+    if group == "context":
+        frame["groups"].pop("activity")
+        frame["groups"]["context"] = {"status": "OK", "data": {"actors": [], "lead_coverage": READ}}
+    frame["groups"][group]["data"]["_lead_tally"] = {
+        "verified_busy": 1, "verified_live": 1, "coverage": "partial", "unregistered": count}
+    output = render_grouped_frame(frame, view="plain", width=120, expand=True)
+    assert f"leads 1/1{suffix}" in output.splitlines()[0]
+    assert "+N? = N unregistered leads" in output and "+? = incomplete lead coverage" in output
+
+
 def test_header_shows_leads_busy_over_total():
     from tests.communication.diag.test_monitor_budget import actor, doc_payload, document
     actors = [*(actor(f"lead-{i}", "active" if i < 2 else "idle", role="lead") for i in range(5)),

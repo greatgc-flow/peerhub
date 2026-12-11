@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing, nullcontext
 from io import BytesIO
@@ -23,10 +24,20 @@ COMPLETE = reply_evidence(terminal=True, answer_loss=False)
 
 
 def test_default_ask_prints_only_result_locator(monkeypatch, capsys):
+    clock = 10.0
+    monkeypatch.setattr(ask_cmd, "time", SimpleNamespace(monotonic=lambda: clock))
+
+    def measurements(db, ask_id):
+        assert Path(db).name == "unused.db" and ask_id == "ask-id"
+        return dict(profile="cx.standard", model="model-x", input_tokens=None, output_tokens=None)
+
+    monkeypatch.setattr("peerhub.extensions.profile_stats.read_receipt_measurements", measurements)
     result = dict(status="delivered", certainty="TERMINAL", record_id="ask-id", requested_record_id="ask-id",
                   stream_id="review", response_position=4, response="first line\nsecond line", **COMPLETE)
 
     def deliver(*args, **options):
+        nonlocal clock
+        clock += 1.25
         options["on_timeout_checkpoint"](900)
         if options["on_output"]:
             options["on_output"](result["response"])
@@ -36,7 +47,8 @@ def test_default_ask_prints_only_result_locator(monkeypatch, capsys):
     cmd = ["--db", "unused.db", "ask", "cx", "brief", "--stream", "review"]
     assert main(cmd) == 0
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == ["ASK-RESULT id=ask-id status=delivered reply=review@4"]
+    assert captured.out.splitlines() == ["ASK-RESULT id=ask-id status=delivered reply=review@4 "
+                                         "profile=cx.standard model=model-x ms=1250"]
     assert captured.err == ""
     assert main([*cmd, "--verbose"]) == 0
     captured = capsys.readouterr()
@@ -58,7 +70,8 @@ def test_default_ask_marks_observed_path_breaches(files, monkeypatch, capsys):
     assert main(cmd) == 0
     captured = capsys.readouterr()
     marker = f" breach={len(files)}" if files else ""
-    assert captured.out.splitlines() == [f"ASK-RESULT id=ask-id status=delivered reply=review@4{marker}"]
+    assert re.fullmatch(rf"ASK-RESULT id=ask-id status=delivered reply=review@4{marker} profile=\? model=\? ms=\d+\n",
+                        captured.out)
     assert captured.err == ""
     assert main([*cmd, "--verbose"]) == 0
     assert ("scope breach: 2 files outside --expect-paths" in capsys.readouterr().err) == bool(files)
@@ -76,11 +89,12 @@ def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch
                 "workspace_changes": {"status": "observed", "count": 2, "summary": "changed: 2 files"}}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
-    assert main(["--db", "unused.db", "ask", "ag", "brief", "--quiet"]) == 0
+    assert main(["--db", "unused.db", "ask", "ag", "brief", "--quiet", "--profile", "standard", "--model", "m1"]) == 0
     captured = capsys.readouterr()
     receipt, reply = captured.out.splitlines()
     assert receipt.startswith("ASK-RESULT rc=0 ")
     assert "ask=ask-id" in receipt and "changed=2" in receipt and "chars=13" in receipt
+    assert " profile=ag.standard " in receipt and " ms=" in receipt and receipt.endswith(" model=m1")
     assert reply == r"C:\work\reply"
     assert captured.err == ""
 
@@ -230,8 +244,8 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
         assert payload["status"] == "response_output_failed" and payload["response"] is None
         assert payload["response_output_cause"] == "reply_unattributed"
     elif not flags:
-        assert out.splitlines() == [
-            "ASK-RESULT id=later status=response_output_failed class=response_output_failed cause=reply_unattributed"]
+        assert re.fullmatch(r"ASK-RESULT id=later status=response_output_failed class=response_output_failed "
+                            r"cause=reply_unattributed profile=\? model=\? ms=\d+\n", out)
     else:
         assert "class=response_output_failed cause=reply_unattributed" in out
         assert "unattributed body" not in out and "out=" not in out
@@ -747,7 +761,8 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
     args = ["--db", "unused.db", "ask", "cx", "brief", "--request-id", "q1"]
     assert main(args) == 2 and not reached
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == ["ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m"]
+    assert re.fullmatch(r"ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m "
+                        r"profile=\? model=\? ms=\d+\n", captured.out)
     assert captured.err.splitlines() == ["[quota_blocked] ERROR: cached pool exhausted; next: peerhub explain quota_blocked"]
     assert main([*args, "--probe-quota"]) == 1
     assert len(reached) == 1

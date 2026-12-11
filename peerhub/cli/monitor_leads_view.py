@@ -31,7 +31,7 @@ from peerhub.cli.monitor_layout import (
     timestamp_text,
     wrap_text,
 )
-from peerhub.cli.monitor_legend import FRAME_SECTIONS
+from peerhub.cli.monitor_legend import FRAME_SECTIONS, LEAD_COUNT_LEGEND
 from peerhub.cli.profile_stats import compact_tokens
 from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 
@@ -277,6 +277,8 @@ def expanded_leads(data: dict[str, Any], now: float | None, width: int, unicode:
                            sep=sep, meter=rich, paint=paint)
         rows.extend(rich_entry("", entry) if rich else entry)
     rows.extend(_activity_notes(data, max(1, width - 1) if rich else width, sep))
+    if as_dict(data.get("_lead_tally")).get("coverage") == "partial":
+        rows.extend(wrap_text(LEAD_COUNT_LEGEND, max(1, width - 1) if rich else width))
     head = _leads_header(data, leads)
     return rich_section(head, rows, width, unicode, paint) if rich else [head, *rows]
 
@@ -392,7 +394,7 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
     live = [item for item in actors if not graded or item.get("liveness") in _LIVE]
     live.sort(key=lambda item: graded and item.get("liveness") != "active")
     others = [item for item in actors if graded and item.get("liveness") not in _LIVE]
-    labels = _unique_labels(live)
+    labels = _unique_labels([*live, *(item for item in others if unregistered(item))])
     positions = {id(item): index for index, item in enumerate(actors)}
     owners = {str(owner.get("id")): owner for item in actors if item.get("role") == "peer"
               for owner in [as_dict(item.get("lead"))] if owner}
@@ -426,6 +428,8 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
                                                              or bool(cast(dict[str, Any], coverage).get("not_read")))))
     if not actors and coverage is None:
         block.note = " context evidence unavailable"
+    elif as_dict(data.get("_lead_tally")).get("coverage") == "partial":
+        block.note = LEAD_COUNT_LEGEND
     page = data.get("retained_page")  # set by the live loop only; static output never pages
     if isinstance(page, dict):
         total, lost = cast(dict[str, Any], page).get("total"), cast(dict[str, Any], page).get("lost")
@@ -458,8 +462,12 @@ def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: floa
         pair += " input"
     elif used != "?" and (basis in {"estimate", "estimated", "occupancy_estimate"} or role == "lead"):
         pair += " est"
+    label_width = 23 if width >= 79 else max(1, width - cell_width(pair) - 3)
+    if unique and cell_width(label) > label_width:
+        name, mark, short_id = label.rpartition("#")
+        label = fit_text(name, label_width - cell_width(short_id) - 1, unicode) + mark + short_id
     if width >= 79:
-        label = fit_text(label, 23, unicode)
+        label = fit_text(label, label_width, unicode)
         model = clean_text(as_dict(actor.get("binding")).get("model") or "?")
         observed = finite_number(actor.get("observed_at"))
         if observed is None:
@@ -468,5 +476,5 @@ def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: floa
         return f" {label}{' ' * (24 - cell_width(label))}{pair:<18} {fit_text(state, 13, unicode):<13} {age:<9} {model}{suffix}"
     if cell_width(label) + cell_width(pair) + cell_width(suffix) + 3 > width:
         suffix = ""
-    label = fit_text(label, max(1, width - cell_width(pair) - 3), unicode)
+    label = fit_text(label, label_width, unicode)
     return f" {label}  {pair}{suffix}"

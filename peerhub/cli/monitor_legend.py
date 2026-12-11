@@ -5,6 +5,7 @@ from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLA
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 
 POOLS_HEADING = "POOLS"
+LEAD_COUNT_LEGEND = "Title: +N? = N unregistered leads | +? = incomplete lead coverage"
 QUOTA_NA = "n/a"
 NO_VALUE_STATES = frozenset({QUOTA_NA, "?", "reset"})  # pool states whose LEFT cell shows no value
 RESET_PENDING_NOTE = "reset · refresh pending"
