@@ -79,6 +79,26 @@ jobs:
           else
             python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" --tree-binding-out tree-binding.json >> "$GITHUB_OUTPUT"
           fi
+      - name: Enforce head-bound PR review
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}/plan-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+        run: |
+          # Bootstrap until the checker lands on main.
+          if [ ! -f tools/ci_review_gate.py ]; then
+            echo "::notice::The base predates the review gate. Verify the review manually for this rollout."
+            exit 0
+          fi
+          requires_review=$(python -m tools.ci_review_gate paths "$BASE_SHA" "$EVENT_HEAD")
+          if [ "$requires_review" = true ]; then
+            python -m pip install -e .
+            python -m tools.ci_review_gate verify "$GITHUB_REPOSITORY" "$PR_NUMBER" "$EVENT_HEAD" "$PR_AUTHOR_ID"
+          fi
       - name: Read the checkout's shard topology
         id: shards
         env:

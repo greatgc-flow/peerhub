@@ -223,11 +223,20 @@ merge. Docs-only work stops at merge. The `main-ci-pass` ruleset requires
 `ci-pass` and permits merges from branches behind main. A release requires
 green CI on its exact main SHA.
 
-For a PR that requires review, give the reviewer the frozen full PR head SHA
-and save each framed reply with its `Reviewed-SHA` line. Before merging, run
-`peerhub review summary --expect-sha SHA PATH [PATH ...]` with the current full
-PR head SHA. If a check fails or the head changes, obtain a review of the
-current head and verify it before merging.
+CI requires review for changes to the [release protected paths](ci/release-protected-paths.json)
+and the [safety and data-loss paths](tools/ci_review_gate.py). Give the reviewer
+the frozen full PR head SHA. A repository owner, member or collaborator other
+than the PR author must submit an approving GitHub PR review with the complete
+[review frame](docs/roles/reviewer.md#scoring-review) as its body, including the
+`Reviewed-SHA` line. Paste the raw frame without Markdown fences. A submitted
+PR review can record the head SHA without changing the commit it reviews.
+
+The `plan` job checks submitted frames from eligible reviewers on the current
+head with the same parser as `peerhub review summary --expect-sha SHA PATH`.
+A malformed frame, SHA mismatch or open SAFETY finding fails `ci-pass`. Rerun
+CI after submitting or updating a review. Before merging, verify `ci-pass`
+passed after the latest review activity. If the head changes, obtain a fresh
+review. A path outside the gate needs no review evidence in CI.
 
 Follow the [release workflow](docs/release-workflow.md) to prepare, verify,
 publish or resume a cut.

@@ -1,0 +1,1 @@
+- Require an independent, head-bound GitHub review with no open SAFETY findings in CI for PRs touching protected release, safety or data-loss paths.

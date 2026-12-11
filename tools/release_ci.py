@@ -258,6 +258,14 @@ def _is_protected(path: str, patterns: Sequence[str]) -> bool:
     return any(posix.full_match(pat, case_sensitive=False) for pat in patterns)
 
 
+def protected_paths(
+    root: Path, base: str, paths: Iterable[str], *, extra_patterns: Sequence[str] = (),
+) -> set[str]:
+    """Match paths against the base revision's protected manifest and caller policy."""
+    patterns = (*_load_protected_patterns(root, base), *extra_patterns)
+    return {path for path in paths if _is_protected(path, patterns)}
+
+
 def verify_protected_paths(root: Path, base: str, head: str) -> None:
     """Verify protected control inputs match in path, mode, and blob bytes between base and head."""
     try:
