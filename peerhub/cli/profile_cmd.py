@@ -192,7 +192,7 @@ def run_profile(args: argparse.Namespace) -> int:
         for profile, *values in rows:
             print(wrapper.fill(profile))
             for label, value in zip(columns[1:], values):
-                print(wrapper.fill(f"  {label}: {value}"))
+                print(_hanging_fill(wrapper, f"  {label}: ", value))
             print()
     else:
         print("  ".join(col.ljust(widths[i]) for i, col in enumerate(columns)).rstrip())
@@ -203,8 +203,16 @@ def run_profile(args: argparse.Namespace) -> int:
         assert wrapper is not None
         print("\n" + wrapper.fill("Known models (pool):"))
         for model, entry in payload["known_models"].items():
-            print(wrapper.fill(f"  {model}: {', '.join(entry['pools'])} ({entry.get('pools_source') or 'unverified'})"))
+            print(_hanging_fill(wrapper, f"  {model}: ",
+                                f"{', '.join(entry['pools'])} ({entry.get('pools_source') or 'unverified'})"))
     return 0
+
+
+def _hanging_fill(wrapper: textwrap.TextWrapper, prefix: str, value: str) -> str:
+    """`  LABEL: value`, continuation lines aligned under the value (4 spaces when the label is too wide)."""
+    indent = " " * (len(prefix) if len(prefix) <= wrapper.width // 2 else min(4, wrapper.width - 1))
+    hanging = textwrap.TextWrapper(width=wrapper.width, subsequent_indent=indent, break_on_hyphens=False)
+    return hanging.fill(prefix + value)
 
 
 _SESSION_CONTEXT_FIELDS = ("ctx_est_pct", "ctx_est_tokens", "ctx_age_seconds")

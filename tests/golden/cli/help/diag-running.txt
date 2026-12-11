@@ -5,7 +5,7 @@ NOT_STARTED or STARTED), read from the store only: no provider is contacted and 
 or refreshed. A lease is not proof a process is alive; elapsed time comes from recorded start
 evidence and is null without it. Claims are matched to the workspace.generation file beside the
 database; without that file all generations match. Rows are oldest first. Exit: 0 ok, 4 storage
-fault, 5 database unavailable, 6 schema version.
+fault, 5 database unavailable, 6 unsupported store schema version.
 
 options:
   -h, --help     show this help message and exit

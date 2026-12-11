@@ -93,7 +93,8 @@ def register_monitor_parser(subparsers: Any) -> None:
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
     inspect.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     efficiency = actions.add_parser("inspect-efficiency", help="Read context evidence for an actor listed by `monitor --expand`")
-    efficiency.add_argument("actor_ref", help="Opaque actor reference: the value after `inspect` on an actor row of `peerhub monitor --expand`")
+    efficiency.add_argument("actor_ref", help="Opaque actor reference from `peerhub monitor --expand`: "
+                                           "the value after `inspect` on an actor row")
     efficiency.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     repair = actions.add_parser("repair", help="Release dead asks and rebuild monitor projections from durable evidence")
     repair.add_argument("--chunk-size", type=int, default=500, help="Bounded delivery read chunk (1-5000)")

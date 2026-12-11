@@ -33,7 +33,9 @@ def register_session_parser(subparsers: Subparsers) -> None:
     session_list.add_argument("--stream", help="Only sessions of this stream")
     session_list.add_argument("--peer", help="Only sessions of this peer")
     session_list.add_argument("--limit", type=_session_page_limit, default=20, help="Maximum sessions per page (default %(default)s)")
-    session_list.add_argument("--cursor", help="Pass the previous page's next_cursor value to read the next page")
+    session_list.add_argument("--cursor",
+                              help="Read the next page: the next_cursor value printed by the previous page, "
+                                   "with the same --stream and --peer")
     session_list.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     session_show = session_sub.add_parser("show", help="Show a retained session by PeerHub handle")
     session_show.add_argument("handle", help="PeerHub session handle from an ask receipt or session list")

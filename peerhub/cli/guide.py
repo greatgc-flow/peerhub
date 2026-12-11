@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 
 GUIDE_MAX_BYTES = 1600  # enforced by tests/communication/e2e/test_cli_guide.py
+GUIDE_WIDTH = 96  # every guide line, the topic index included
 
 
 def render_guide() -> str:
@@ -38,12 +39,24 @@ def render_guide() -> str:
         "Ask --response-out FILE? Read FILE. `peerhub result ID --full` uses receipt response_record_id.",
         "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
         "OK% is an upper bound on usefulness and cannot establish correctness.",
-        f"More: `peerhub explain {topics[2]}` | `peerhub explain {topics[3]}` | "
-        f"`peerhub explain {topics[1]}` | `peerhub explain {topics[12]}` | `peerhub explain {topics[6]}` | "
-        "`peerhub explain api-peers` | `peerhub explain ask-timeouts` | Full index: `peerhub explain lessons`. "
-        f"Stop uncertain streams. See `peerhub explain {topics[4]}`. "
+        f"Stop uncertain streams. See `peerhub explain {topics[4]}`.",
         "`peerhub diag readiness`. Defer if no profile fits. Human watch: `peerhub monitor`.",
+        *_topic_index([f"`peerhub explain {topic}`" for topic in (
+            topics[2], topics[3], topics[1], topics[12], topics[6], "api-peers", "ask-timeouts")]),
+        "Full index: `peerhub explain lessons`",
     ])
+
+
+def _topic_index(pointers: list[str], width: int = GUIDE_WIDTH) -> list[str]:
+    """`More:` pointers, wrapped between whole commands so no command splits across lines."""
+    lines: list[str] = []
+    prefix, current = "More: ", list[str]()
+    for pointer in pointers:
+        if current and len(prefix + " | ".join([*current, pointer]) + " |") > width:
+            lines.append(prefix + " | ".join(current) + " |")
+            prefix, current = " " * len("More: "), []
+        current.append(pointer)
+    return [*lines, prefix + " | ".join(current)]
 
 
 def register_guide_parser(subparsers: Subparsers) -> None:
