@@ -1,5 +1,6 @@
 peer-subagents: Peer sub-agents inside one ask
-  Symptom: A large task could run as parallel helpers inside one peer ask, or a prompt expects /loop-style persistence inside an ask.
+  Symptom: A large task could run as parallel helpers inside one peer ask, or a prompt expects
+           /loop-style persistence inside an ask.
   Fix: Supported CLI peers can delegate within one ask. cc uses the Agent tool; cx uses spawn_agent
        when the prompt names that tool explicitly and features.multi_agent is enabled; ag uses
        invoke_subagent. There is no /loop-style persistence inside an ask. The ask ends with the

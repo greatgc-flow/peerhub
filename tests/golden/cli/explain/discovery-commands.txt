@@ -1,5 +1,6 @@
 discovery-commands: Discovery and inspection commands
-  Symptom: Which read-only commands show quota, pools, sessions, accounts and models, and how to recheck a facts drift alert.
+  Symptom: Which read-only commands show quota, pools, sessions, accounts and models, and how to
+           recheck a facts drift alert.
   Fix: Use peerhub diag --plan for machine and quota evidence and peerhub diag quota for pool
        readings. Use peerhub session list, peerhub account list and peerhub profile list for
        retained sessions, accounts and models. Find topics with peerhub explain lessons. See

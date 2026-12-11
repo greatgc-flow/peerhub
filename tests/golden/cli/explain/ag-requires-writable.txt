@@ -1,5 +1,6 @@
 ag-recipe: ag recipe for permissions, empty replies and long asks
-  Symptom: ag needs write permission for a writing task, returns an empty reply after a denied tool, stalls on a long ask, or rejects a large prompt.
+  Symptom: ag needs write permission for a writing task, returns an empty reply after a denied tool,
+           stalls on a long ask, or rejects a large prompt.
   Fix: For inline votes or file-only asks, omit --writable to use agy's plan mode. It asks for
        approval before edits or modifying commands. Inline task text via --query-file and say "no
        tools" in an empty private workspace. Batch counts every ag task as a writer for overlap.

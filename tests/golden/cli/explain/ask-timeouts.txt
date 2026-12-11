@@ -1,5 +1,6 @@
 ask-timeouts: Ask timeout policy by task class
-  Symptom: A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with partial edits in the workspace.
+  Symptom: A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with
+           partial edits in the workspace.
   Fix: Use --class implement for a packaged total of 3600 seconds, or --class vote, review or plan
        for 1800 seconds. Lookup, other and unclassified asks default to 600 seconds, with at least
        1800 seconds for a writable effort profile. Override the total with --timeout-seconds. The

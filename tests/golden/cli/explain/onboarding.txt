@@ -1,5 +1,6 @@
 setup: Setup and onboarding: first steps, peer prerequisites and tool permissions
-  Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
+  Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude
+           executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
   Fix: Start with peerhub guide, then run peerhub diag permissions (docs/permissions.md). Run
        peerhub diag --plan once a store exists. Run peerhub explain collaboration before delegating;
        a lead session also runs peerhub explain orchestrator-check once. After upgrading, run

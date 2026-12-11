@@ -114,14 +114,13 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 - Keywords: exit, code, error, stderr, json
 - Symptom: A command returned an exit code or error.
-- Fix: Ask returns 0 for delivery, terminal replay or a valid dry run, 1 for uncertainty or delivery failure (including denied_empty or session_lost), 1 for an unregistered peer (peer_not_found), 2 for syntax, invalid selectors or idempotency conflict, and 3 for a compare-and-swap conflict.
-  - Batch run returns 0 for a valid dry run or all tasks completed and 1 for an invalid manifest or unsuccessful tasks. An empty terminal reply without an error exits 0 in ask and 1 in batch (UNVERIFIED).
-  - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a storage/read fault (including PARTIAL reports), 5 for an unavailable store, and 6 for an unsupported schema version. A missing alternate --observation-db with a healthy main store gives health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag health returns 1 for a missing stream. Diag permissions exits 0 on OK or 4 on WARN.
-  - Update --check returns 0. Update --plan returns 0 when ready, 1 for possible active asks, and 4/5/6 for an unreadable/missing/incompatible store.
-  - Explain exits 0 on match, 2 for invalid topics or profiles. Invalid profile TOML exits 1.
-  - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh, and diag store codes. Monitor open and outcome return 1 for an unknown ask (ask_not_found).
-  - Observation refresh returns 0 for OK or 1 otherwise. Store errors use diag codes.
-  - Invalid arguments exit 2. Coded errors appear on stderr as [code] message; next: ... With --json, ask errors and invalid manifests can include code and message on stdout. See peerhub explain CODE.
+- Fix: Ask returns 0 for delivery, terminal replay or a valid dry run, 2 for syntax, invalid selectors or idempotency conflict, 3 for a compare-and-swap conflict, 1 for uncertainty or delivery failure, and 1 for an unregistered peer (peer_not_found). Delivery failure includes denied_empty and session_lost.
+  - Batch run returns 0 for a valid dry run or all tasks completed, 1 for an invalid manifest or unsuccessful tasks. An error-free empty terminal reply exits 0 in ask and 1 in batch (UNVERIFIED).
+  - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a storage/read fault, 5 for an unavailable store, and 6 for an unsupported schema version. A missing --observation-db beside a healthy main store gives health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag health returns 1 for a missing stream. Diag permissions exits 0 on OK or 4 on WARN.
+  - Update --check returns 0; update --plan returns 0 when ready, 1 for possible active asks, and 4/5/6 for an unreadable/missing/incompatible store.
+  - Explain exits 0 on match, 2 for an invalid topic or profile, 1 for invalid profile TOML.
+  - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh; monitor open and outcome return 1 for an unknown ask (ask_not_found). Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
+  - Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... With --json, ask and manifest errors can carry code and message on stdout. See peerhub explain CODE.
 - Issue: #446
 
 ## Independent review votes (`independent-peer-votes`)
@@ -157,7 +156,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Keywords: invalid_arguments
 - Symptom: The command arguments were rejected.
 - Fix: Run peerhub COMMAND --help, correct the arguments and retry only if no execution began.
-- Issue: 0.24.0
+- Issue: none (lesson added in 0.24.0)
 
 ## Monitor layout, quota states and alerts (`monitor-states`)
 
@@ -176,7 +175,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a6 A group read failed or model facts need a recheck.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
 
-## Orchestrator self-check: environment, permissions and token cost of the lead session (`orchestrator-check`)
+## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
 
 - Aliases: `lead-check`, `orchestrator-env`, `token-check`
 - Updated: 0.30.5
@@ -247,7 +246,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Keywords: store_missing
 - Symptom: The selected database does not exist.
 - Fix: Use --db PATH or PEERHUB_DB to name the intended store, or run from the main checkout. To initialize a new store, use peerhub --db PATH peer register --peer local --name local. See [docs/config-hierarchy.md#store](config-hierarchy.md#store).
-- Issue: 0.24.0
+- Issue: none (lesson added in 0.24.0)
 
 ## Writes, uncertain results and secrets (`writes-and-uncertain`)
 
