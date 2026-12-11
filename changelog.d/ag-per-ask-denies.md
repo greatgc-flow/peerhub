@@ -1,0 +1,1 @@
+- Correct the ag adapter guide to show that agy 1.5.27 still enforces user denies when per-ask settings replace the allow list, and explain why PeerHub also copies those denies (#884).
