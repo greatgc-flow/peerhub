@@ -323,7 +323,7 @@ class CxSpec(ProviderSpec):
             if not scratch.verify(base, workspace, env, granted):
                 return roots, None, "restricted_token_access", allocation
             # Windows treats environment names case-insensitively, including caller overrides.
-            scratch_env = dict.fromkeys((_SCRATCH_ENV, "TEMP", "TMP", "TMPDIR"), str(child))
+            scratch_env: dict[str, str] = dict.fromkeys((_SCRATCH_ENV, "TEMP", "TMP", "TMPDIR"), str(child))
             for name in tuple(env):
                 if name.upper() in scratch_env:
                     del env[name]
