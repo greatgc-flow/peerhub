@@ -8,6 +8,21 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-11
+
+- Accept the Codex 0.177.0 `final_answer` reply phase so cx asks no longer fail with `reply_incomplete` and an empty reply.
+- When no profile qualifies and all reported pools are on hold with aged headroom, `peerhub diag --plan` names the freshest pool to refresh and shows the command for the affected peers (#943).
+- Correct the monitor key trace description and keep the complete alert table together.
+- Centralize restricted Windows shell guidance and point cx and collaboration recipes to compact diagnostic plan output.
+- The monitor title names how many lead callers have no registered session (`leads 0/1+8?`), and a missing Claude sessions folder now leaves lead discovery partial instead of fully read (#948).
+- Monitor shows free and total system RAM to one decimal place at every screen width.
+- Preserve legacy monitor JSON when a decision-only quota read fails and report the error in `decision.db_read`.
+- Use human-readable quota refresh labels, keep lock deferrals quiet, and keep the oldest quota age visible after failed refreshes in short monitor frames.
+- Monitor peer session rows name the lead of their latest in-scope ask (`@label`, actor JSON `lead`).
+- Verify candidate reports when release CI is rerun with `--failed`, including when GitHub assigns new IDs to carried-over jobs (#935).
+- Resume an interrupted release re-cut even when the closed preparation PR's branch ref already points at the new cut, and search all pages of preparation PR history.
+- `peerhub review summary` accepts fenced frames and a standalone `none` after a findings heading. Invalid frames identify the file, line, and expected form.
+
 ## [0.39.0] - 2026-12-10
 
 - Clarify that either the ag user deny list or the prompt can make a Windows command line too large, and pin the argv and stream launch limits (#904).

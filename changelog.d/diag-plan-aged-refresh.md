@@ -1,1 +1,0 @@
-- When no profile qualifies and all reported pools are on hold with aged headroom, `peerhub diag --plan` names the freshest pool to refresh and shows the command for the affected peers (#943).

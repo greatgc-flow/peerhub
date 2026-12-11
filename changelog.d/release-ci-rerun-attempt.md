@@ -1,1 +1,0 @@
-- Verify candidate reports when release CI is rerun with `--failed`, including when GitHub assigns new IDs to carried-over jobs (#935).
