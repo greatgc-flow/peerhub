@@ -719,3 +719,16 @@ if kind == "after_completion":
     assert "OVERSIZED_PRIVATE" not in json.dumps(list(target.evidence))
     counts = next(e for e in target.evidence if e["event"] == "event_counts")
     assert counts["oversized_event_count"] == 1
+
+
+def test_cx_final_answer_phase_is_the_reply():
+    """Codex 0.177.0 labels the final agent_message phase `final_answer`; the reply must not be dropped."""
+    from peerhub.extensions.adapters.event_parser import IncrementalEventParser
+
+    p = IncrementalEventParser("cx")
+    p.feed(b'{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Looking."}}\n')
+    p.feed(b'{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"OK","phase":"final_answer"}}\n')
+    p.feed(b'{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":1}}\n')
+    p.close()
+    assert p.parse() == "OK"
+    assert not p.answer_loss
