@@ -253,13 +253,15 @@ def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
 
 @pytest.fixture(autouse=True)
 def _isolate_lead_dirs(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test reads a real Claude config folder: the lead reader sees one empty temporary folder (#376 test 18).
-    The folder is made on first use, so tests that never read leads create no temporary folder."""
+    """No test reads a real Claude config folder: the lead reader sees one temporary folder with an empty sessions
+    folder (#376 test 18, #948). The folder is made on first use, so tests that never read leads create none."""
     made: list[str] = []
 
     def empty_lead_dirs(env: object) -> list[str]:
         if not made:
-            made.append(str(_make_fixture_temp_dir(request, "lead-dirs")))
+            folder = _make_fixture_temp_dir(request, "lead-dirs")
+            os.makedirs(os.path.join(folder, "sessions"), exist_ok=True)
+            made.append(str(folder))
         return list(made)
 
     monkeypatch.setattr("peerhub.extensions.lead_sessions.lead_dirs", empty_lead_dirs)

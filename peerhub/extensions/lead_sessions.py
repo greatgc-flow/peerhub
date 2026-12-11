@@ -256,9 +256,13 @@ def _mtime(path: str) -> float:
 
 
 def _candidates(base: str, counts: dict[str, int]) -> list[str]:
-    """The newest LEAD_FILES_CAP session file names; the rest count as not read. _Unreadable when the listing fails."""
+    """The newest LEAD_FILES_CAP session file names; the rest count as not read. _Unreadable when the listing fails.
+
+    A missing sessions folder counts as one not read (#948): a monitor started outside Claude Code may look in the
+    wrong config folder, so discovery stays partial; an existing empty folder is a full read."""
     listed = _list(base, ("sessions",))
     if listed is None:
+        counts["not_read"] += 1
         return []
     folder, names = listed
     names = sorted((n for n in names if _SESSION_NAME.fullmatch(n)), key=lambda n: _mtime(os.path.join(folder, n)), reverse=True)

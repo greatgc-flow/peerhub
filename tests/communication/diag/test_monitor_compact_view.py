@@ -82,11 +82,13 @@ def _solo(frame, drop=":G-7D", **kw):
     return render_grouped_frame(frame, **kw)
 
 
-@pytest.mark.parametrize(("coverage", "label"), [("complete", "1/2"), ("partial", "1/2+?")])
-def test_header_uses_shared_lead_tally(compact_frame, coverage, label):
+@pytest.mark.parametrize(("coverage", "unregistered", "label"), [
+    ("complete", 0, "1/2"), ("partial", 0, "1/2+?"), ("partial", 8, "1/2+8?")])
+def test_header_uses_shared_lead_tally(compact_frame, coverage, unregistered, label):
+    # #948: the partial suffix names how many callers have no registered session.
     compact_frame["groups"]["activity"] = {"status": "OK", "data": {
         "counts": {"running": 4},
-        "_lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage},
+        "_lead_tally": {"verified_busy": 1, "verified_live": 2, "coverage": coverage, "unregistered": unregistered},
     }}
 
     title = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100).splitlines()[0]

@@ -1,0 +1,1 @@
+- The monitor title names how many lead callers have no registered session (`leads 0/1+8?`), and a missing Claude sessions folder now leaves lead discovery partial instead of fully read (#948).
