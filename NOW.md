@@ -14,6 +14,6 @@ Updated: 2026-12-11
 ## Next (ordered)
 
 1. Run the NW live checklist for v0.40.0.
-2. Open follow-ups: #877, #854 and #759.
+2. Open follow-ups: #877.
 3. Parked with triggers: #843 and #681 (NW live), #812 (pool mappings after deltas accrue), #676 umbrella, #551 #504.
 4. W8 requires W2-W4 and authorized E10 host-pact activation. W9 remains conditional on the named Engram receiver and the G3 consumer/operator trust root. See the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
