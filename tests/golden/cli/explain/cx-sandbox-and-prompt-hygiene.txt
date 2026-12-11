@@ -1,5 +1,6 @@
 cc-allow-rules: cc and cx permissions, sandbox limits and long asks
-  Symptom: Headless cc denies a command or loses its parent shell, or a cx lane cannot read the store, run tmp_path tests or finish a long ask.
+  Symptom: Headless cc denies a command or loses its parent shell, or a cx lane cannot read the
+           store, run tmp_path tests or finish a long ask.
   Fix: For cc, check denied_actions. Bash rules match the exact command string. Models can wrap the
        command differently. Use a narrow prefix such as Bash(peerhub:*) and matching PowerShell
        rules when appropriate. See docs/adapters/cc.md#headless-cc-peers-readtest-allow-rules.

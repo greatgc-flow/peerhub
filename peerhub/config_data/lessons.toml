@@ -88,7 +88,7 @@ title = "store_missing database selection"
 keywords = ["store_missing"]
 symptom = "The selected database does not exist."
 fix = "Use --db PATH or PEERHUB_DB to name the intended store, or run from the main checkout. To initialize a new store, use peerhub --db PATH peer register --peer local --name local. See docs/config-hierarchy.md#store."
-issue = "0.24.0"
+issue = "none (lesson added in 0.24.0)"
 
 [[lessons]]
 id = "invalid-arguments"
@@ -96,7 +96,7 @@ title = "invalid_arguments CLI input"
 keywords = ["invalid_arguments"]
 symptom = "The command arguments were rejected."
 fix = "Run peerhub COMMAND --help, correct the arguments and retry only if no execution began."
-issue = "0.24.0"
+issue = "none (lesson added in 0.24.0)"
 
 [[lessons]]
 id = "cc-allow-rules"
@@ -163,7 +163,7 @@ updated = "0.30.5"
 id = "orchestrator-check"
 guide_order = 12
 updated = "0.30.5"
-title = "Orchestrator self-check: environment, permissions and token cost of the lead session"
+title = "Orchestrator self-check: environment, permissions and lead-session token cost"
 aliases = ["lead-check", "orchestrator-env", "token-check"]
 keywords = ["orchestrator", "lead", "check", "environment", "settings", "token", "tokens", "context", "compact", "compaction", "output", "cap", "diff", "MCP", "skills", "permissions", "polling", "background", "brief", "session", "quota", "efficiency"]
 symptom = "A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises."
@@ -261,27 +261,28 @@ title = "CLI exit codes and error output"
 keywords = ["exit", "code", "error", "stderr", "json"]
 symptom = "A command returned an exit code or error."
 fix = """Ask returns {ask[delivered]} for delivery, terminal replay or a valid dry run, \
-{ask[uncertain]} for uncertainty or delivery failure (including denied_empty or session_lost), \
-{error[peer_not_found]} for an unregistered peer (peer_not_found), \
 {error[ask_idempotency_conflict]} for syntax, invalid selectors or idempotency conflict, \
-and {error[ask_cas_conflict]} for a compare-and-swap conflict.
-- Batch run returns 0 for a valid dry run or all tasks completed and \
+{error[ask_cas_conflict]} for a compare-and-swap conflict, \
+{ask[uncertain]} for uncertainty or delivery failure, \
+and {error[peer_not_found]} for an unregistered peer (peer_not_found). \
+Delivery failure includes denied_empty and session_lost.
+- Batch run returns 0 for a valid dry run or all tasks completed, \
 {error[invalid_manifest]} for an invalid manifest or unsuccessful tasks. \
-An empty terminal reply without an error exits {ask[delivered]} in ask and {error[invalid_manifest]} in batch (UNVERIFIED).
+An error-free empty terminal reply exits {ask[delivered]} in ask and {error[invalid_manifest]} in batch (UNVERIFIED).
 - Diag health, quota, readiness, running, --plan and integrity use {diag[OK]} for OK, \
-{diag[FAILED]} for a storage/read fault (including PARTIAL reports), {diag[UNAVAILABLE]} for an unavailable store, \
+{diag[FAILED]} for a storage/read fault, {diag[UNAVAILABLE]} for an unavailable store, \
 and {diag[SCHEMA_VERSION]} for an unsupported schema version. \
-A missing alternate --observation-db with a healthy main store gives health {diag[FAILED]} (PARTIAL) and quota {diag[UNAVAILABLE]} (UNAVAILABLE). \
+A missing --observation-db beside a healthy main store gives health {diag[FAILED]} (PARTIAL) and quota {diag[UNAVAILABLE]} (UNAVAILABLE). \
 Diag health returns {error[stream_not_found]} for a missing stream. \
 Diag permissions exits {diag[OK]} on OK or {diag[FAILED]} on WARN.
-- Update --check returns 0. Update --plan returns 0 when ready, {error[ask_claim_held]} for possible active asks, \
+- Update --check returns 0; update --plan returns 0 when ready, {error[ask_claim_held]} for possible active asks, \
 and {diag[FAILED]}/{diag[UNAVAILABLE]}/{diag[SCHEMA_VERSION]} for an unreadable/missing/incompatible store.
-- Explain exits 0 on match, 2 for invalid topics or profiles. Invalid profile TOML exits 1.
-- Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh, and diag store codes. \
-Monitor open and outcome return 1 for an unknown ask (ask_not_found).
-- Observation refresh returns 0 for OK or 1 otherwise. Store errors use diag codes.
-- Invalid arguments exit 2. Coded errors appear on stderr as [code] message; next: ... \
-With --json, ask errors and invalid manifests can include code and message on stdout. See peerhub explain CODE."""
+- Explain exits 0 on match, 2 for an invalid topic or profile, 1 for invalid profile TOML.
+- Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh; \
+monitor open and outcome return 1 for an unknown ask (ask_not_found). \
+Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
+- Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... \
+With --json, ask and manifest errors can carry code and message on stdout. See peerhub explain CODE."""
 issue = "#446"
 
 [[lessons]]

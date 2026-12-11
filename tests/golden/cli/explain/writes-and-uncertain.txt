@@ -1,5 +1,6 @@
 writes-and-uncertain: Writes, uncertain results and secrets
-  Symptom: A result is uncertain, a pending_earlier_record blocks a retry, or it is unclear which peers enforce read-only and what PeerHub stores.
+  Symptom: A result is uncertain, a pending_earlier_record blocks a retry, or it is unclear which
+           peers enforce read-only and what PeerHub stores.
   Fix: Stop using the stream after a timeout, uncertain empty reply or pending_earlier_record. In
        the same store, check peerhub diag running and peerhub diag health --stream ID --peer PEER.
        Inspect the working tree for partial edits. Keep secrets out of stored prompts. See

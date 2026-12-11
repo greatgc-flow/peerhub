@@ -1,5 +1,6 @@
-orchestrator-check: Orchestrator self-check: environment, permissions and token cost of the lead session
-  Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
+orchestrator-check: Orchestrator self-check: environment, permissions and lead-session token cost
+  Symptom: A lead session spends time and tokens on repeated calls, large context or output,
+           polling, permission prompts or quota surprises.
   Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and
        output. Check managed, user, project, local, launch and environment layers. Treat unresolved
        layers and keys absent from your version's schema or help as unknown. Leave managed settings

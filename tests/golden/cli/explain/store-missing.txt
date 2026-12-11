@@ -3,4 +3,4 @@ store-missing: store_missing database selection
   Fix: Use --db PATH or PEERHUB_DB to name the intended store, or run from the main checkout. To
        initialize a new store, use peerhub --db PATH peer register --peer local --name local. See
        docs/config-hierarchy.md#store.
-  Issue: <VERSION>
+  Issue: none (lesson added in <VERSION>)

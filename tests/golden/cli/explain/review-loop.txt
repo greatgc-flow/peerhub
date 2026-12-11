@@ -16,4 +16,5 @@ independent-peer-votes: Independent review votes
          `vote` command. Use a manifest for different prompts or repository access and set each vote
          row's class to vote. In a manifest, cc/cx can use the repository workspace, not writable.
          An inline ag ask can use a private empty directory as workspace in plan mode.
-  Issue: #297, #298, #345, #366, <VERSION> plan D6; downstream lessons <DATE>; owner decision <DATE>
+  Issue: #297, #298, #345, #366, <VERSION> plan D6; downstream lessons <DATE>; owner decision
+         <DATE>
