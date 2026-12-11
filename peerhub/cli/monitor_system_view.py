@@ -93,7 +93,7 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
     state = ram_state(data)
     ram = f"RAM {state}"
     if free is not None and total is not None and total > 0:
-        ram = f"RAM {free:.1f}/{total:g}G free {_bar(free / total, 22, mark=MIN_FREE_RAM_GB / total)} {state}"
+        ram = f"RAM {free:.1f}/{total:.1f}G free {_bar(free / total, 22, mark=MIN_FREE_RAM_GB / total)} {state}"
     cpu = "CPU ?"
     if (busy := finite_number(data.get("cpu_busy_pct"))) is not None:
         bar = _bar(busy / 100, 14, mark=CPU_BUSY_WARN_PCT / 100)
@@ -109,7 +109,7 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
     elif width < 60:
         free = finite_number(data.get("ram_free_gb"))
         total = finite_number(data.get("ram_total_gb"))
-        ram = f"RAM {free:.1f}/{total:g}G" if free is not None and total is not None else f"RAM {state}"
+        ram = f"RAM {free:.1f}/{total:.1f}G" if free is not None and total is not None else f"RAM {state}"
         busy = finite_number(data.get("cpu_busy_pct"))
         cpu = f"CPU {busy:.0f}%" if busy is not None else "CPU ?"
         free = finite_number(data.get("disk_free_gb"))

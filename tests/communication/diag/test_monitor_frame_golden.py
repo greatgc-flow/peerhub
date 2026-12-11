@@ -81,7 +81,11 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
 @pytest.mark.parametrize("output", OUTPUTS)
 @pytest.mark.parametrize("detail", ["default", "compact", "expand"])
 def test_snapshot_matches_baseline(monkeypatch, output, detail):
-    assert_snapshot_matches_baseline(snapshot(monkeypatch, output, detail), output, detail)
+    screen = snapshot(monkeypatch, output, detail)
+    assert_snapshot_matches_baseline(screen, output, detail)
+    if output == "pipe":
+        assert screen.splitlines()[1] == "DB explicit ok"
+        assert "q quit" not in screen
 
 
 def assert_snapshot_matches_baseline(actual: str, output: str, detail: str) -> None:

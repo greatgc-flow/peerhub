@@ -65,7 +65,7 @@ def test_system_band_bars_and_floor_tick(samples):
     payload = {"groups": {"system": monitor_system.system_group("fixture.db")}}
     lines = render_grouped_frame(payload, width=100).splitlines()
     assert lines[0].startswith("PeerHub 0.31.0") and lines[1] == "DB unknown unknown"
-    assert "RAM 6.6/32G free [####|.................] ok" in lines[2]
+    assert "RAM 6.6/32.0G free [####|.................] ok" in lines[2]
     assert "CPU 33% [#####......|..] warn 80%" in lines[2]
     assert "DISK 260/1900G free [###...................]" in lines[3]
     short = render_grouped_frame(payload, width=100, height=3).splitlines()
@@ -77,7 +77,7 @@ def test_rich_header_keeps_ram_in_system(width: int):
     payload = {
         "read_at": 1234567890,
         "alert_sources": dict.fromkeys(("activity", "capacity", "accounts", "facts"), "read"),
-        "groups": {"system": {"data": {"version": "0.32.0", "ram_free_gb": 0.1, "ram_total_gb": 32}}},
+        "groups": {"system": {"data": {"version": "0.32.0", "ram_free_gb": 0.1, "ram_total_gb": 31.9138}}},
     }
     screen = render_grouped_frame(payload, width=width, height=3, view="rich")
     header = screen.splitlines()
@@ -88,7 +88,7 @@ def test_rich_header_keeps_ram_in_system(width: int):
     assert header[1] == "DB unknown unknown"
     assert "RAM" not in screen
     host = render_grouped_frame(payload, width=width, view="rich", expand=True)
-    assert "RAM 0.1/32G" in host
+    assert "RAM 0.1/31.9G" in host
 
 
 def test_live_cpu_sample_never_blocks(samples, monitor_cli):
