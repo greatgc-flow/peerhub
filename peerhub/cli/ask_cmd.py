@@ -343,13 +343,19 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
 
 
 def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: dict[str, Any],
-                      rc: int, hint: str | None = None, *, reply_chars: int = 0) -> None:
+                      rc: int, hint: str | None = None, *, reply_chars: int = 0,
+                      metrics: dict[str, Any] | None = None) -> None:
     from peerhub.core.text import clean_text
 
     def value(raw: object) -> str:
         cleaned = clean_text(raw)
         return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
 
+    metrics = metrics or {}
+    profile = metrics.get("profile") or getattr(args, "receipt_profile", args.profile) or "?"
+    model = metrics.get("model") or args.model or "?"
+    timing = getattr(args, "ask_started_at", None)
+    elapsed_ms = round((time.monotonic() - timing) * 1000) if timing is not None else 0
     breach: dict[str, Any] = result.get("scope_breach") or {}
     if _summary(args):
         job = result.get("requested_record_id") or args.request_id or "-"
@@ -374,24 +380,26 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" cc_allow_rules={value(rules)}"
         if (denial := result.get("ag_command_denial")) is not None:
             detail += f" ag_command_denial={value(denial)}"
+        if timing is not None:
+            detail += f" profile={value(profile)} model={value(model)} ms={elapsed_ms}"
         print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
         return
 
     changes: dict[str, Any] = result.get("workspace_changes") or {}
-    timing = getattr(args, "ask_started_at", None)
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
     fields: dict[str, object] = {"rc": rc, "class": facts.get("class"), "cause": facts.get("cause"), "reset_in": facts.get("reset_in"),
               "resets_at": facts.get("resets_at"), "pool": facts.get("pool"), "held_by": facts.get("held_by"),
               "state": state, "ask": result.get("requested_record_id"), "peer": args.peer,
-              "profile": getattr(args, "receipt_profile", args.profile), "stream": result.get("stream_id"),
+              "profile": profile, "stream": result.get("stream_id"),
               "request": result.get("request_id") or args.request_id,
-              "ms": round((time.monotonic() - timing) * 1000) if timing is not None else 0,
+              "ms": elapsed_ms,
               "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None, "cc_allow_rules": result.get("cc_allow_rules"),
               "ag_command_denial": result.get("ag_command_denial"),
-              "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
+              "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
+              "next": hint, "model": model}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
@@ -588,13 +596,13 @@ def run_ask(args: argparse.Namespace) -> int:
               f"refused. Use `peerhub ask {args.peer}{profile}{grant} --fresh --stream NEW_STREAM --query-file HANDOFF.md` "
               "with a handoff covering decisions, open work, and file refs, or --allow-heavy.", file=sys.stderr)
 
+    metrics: dict[str, Any] = {}
+
     def show_receipt(result: dict[str, Any]) -> None:
         if terminal_notices:
             from peerhub.cli.profile_stats import render_ask_receipt
-            from peerhub.extensions.profile_stats import read_receipt_measurements
 
             ask_id = result.get("requested_record_id")
-            metrics: dict[str, Any] = read_receipt_measurements(args.db, ask_id) if ask_id else {}
             print(render_ask_receipt(ask_id, args.profile, metrics, db=_explicit_db(args)), file=sys.stderr)
 
     try:
@@ -747,6 +755,9 @@ def run_ask(args: argparse.Namespace) -> int:
     if isinstance(ask_id := result.get("requested_record_id"), str):
         from peerhub.cli.profile_stats import outcome_command
         result["outcome_command"] = outcome_command(ask_id, db=_explicit_db(args))  # how to record whether the result was used
+        if compact or summary or terminal_notices:
+            from peerhub.extensions.profile_stats import read_receipt_measurements
+            metrics = read_receipt_measurements(args.db, ask_id)
     error: dict[str, Any] | None = result.get("error")
     rc = 0 if is_success else 1
     if error is not None and error.get("code") != "session_lost" and (error.get("code") == "legacy_selector_unsupported" or str(error.get("code", "")).startswith("session_")):
@@ -806,7 +817,8 @@ def run_ask(args: argparse.Namespace) -> int:
                 if facts["class"] == "response_output_failed" and settled_response is not None
                 else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
                 else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
-        _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0)
+        _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0,
+                          metrics=metrics)
         if output is None and settled_response:
             print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
@@ -823,7 +835,7 @@ def run_ask(args: argparse.Namespace) -> int:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
     elif summary:
-        _print_ask_result(args, result, facts, rc)
+        _print_ask_result(args, result, facts, rc, metrics=metrics)
     elif display_response is not None:
         if display_response == "":
             print("note: empty response (see --json)", file=sys.stderr)

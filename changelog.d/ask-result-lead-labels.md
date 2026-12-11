@@ -1,0 +1,2 @@
+- Ask receipts include the profile, model and elapsed milliseconds even when token counts are unavailable (#957).
+- Monitor explains the title's `+N?` and `+?` lead counts in expanded output and distinguishes live and unregistered sessions that share a label (#957).
