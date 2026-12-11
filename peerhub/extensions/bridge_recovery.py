@@ -157,6 +157,21 @@ def orphan_override(db: Path, delivery: str, invocation: int, *, apply: bool = F
         return dict(status="applied", audit_id=audit.lastrowid, **result)
 
 
+def _exit_without_provider(row: sqlite3.Row) -> bool:
+    """A confirmed exit can stand alone when this invocation recorded no provider process."""
+    if not row["job_exit"] or row["launch_detail"] is not None:
+        return False
+    if row["provider_detail"] is None:
+        return True
+    try:
+        started = json.loads(row["provider_detail"])
+    except ValueError:
+        return False
+    return isinstance(started, dict) and {
+        "provider_pid", "provider_created", "provider_identity", "provider_job", "deadline_monotonic",
+    }.isdisjoint(started)
+
+
 def _dead_owner(row: sqlite3.Row, now: float, *, explain_hold: bool = False) -> bool:
     generation = row["invocation_generation"] or row["delivery_generation"]
     if generation != row["generation"]:
@@ -168,6 +183,8 @@ def _dead_owner(row: sqlite3.Row, now: float, *, explain_hold: bool = False) -> 
             return False
         if row["job_exit"]:
             if recorded_job_name(row["launch_detail"]) is not None or recorded_job_name(row["provider_detail"]) is not None:
+                return True
+            if _exit_without_provider(row):
                 return True
             return ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD
     return bool(BridgeLedger.dead_ask_candidates([row], now))
@@ -257,6 +274,18 @@ def _settle(conn: sqlite3.Connection, token: ClaimToken, did: str, certainty: st
                                                           session_receipts.dumps({"disposition": disposition, **closure})))
 
 
+def _release_stopped_owner(conn: sqlite3.Connection, generation: str, now: float, fence: sqlite3.Row) -> bool:
+    if not _exit_without_provider(fence):
+        return bool(BridgeLedger.release_dead_asks(conn, generation, now, [fence]))
+    # Preserve the recorded termination evidence without adding an unobserved processes_dead event.
+    current = BridgeLedger.claim_activity(conn, generation, now, include_expired=True,
+                                          scope=(fence["stream_id"], fence["peer_id"])).fetchone()
+    if current is None or tuple(current) != tuple(fence) or current["expires_at"] <= now:
+        return False
+    BridgeLedger.expire_dead_claim(conn, current, generation, now)
+    return True
+
+
 def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) -> dict[str, Any]:
     if not cause.strip() or queue not in ("keep", "cancel"):
         raise ValueError("Applying requires a cause and a keep/cancel queue choice")
@@ -287,7 +316,7 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
                 released, _ = BridgeLedger.sweep_deadlines(conn, generation, now, [(fence, launch)], witnesses, observe_only=True)
                 if not released:
                     raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
-            elif dead and not BridgeLedger.release_dead_asks(conn, generation, now, [fence]):
+            elif dead and not _release_stopped_owner(conn, generation, now, fence):
                 claim = ClaimStore.read_claim(conn, peer, stream)
                 if claim is not None and claim["expires_at"] <= now:
                     raise ValueError("The claim lease expired since inspection. Retry to re-inspect the delivery.")

@@ -143,8 +143,7 @@ def test_dead_replacement_without_invocation_holds_until_expiry(stopped, monkeyp
     assert bridge_recovery.preview(stopped.conn, "s", "r", "workspace")["status"] == "preview"
 
 
-@pytest.mark.parametrize("descendant", [True, None, False])
-def test_non_job_exit_checks_descendants_before_recording_processes_dead(stopped, monkeypatch, descendant):
+def start_non_job_invocation(stopped, process):
     with stopped.conn:
         stopped.conn.execute("INSERT INTO bridge_invocations (delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
                              "VALUES ('d',2,'s','cx',1)")
@@ -152,9 +151,57 @@ def test_non_job_exit_checks_descendants_before_recording_processes_dead(stopped
         stopped.conn.executemany("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
                                  "VALUES ('d','s','cx',?,?,?)", [
                                      ("about_to_invoke", "NOT_STARTED", json.dumps({"invocation_no": 2, "caller": owner})),
-                                     ("started", "STARTED", json.dumps({"invocation_no": 2, "provider_pid": 43,
-                                                                        "provider_created": 13.0})),
+                                     ("started", "STARTED", json.dumps({"invocation_no": 2, "execution_id": "first", **process})),
                                  ])
+
+
+@pytest.mark.parametrize("process,confirmed,reclaim", [
+    ({}, True, True),
+    ({}, False, False),
+    ({"provider_created": 13.0}, True, False),
+    ({"provider_pid": 43}, True, False),
+])
+def test_non_job_timeout_without_provider_identity(stopped, process, confirmed, reclaim):
+    start_non_job_invocation(stopped, process)
+    with stopped.conn:
+        stopped.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                             "VALUES ('d','s','cx','runtime_timeout','STARTED',?)",
+                             (json.dumps({"invocation_no": 2, "termination_confirmed": confirmed}),))
+    if reclaim:
+        inspection = bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+        assert bridge_recovery.apply_abandon(DB, inspection, "wrapper exited", "keep")["status"] == "abandoned"
+        assert ClaimStore(DB, lambda: "workspace").acquire("cx", "s", "next", 60).generation == 3
+    else:
+        before = stopped.state()
+        with pytest.raises(ValueError, match="confirmed process cleanup"):
+            bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+        assert stopped.state() == before
+    assert "processes_dead" not in [event[4] for event in stopped.evidence()]
+
+
+def test_provider_recorded_during_takeover_keeps_claim(stopped, monkeypatch):
+    start_non_job_invocation(stopped, {})
+    exit_event(stopped, invocation=2)
+    inspection = bridge_recovery.preview(stopped.conn, "s", "r", "workspace")
+    before = stopped.state()
+    acquire = ClaimStore.acquire
+
+    def record_provider_then_acquire(self, *args, **kwargs):
+        with stopped.conn:
+            stopped.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                                 "VALUES ('d','s','cx','started','STARTED',?)",
+                                 (json.dumps({"invocation_no": 2, "provider_pid": 43}),))
+        return acquire(self, *args, **kwargs)
+
+    monkeypatch.setattr(ClaimStore, "acquire", record_provider_then_acquire)
+    with pytest.raises(ValueError, match="Claim or invocation changed"):
+        bridge_recovery.apply_abandon(DB, inspection, "wrapper exited", "keep")
+    assert stopped.state() == before
+
+
+@pytest.mark.parametrize("descendant", [True, None, False])
+def test_non_job_exit_checks_descendants_before_recording_processes_dead(stopped, monkeypatch, descendant):
+    start_non_job_invocation(stopped, {"provider_pid": 43, "provider_created": 13.0})
     exit_event(stopped, invocation=2)
     monkeypatch.setattr(process_tree, "process_created", lambda pid: None)
     monkeypatch.setattr(process_tree, "provider_descendant", lambda *args: descendant)
