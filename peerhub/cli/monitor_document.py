@@ -461,7 +461,7 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
 
     if not _fit_height(blocks, header, fits, COMPACT_SHRINK_ORDER):
         # Past the floors: every block closes to its heading with its count, then the blocks go; POOLS goes last.
-        groups = [*(group for group in SHRINK_ORDER[1:] if group != "pools"), "pools"]
+        groups: list[str] = [*SHRINK_ORDER[1:], "pools"]
         for group, close in [*((group, True) for group in groups), *((group, False) for group in groups)]:
             block = by_group.get(group)
             if fits():
