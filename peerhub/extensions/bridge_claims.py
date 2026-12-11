@@ -30,7 +30,9 @@ JOB_EXIT_EVIDENCE_SQL = (
     f"AND json_extract({_EVENT_DETAIL},'$.invocation_no')="
     "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')) "
     f"OR (e.kind IN ('runtime_timeout','runtime_error','no_terminal') AND json_type({_EVENT_DETAIL},'$.termination_confirmed')='true' "
-    f"AND json_type({_EVENT_DETAIL},'$.orphan_deadline') IS NULL))"
+    f"AND json_type({_EVENT_DETAIL},'$.orphan_deadline') IS NULL "
+    f"AND (json_type({_EVENT_DETAIL},'$.invocation_no') IS NULL OR json_extract({_EVENT_DETAIL},'$.invocation_no')="
+    "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no'))))"
 )
 
 

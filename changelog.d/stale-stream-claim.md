@@ -1,0 +1,1 @@
+- `peerhub monitor abandon` can reopen a stopped ask's stream when its wrapper PID has been reused and its provider exit is confirmed. Recovery rechecks the inspected claim before taking ownership (#954).

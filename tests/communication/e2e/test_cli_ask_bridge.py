@@ -11,6 +11,29 @@ from peerhub.core.store import CoreStore, IdempotencyConflictError
 from tests.communication.fakes import FakeRuntimeTarget
 
 
+def test_abandon_reopens_stopped_ask_stream(tmp_path, monkeypatch):
+    from peerhub.cli import main
+    from peerhub.extensions import ask as ask_module, caller, process_tree
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
+    opts = dict(stream_id="work", workspace=tmp_path, runtime=runtime)
+    wrapper = {"v": 1, "host": caller.host_id(), "ns": caller.pid_namespace(), "ask_pid": 42, "ask_created": 12.0}
+    with monkeypatch.context() as crashed:
+        crashed.setattr(ask_module, "detect_caller", lambda **kwargs: wrapper)
+        crashed.setattr(ClaimStore, "release", lambda *_: None)  # wrapper exited before its final release
+        first = ask(db, "worker", "first", request_id="one", **opts)
+    assert first["status"] == "uncertain"
+    monkeypatch.setattr(process_tree, "process_created", lambda pid: 15.0)
+    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", first["record_id"],
+                 "--apply", "--cause", "wrapper exited", "--queue", "keep"]) == 0
+    assert ask(db, "worker", "first", request_id="one", **opts)["status"] == "abandoned"
+    second = ask(db, "worker", "second", request_id="two", **opts)
+    assert second["status"] == "delivered"
+    assert [call[2] for call in runtime.calls if call[0] == "deliver"] == [first["record_id"], second["record_id"]]
+
+
 @pytest.mark.parametrize("failure", ["collector", "callback"])
 def test_cli_ask_dispatches_despite_quota_refresh_value_error(tmp_path, monkeypatch, capsys, failure):
     from peerhub.cli import main, monitor_refresh
