@@ -1,0 +1,1 @@
+- `peerhub monitor abandon` explains when to retry after lease expiry, checks descendants of recorded non-job provider processes, and accepts confirmed termination when the invocation recorded no provider process (#964).
