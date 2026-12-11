@@ -1,2 +1,0 @@
-- `peerhub diag --plan` names the quota pool to refresh after a reset and includes the footer action, pool and reason in JSON (#956).
-- `peerhub diag --json --brief` caps dashboard reports at 4,000 bytes and plan reports at 6,000 bytes. The plan identifies an unknown offline latest version (#796).

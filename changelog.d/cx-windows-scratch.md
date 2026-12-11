@@ -1,2 +1,0 @@
-- Writable Windows cx asks set the child's `TMPDIR`, `TEMP`, and `TMP` to the scratch directory after its access probe passes (#955).
-- Document how to locate a linked worktree's Git index lock and run standalone commands when PowerShell hits the sandbox named-pipe restriction (#955, #913).

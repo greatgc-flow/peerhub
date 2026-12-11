@@ -8,6 +8,17 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-11
+
+- Correct the ag adapter guide to show that agy 1.5.27 still enforces user denies when per-ask settings replace the allow list, and explain why PeerHub also copies those denies (#884).
+- Ask receipts include the profile, model and elapsed milliseconds even when token counts are unavailable (#957).
+- Monitor explains the title's `+N?` and `+?` lead counts in expanded output and distinguishes live and unregistered sessions that share a label (#957).
+- Writable Windows cx asks set the child's `TMPDIR`, `TEMP`, and `TMP` to the scratch directory after its access probe passes (#955).
+- Document how to locate a linked worktree's Git index lock and run standalone commands when PowerShell hits the sandbox named-pipe restriction (#955, #913).
+- `peerhub diag --plan` names the quota pool to refresh after a reset and includes the footer action, pool and reason in JSON (#956).
+- `peerhub diag --json --brief` caps dashboard reports at 4,000 bytes and plan reports at 6,000 bytes. The plan identifies an unknown offline latest version (#796).
+- `peerhub monitor abandon` can reopen a stopped ask's stream when its wrapper PID has been reused and its provider exit is confirmed. Recovery rechecks the inspected claim before taking ownership (#954).
+
 ## [0.39.1] - 2026-12-11
 
 - Accept the Codex 0.177.0 `final_answer` reply phase so cx asks no longer fail with `reply_incomplete` and an empty reply.
