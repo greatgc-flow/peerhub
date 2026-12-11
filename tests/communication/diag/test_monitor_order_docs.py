@@ -39,8 +39,9 @@ def _flat(path: str) -> str:
 
 def test_docs_name_the_height_order_and_shrink_order_of_the_document() -> None:
     text = _flat(MONITOR_DOC)
-    assert "Whole pool families count toward the eight-row pool cap" in text
-    assert "gives up notes and history before prioritizing complete pool families and running work" in text
+    # owner 2026-12-12: POOLS is open by default and never shrinks under the height fit
+    assert "POOLS is open by default; the height fit closes the other blocks, never POOLS." in text
+    assert "gives up notes, history and then running work. POOLS keeps every family that physically fits." in text
 
 
 def test_docs_list_every_viewport_key_of_the_live_watch() -> None:

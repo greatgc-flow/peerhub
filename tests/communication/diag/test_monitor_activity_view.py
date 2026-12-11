@@ -426,8 +426,8 @@ def test_pools_cap_keeps_whole_families_and_columns(frame):
     for parent, child in (("C-7D", "C-5H"), ("G-7D", "G-5H"), ("3P-7D", "3P-5H")):
         assert rows[child].lstrip().startswith(f"`- {child}")
         assert pools.index(rows[child]) == pools.index(rows[parent]) + 1
-    assert "X-7D" not in rows and "X-5H" not in rows
-    assert "" not in pools and "+2 pools (1 family) (--expand)" in pools
+    assert "X-7D" in rows and "X-5H" in rows  # POOLS is open: no cap folds the last family (owner 2026-12-12)
+    assert "" not in pools and not any(line.startswith("+") and " pools" in line for line in pools)
     header = pools[0]
     assert header.index("STATE") < header.index("LEFT") < header.index("PACE(pp)") < header.index("EXH/RESET")
 
@@ -443,13 +443,14 @@ def test_a_five_hour_child_stays_under_its_weekly_pool_when_low_or_out(frame, ch
     assert [re.search(r"\b((?:3P|[A-Z])-\d+[HD])\b", line)[1] for line in pools[1:] if line.startswith(" ")] == ["G-7D", "G-5H", "C-7D"]
 
 
-def test_pools_cap_at_eight_rows_with_an_overflow_line(frame):
+def test_pools_past_eight_rows_stay_open_in_the_pipe(frame):
+    # owner 2026-12-12: the eight-row cap no longer folds POOLS; the 24-line pipe gives the other blocks back first
     observations = frame["groups"]["capacity"]["data"]["observations"]
     observations.extend(pool("zz", f"F-{i}D", .5) for i in (1, 2, 3))
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
     pools = section(lines, "POOLS")
-    assert pools[0].startswith("POOLS 13 ") and sum(row.startswith(" ") for row in pools) == 8
-    assert "+5 pools (4 families) (--expand)" in pools and POOL_LEGEND not in " ".join(pools)
+    assert pools[0].startswith("POOLS 13 ") and sum(row.startswith(" ") for row in pools) == 13
+    assert not any(line.startswith("+") and " pools" in line for line in pools) and POOL_LEGEND not in " ".join(pools)
 
 
 def test_group_capacity_prints_header_and_pools(frame):

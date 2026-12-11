@@ -7,6 +7,6 @@ DB env ok · oldest quota age 10s · history sampled · refresh ag failed 23s ag
  cc C-7D      ▲ fast  ████████░|░░░░     57%  +14.40    -2d08h    2d15h/4d23h!
     └─ F-7D   ▲ fast  ▬▬▬▬▬▬▬▬╌|╌╌╌╌     57%  +14.40    -2d08h    2d15h/4d23h!
        limited by C-7D (own 78%)
-+2 pools (1 family)
-── RUNNING 4 [Enter for details]
-HEADER 1/3 · rows 1–11/11 · Tab focus · Enter open · ↑↓ scroll · ? help
+ ag 3P-7D     ● ok    ███████▎░|░░░░     52%  +19.00    -2d05h    1d18h/4d00h!
+    └─ 3P-5H  ● ok    ▬|▬▬▬▬▬╌╌╌╌╌╌╌     51%  -40.00    +3h43m    4h13m/30m
+HEADER 1/3 · rows 1–11/12 · Tab focus · Enter open · ↑↓ scroll · ? help

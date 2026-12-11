@@ -388,7 +388,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     if ordered:
         capped = limit_pool_families(ordered, POOLS_CAP)
         frame.pools_cap = len(pool_family_ranges(capped))
-        shown = ordered if expand or adaptive else capped
+        shown = ordered  # POOLS is open in every layout (owner 2026-12-12); the cap only counts pools_cap
         families = pool_family_ranges(shown)
         frame.pools, pool_rows, notes = pool_section(
             shown, ordered, pool_width, unicode, keep, rich=rich, paint=paint,

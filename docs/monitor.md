@@ -79,7 +79,9 @@ that times out under high CPU load is labeled `delayed by load`.
 The monitor hides retired readings, and the header age excludes them. `diag --plan` groups a reset window under `stale` with a scoped refresh command and omits it from
 other pools' gates. Plan JSON retains the previous window's measured LEFT and reset time.
 
-Both views include reported short windows. Compact and the default terminal view apply `POOLS_CAP`, and a bounded frame can show fewer rows.
+Both views include reported short windows. POOLS is open by default in every layout: height fitting and the compact
+cap never fold it, and only your own fold (Left or `e` in the viewport) closes it. A printed frame that cannot hold every
+row still cuts whole families from the bottom, and the omission notice counts them.
 The default terminal view allocates room to those pool rows before RECENT and includes omitted pools in the `--expand` footer.
 
 | Column | Meaning |
@@ -123,9 +125,9 @@ EXH/RESET ! = early | MARGIN=EXH-RESET, - = early
 | `?` | `○` | unknown: no number. <a id="state-unknown"></a> |
 
 **Order.** POOLS sorts families by ascending 7D PACE of the parent, then shows unknown PACE and finally `out` pools.
-All human layouts use this order. ATTN reports exhausted pools even when the POOLS cap hides them.
+All human layouts use this order. ATTN reports exhausted pools even when a fold or a short frame hides them.
 Ties sort by peer and pool name. The most negative PACE shows the most under-used weekly pool. The heading shows
-`use first` when there is room. Compact POOLS takes a prefix of whole families within its eight-row cap. A first family larger than that cap is admitted in full, subject to the physical frame limits. When room runs out, each family is shown or omitted as a unit. The omission notice reports both pool rows and families. The gap line compares reported weekly windows.
+`use first` when there is room. POOLS shows every family by default. Only the physical limits of a printed frame cut it, and then each family is shown or omitted as a unit. The omission notice reports both pool rows and families. The gap line compares reported weekly windows.
 
 **Child pools and the F-7D / C-7D rule.** A 5-hour pool (`C-5H`, `3P-5H`, `G-5H`) is shown under its 7-day pool of the
 same family and account in both layouts. After a confirmed reset, a short window keeps a `reset · refresh pending`
@@ -387,11 +389,11 @@ A fresh account plan can fill in a quota note via `display_plan` and `plan_sourc
 
 - The default terminal frame puts POOLS and RUNNING before live SESSIONS and
   folds retained and recent work. Host, token and provenance rows are available
-  below the priority sections. Whole pool families count toward the eight-row
-  pool cap, and the fold reports omitted pools and families.
+  below the priority sections. POOLS is open by default; the height fit closes
+  the other blocks, never POOLS. Left or `e` folds it.
 - **`--compact`** is the default for pipes. It prints a bounded summary, with
-  overdue running asks first. As height decreases, the layout gives up notes
-  and history before prioritizing complete pool families and running work.
+  overdue running asks first. As height decreases, the layout gives up notes,
+  history and then running work. POOLS keeps every family that physically fits.
 - **`--expand`** opens DB detail, any alerts, and every loaded pool. Peer,
   execution, session, usage and context details follow the priority sections.
   A live viewport scrolls the expanded document. A redirected snapshot prints

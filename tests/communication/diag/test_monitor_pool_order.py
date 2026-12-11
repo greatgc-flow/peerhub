@@ -41,10 +41,9 @@ def test_pools_use_parent_pace_keep_the_tree_and_cap_the_tail(view: str, expand:
     expected = [row[1] for row in sorted(known, key=lambda row: (direction * row[3], *row[:2]))]
     expected.extend(("U-7D", "E-7D", "C-7D", "C-5H", "F-7D", "O-7D"))
     shown = [row.id.rsplit(":", 1)[-1] for row in rows if row.group == "pools" and row.kind == "row"]
-    assert shown == (expected if expand else expected[:7])
-    assert (re.findall(r"(?m)^\+(\d+) pools \((\d+) families\)", pools) ==
-            ([] if expand else [("4", "2")]))
-    assert ("needs C-7D" in pools) == expand
+    assert shown == expected  # POOLS is open in every layout: no cap folds the tail (owner 2026-12-12)
+    assert re.findall(r"(?m)^\+(\d+) pools \((\d+) families\)", pools) == []
+    assert "needs C-7D" in pools  # the F-7D row is no longer folded away in compact
     assert "ATTN 1" in screen.splitlines()[0]
     alerts = rows[0].details
     assert any("pool_out: cc C-5H" in line for line in alerts)

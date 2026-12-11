@@ -84,17 +84,16 @@ def test_d1_expanded_rows_remain_under_their_own_header(frame: dict[str, Any]) -
 
 
 @pytest.mark.parametrize("width,height", [(60, 30), (80, 24), (100, 40)])
-def test_d2_compact_pools_fold_whole_trailing_families_without_peers_lines(frame: dict[str, Any], width: int, height: int) -> None:
+def test_d2_compact_pools_stay_open_without_peers_lines(frame: dict[str, Any], width: int, height: int) -> None:
     frame["configured_profiles"].extend([
         {"profile": "ag.deepthink", "fields": {"pools": {"value": ["3P-5H", "3P-7D"]}}},
         {"profile": "ag.probe", "fields": {"pools": {"value": ["A-7D"]}}},
         {"profile": "cc.fable", "fields": {"pools": {"value": ["F-7D"]}}}])
     screen = render_grouped_frame(frame, width=width, height=height, unicode=False)
     pools = pools_block(screen)
-    for peer in ("ag", "cc"):
+    for peer in ("ag", "cc", "cx"):  # POOLS is open: the trailing families stay (owner 2026-12-12)
         assert any(line.startswith(f" {peer} ") for line in pools.splitlines()), screen
-    assert "+3 pools (2 families) (--expand)" in pools
-    assert not any(line.startswith(" cx ") for line in pools.splitlines())
+    assert not re.search(r"(?m)^\+\d+ pools", pools)
     assert "PEERS" not in screen and "ok enough" not in screen and "rows hidden" not in screen
     assert len(screen.splitlines()) < height
     assert all(cell_width(line) < width for line in screen.splitlines())

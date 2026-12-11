@@ -104,7 +104,9 @@ def test_m05_no_empty_alerts(owner_frame, expand):
 
 def main_80(owner_frame):
     rows = document_rows(owner_frame, width=80, height=13)
-    assert any(row.id == "fold:pools" and row.text.startswith("+2 pools") for row in rows)
+    # POOLS is open by default (owner 2026-12-12): all seven windows, no pool fold; the viewport scrolls to the rest
+    assert not any(row.id == "fold:pools" for row in rows)
+    assert sum(row.group == "pools" and row.kind == "row" for row in rows) == 7
     viewport = ViewState(rows, 12)
     lines = [*(row.text for row in viewport.window()), viewport.footer()]
     assert all(cell_width(line) < 80 and "\x1b" not in line for line in lines)
