@@ -42,9 +42,9 @@ ALERTS = [{"code": "a1", "kind": "failed", "subject": "cx.default review", "age_
 GPUS = [{"index": 0, "name": "gpu", "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
         {"index": 1, "name": "gpu", "utilization_pct": 5, "vram_used_mib": 512, "vram_total_mib": 8192}]
 DESIGN_KEYS = {"schema_version", "read_at", "host", "running", "peers", "start_admission", "alerts", "pools",
-               "profiles", "pick", "usable", "omitted"}
+               "profiles", "pick", "usable", "omitted", "next"}
 SUMMARY_KEYS = {"v", "at", "run", "peers", "leads", "start_deferred", "alerts", "pool_cols", "pools",
-                "pools_omitted", "pick", "usable", "more", "run_open", "lead_coverage", "db_read", "capacity"}
+                "pools_omitted", "pick", "usable", "next", "more", "run_open", "lead_coverage", "db_read", "capacity"}
 
 
 def _observations() -> list[dict[str, object]]:
@@ -157,8 +157,7 @@ def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, caps
     assert roots[-1] == "3P-7D"  # the out family sorts last (D1 order)
 
 
-# Lead decision 2026-12-08: --plan --json and bare --json keep every existing key and shape, so the design
-# budgets (6,000 bytes for plan, 4,000 for bare) wait on retiring them (#796).
+# Full JSON keeps its original fields. The design budgets apply to the opt-in --brief reports.
 LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
 
 
@@ -175,6 +174,7 @@ def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
                              {"peer": "cc", "used": 3, "cap": None}]
     assert [alert["code"] for alert in data["alerts"]] == ["a1", "a3", "a5"]
     assert all(alert["action"] for alert in data["alerts"]) and data["pick"]["profile"] == data["usable"][0]
+    assert data["next"] == {"action": "use", "pool": data["pick"]["pool"], "reason": data["pick"]["reason"]}
     assert {name for name, facts in data["profiles"].items() if facts["tier"] == "top"} == TOP_TIER
 
 
@@ -276,6 +276,61 @@ def test_bare_json_summarizes_streams(diag_plan_fixture, capsys):
 def test_bare_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
     out = _run(diag_plan_fixture, capsys, "--json")
     assert len(out.encode()) <= LEGACY_BARE_CEILING, len(out.encode())
+
+
+def test_brief_json_budgets_and_offline_version(capsys, monkeypatch):
+    db = Path(__file__).resolve()
+    monkeypatch.setattr("peerhub.extensions.diag.ReadonlyDiag", _Diag)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report)
+    monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: {})
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", _profiles)
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **k: {})
+    full = json.loads(_run(db, capsys, "--plan", "--json"))
+    out = _run(db, capsys, "--plan", "--brief", "--json")
+    plan = json.loads(out)
+    assert len(out.encode()) <= 6000 and plan["next"] == full["next"]
+    assert plan["usable"] == full["usable"] and len(plan["pools"]) == len(POOLS)
+    assert plan["host"]["version"] == __version__ and plan["host"]["latest"] == plan["host"]["upgrade"] == "unknown"
+    assert full["host"]["latest"] is None and "config_files" in full
+    assert "(latest unknown)" in _run(db, capsys, "--plan")
+    out = _run(db, capsys, "--brief", "--json")
+    dashboard = json.loads(out)
+    assert len(out.encode()) <= 4000 and dashboard["sections"]["streams"] == "OK"
+    assert dashboard["streams"]["total"] == 40 and len(dashboard["streams"]["sample"]) == 5
+
+
+@pytest.mark.parametrize("limit", [4000, 6000])
+def test_brief_json_counts_escaped_bytes_and_reports_oversize_fields(limit):
+    fields = {"status": "OK", "usable": ["池" * 1001], "pick": None}
+    out = diag_cmd._brief_json(fields, limit)
+    assert len(out.encode()) + 2 <= limit
+    assert json.loads(out) == {"status": "OK", "pick": None, "omitted_fields": ["usable"]}
+
+
+def test_brief_json_preserves_error_codes_on_failure(monkeypatch, capsys):
+    from peerhub.extensions.adapters.profiles import DispatchConfigError
+
+    def invalid_config():
+        raise DispatchConfigError("x" * 6000)
+
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report)
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", invalid_config)
+    assert main(["--db", __file__, "diag", "--plan", "--json", "--brief"]) == 1
+    out = capsys.readouterr().out
+    assert len(out.encode()) <= 6000
+    assert json.loads(out) == {"status": "ERROR", "error": "profile_config_error", "omitted_fields": ["message"]}
+    missing = Path(__file__).with_suffix(".missing")
+    assert main(["--db", str(missing), "diag", "--json", "--brief"]) == 5
+    assert json.loads(capsys.readouterr().out) == {"status": "UNAVAILABLE", "error": "database not found"}
+
+
+def test_offline_host_without_version_evidence():
+    from peerhub.cli.diag_plan_view import plan_decision
+
+    decision = plan_decision({"read_at": NOW, "profiles": {}, "pools": []}, frame=None, admission={},
+                             deferred_kinds=frozenset(), version="")
+    assert decision["host"]["version"] == decision["host"]["upgrade"] == "unknown"
+    assert decision["host"]["latest"] is None
 
 
 def test_plan_keeps_start_admission(diag_plan_fixture, capsys, monkeypatch):

@@ -284,8 +284,8 @@ def test_scoped_elapsed_reset_uses_observed_time_without_countdown(monkeypatch, 
     text = render_plan_text(decision, admission_lines=[])
     [pool] = decision["pools"]
     assert instant_us(pool["resets_at"]) == round(reading["payload"]["resets_at"] * 1e6)
-    assert pool["resets_in_s"] is None and "passed" in text and "next: unknown" in text
-    assert ("reset elapsed" in text) is scoped
+    assert pool["resets_in_s"] is None and "passed" in text and "next: refresh cc C-7D" in text
+    assert ("reset elapsed" in next(line for line in text.splitlines() if line.startswith("cc C-7D"))) is scoped
 
 
 def test_scoped_plan_preserves_observed_zero_and_provider_absence(monkeypatch):
@@ -551,7 +551,7 @@ def test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown(capsys, mon
 
 @pytest.mark.parametrize("older_age,expected", [(AGED + 1, "cx X-7D"), (AGED, "cc C-7D")])
 def test_plan_empty_pick_names_best_aged_pool_to_refresh(older_age, expected):
-    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+    from peerhub.cli.diag_plan_view import plan_decision, plan_json_fields, render_plan_text
 
     report = _report(_item("ag", "G-7D", .65, span=WEEK, elapsed=DAY, age=AGED),
                      _item("cc", "C-7D", .90, span=WEEK, elapsed=DAY, age=older_age),
@@ -564,6 +564,8 @@ def test_plan_empty_pick_names_best_aged_pool_to_refresh(older_age, expected):
     footer = render_plan_text(decision, admission_lines=[]).splitlines()[-1]
     assert footer == (f"USABLE 0/3 profiles confirmed; all pool readings aged; next: refresh {expected}"
                       " | peerhub observation refresh --peers ag cc cx")
+    assert plan_json_fields(decision)["next"] == {"action": "refresh", "pool": "quota:" + expected.replace(" ", ":"),
+                                                  "reason": "all pool readings aged"}
 
 
 @pytest.mark.parametrize("left,elapsed", [(0, DAY), (.79, WEEK)])
@@ -575,7 +577,23 @@ def test_plan_aged_refresh_hint_excludes_exhausted_or_elapsed_readings(left, ela
     profiles = {"cx.standard": {"pools": ["X-5H", "X-7D"], "mapping": "verified"}}
     data = plan_data(report, {}, profile_facts=profiles)
     decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
-    assert render_plan_text(decision, admission_lines=[]).splitlines()[-1] == "USABLE 0/1 profiles; next: unknown"
+    footer = render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+    assert "all pool readings aged" not in footer
+    assert ("next: refresh cx X-7D" if elapsed == WEEK else "next: unknown") in footer
+
+
+def test_elapsed_ag_pool_needs_a_refresh_even_with_unverified_profile_mappings():
+    from peerhub.cli.diag_plan_view import plan_decision, plan_json_fields, plan_summary, render_plan_text
+
+    report = _report(_item("ag", "3P-5H", .5, span=SHORT, elapsed=SHORT),
+                     _item("cc", "C-7D", .8, span=WEEK, elapsed=DAY, age=AGED))
+    profiles = {"ag.sonnet": {"pools": ["3P-5H", "3P-7D"], "mapping": "unverified"}}
+    data = plan_data(report, {}, profile_facts=profiles)
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    step = {"action": "refresh", "pool": "quota:ag:3P-5H", "reason": "quota reset elapsed"}
+    assert plan_json_fields(decision)["next"] == plan_summary(decision)["next"] == step
+    assert render_plan_text(decision, admission_lines=[]).splitlines()[-1] == (
+        "USABLE 0/1 profiles confirmed; quota reset elapsed; next: refresh ag 3P-5H | peerhub observation refresh --peers ag")
 
 
 def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
@@ -594,7 +612,7 @@ def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
     assert "ALERT cx.standard: overdue -> peerhub monitor open rec-running" in lines
     assert lines[-2] == ("PICK  -  top tier 1, unverified mapping 1 | peerhub diag --plan --pick --tier top"
                          " | pool mappings: peerhub explain parallel-quota")
-    assert lines[-1] == "USABLE 0/2 profiles; next: unknown"
+    assert lines[-1] == "USABLE 0/2 profiles confirmed; next: unknown (top tier 1, unverified mapping 1)"
     profiles["ag.standard"]["mapping"] = "verified"
     data = plan_data(report, {}, profile_facts=profiles)
     decision = plan_decision(data, frame=frame, admission={}, deferred_kinds=frozenset(), version="fixture")
@@ -602,23 +620,27 @@ def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
 
 
 def test_plan_next_reset_is_the_earliest_that_clears_a_profiles_blockers():
-    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+    from peerhub.cli.diag_plan_view import plan_decision, plan_json_fields, render_plan_text
 
     report = _report(_item("ag", "3P-5H", .5, span=SHORT, elapsed=HOUR),
                      _item("ag", "3P-7D", 0, span=WEEK, elapsed=5 * DAY),
-                     _item("cc", "C-7D", 0, span=WEEK, elapsed=6 * DAY))
+                     _item("cc", "C-7D", 0, span=WEEK, elapsed=6 * DAY),
+                     _item("cx", "X-5H", 0, span=SHORT, elapsed=SHORT))
     profiles = {"ag.third": {"pools": ["3P-5H", "3P-7D"], "mapping": "verified"}}
 
-    def footer():
+    def check_reset(peer, pool):
         data = plan_data(report, {}, profile_facts=profiles)
         decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
-        return render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+        step = plan_json_fields(decision)["next"]
+        assert (step["action"], step["pool"]) == ("wait", f"quota:{peer}:{pool}")
+        assert step["reason"].startswith("resets in ")
+        assert render_plan_text(decision, admission_lines=[]).endswith(f"next: {peer} {pool} {step['reason']}")
 
-    assert "next: ag 3P-7D resets in" in footer()
+    check_reset("ag", "3P-7D")
     profiles["cc.standard"] = {"pools": ["C-7D"], "mapping": "verified"}
-    assert "next: cc C-7D resets in" in footer()
+    check_reset("cc", "C-7D")
     profiles["cc.standard"]["pools"].append("C-5H")
-    assert "next: ag 3P-7D resets in" in footer()
+    check_reset("ag", "3P-7D")
 
 
 def test_a_stale_window_keeps_its_own_stale_flag_when_a_sibling_decides_the_reason():

@@ -177,7 +177,7 @@ def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
              "vram_total_gib": None if gpu.get("vram_total_mib") is None else gpu["vram_total_mib"] * _GIB_PER_MIB}
             for gpu in cast(list[dict[str, Any]], data.get("gpus") or [])]
     # No source reads the latest release without a network call, so the upgrade state stays unknown here.
-    return {"version": data.get("version") or version, "latest": None, "upgrade": "unknown",
+    return {"version": data.get("version") or version or "unknown", "latest": None, "upgrade": "unknown",
             "cpu_pct": data.get("cpu_busy_pct"), "ram_free_gib": data.get("ram_free_gb"),
             "ram_total_gib": data.get("ram_total_gb"), "gpus": gpus}
 
@@ -216,6 +216,10 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         alerts[:0] = _cap_alerts(rows)
     shared = (frame or {}).get("decision")
     leads = shared.get("leads") if shared else None
+    pools = [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered]
+    pick = None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
+                                        "reason": "eligible", "aged": candidates[0]["aged"]}
+    empty_reason = None if candidates else no_pick_reason(skipped)
     return {
         "read_at": read_at,
         "host": _host(frame, version),
@@ -227,15 +231,14 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "start_admission": {peer: {"allowed": decision.allowed, "reason": decision.reason}
                             for peer, decision in admission.items()} or None,
         "alerts": alerts,
-        "pools": [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered],
+        "pools": pools,
         "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
                      for name, facts in profiles.items()],
-        "pick": None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
-                                             "reason": "eligible", "aged": candidates[0]["aged"]},
-        "no_pick_reason": None if candidates else no_pick_reason(skipped),
+        "pick": pick,
+        "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
-        "reset_profiles": reset_profiles,
+        "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason),
         "candidates": candidates,
         "usable": [entry["profile"] for entry in candidates],
         "omitted": {"na_pools": na},
@@ -244,7 +247,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
 
 def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None) -> dict[str, Any]:
     """Additive top-level keys for `diag --plan --json`; the existing keys keep their shape."""
-    fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable")}
+    fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable", "next")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
     if decision.get("monitor_decision") is not None:
@@ -277,7 +280,7 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
             **({"pool_evidence": evidence} if evidence else {}),
             "pools_omitted": max(0, len(pools) - SUMMARY_POOLS_CAP),
             "pick": None if pick is None else [pick["profile"], pick["pool"]],
-            "usable": decision["usable"], "more": SUMMARY_MORE}
+            "usable": decision["usable"], "next": decision["next"], "more": SUMMARY_MORE}
     if (shared := decision.get("monitor_decision")) is not None and shared["coverage"]["capacity"] != "unknown":
         order = {row["ref"]: index for index, row in enumerate(pools)}
         shared_pools = [row for row in shared["pools"] if not decision["pool_filter"] or row["ref"] in order]
@@ -314,7 +317,7 @@ def _gib(value: object) -> str:
 
 def _host_line(host: Mapping[str, Any]) -> str:
     cpu = finite_number(host["cpu_pct"])
-    parts = [f"HOST  peerhub {clean_text(host['version'])} (update check n/a)", f"CPU {'?' if cpu is None else f'{cpu:.0f}%'}",
+    parts = [f"HOST  peerhub {clean_text(host['version'])} (latest {host['latest'] or 'unknown'})", f"CPU {'?' if cpu is None else f'{cpu:.0f}%'}",
              f"RAM {_gib(host['ram_free_gib'])}/{_gib(host['ram_total_gib'])} GiB free"]
     gpus = cast(list[dict[str, Any]], host["gpus"])
     for gpu in gpus:
@@ -394,26 +397,48 @@ def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dic
     return min(timed, key=lambda pool: (-pool["resets_in_s"], pool["ref"]), default=None)
 
 
-def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:
-    names = cast(list[str], decision["usable"])
-    count = f"USABLE {len(names)}/{len(decision['profiles'])} profiles"
-    if names:
-        shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
-        return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
+_AGED_REASON = "all pool readings aged"
+
+
+def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pick: dict[str, Any] | None,
+               read_at: float, empty_reason: str | None) -> dict[str, Any]:
+    if pick is not None:
+        return {"action": "use", "pool": pick["pool"], "reason": pick["reason"]}
     if pools and all(pool["state"] == "aged" and pool["group"] == "stale" and pool["pick_ready"]
                      and pool["age_seconds"] is not None
                      and (pool["resets_at"] is None or pool["resets_in_s"] is not None) for pool in pools):
         best = min(pools, key=lambda pool: (pool["age_seconds"], -pool["left_pct"], pool["ref"]))
-        label = f"{clean_text(best['peer'])} {clean_text(best['ref'].rsplit(':', 1)[-1])}"
-        peers = " ".join(sorted({clean_text(pool["peer"]) for pool in pools}))
-        return f"{count} confirmed; all pool readings aged; next: refresh {label} | peerhub observation refresh --peers {peers}"
+        return {"action": "refresh", "pool": best["ref"], "reason": _AGED_REASON}
     by_ref = {pool["ref"]: pool for pool in pools}
-    timed = [pool for refs in decision["reset_profiles"] if (pool := _profile_reset(refs, by_ref)) is not None]
+    timed = [pool for refs in reset_profiles if (pool := _profile_reset(refs, by_ref)) is not None]
+    applicable = {ref for refs in reset_profiles for ref in refs}
+    elapsed = [pool for pool in pools if pool["state"] == "reset" or pool.get("quota_reason") == "reset_elapsed"]
+    if elapsed:
+        best = min(elapsed, key=lambda pool: (pool["ref"] not in applicable, pool["ref"]))
+        if best["ref"] in applicable or not timed:
+            return {"action": "refresh", "pool": best["ref"], "reason": "quota reset elapsed"}
     if not timed:
-        return f"{count}; next: unknown"
+        return {"action": "unknown", "pool": None, "reason": empty_reason}
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
-    label = f"{clean_text(soon['peer'])} {clean_text(soon['ref'].rsplit(':', 1)[-1])}"
-    return f"{count}; next: {label} resets {_reset_text(decision['read_at'], soon['resets_in_s'])}"
+    return {"action": "wait", "pool": soon["ref"], "reason": f"resets {_reset_text(read_at, soon['resets_in_s'])}"}
+
+
+def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:
+    names = cast(list[str], decision["usable"])
+    count = f"USABLE {len(names)}/{len(decision['profiles'])} profiles"
+    step = decision["next"]
+    if step["action"] == "use":
+        shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
+        return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
+    if step["action"] == "unknown":
+        return f"{count} confirmed; next: unknown ({step['reason']})"
+    pool = next(pool for pool in pools if pool["ref"] == step["pool"])
+    label = f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
+    reason = step["reason"]
+    if step["action"] == "wait":
+        return f"{count}; next: {label} {reason}"
+    peers = sorted({clean_text(p["peer"]) for p in pools}) if reason == _AGED_REASON else [clean_text(pool["peer"])]
+    return f"{count} confirmed; {reason}; next: refresh {label} | peerhub observation refresh --peers {' '.join(peers)}"
 
 
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
