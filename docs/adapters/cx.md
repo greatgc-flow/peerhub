@@ -64,7 +64,13 @@ In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
 
-In the unelevated Windows sandbox, PowerShell pipelines that collect native-command output (`python ... | ForEach-Object`, `whoami | Select-String`) and CIM queries fail with access denied on a `\\.\pipe\LOCAL\dotnet_*` named pipe (#913). Follow the canonical [restricted Windows shell guidance](../../CONTRIBUTING.md#restricted-windows-shell-guidance).
+In a linked Git worktree, run `git rev-parse --path-format=absolute --git-path index.lock`
+to locate the lock. It normally lives in the main repository at
+`.git/worktrees/<name>/index.lock`. When that path is outside the writable
+grant, cx cannot stage changes or commit. The lead can stage and commit from
+the same worktree in the lead's shell.
+
+In the unelevated Windows sandbox, PowerShell pipelines that collect native-command output (`python ... | ForEach-Object`, `whoami | Select-String`) and CIM queries fail with access denied on a `\\.\pipe\LOCAL\dotnet_*` named pipe (#913). Run the native command on its own in a separate shell call, for example `python -m pytest -q --tb=line <files>`. For capture and filtering, see the [restricted Windows shell guidance](../../CONTRIBUTING.md#restricted-windows-shell-guidance).
 
 Before launching writable Windows cx asks, set `PEERHUB_TEST_SCRATCH_PARENT` in
 the lead's environment to an approved existing absolute directory outside the
@@ -72,7 +78,10 @@ source checkout and its worktrees. Use a directory with inheritable permissions
 and no symlinks or junctions in its path. PeerHub creates a unique child, checks
 read/write access through the Codex Windows sandbox, and passes the child as
 `PEERHUB_TEST_SCRATCH` and as a workspace-write root on both fresh and resumed
-asks. Leave `cx.add_dir` enabled. Read-only asks receive no scratch grant.
+asks. After the probe passes, PeerHub sets `TMPDIR`, `TEMP`, and `TMP` to that
+directory. The Codex process itself and the sandboxed commands it launches use
+this temp directory. If the probe fails, the child inherits its original temp
+settings. Leave `cx.add_dir` enabled. Read-only asks receive no scratch grant.
 For existing Windows setups, move the lead's scratch setting to
 `PEERHUB_TEST_SCRATCH_PARENT`.
 

@@ -70,14 +70,19 @@ def test_writable_scratch_grant_matches_env_on_fresh_and_resume(
     stale = _CHECKOUT / "tests"
     monkeypatch.setenv(_SCRATCH_ENV, str(stale))
     other_grant = str(_CHECKOUT / "docs")
-    target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True,
-                                          add_dirs=[other_grant, stale])
+    target = cli_runtime.CliRuntimeTarget(
+        CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True, add_dirs=[other_grant, stale],
+        env_extra={"Temp": str(stale), "tmp": str(stale), "TmpDir": str(stale)},
+    )
     for resume in (False, True):
         launch = _launch(target, resume=resume)
         argv = process.call_args.args[0]
         env = process.call_args.kwargs["env"]
         child = Path(env[_SCRATCH_ENV])
         assert child.parent == parent and child != stale
+        assert {key: value for key, value in env.items() if key.upper() in {"TEMP", "TMP", "TMPDIR"}} == {
+            "TEMP": str(child), "TMP": str(child), "TMPDIR": str(child),
+        }
         assert _SCRATCH_PARENT not in env
         assert mkdir.call_args.args[0] == child
         assert verify.call_args.args[3] == (other_grant, str(child))
@@ -155,18 +160,28 @@ def test_cleanup_opens_literal_entries_and_pin_denies_write_and_delete(monkeypat
     kernel.SetFileInformationByHandle.assert_called_once()
 
 
+@pytest.mark.parametrize("has_tmpdir", [False, True], ids=["tmpdir-unset", "tmpdir-inherited"])
 def test_failed_restricted_token_probe_reports_tmp_path_not_run(
-    windows_scratch_launch: tuple[Path, Mock, Mock, Mock],
+    windows_scratch_launch: tuple[Path, Mock, Mock, Mock], monkeypatch: pytest.MonkeyPatch, has_tmpdir: bool,
 ) -> None:
     _, process, mkdir, verify = windows_scratch_launch
     verify.return_value = False
+    monkeypatch.setenv("TEMP", str(_CHECKOUT.parent / "original-temp"))
+    monkeypatch.setenv("TMP", str(_CHECKOUT.parent / "original-tmp"))
+    if has_tmpdir:
+        monkeypatch.setenv("TMPDIR", str(_CHECKOUT.parent / "original-tmpdir"))
+    else:
+        monkeypatch.delenv("TMPDIR", raising=False)
     target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True)
     launch = _launch(target)
     assert launch["test_scratch"] == {
         "status": "unavailable", "reason": "restricted_token_access", "affected_tmp_path": "NOT RUN",
         "allocation": mkdir.call_args.args[0].name,
     }
-    assert _SCRATCH_ENV not in process.call_args.kwargs["env"]
+    env = process.call_args.kwargs["env"]
+    assert _SCRATCH_ENV not in env
+    assert (env["TEMP"], env["TMP"]) == (os.environ["TEMP"], os.environ["TMP"])
+    assert env.get("TMPDIR") == os.environ.get("TMPDIR")
     assert b"tmp_path tests as NOT RUN" in process.call_args.kwargs["stdin"]
     assert "--add-dir" not in process.call_args.args[0]
 
