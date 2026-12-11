@@ -549,6 +549,35 @@ def test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown(capsys, mon
     assert row.endswith("| peerhub observation refresh --peers ag")
 
 
+@pytest.mark.parametrize("older_age,expected", [(AGED + 1, "cx X-7D"), (AGED, "cc C-7D")])
+def test_plan_empty_pick_names_best_aged_pool_to_refresh(older_age, expected):
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+
+    report = _report(_item("ag", "G-7D", .65, span=WEEK, elapsed=DAY, age=AGED),
+                     _item("cc", "C-7D", .90, span=WEEK, elapsed=DAY, age=older_age),
+                     _item("cx", "X-7D", .79, span=WEEK, elapsed=DAY, age=AGED))
+    # Only the weekly windows were reported. Each profile also needs a short window.
+    profiles = {f"{peer}.standard": {"pools": [f"{family}-5H", f"{family}-7D"], "mapping": "verified"}
+                for peer, family in [("ag", "G"), ("cc", "C"), ("cx", "X")]}
+    data = plan_data(report, {}, profile_facts=profiles)
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    footer = render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+    assert footer == (f"USABLE 0/3 profiles confirmed; all pool readings aged; next: refresh {expected}"
+                      " | peerhub observation refresh --peers ag cc cx")
+
+
+@pytest.mark.parametrize("left,elapsed", [(0, DAY), (.79, WEEK)])
+def test_plan_aged_refresh_hint_excludes_exhausted_or_elapsed_readings(left, elapsed):
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+
+    report = _report(_item("cx", "X-7D", left, span=WEEK, elapsed=elapsed, age=AGED),
+                     _item("ag", "G-7D", .65, span=WEEK, elapsed=DAY, age=AGED))
+    profiles = {"cx.standard": {"pools": ["X-5H", "X-7D"], "mapping": "verified"}}
+    data = plan_data(report, {}, profile_facts=profiles)
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    assert render_plan_text(decision, admission_lines=[]).splitlines()[-1] == "USABLE 0/1 profiles; next: unknown"
+
+
 def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
     from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
 
