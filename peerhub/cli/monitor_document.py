@@ -142,6 +142,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
     if expand and not bounded:
         height = None  # --expand is complete at any height; the viewport scrolls it
     folds = dict(folds or {})
+    folds.setdefault("pools", True)  # POOLS opens by default; only the user's fold closes it (owner 2026-12-12)
     target = frame_columns(width, compact)
     pool_width = max(int(compact), width - 1)
     details = detail_sections(payload, facts) if expand or adaptive else None
