@@ -1,5 +1,6 @@
 ask-metrics: Ask receipts, outcomes, and profile measurements
-  Symptom: You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a stream budget warning.
+  Symptom: You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a
+           stream budget warning.
   Fix: Run peerhub profile stats --json for stored measurements. Record the task class with ask
        --class (or a batch row class) and compare like with like with profile stats --class C. Mark
        a reply when you discard it as unusable. An unused but sound reply is not marked. Use the

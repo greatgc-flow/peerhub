@@ -89,6 +89,11 @@ def lookup_lessons(query: str) -> list[Lesson]:
     return sorted(matches, key=lambda lesson: not lesson["id"].endswith("-recipe"))  # stable: ID order within groups
 
 
+def _fill(text: str, label: str, continuation: str) -> str:
+    return textwrap.fill(text, width=100, initial_indent=label, subsequent_indent=continuation,
+                         break_long_words=False, break_on_hyphens=False)
+
+
 def render_lesson(lesson: Lesson) -> str:
     fix_lines: list[str] = []
     # Preserve authored paragraphs and align each wrapped bullet under its text.
@@ -96,16 +101,13 @@ def render_lesson(lesson: Lesson) -> str:
     for index, line in enumerate(fix.split("\n")):
         label = "  Fix: " if index == 0 else "       "
         bullet_indent = "  " if line.startswith("- ") else " " * (len(line) - len(line.lstrip()))
-        # Keep the exit-code reference within its output budget.
-        continuation = "  " if lesson["id"] == "exit-codes" else "       " + bullet_indent
-        fix_lines.append(textwrap.fill(line, width=100, initial_indent=label,
-                                       subsequent_indent=continuation,
-                                       break_long_words=False, break_on_hyphens=False) if line.strip() else "")
+        fix_lines.append(_fill(line, label, "       " + bullet_indent) if line.strip() else "")
+    # Symptom and Issue wrap within 100 columns with their text aligned after the label.
     return "\n".join([
         f"{lesson['id']}: {lesson['title']}",
-        f"  Symptom: {lesson['symptom']}",
+        _fill(lesson["symptom"], "  Symptom: ", " " * 11),
         *fix_lines,
-        f"  Issue: {lesson['issue']}",
+        _fill(lesson["issue"], "  Issue: ", " " * 9),
     ])
 
 

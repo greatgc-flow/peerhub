@@ -401,7 +401,30 @@ def test_catalog_and_rendering():
         if not lesson.get("aliases"):
             limit = {"writes-and-uncertain": 4, "exit-codes": 8}.get(lesson["id"], 2)
             assert len(lesson["fix"].splitlines()) <= limit
-        assert lesson["issue"] in rendered
+        assert " ".join(lesson["issue"].split()) in " ".join(rendered.split())
+
+
+def test_rendered_lessons_fit_100_columns_with_aligned_continuations():
+    """#877 e81-e86, e144, e156: Symptom, Fix and Issue wrap under their text; no line passes 100 columns."""
+    for lesson in load_lessons():
+        lines = render_lesson(lesson).splitlines()
+        assert max(map(len, lines)) <= 100, lesson["id"]
+        field = ""
+        for line in lines[1:]:
+            label = line.lstrip().split(":", 1)[0] if line.startswith("  ") and not line.startswith("   ") else ""
+            if label in {"Symptom", "Fix", "Issue"}:
+                field = label
+            elif line.strip() and field in {"Symptom", "Issue"}:
+                assert line.startswith(" " * len(f"  {field}: ")), (lesson["id"], line)
+            elif line.strip() and field == "Fix":
+                assert line.startswith("       "), (lesson["id"], line)
+    (exit_codes,) = lesson_by_id("exit-codes")
+    assert not [line for line in render_lesson(exit_codes).splitlines()
+                if line.startswith("  ") and not line.startswith("       ") and line.split(":", 1)[0].strip()
+                not in {"Symptom", "Fix", "Issue"}]
+    for topic in ("invalid-arguments", "store-missing"):
+        (lesson,) = lesson_by_id(topic)
+        assert lesson["issue"].startswith("none (")  # a release number is not an issue reference
 
 
 def test_caller_ownership_explain_matches_reference_and_is_indexed(capsys):

@@ -15,7 +15,7 @@ installed-vs-checkout: Installed vs checkout mismatch
 instruction-diet: Keep peer instructions, memory and quota spend small
 invalid-arguments: invalid_arguments CLI input
 monitor-states: Monitor layout, quota states and alerts
-orchestrator-check: Orchestrator self-check: environment, permissions and token cost of the lead session
+orchestrator-check: Orchestrator self-check: environment, permissions and lead-session token cost
 parallel-quota: Size parallel work: policy, freshness, task fit, then PACE
 peer-subagents: Peer sub-agents inside one ask
 report-issues: Report an issue

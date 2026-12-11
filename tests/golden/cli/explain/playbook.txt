@@ -1,5 +1,6 @@
 collaboration: Collaboration playbook: task classes, briefs and independent review
-  Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
+  Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or
+           rounds than the work.
   Fix: Record the task class with --class and use the tier floors in
        docs/collaboration.md#route-by-task-class. Use a new stream for each independent vote. For
        votes and short reviews, use an inline packet by putting the prompt and evidence directly in
