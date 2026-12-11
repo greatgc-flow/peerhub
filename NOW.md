@@ -13,7 +13,7 @@ Updated: 2026-12-11
 
 ## Next (ordered)
 
-1. Next release: Q3P rerun of the four 3P cells on 0.38.0 (plan-mode pytest excluded; drafts outside the repo), then an evidence PR for the remaining 3P cells and provider CLI risks.
-2. Open follow-ups: none outside the parked list; #877 and #854 stay open.
-3. Parked with triggers: #843 and #681 (NW live), #812 and #857 (pool mappings after deltas accrue), #676 umbrella, #755 #586 #551 #504 #796.
+1. Run the NW live checklist for v0.40.0.
+2. Open follow-ups: #877, #854 and #759.
+3. Parked with triggers: #843 and #681 (NW live), #812 (pool mappings after deltas accrue), #676 umbrella, #551 #504.
 4. W8 requires W2-W4 and authorized E10 host-pact activation. W9 remains conditional on the named Engram receiver and the G3 consumer/operator trust root. See the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
