@@ -394,10 +394,17 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
     others = [item for item in actors if graded and item.get("liveness") not in _LIVE]
     labels = _unique_labels(live)
     positions = {id(item): index for index, item in enumerate(actors)}
+    owners = {str(owner.get("id")): owner for item in actors if item.get("role") == "peer"
+              for owner in [as_dict(item.get("lead"))] if owner}
+    owners.update((str(item.get("id")), item) for item in actors if item.get("role") == "lead" and item.get("id"))
+    shared = _unique_labels(list(owners.values()))
+    owner_labels = {key: shared.get(id(owner)) or clean_text(owner.get("label") or "?") for key, owner in owners.items()}
 
     def row(item: dict[str, Any], state: str) -> tuple[str, str]:
         key = str(item.get("id") or positions[id(item)])
-        return f"actor:{key}", _actor_line(item, labels.get(id(item)), state, now, width, unicode, keep)
+        owner = as_dict(item.get("lead")).get("id") if item.get("role") == "peer" else None
+        return f"actor:{key}", _actor_line(item, labels.get(id(item)), state, now, width, unicode, keep,
+                                           owner_labels.get(str(owner)) if owner is not None else None)
 
     for item in live:
         state = ("ACTIVE" if item.get("liveness") == "active" else "idle") if graded else clean_text(item.get("state") or "?")
@@ -429,11 +436,13 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
 
 
 def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: float, width: int, unicode: bool,
-                keep: str | None) -> str:
+                keep: str | None, owner: str | None = None) -> str:
+    """A peer row ends with ` @lead` (#950): after the model when wide, after the pair when the full label still fits."""
     role = str(actor.get("role") or "?")
     label = f"{role} {unique or clean_text(actor.get('label') or '?')}"
+    suffix = f" @{owner}" if owner else ""
     if not unicode:
-        label = ascii_text(label, keep)
+        label, suffix = ascii_text(label, keep), ascii_text(suffix, keep)
 
     def tokens(value: object) -> str:
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -456,6 +465,8 @@ def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: floa
         if observed is None:
             observed = finite_number(as_dict(actor.get("activity")).get("last_seen"))
         age = compact_age(max(0, now - observed) if observed is not None else None)
-        return f" {label}{' ' * (24 - cell_width(label))}{pair:<18} {fit_text(state, 13, unicode):<13} {age:<9} {model}"
+        return f" {label}{' ' * (24 - cell_width(label))}{pair:<18} {fit_text(state, 13, unicode):<13} {age:<9} {model}{suffix}"
+    if cell_width(label) + cell_width(pair) + cell_width(suffix) + 3 > width:
+        suffix = ""
     label = fit_text(label, max(1, width - cell_width(pair) - 3), unicode)
-    return f" {label}  {pair}"
+    return f" {label}  {pair}{suffix}"

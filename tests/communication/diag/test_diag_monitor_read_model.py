@@ -377,5 +377,5 @@ def test_monitor_json_key_set_is_unchanged(actor_frame):
     for actor in groups["context"]["data"]["actors"]:
         assert set(actor) - {"liveness", "liveness_basis"} == {
             "role", "id", "label", "stream_id", "handle", "generation", "binding", "state", "used_tokens",
-            "limit_tokens", "percent", "basis", "limit_source", "observed_at", "reason", "activity", "resume",
+            "limit_tokens", "percent", "basis", "limit_source", "observed_at", "reason", "activity", "resume", "lead",
         }

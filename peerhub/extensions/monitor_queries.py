@@ -441,6 +441,20 @@ def session_claim_states(conn: sqlite3.Connection, claims: dict[str, str]) -> di
     return {str(row[0]): "active" if row[1] else "lost" for row in rows}
 
 
+def session_lead_keys(conn: sqlite3.Connection, leads: dict[str, tuple[int, str]]) -> dict[str, str]:
+    """Map each session handle to the lead key of its latest in-scope ask, through the exact session identity."""
+    if not leads or not any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)")):
+        return {}
+    rows = conn.execute(
+        "SELECT a.key, d.session_handle FROM json_each(?) a "
+        "JOIN bridge_deliveries d ON d.delivery_id=a.key "
+        "JOIN bridge_session_history h ON h.session_handle=d.session_handle AND h.session_generation=d.session_generation "
+        "AND h.stream_id=d.stream_id AND h.peer_id=d.peer_id",
+        (json.dumps({delivery: seq for delivery, (seq, _) in leads.items()}),),
+    ).fetchall()
+    return {str(handle): leads[str(delivery)][1] for delivery, handle in sorted(rows, key=lambda row: leads[str(row[0])][0])}
+
+
 def delivery_scope_rows(conn: sqlite3.Connection, start_day: str, end_day: str) -> list[sqlite3.Row]:
     peer_rows = conn.execute(
         "WITH RECURSIVE peer_keys(peer_id,peer_rank) AS ("
