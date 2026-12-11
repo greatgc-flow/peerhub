@@ -296,7 +296,9 @@ def test_two_files_two_lines(monkeypatch, capsys):
     assert capsys.readouterr() == ("a VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\nb VERDICT AGREE SCORE 91 SAFETY 0 PRE 0 EDGE 0\n", "")
     reviews["b"] = "malformed"
     assert app.main(["review", "summary", "a", "b"]) == 2
-    assert capsys.readouterr() == ("", "review_format_invalid\n")
+    assert capsys.readouterr() == (
+        "", "[review_format_invalid] b:1: 'malformed'; next: expected VERDICT: AGREE or VERDICT: OBJECT\n",
+    )
 
 
 def test_golden_success(monkeypatch, capsysbinary):
