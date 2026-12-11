@@ -68,7 +68,7 @@ _LAUNCHER_ENV = re.compile(r"%([^%]+)%")
 def reply_phase(phase: object) -> Literal["final", "fallback", "progress", "unknown"]:
     if phase is None:
         return "fallback"
-    if phase == "final":
+    if phase in ("final", "final_answer"):  # Codex 0.177.0 labels the final message final_answer
         return "final"
     if phase in ("commentary", "analysis"):
         return "progress"

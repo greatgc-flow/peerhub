@@ -1,0 +1,1 @@
+- Accept the Codex 0.177.0 `final_answer` reply phase so cx asks no longer fail with `reply_incomplete` and an empty reply.
