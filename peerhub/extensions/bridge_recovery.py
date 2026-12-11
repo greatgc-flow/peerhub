@@ -6,7 +6,7 @@ import sqlite3
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from peerhub.core.models import json_digest
@@ -164,12 +164,15 @@ def _exit_without_provider(row: sqlite3.Row) -> bool:
     if row["provider_detail"] is None:
         return True
     try:
-        started = json.loads(row["provider_detail"])
+        started: object = json.loads(row["provider_detail"])
     except ValueError:
         return False
-    return isinstance(started, dict) and {
+    if not isinstance(started, dict):
+        return False
+    keys = {str(key) for key in cast("dict[object, object]", started)}
+    return {
         "provider_pid", "provider_created", "provider_identity", "provider_job", "deadline_monotonic",
-    }.isdisjoint(started)
+    }.isdisjoint(keys)
 
 
 def _dead_owner(row: sqlite3.Row, now: float, *, explain_hold: bool = False) -> bool:
