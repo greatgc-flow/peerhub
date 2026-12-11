@@ -35,9 +35,11 @@ def fitted(height: int | None, width: int = 100, *, unicode: bool = True, **over
 def test_unbounded_frame_keeps_every_section_within_24_lines():
     lines = fitted(None)
     assert len(lines) <= COMPACT_MAX_LINES
-    assert "+2 pools (2 families) (--expand)" in lines and "+4 more (--expand)" in lines
-    assert [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)] == ["POOLS", "RUNNING", "RECENT", "LEADS"]
-    assert sum(line.startswith("RECENT 2") for line in lines) == 1 and not any("done-" in line for line in lines)
+    # POOLS is open (owner 2026-12-12): all ten rows, no pool fold; the blocks below give the rows back
+    assert sum(line.startswith(" cc P") for line in lines) == 10 and not any(line.startswith("+") and " pools" in line
+                                                                          for line in lines)
+    assert [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)][:2] == ["POOLS", "RUNNING"]
+    assert not any("done-" in line for line in lines)
 
 
 @pytest.mark.parametrize("height", range(9))
@@ -179,7 +181,7 @@ def test_ascii_frame_is_at_most_2400_bytes(frame):  # noqa: F811
 
 # Design 08 D1: the document model (`build_document`) owns the block order, the caps and the height order.
 FAMILY_SPECS = (("cc", "C", -20.0), ("cc", "F", -10.0), ("cx", "X", 0.0), ("ag", "G", 10.0), ("ag", "A", 20.0))
-SHRINK_ORDER = ("retained", "recent", "system", "sessions", "running", "pools")
+SHRINK_ORDER = ("retained", "recent", "system", "sessions", "running")  # POOLS stays open (owner 2026-12-12)
 DOC_SYSTEM = {"version": "0.0.1.dev0", "ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 33,
               "disk_free_gb": 260, "disk_total_gb": 1900, "gpu_status": "ok",
               "gpus": [{"index": 0, "name": "Mock GPU", "utilization_pct": 72, "vram_used_mib": 8192,
@@ -259,7 +261,24 @@ def test_recent_and_retained_shrink_first():
     assert first_loss == sorted(first_loss, key=SHRINK_ORDER.index)
     assert full["recent"] == full["system"] == 0
     assert first_loss[:2] == ["sessions", "running"]
-    assert "pools" in first_loss
+    assert all(counts(document(payload, layout="adaptive", height=height))["pools"] == full["pools"]
+               for height in range(30, 7, -1))
+
+
+def test_pools_open_by_default_and_close_only_by_the_users_fold():
+    """Owner 2026-12-12: POOLS is open by default in every layout; height fitting never folds it, a user fold does."""
+    payload = doc_payload(pools=(2, 2, 2, 4, 4), running=5, ended=5,
+                          actors=[actor(f"s{i}", "active") for i in range(4)])
+    # the printed compact frame cannot outgrow its rows: at 24 rows every other block gives way before POOLS does
+    for layout, height in (("adaptive", 12), ("expand", 12), ("compact", 24)):
+        rows = document(payload, layout=layout, height=height)
+        assert len(with_id(rows, "pool:")) == 14, layout
+        assert not with_id(rows, "fold:pools"), layout
+        head = next(row for row in rows if row.id == "head:pools")
+        assert head.fold == "open"  # Left and `e` in the viewport close it like any open block
+        closed = document(payload, layout=layout, height=height, folds={"pools": False})
+        assert not with_id(closed, "pool:"), layout
+        assert next(row for row in closed if row.id == "head:pools").fold == "closed"
 
 
 def test_pools_survive_150_recent_asks():
@@ -268,9 +287,9 @@ def test_pools_survive_150_recent_asks():
     assert not with_id(rows, "fold:pools")
 
 
-def test_hidden_families_fold_into_one_line():
+def test_families_past_the_old_cap_stay_open():
+    # the eight-row POOLS cap no longer folds families by default (owner 2026-12-12)
     rows = document(doc_payload(pools=(2, 2, 2, 4, 4)), height=40)
-    assert len(with_id(rows, "pool:")) == 6
-    assert [row.text for row in with_id(rows, "fold:pools")] == ["+8 pools (2 families) (--expand)"]  # the pipe's text
+    assert len(with_id(rows, "pool:")) == 14 and not with_id(rows, "fold:pools")
     adaptive = document(doc_payload(pools=(2, 2, 2, 4, 4)), layout="adaptive", height=40)
-    assert [row.text for row in with_id(adaptive, "fold:pools")] == ["+8 pools (2 families)"]
+    assert len(with_id(adaptive, "pool:")) == 14 and not with_id(adaptive, "fold:pools")

@@ -214,8 +214,8 @@ def test_the_unbounded_frame_with_leads_keeps_24_lines():
     lines = fitted(leads_payload(), None)
     assert len(lines) <= COMPACT_MAX_LINES
     heads = [line.split()[0] for line in lines[2:] if line.startswith(FRAME_HEADS)]
-    assert heads == ["POOLS", "RUNNING", "RECENT", "LEADS"]
-    assert "+4 more (--expand)" in lines and "RECENT 2 (9 running)" in lines
+    # POOLS is open (owner 2026-12-12), so its rows push the tail blocks out of the 24-line pipe first
+    assert heads[:2] == ["POOLS", "RUNNING"] and not any(line.startswith("+") and " pools" in line for line in lines)
 
 
 def test_each_step_removes_in_the_one_order_with_leads(tall):

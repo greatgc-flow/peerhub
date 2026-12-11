@@ -1,0 +1,1 @@
+- `peerhub monitor` opens POOLS by default in every layout. Height fitting and the eight-row compact cap no longer fold or trim pool rows. Only your own fold (Left or `e`) closes POOLS. A printed frame too short for every row still cuts whole families from the bottom after the other blocks close.

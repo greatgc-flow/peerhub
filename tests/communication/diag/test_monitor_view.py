@@ -1068,6 +1068,7 @@ def test_pipe_output_is_compact_static_and_has_no_input(monkeypatch):
     for screen in screens:
         lines = screen.splitlines()
         pool_rows = [line for line in lines if re.match(r"^ +(?:(?:cc|cx|ag) +|`- |└─ )[A-Z]-\d+[HD] ", line)]
-        assert 0 < len(pool_rows) <= POOLS_CAP
+        # POOLS is open in the pipe too (owner 2026-12-12): past the old eight-row cap, up to the 24-line frame
+        assert POOLS_CAP < len(pool_rows) <= 14
         assert "\x1b" not in screen and not any(line.startswith(">") for line in lines)
     assert opened == []

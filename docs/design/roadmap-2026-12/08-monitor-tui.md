@@ -54,20 +54,22 @@ Smaller gaps in the same path: `_WIN_KEYS` has no Home, End, Left, Right, `?` or
 
 | Layout | POOLS cap | Other blocks |
 |---|---|---|
-| compact, adaptive, pipes | 8 rows (`POOLS_CAP`, unchanged value) | `RUNNING_CAP` 5, active sessions 6, RECENT `RECENT_CAP` 5, retained 0 (fold line only) |
+| compact, adaptive, pipes | none since owner 2026-12-12 (was 8 rows, `POOLS_CAP`) | `RUNNING_CAP` 5, active sessions 6, RECENT `RECENT_CAP` 5, retained 0 (fold line only) |
+
+**Owner update 2026-12-12.** POOLS is open by default in every layout. Only the user's own fold (Left, `e`) closes it. The compact cap and the height fit no longer fold or trim POOLS rows. A printed frame that physically cannot hold every row still cuts whole families from the tail after the other blocks have closed. This supersedes the cap row above and the "POOLS families from the tail last" step below (`R-monitor-pools-open`).
 | `--expand` | none: every loaded family is in the document | every row of every group is in the document; the terminal shows a window of it |
 
 **Height order.** Blocks claim rows in this order, and give them back in the reverse order:
 
 1. Header (ATTN line, status line) and the one-line footer.
-2. POOLS, up to its cap, whole families.
+2. POOLS, every family (open by default since owner 2026-12-12).
 3. RUNNING, overdue first.
 4. Active sessions.
 5. SYSTEM, one summary line (see open question 2).
 6. RECENT.
 7. Retained sessions.
 
-When the frame is short: retained gives up its rows first (down to its fold line), then RECENT (down to its heading with a count), then SYSTEM, then active sessions and RUNNING down to one row plus a fold line each, and POOLS families from the tail last. A heading with a count never disappears while its group has data.
+When the frame is short: retained gives up its rows first (down to its fold line), then RECENT (down to its heading with a count), then SYSTEM, then active sessions and RUNNING down to one row plus a fold line each. POOLS does not shrink (owner 2026-12-12). A heading with a count never disappears while its group has data.
 
 **Naming.** The running-asks block is headed `RUNNING` everywhere. `WORK` (`docs/monitor.md:385`) is retired.
 
@@ -357,8 +359,8 @@ Rules in `docs/monitor.md` and design 07 that this design replaces. Each is rewr
 |---|---|---|
 | Adaptive frame orders pools by state rank (`out` first) | `monitor_view.py:62–63` (behaviour since PR #654; `docs/monitor.md:122` already states PACE) | PACE order in every view; the doc line now holds without exception. |
 | Compact POOLS gives priority "to parents and tighter child windows" under `POOLS_CAP` | `docs/monitor.md:124` | Cap counts rows, admits whole families, never splits one. |
-| "Active session context has space reserved ahead of extra pools and history" | `docs/monitor.md:386` | POOLS fills to its cap first, then RUNNING, then active sessions. |
-| "Active session context and running work take priority over RECENT" | `docs/monitor.md:421` | Kept, and extended: RECENT and retained shrink first; POOLS shrinks last. |
+| "Active session context has space reserved ahead of extra pools and history" | `docs/monitor.md:386` | POOLS fills first (every family since owner 2026-12-12), then RUNNING, then active sessions. |
+| "Active session context and running work take priority over RECENT" | `docs/monitor.md:421` | Kept, and extended: RECENT and retained shrink first. POOLS does not shrink; it is open by default (owner 2026-12-12). |
 | Frame is "POOLS, SYSTEM, SESSIONS and WORK" | `docs/monitor.md:385` | POOLS, RUNNING, SESSIONS, SYSTEM, RECENT. `WORK` is renamed `RUNNING`. |
 | `--expand` "lists every loaded pool" and clips with a hidden-rows note | `docs/monitor.md:390–392`, `:429` | On a live terminal `--expand` fits the height and scrolls; every row stays reachable. Static `--expand` stays complete and unclipped; its goldens are regenerated for the D1 and D2 content changes. |
 | `POOLS_CAP` and `RUNNING_CAP` documented as 6 and 3 in round 1 of this design | round-1 table | Code values stand: `POOLS_CAP` 8, `RUNNING_CAP` 5, `RECENT_CAP` 5. Round-1 caps 6/12, 3/6, 8/24 are withdrawn. |
@@ -391,7 +393,7 @@ Unchanged: `monitor --json` and watch NDJSON (schema 2.0, additive `liveness` fi
 | 6 | test_monitor_budget.py · `test_blocks_claim_height_in_owner_order` | `build_document(..., layout="compact", height=30)` · group sequence is POOLS, RUNNING, SESSIONS, SYSTEM, RECENT | red |
 | 7 | same · `test_recent_and_retained_shrink_first` | `build_document(..., height=h)` for h from 30 down to 8 · at each step the first block to lose a row follows the shrink order | red |
 | 8 | same · `test_pools_survive_150_recent_asks` | 6 pool rows, 150 ended asks, `build_document(..., layout="compact", height=30)` · 6 `pool:` rows and no `fold:pools` row | red |
-| 9 | same · `test_hidden_families_fold_into_one_line` | 14 rows in 5 families · one `fold:pools` row reading `+8 pools (2 families)` | red |
+| 9 | same · `test_families_past_the_old_cap_stay_open` (was `test_hidden_families_fold_into_one_line`) | 14 rows in 5 families · all 14 `pool:` rows and no `fold:pools` row (owner 2026-12-12) | red |
 | 47 | test_monitor_expand_rich.py · `test_static_expand_is_complete_and_unwindowed` | `build_document(..., layout="expand", height=None)` and the piped `--expand` text, 14 pools and 111 actors · every loaded pool and actor has a line; no footer, no `>` marker, no escape sequence; line count does not depend on terminal height | pin (property, not bytes) |
 | 48 | test_monitor_view.py · `test_pipe_output_is_compact_static_and_has_no_input` | `render_grouped_frame(payload, tty=False)` · at most `POOLS_CAP` pool rows, no escape sequence, no focus marker, and no key reader is opened | pin |
 

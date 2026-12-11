@@ -49,14 +49,14 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
-from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
 from peerhub.cli.monitor_running_view import RUNNING_CAP, ask_split, expanded_running, running_order
 
 LAYOUTS = ("compact", "adaptive", "expand")
 FOOTER_ROWS = 1  # the viewport's one-line footer
-# Height is given back in this order: hints first, then retained and RECENT, POOLS families last (D1).
-SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessions", "running", "pools")
+# Height is given back in this order: hints first, then retained and RECENT, RUNNING last. POOLS is not in it: it is
+# open by default in every layout and only the user's fold closes it (owner 2026-12-12, R-monitor-pools-open).
+SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessions", "running")
 # The adaptive layout first closes its tail: the detail groups from the bottom up (`details` stands for every
 # `detail:<group id>` block), ACCOUNTS, TOKENS and LEADS. A failed group keeps its first entry, ACCOUNTS its problem
 # accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
@@ -66,12 +66,12 @@ ADAPTIVE_SHRINK_ORDER = (*ADAPTIVE_TAIL, *SHRINK_ORDER)
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
 COMPACT_SHRINK_ORDER = ("alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
-                        "sessions", "running", "pools")
-# The compact caps (D1 table); POOLS counts rows and admits whole families, the others count entries.
-CAPS: dict[str, int] = {"pools": POOLS_CAP, "running": RUNNING_CAP, "sessions": SESSIONS_CAP, "recent": RECENT_CAP,
+                        "sessions", "running")
+# The compact caps (D1 table), in entries. POOLS has none: it opens whole (owner 2026-12-12).
+CAPS: dict[str, int] = {"running": RUNNING_CAP, "sessions": SESSIONS_CAP, "recent": RECENT_CAP,
                         "retained": 0, "unregistered": 0, "leads": LEADS_CAP}
 # The entries a block keeps under the height fit: one row and its fold line, or the heading with its count.
-FLOORS: dict[str, int] = {"pools": 1, "running": 1, "sessions": 1}
+FLOORS: dict[str, int] = {"running": 1, "sessions": 1}
 _GROUP_OF = {"actors": "sessions"}
 
 
@@ -142,6 +142,9 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
     if expand and not bounded:
         height = None  # --expand is complete at any height; the viewport scrolls it
     folds = dict(folds or {})
+    # POOLS opens by default in every layout; only the user's fold closes it (owner 2026-12-12, R-monitor-pools-open). As an open
+    # block it carries `fold="open"`, so Left and `e` (collapse all) close it like any block the user opened.
+    folds.setdefault("pools", True)
     target = frame_columns(width, compact)
     pool_width = max(int(compact), width - 1)
     details = detail_sections(payload, facts) if expand or adaptive else None
@@ -291,8 +294,6 @@ def _pool_block(frame: CompactFrame, fit: Callable[..., str], *, target: int,
         families = len(frame.pool_family_sizes)
         block.fold_text = lambda rest, count: overflow(
             count, omitted_pool_label(count, families - block.shown), target, unicode)
-    # POOLS_CAP counts rows and admits whole families (D1), the same rule as the fitted frame's
-    block.cap = frame.pools_cap
     notes = [] if frame.pool_entries else frame.pools[1:]
     gap = [fit(line) for line in frame.pool_gap]
     block.notes = _lines("pools", [*(fit(line) for line in notes),
@@ -460,7 +461,7 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
 
     if not _fit_height(blocks, header, fits, COMPACT_SHRINK_ORDER):
         # Past the floors: every block closes to its heading with its count, then the blocks go; POOLS goes last.
-        groups = [*(group for group in SHRINK_ORDER[1:] if group != "pools"), "pools"]
+        groups: list[str] = [*SHRINK_ORDER[1:], "pools"]
         for group, close in [*((group, True) for group in groups), *((group, False) for group in groups)]:
             block = by_group.get(group)
             if fits():
@@ -469,7 +470,12 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
                 header[:] = [row for row in header if not row.id.startswith("line:header:alerts")]
             if block not in blocks:
                 continue
-            if close:
+            if close and group == "pools":  # open POOLS gives back whole families from the bottom before it closes
+                while not fits() and block.shown > 1:
+                    block.shown -= 1
+                if not fits():
+                    block.shown = 0
+            elif close:
                 block.shown = 0 if block.head else block.shown
             else:
                 blocks.remove(block)

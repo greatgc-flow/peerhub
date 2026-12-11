@@ -13,7 +13,6 @@ import pytest
 from peerhub.cli import monitor_compact, monitor_layout, monitor_legend, monitor_links, monitor_running_view
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, FRAME_HEADS, FRAME_SECTIONS
-from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.extensions import monitor_queries
 from peerhub.extensions.pool_health import PACE_GAP_BASELINE
@@ -168,16 +167,15 @@ def test_expand_shows_every_pool_without_a_cap_or_an_overflow_line():
     rows = [row for row in block("\n".join(big), "pools")[1:] if re.match(r"^ +(?:\w+ |[└├]─ )[A-Z0-9]+-\d+[HD] +", row)]
     names = [" ".join(row.replace("└─ ", "").split()[:2]) for row in rows]
     assert len(rows) == 9 and len(set(names)) == 9  # the unavailable and reset weekly windows are hidden
-    # Both layouts group short windows under their weekly parents. Compact caps the list.
+    # Both layouts group short windows under their weekly parents and show every pool (owner 2026-12-12).
     for index, row in enumerate(rows):
         if "└─" in row:
             assert rows[index - 1].split()[1] == row.split()[1].replace("-5H", "-7D")
     assert {row.split()[1] for row in rows if "└─" in row} == {"X-5H", "3P-5H", "C-5H"}
     compact_rows = [" ".join(row.split()[:2]) for row in block("\n".join(small), "pools")[1:]
                     if re.match(r"^ +(?:\w+ |[└├]─ )[A-Z0-9]+-\d+[HD] +", row)]
-    assert compact_rows == [" ".join(row.split()[:2]) for row in rows[:7]]
-    assert len(compact_rows) < POOLS_CAP
-    assert "+2 pools (1 family) (--expand)" in small
+    assert compact_rows == [" ".join(row.split()[:2]) for row in rows]
+    assert not any(re.match(r"^\+\d+ pools", line) for line in small)
     assert not any(name in row for row in rows for name in ("X-30D", "G-7D"))
 
 

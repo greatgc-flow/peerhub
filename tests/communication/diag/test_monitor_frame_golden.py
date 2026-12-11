@@ -129,18 +129,18 @@ def test_golden_rejects_unrelated_pools_change(monkeypatch):
 
 @pytest.mark.parametrize("output", ["tty80", "tty100"])
 @pytest.mark.parametrize("vt", [False, True])
-def test_adaptive_frame_keeps_pools_and_the_first_running_ask_before_recent(output, vt, monkeypatch):
-    # #799: the frame without a key reader is the adaptive document; height is given back in the D1 order
+def test_adaptive_frame_keeps_pools_open_before_running_and_recent(output, vt, monkeypatch):
+    # #799: the frame without a key reader is the adaptive document; height is given back in the D1 order.
+    # Owner 2026-12-12: POOLS is open by default, so every family stays and the blocks below give way.
     width, _ = OUTPUTS[output]
     screen = snapshot(monkeypatch, output, "default", height=19, vt=vt)
     plain = _console.ANSI_ESCAPE.sub("", screen)
     lines = plain.splitlines()
     assert len(lines) <= 17
     assert all(cell_width(line) < width for line in lines)
-    assert all(f"{i:012x}" in plain for i in (4, 1)) and "+2 running" in lines
-    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D")) and "+2 pools (1 family)" in lines
-    assert any("RECENT 4" in line for line in lines) and "rank-r1/ag" not in plain
-    assert "QUOTA " not in plain and "LEADS" not in plain
+    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D", "X-7D", "X-5H"))
+    assert not any(re.match(r"\+\d+ pools", line) for line in lines)
+    assert "rank-r1/ag" not in plain and "QUOTA " not in plain and "LEADS" not in plain
     assert re.match(r"\+\d+ rows hidden ", lines[-1]) and "Coverage" not in plain  # the coverage line gives way first
 
 
@@ -156,14 +156,11 @@ def test_adaptive_pools_claim_rows_before_recent(pool_count: int) -> None:
     assert len(lines) <= height - FRAME_TRAILING_ROWS
     assert f"POOLS {pool_count}" in screen
     pool_rows = re.findall(r"(?m)^ ag (\S+-7D) ", screen)
-    assert len(pool_rows) == min(pool_count, POOLS_CAP)
+    assert len(pool_rows) == pool_count  # POOLS is open past POOLS_CAP (owner 2026-12-12)
     assert len(set(pool_rows)) == len(pool_rows)
-    assert ("3P-7D" in pool_rows) == (pool_count <= POOLS_CAP)
-    if pool_count <= POOLS_CAP:
-        assert pool_rows[-1] == "3P-7D"
+    assert pool_rows[-1] == "3P-7D"
     assert "RECENT 150" in screen and "done-000" not in screen and "done-149" not in screen
-    folds = [line for line in lines if re.match(r"\+\d+ pools", line)]
-    assert folds == ([f"+{pool_count - POOLS_CAP} pools (2 families)"] if pool_count > POOLS_CAP else [])
+    assert not [line for line in lines if re.match(r"\+\d+ pools", line)]
 
 
 def test_adaptive_order_follows_read_facts_and_survives_resize():
@@ -179,18 +176,18 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
         return pools, ids
 
     pools, asks = ordered(100, 50)
-    assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "3P-5H", "G-5H", "F-7D"]
+    assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "3P-5H", "G-5H", "F-7D", "X-7D", "X-5H"]
     assert asks == [f"{i:012x}" for i in (4, 1, 2, 3)]
     activity["asks"].reverse()
     capacity["observations"].reverse()
     assert ordered(100, 50) == (pools, asks)
     payload["display_elapsed_seconds"] = 600  # fresh measurements age past their TTL
     aged_pools, aged_asks = ordered(100, 50)
-    assert aged_pools == ["C-7D", "C-5H", "A-7D", "X-7D", "X-5H", "3P-7D", "3P-5H", "G-5H"]
+    assert aged_pools == ["C-7D", "C-5H", "A-7D", "X-7D", "X-5H", "3P-7D", "3P-5H", "G-5H", "F-7D"]
     assert aged_asks == asks
     short_pools, short_asks = ordered(80, 15)
     assert short_pools == aged_pools[:len(short_pools)]
-    assert short_asks and short_asks == asks[:len(short_asks)]
+    assert short_asks == asks[:len(short_asks)]  # open POOLS may fill a short frame (owner 2026-12-12)
     payload.pop("display_elapsed_seconds")
     child = next(row for row in capacity["observations"] if str(row.get("pool_ref")).endswith("C-5H"))
     reading = {"remaining_fraction": 0.01}
@@ -240,7 +237,7 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
 
     short, tall = frame(19), frame(37)
     assert "ATTN 2" in tall.splitlines()[0]
-    assert "+2 pools (1 family)" in tall.splitlines()
+    assert not any(re.match(r"\+\d+ pools", line) for line in tall.splitlines())
     assert re.search(r"(?m)^ cc C-7D .*\n +└─ C-5H ", tall)
     assert re.search(r"(?m)^ ag A-7D .*~9m", tall)
     assert not re.search(r"\bAGE\b|\b10s\b", tall)
@@ -251,7 +248,11 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
 
 
 def test_short_adaptive_frame_keeps_an_overdue_run_visible() -> None:
+    # Owner 2026-12-12: POOLS stays open, so a short printed frame counts RUNNING in its hint; a taller one shows it.
     payload = detail_payload()
     payload["selected_groups"] = ["activity", "capacity"]
-    screen = render_grouped_frame(payload, width=80, height=13, adaptive=True)
-    assert re.search(r"(?m)^.*overdue +000000000004\b", screen)
+    short = render_grouped_frame(payload, width=80, height=13, adaptive=True)
+    assert re.search(r"(?m)^\+\d+ rows hidden", short)
+    assert not any(re.match(r"\+\d+ pools", line) for line in short.splitlines())
+    tall = render_grouped_frame(payload, width=80, height=24, adaptive=True)
+    assert re.search(r"(?m)^.*overdue +000000000004\b", tall)
