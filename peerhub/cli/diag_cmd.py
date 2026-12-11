@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 
 MONITOR_VIEWS = ("summary", "all", *GROUP_IDS)
+BRIEF_PLAN_BYTES = 6000
+BRIEF_DASHBOARD_BYTES = 4000
 
 
 class _DiagRunningHelpFormatter(argparse.HelpFormatter):
@@ -349,7 +351,28 @@ def _stream_summary(data: dict[str, object]) -> dict[str, object]:
             "sample": [stream.get("stream_id") for stream in streams[:5]]}
 
 
+def _brief_json(fields: dict[str, Any], limit: int) -> str:
+    """Keep complete fields and identify any omitted to meet the wire budget, including the final newline."""
+    def encode(value: object) -> str:
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
+
+    output = encode(fields)
+    if len(output) + 2 <= limit:
+        return output
+    omitted: list[str] = []
+    bounded = {**fields, "omitted_fields": omitted}
+    for key in sorted(fields, key=lambda key: len(encode(fields[key])), reverse=True):
+        del bounded[key]
+        omitted.append(key)
+        output = encode(bounded)
+        if len(output) + 2 <= limit:
+            break
+    return output
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    brief_json = args.brief and args.json
+    brief_text = args.brief and not args.json
     if args.stale_roots:
         if (args.action or args.instructions or args.cc_account or args.cx_account or args.plan or args.monitor
                 or args.pick or args.tier or args.show_all or args.brief or args.plan_class or args.plan_peers
@@ -370,10 +393,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --monitor requires --plan --json")
     if args.pick and (not args.plan or args.json):
         parser.error("diag --pick requires --plan and text output")
-    if args.brief and (not args.plan or args.pick or args.json):
-        parser.error("diag --brief requires --plan and text output without --pick")
-    if args.tier and (not args.plan or args.brief):
-        parser.error("diag --tier requires --plan without --brief")
+    if args.brief and (args.action or args.pick or args.monitor or args.show_all or args.instructions
+                       or args.workspace or args.cx_account or args.cc_account or not (args.plan or args.json)):
+        parser.error("diag --brief requires --plan or --json without a subcommand or another report selector")
+    if args.tier and (not args.plan or brief_text):
+        parser.error("diag --tier requires --plan without text --brief")
     if args.show_all and (args.action is not None or args.plan and (args.json or args.pick or args.brief)):
         parser.error("diag --all applies to diag --plan text or to diag without a subcommand")
     if args.instructions:
@@ -385,9 +409,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     is_explicit = db_source in ("explicit", "env")
     obs_db = select_store(args.plan_obs_db, use_env=False, discover=False).path if args.plan_obs_db else None
     if args.action is None and report_missing_store(
-        obs_db or args.db, json_output=args.json, selected=is_explicit or obs_db is not None,
+        obs_db or args.db, json_output=args.json and not brief_json, selected=is_explicit or obs_db is not None,
         source="explicit" if obs_db is not None else db_source,
     ):
+        if brief_json:
+            print(json.dumps({"status": "UNAVAILABLE", "error": "database not found"}))
         return 5
     try:
         from peerhub.extensions.diag import ReadonlyDiag
@@ -421,7 +447,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         try:
             exclusions = dispatch_exclusions()
         except DispatchConfigError as exc:
-            if args.json:
+            if brief_json:
+                print(_brief_json({"status": "ERROR", "error": exc.code, "message": str(exc)}, BRIEF_PLAN_BYTES))
+            elif args.json:
                 emit({"status": "ERROR", "error": {"code": exc.code, "message": str(exc)},
                       "config_files": config_files}, True)
             error_line(exc.code, str(exc), "peerhub explain profile_config_error")
@@ -444,8 +472,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                            f"{clean_text(decision.reason)}" for peer, decision in by_peer.items()]
         deferred = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
         load = None
-        if not (args.pick or args.brief):
-            load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor
+        if not (args.pick or brief_text):
+            load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor or args.brief
                     else sample_load(args.db, pools_of_profile=pools_of_profile))
         if not args.show_all:
             monitor = (_plan_monitor(args, store, read_at=rep.read_at, observation_db=obs_db, load=load)
@@ -459,7 +487,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if deferred and plan_output.startswith("PICK profile=-"):
                     reasons = sorted({admission[kind].reason for kind in deferred})
                     plan_output += "; " + ", ".join(map(clean_text, reasons))
-            elif args.brief:
+            elif brief_text:
                 plan_output = render_plan_brief(data)
             else:
                 from peerhub._version import __version__
@@ -476,6 +504,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":
                     plan_output = json.dumps(plan_summary(decision), separators=(",", ":"), ensure_ascii=True)
+                elif args.brief:
+                    fields = plan_summary(decision)
+                    host = decision["host"]
+                    fields.update(status=rep.status, host={**host, "latest": host["latest"] or "unknown"})
+                    plan_output = _brief_json(fields, BRIEF_PLAN_BYTES)
                 else:
                     data["config_files"] = config_files
                     data.update(plan_json_fields(decision))
@@ -487,7 +520,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                       separate_observation_store=obs_db is not None and obs_db != args.db,
                                       unicode=(sys.stdout.encoding or "").lower().startswith("utf"),
                                       profile_facts=profile_facts, excluded=frozenset(exclusions), task_class=args.plan_class)
-        if admission_lines and (args.brief or args.show_all):
+        if admission_lines and (brief_text or args.show_all):
             plan_output = "\n".join([plan_output, *admission_lines])
         print(plan_output, flush=True)
         return 6 if rep.error and rep.error.startswith("SchemaVersionError") else 0 if rep.status == "OK" else 4
@@ -501,17 +534,21 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         rep = ReadonlyDiag(args.db, quota_scope=probe_quota_scope).render(
             ["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
         _, profiles_by_pool = _diagnostic_profiles()
-        instructions, formatted = _instruction_section(args)
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
             data["streams"] = _stream_summary(data)
-            data["store_selection"] = store
-            data.update(instructions)
-            print(json.dumps(data, indent=2, ensure_ascii=True), flush=True)
+            if brief_json:
+                fields = {key: data[key] for key in ("schema_version", "status", "read_at", "snapshot", "error", "streams")}
+                fields["sections"] = {name: section.status for name, section in rep.sections.items()}
+                print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
+            else:
+                data["store_selection"] = store
+                data.update(_instruction_section(args)[0])
+                print(json.dumps(data, indent=2, ensure_ascii=True), flush=True)
         else:
             print(render_view(rep, width=FrameOutput.width(), store_path=store["path"],
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
-            print(formatted, flush=True)
+            print(_instruction_section(args)[1], flush=True)
         return (5 if not Path(args.db).is_file() else 6 if rep.error and rep.error.startswith("SchemaVersionError")
                 else 0 if rep.status == "OK" else 4)
     if args.action == "permissions":  # static: reads the CLIs' settings files, no store, no provider
