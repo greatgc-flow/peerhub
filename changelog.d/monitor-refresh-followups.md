@@ -1,0 +1,2 @@
+- Preserve legacy monitor JSON when a decision-only quota read fails and report the error in `decision.db_read`.
+- Use human-readable quota refresh labels, keep lock deferrals quiet, and keep the oldest quota age visible after failed refreshes in short monitor frames.

@@ -572,11 +572,12 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 "reason": "query_error" if group_status == "ERROR" else "sample_cap" if is_truncated else None,
             }
         human_observations, quota_age = [], {}
+        decision_errors: dict[str, str] = {}
         if human or decision_evidence and set(groups) & {"capacity", "peers"}:
             try:
                 human_observations, quota_age = monitor_quota.read_human_quota(quota_conn, groups, quota.observations, now)
             except sqlite3.Error as exc:
-                errors["capacity"] = type(exc).__name__
+                (errors if human else decision_errors)["capacity"] = type(exc).__name__
         scope = None
         if efficiency and ("activity" in groups or "context" in groups):
             try:
@@ -677,6 +678,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 **({"_efficiency": inspection} if efficiency else {}),
                 **({"_retained_session_source": retained_source,
                     "_retained_session_scope": retained_scope} if retained_source is not None else {}),
+                **({"_decision_read_errors": decision_errors} if decision_errors else {}),
                 **({"_peerhub_version": __version__, "_human_peer_pools": mapped_pools, **quota_age} if human else {}),
                 **({"_human_observations": human_observations, "_human_quota_accounts": quota.accounts}
                    if human or decision_evidence else {})}

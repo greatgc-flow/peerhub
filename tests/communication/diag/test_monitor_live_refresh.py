@@ -210,6 +210,22 @@ def test_live_quota_status_defaults_heartbeat():
     assert monitor_layout.live_quota_status({}, "", False).startswith(monitor_layout.QUOTA_HEARTBEAT_ASCII[0])
 
 
+def test_live_refresh_labels_and_age_survive_short_frame():
+    row = pool("cc", "C-7D", .5)
+    row["age_seconds"] = 82
+    payload = _payload([], [row], _live_refresh={"failed_ago": 23, "retry_in": 40}, _refresh_outcomes={
+        "ag": {"state": "failed", "reason": "probe_failed", "age_s": 23},
+        "cx": {"state": "delayed_by_load", "reason": "quota_probe_delayed_by_load", "age_s": 25},
+        "cc": {"state": "lock_deferred", "reason": "refresh_lock", "age_s": 2},
+    })
+    lines = monitor_view.render_grouped_frame(payload, view="plain", width=100, height=5).splitlines()
+    assert "oldest quota age 1m22s" in lines[1]
+    assert "refresh ag failed 23s ago" in lines[1]
+    assert "refresh cx delayed by load 25s ago" in lines[1]
+    assert not any(code in line for line in lines for code in ("probe_failed", "quota_probe_delayed_by_load",
+                                                               "refresh_lock", "lock deferred", "refresh cc"))
+
+
 def _stub_job_refresh(monkeypatch, poll, persist):
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(quota_capture, "ObservationStore", lambda *a, **kw: SimpleNamespace(persist=persist))

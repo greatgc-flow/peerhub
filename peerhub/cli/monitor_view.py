@@ -49,7 +49,7 @@ def decision_payload(payload: dict[str, Any], profiles: list[dict[str, Any]]) ->
     """Attach only the public projection, preserving all legacy grouped evidence."""
     projected = project_monitor({**payload, "configured_profiles": profiles})
     public = {key: value for key, value in payload.items() if key not in {
-        "_human_observations", "_human_quota_accounts", "_refresh_outcomes",
+        "_human_observations", "_human_quota_accounts", "_refresh_outcomes", "_decision_read_errors",
     }}
     groups = as_dict(public.get("groups"))
     cleaned: dict[str, Any] = {}
