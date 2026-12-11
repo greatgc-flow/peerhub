@@ -171,14 +171,15 @@ def test_03_stream_argv_is_exact_with_prompt_never_in_argv(kit):
     _drain(target, "-looks like a flag")
     (launch,) = _lines(kit.launch_log)
     settings = launch["argv"][-3:-1]
-    assert settings[0] == "--settings"
+    assert settings[0] == "--settings" and Path(settings[1]).is_absolute()
     assert launch["argv"] == ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
                               "--model", "gemini-4-neon", "--effort", "high", "--mode", "accept-edits", "--conversation",
                               CID, *settings, "-p="]
     assert all("looks like" not in arg for arg in launch["argv"])
-    assert AgSpec().argv("m", "high", "-x", True, "c1") == ["-p", "\n-x", "--output-format", "json", "--disable-slash-commands",
-                                                           "--model", "m", "--effort", "high", "--mode", "accept-edits",
-                                                           "--conversation", "c1", *settings]
+    argv = AgSpec.turn_argv("m", "high", "-x", True, "c1", options=frozenset(), add_dirs=(), web=False,
+                            settings_path=Path(settings[1]))
+    assert argv == ["-p", "\n-x", "--output-format", "json", "--disable-slash-commands", "--model", "m",
+                    "--effort", "high", "--mode", "accept-edits", "--conversation", "c1", *settings]
 
 
 # ---- 4-5: recorded stream and fail-closed mutations
@@ -1513,7 +1514,8 @@ def test_refusal_reset_formats_the_extractor_emits_are_trusted(value):
 
 @pytest.mark.parametrize("writable", [False, True])
 def test_ag_argv_with_a_max_prompt_fits_the_windows_command_line(writable):
-    """A prompt at the Windows inline limit plus the grant rules must stay under CreateProcess's 32,767 chars."""
+    """Leave space for the settings path alongside a prompt at the Windows inline limit."""
     import subprocess
-    argv = AgSpec().argv(None, None, "x" * 28_000, writable=writable)
+    argv = AgSpec.turn_argv(None, None, "x" * 28_000, writable, None, options=frozenset(), add_dirs=(), web=False,
+                            base=["agy.exe"], settings_path=Path("ask state") / "settings.json")
     assert len(subprocess.list2cmdline(argv)) < 32_767 - 256
