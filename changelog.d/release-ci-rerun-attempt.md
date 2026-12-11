@@ -1,0 +1,1 @@
+- Verify retained candidate suites against their producing shard jobs when release CI is rerun with `--failed` (#935).

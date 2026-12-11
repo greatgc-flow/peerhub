@@ -1335,9 +1335,11 @@ def test_candidate_report_rejects_none_topology(monkeypatch):
         flow.check_report_provenance([], RUN_ID, {}, topology=None)
 
 
-def test_candidate_report_binds_effective_merge_attempt(tmp_path):
+def test_candidate_report_binds_effective_merge_attempt(tmp_path, monkeypatch):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
-    flow.head = SHA
+    flow.head, flow.repo = SHA, REPO
+    # No successful attempt-1 shard job is on record, so an attempt-2 merge cannot adopt attempt-1 suites.
+    monkeypatch.setattr(release_flow.release_ci, "candidate_shard_history", lambda *_a, **_k: lambda *_: {})
     report = tmp_path / "g2-rc-matrix-windows-latest-py3.14.xml"
     suite = ET.fromstring(f"""<testsuite><properties>
         <property name="shard.commit" value="{SHA}" />

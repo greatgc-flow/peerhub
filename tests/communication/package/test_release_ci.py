@@ -1,9 +1,12 @@
 """Offline fixtures for the release workflow's Actions API handoff."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,65 @@ def run(**fields):
 
 def job(name: str, **fields):
     return {"name": name, "run_id": 42, "head_sha": SHA, "status": "completed", "conclusion": "success", **fields}
+
+
+@pytest.mark.parametrize(("problem", "error"), [
+    ("carried-over", ""),
+    ("retained-success", ""),
+    ("unobserved", r"shard-1\.xml shard\.attempt '1' has no matching successful job"),
+    ("failed", r"shard-1\.xml shard\.attempt '1' has no matching successful job"),
+    ("future", r"shard\.attempt '3'"),
+    ("run", r"shard\.run_id '43'"),
+    ("sha", r"shard\.commit"),
+    ("cell", r"shard\.cell"),
+])
+def test_release_candidate_checks_producing_shard_attempt(monkeypatch, problem, error):
+    os_name, py = "windows-latest", "3.14"
+    cell = f"{os_name}-py{py}"
+    topology = release_ci.CandidateTopology(
+        {"schema_version": 2, "shard_count": 2, "cells": [PLAN["cells"][0]]},
+        {cell: PLAN["cells"][0]["merge"]},
+    )
+    merge_job = topology.merge_cells[cell]
+    first_shard = release_ci.shard_job_name(os_name, py, 1)
+    previous = [job(release_ci.shard_job_name(os_name, py, 2), id=2),
+                job(f"candidate-serial ({os_name}, {py})", id=3), job(merge_job, id=4, conclusion="failure")]
+    current = [job(merge_job, id=5)]
+    if problem != "unobserved":
+        previous.append(job(first_shard, id=1, conclusion="failure" if problem == "failed" else "success"))
+    if problem in {"unobserved", "failed", "retained-success"}:
+        current.append(job(first_shard, id=6))
+    else:
+        current.append(job(first_shard, id=1, run_attempt=1))
+    rows = {f"{JOBS}/1/jobs": previous, f"{JOBS}/2/jobs": current}
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: rows[endpoint])
+
+    report = ET.Element("testsuites")
+    # The suite order is immaterial. For two equal-weight test cases, test_a is shard 1.
+    for name, case in [("pytest", "test_b"), ("monitor-timing", "test_serial"), ("pytest", "test_a")]:
+        suite = ET.SubElement(report, "testsuite", name=name)
+        props = {"shard.commit": SHA, "shard.run_id": "42", "shard.attempt": "1", "shard.cell": cell}
+        if case == "test_a":
+            props.update({"future": {"shard.attempt": "3"}, "run": {"shard.run_id": "43"},
+                          "sha": {"shard.commit": "b" * 40}, "cell": {"shard.cell": "windows-latest-py3.15"}}
+                         .get(problem, {}))
+        holder = ET.SubElement(suite, "properties")
+        for key, value in props.items():
+            ET.SubElement(holder, "property", name=key, value=value)
+        ET.SubElement(suite, "testcase", classname="tests.mod", name=case)
+
+    path = Path(f"g2-rc-matrix-{cell}.xml")
+    manifest = Path("required-cases.txt")
+    raw = ET.tostring(report)
+    monkeypatch.setattr(Path, "is_file", lambda self: self in {path, manifest})
+    monkeypatch.setattr(Path, "read_bytes", lambda self: {path: raw}[self])
+    monkeypatch.setattr(Path, "read_text", lambda self, **_kw: {manifest: "tests/mod.py::test_a\n"}[self])
+    history = release_ci.candidate_shard_history(REPO, 42, SHA, topology.plan)
+    with pytest.raises(release_ci.CandidateVerificationError, match=error) if error else nullcontext():
+        assert release_ci.verify_candidate_reports(
+            [path], tested=SHA, run_id=42, job_attempts={merge_job: 2}, required_cases=manifest,
+            merge_cells=topology.merge_cells, shard_plan=topology.plan, shard_history=history,
+        ) == {path.name: hashlib.sha256(raw).hexdigest()}
 
 
 @pytest.mark.parametrize("problem", [

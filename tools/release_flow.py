@@ -1244,7 +1244,10 @@ class ReleaseFlow:
                     seen.add(name)
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
-                        attempts.setdefault(name, int(job.get("run_attempt") or number))
+                        producing = positive_id(job.get("run_attempt", number), "CI job attempt")
+                        if producing > number:
+                            raise FlowError(f"job {name!r} has invalid producing attempt {producing} in attempt {number}")
+                        attempts.setdefault(name, producing)
             if required <= latest.keys():
                 break
         return latest
@@ -1469,11 +1472,15 @@ class ReleaseFlow:
     ) -> dict[str, str]:
         if not isinstance(topology, release_ci.CandidateTopology):
             raise TypeError("topology required")
+        tested_sha = tested or self.head
         try:
             return release_ci.verify_candidate_reports(
-                reports, tested=tested or self.head, run_id=run_id, job_attempts=attempts,
+                reports, tested=tested_sha, run_id=run_id, job_attempts=attempts,
                 required_cases=self.root / release_ci.REQUIRED_CASES_REL, merge_cells=topology.merge_cells,
-                expected_reports=expected_reports,
+                expected_reports=expected_reports, shard_plan=topology.plan,
+                shard_history=release_ci.candidate_shard_history(
+                    self.repo, run_id, tested_sha, topology.plan, pr_tree=tested is not None,
+                ),
             )
         except release_ci.CandidateVerificationError as exc:
             raise FlowError(str(exc)) from exc
