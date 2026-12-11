@@ -262,7 +262,8 @@ def test_publish_requires_current_upload_plan(prepared_attempt, attempt, bound_a
     jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
     prepare, publish = jobs["prepare-upload"], jobs["publish"]
     marker = next(step for step in prepare["steps"] if step.get("id") == "upload-plan")
-    download = publish["steps"][0]
+    guard, download = publish["steps"][0], publish["steps"][1]
+    assert "if" not in guard and not guard.get("continue-on-error")
     assert marker["with"]["name"] == "pypi-plan-${{ github.run_attempt }}"
     assert not marker["with"].get("overwrite")
     assert prepare["outputs"]["plan-artifact-id"] == "${{ steps.upload-plan.outputs.artifact-id }}"
@@ -279,6 +280,48 @@ def test_publish_requires_current_upload_plan(prepared_attempt, attempt, bound_a
     if attempt >= prepared_attempt and produced_id == requested_id and download_ok:
         observed = "upload" if has_files == "true" else "no-op"
     assert observed == result
+
+
+@pytest.mark.parametrize(("plan_id", "has_files", "package_id", "passes"), [
+    ("", "true", "22", False),
+    ("", "false", "", False),
+    ("   ", "true", "22", False),
+    ("0", "true", "22", False),
+    ("11", "true", "", False),
+    ("11", "true", "   ", False),
+    ("11", "true", "0", False),
+    ("11", "", "22", False),
+    ("11", "maybe", "22", False),
+    ("11", "false", "", True),
+    ("11", "true", "22", True),
+])
+def test_publish_rejects_empty_preparation_artifact_ids_before_downloads(plan_id, has_files, package_id, passes):
+    publish = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]["publish"]
+    guard, plan_download, package_download, upload = publish["steps"]
+    assert guard["shell"] == "bash" and "uses" not in guard
+    assert "if" not in guard and not guard.get("continue-on-error")
+    assert "${{" not in guard["run"]
+    assert guard["env"] == {
+        "HAS_FILES": "${{ needs.prepare-upload.outputs.has-files }}",
+        "PACKAGE_ARTIFACT_ID": "${{ needs.prepare-upload.outputs.artifact-id }}",
+        "PLAN_ARTIFACT_ID": "${{ needs.prepare-upload.outputs.plan-artifact-id }}",
+    }
+    assert plan_download["uses"].startswith("actions/download-artifact@")
+    assert package_download["uses"].startswith("actions/download-artifact@")
+    assert upload["uses"].startswith("pypa/gh-action-pypi-publish@")
+
+    script = guard["run"]
+    plan_pattern = re.search(r'\[\[\s*"\$PLAN_ARTIFACT_ID"\s*=~\s*(\S+)\s*\]\]', script)
+    pkg_pattern = re.search(r'\[\[\s*"\$PACKAGE_ARTIFACT_ID"\s*=~\s*(\S+)\s*\]\]', script)
+    assert plan_pattern is not None and pkg_pattern is not None
+    assert 'if [[ "$HAS_FILES" == true ]]; then' in script
+    assert 'elif [[ "$HAS_FILES" != false ]]; then' in script
+    ok = (
+        bool(re.fullmatch(plan_pattern.group(1), plan_id))
+        and has_files in {"true", "false"}
+        and (has_files == "false" or bool(re.fullmatch(pkg_pattern.group(1), package_id)))
+    )
+    assert ok is passes
 
 
 def test_publish_artifact_downloads_survive_failed_job_reruns():
@@ -357,8 +400,11 @@ def test_publish_preserves_gates_and_deduplicates_upload():
         name for name, job in wf["jobs"].items()
         if job.get("permissions", wf["permissions"]).get("id-token") == "write"
     } == {"publish"}
-    assert all("run" not in step for step in publish_job["steps"])
-    plan_download, download, publish = publish_job["steps"]
+    assert all(not step.get("uses", "").startswith("actions/checkout@") for step in publish_job["steps"])
+    guard, plan_download, download, publish = publish_job["steps"]
+    assert "uses" not in guard and not guard.get("if") and not guard.get("continue-on-error")
+    assert not re.search(r"\b(?:git|python\w*|bash|source)\b|\btools/", guard["run"])
+    assert all("run" not in step for step in (plan_download, download, publish))
     assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", plan_download["uses"])
     assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", download["uses"])
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", publish["uses"])

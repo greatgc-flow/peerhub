@@ -60,6 +60,7 @@ HOST_INSTALL_FIRST_ATTEMPT_HORIZON_SECONDS = HOST_INSTALL_LEASE_WAIT_SECONDS + H
 HOST_INSTALL_RETRY_BUDGET_SECONDS = 180
 HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
 HOST_INSTALL_OUTPUT_TAIL_LINES = 20
+HOST_INSTALL_OUTPUT_TAIL_BYTES = 4096
 HOST_UPGRADE_BLACKOUT = "08:35-09:30"
 
 def _utcnow() -> datetime:
@@ -266,10 +267,36 @@ _PIP_INDEX_INFO = re.compile(
 )
 
 
-def _pip_output_tail(result: CommandResult, *, limit: int = HOST_INSTALL_OUTPUT_TAIL_LINES) -> str:
+_PIP_MUTATION_MARKER = "Installing collected packages"
+
+
+def _pip_output_tail(
+    result: CommandResult,
+    *,
+    limit: int = HOST_INSTALL_OUTPUT_TAIL_LINES,
+    max_bytes: int = HOST_INSTALL_OUTPUT_TAIL_BYTES,
+) -> str:
     raw = b"\n".join(part for part in (result.stdout, result.stderr) if part)
     lines = [line.rstrip() for line in raw.decode("utf-8", errors="replace").splitlines() if line.strip()]
-    return "\n".join(lines[-limit:])
+    text = "\n".join(lines[-limit:])
+    encoded = text.encode("utf-8")
+    if len(encoded) > max_bytes:
+        text = encoded[-max_bytes:].decode("utf-8", errors="ignore").lstrip("\n")
+    return text
+
+
+def _pip_mutated_venv(result: CommandResult) -> bool:
+    raw = b"\n".join(part for part in (result.stdout, result.stderr) if part)
+    return _PIP_MUTATION_MARKER in raw.decode("utf-8", errors="replace")
+
+
+def _safe_print(text: object, *, file: Any = None, flush: bool = False) -> None:
+    stream = sys.stdout if file is None else file
+    rendered = str(text)
+    encoding = getattr(stream, "encoding", None)
+    if encoding:
+        rendered = rendered.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(rendered, file=stream, flush=flush)
 
 
 def _pinned_distribution_missing(result: CommandResult, version: str) -> bool:
@@ -1918,6 +1945,29 @@ class ReleaseFlow:
                                          f"exhausted after {attempts} pip attempts).{detail}Resume with:\n{resume}")
             return min(cap, remaining)
 
+        def probe_version() -> bytes:
+            probe_timeout = install_timeout(30)
+            try:
+                probe = self.run(version_cmd, cwd=cli.parent, timeout=probe_timeout)
+            except subprocess.TimeoutExpired:
+                raise FlowError(
+                    f"host peerhub --version timed out after pip attempt {attempts}. "
+                    f"Check the selected venv, then resume with:\n{resume}"
+                ) from None
+            except OSError as exc:
+                raise FlowError(
+                    f"could not run host peerhub --version after pip attempt {attempts} (errno {exc.errno}). "
+                    f"Check the selected venv, then resume with:\n{resume}"
+                ) from None
+            if probe.returncode:
+                probe_tail = _pip_output_tail(probe)
+                probe_detail = f"\n{probe_tail}\n" if probe_tail else " "
+                raise FlowError(
+                    f"host peerhub --version exited {probe.returncode} after pip attempt {attempts}."
+                    f"{probe_detail}Check the selected venv, then resume with:\n{resume}"
+                )
+            return probe.stdout.strip()
+
         while current != expected:
             enforce_blackout(HOST_INSTALL_FIRST_ATTEMPT_HORIZON_SECONDS if attempts == 0 else
                              max(0, int(retry_deadline - self.clock())))
@@ -1950,24 +2000,33 @@ class ReleaseFlow:
             if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
                 raise _host_upgrade_blocked(command, update.blocking_processes(cli))
             if not result.returncode:
-                actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
+                actual = probe_version()
                 if actual != expected:
                     tail = _pip_output_tail(result)
-                    detail = f"\n{tail}" if tail else ""
-                    raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}{detail}")
+                    detail = f"\n{tail}\n" if tail else " "
+                    raise FlowError(
+                        f"host peerhub --version returned {actual!r}; expected {expected!r}."
+                        f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
+                    )
                 break
+            tail = _pip_output_tail(result)
+            if _pip_mutated_venv(result):
+                detail = f"\n{tail}\n" if tail else " "
+                raise FlowError(
+                    f"host pip attempt {attempts} exited {result.returncode} after mutating the host venv."
+                    f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
+                )
             last_result = result
             if retry_deadline is None:
                 retry_deadline = self.clock() + HOST_INSTALL_RETRY_BUDGET_SECONDS
             delay = HOST_INSTALL_RETRY_DELAYS[min(attempts, len(HOST_INSTALL_RETRY_DELAYS)) - 1]
             install_timeout(before_sleep=delay)
-            tail = _pip_output_tail(result)
             reason = (f"could not see peerhub=={self.version}" if _pinned_distribution_missing(result, self.version)
                       else f"exited {result.returncode}")
-            print(f"Host pip attempt {attempts} {reason}. Retrying in {delay} s." + (f"\n{tail}" if tail else ""),
-                  flush=True)
+            _safe_print(f"Host pip attempt {attempts} {reason}. Retrying in {delay} s." + (f"\n{tail}" if tail else ""),
+                        flush=True)
             self.sleep(delay)
-            current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=install_timeout(30))).strip()
+            current = probe_version()
             if current not in {initial, expected}:
                 detail = f"\n{tail}\n" if tail else " "
                 raise FlowError(
@@ -2191,12 +2250,12 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
                                  explicit_ci=getattr(args, "ci_run_id", None),
                                  abandon_stale=getattr(args, "abandon_stale", False))
     except HostUpgradePending as exc:
-        print(exc, file=sys.stderr)
+        _safe_print(exc, file=sys.stderr)
         return HOST_UPGRADE_PENDING_EXIT
     except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError, BadZipFile,
             subprocess.SubprocessError) as exc:
         message = "Release flow interrupted." if isinstance(exc, KeyboardInterrupt) else f"Release flow stopped: {exc}"
-        print(message, file=sys.stderr)
+        _safe_print(message, file=sys.stderr)
         return 1
     return 0
 

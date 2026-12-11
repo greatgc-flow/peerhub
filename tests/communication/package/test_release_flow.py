@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -320,6 +321,7 @@ def fake_host_upgrade(monkeypatch):
     trace = []
     sleeps = []
     pip_timeouts = []
+    version_timeouts = []
     elapsed = 0.0
     version = Mock(return_value=old)
     lease = Mock(return_value=clear)
@@ -330,7 +332,11 @@ def fake_host_upgrade(monkeypatch):
         if cmd == [str(cli), "--version"]:
             assert cwd == scripts
             trace.append("version")
-            return subprocess.CompletedProcess(cmd, 0, version())
+            version_timeouts.append(timeout)
+            value = version()
+            if isinstance(value, tuple):
+                return subprocess.CompletedProcess(cmd, *value)
+            return subprocess.CompletedProcess(cmd, 0, value)
         if cmd == [str(cli), "diag", "running", "--json"]:
             assert cwd == Path(".")
             trace.append("lease")
@@ -354,8 +360,8 @@ def fake_host_upgrade(monkeypatch):
     monkeypatch.setattr(Path, "is_file", lambda path: path in host_files or is_file(path))
     monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [])
     return SimpleNamespace(python=python, expected=expected, old=old, clear=clear, trace=trace, sleeps=sleeps,
-                           pip_timeouts=pip_timeouts, version=version, lease=lease, pip=pip, runner=runner,
-                           advance=advance, sleep=sleep, clock=lambda: elapsed)
+                           pip_timeouts=pip_timeouts, version_timeouts=version_timeouts, version=version, lease=lease,
+                           pip=pip, runner=runner, advance=advance, sleep=sleep, clock=lambda: elapsed)
 
 
 @pytest.mark.parametrize("start_minute,pips,message", [
@@ -506,7 +512,10 @@ def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, capsys, 
     assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
 
 
-@pytest.mark.parametrize("case", ["recover-unrecognized", "exhaust-bounded-tail", "winerror-32", "wrong-version"])
+@pytest.mark.parametrize("case", [
+    "recover-unrecognized", "exhaust-bounded-tail", "mutated-old-version", "mutated-target-version",
+    "winerror-32", "wrong-version",
+])
 def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, capsys, fake_host_upgrade, case):
     host = fake_host_upgrade
     flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
@@ -553,6 +562,23 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert "ERROR: final diagnostic line 30" in output.err
         assert f"--version {VERSION} --publish --host-python" in output.err
         assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
+    elif case in {"mutated-old-version", "mutated-target-version"}:
+        def mutated_install():
+            if case == "mutated-target-version":
+                host.version.return_value = host.expected
+            return (1, b"Collecting peerhub\nInstalling collected packages: peerhub, broken-dep\n",
+                    b"ERROR: Could not install broken-dep")
+
+        host.pip.side_effect = mutated_install
+        assert release_flow.main(args) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert "host pip attempt 1 exited 1 after mutating the host venv." in output.err
+        assert "Installing collected packages: peerhub, broken-dep" in output.err
+        assert "ERROR: Could not install broken-dep" in output.err
+        assert f"--version {VERSION} --publish --host-python" in output.err
+        assert host.sleeps == []
+        assert host.trace == ["version", "lease", "pip"]
     elif case == "winerror-32":
         monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt", environ=os.environ))
         host.pip.return_value = (1, b"", b"ERROR: Could not install packages due to an OSError: [WinError 32] in use")
@@ -562,15 +588,106 @@ def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, c
         assert host.sleeps == []
         assert host.trace == ["version", "lease", "pip"]
     else:
-        host.pip.return_value = (1, b"", b"ERROR: partial install failure\xff")
+        host.pip.return_value = (1, b"", b"ERROR: pre-install failure\xff")
         host.version.side_effect = [host.old, b"peerhub 0.2.0\n"]
         assert release_flow.main(args) == 1
         output = capsys.readouterr()
         assert "host peerhub --version returned b'peerhub 0.2.0'" in output.err
-        assert "ERROR: partial install failure\ufffd" in output.err
+        assert "ERROR: pre-install failure\ufffd" in output.err
         assert f"--version {VERSION} --publish --host-python" in output.err
         assert host.sleeps == [5]
         assert host.trace == ["version", "lease", "pip", "version"]
+
+
+@pytest.mark.parametrize("case", [
+    "rc0-probe-nonzero", "rc0-probe-timeout", "rc0-retry-budget-cap", "retry-probe-nonzero", "retry-probe-timeout",
+])
+def test_host_upgrade_post_pip_version_probe_bounds_and_resume(fake_host_upgrade, case):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+
+    if case == "rc0-probe-nonzero":
+        host.pip.return_value = (0, b"", b"")
+        host.version.side_effect = [host.old, (2, b"", b"ImportError: broken entrypoint")]
+        with pytest.raises(release_flow.FlowError) as exc:
+            flow.upgrade_host()
+        assert "host peerhub --version exited 2 after pip attempt 1." in str(exc.value)
+        assert "ImportError: broken entrypoint" in str(exc.value)
+        assert f"--version {VERSION} --publish --host-python" in str(exc.value)
+        assert host.version_timeouts == [30, 30]
+    elif case == "rc0-probe-timeout":
+        host.pip.return_value = (0, b"", b"")
+        host.version.side_effect = [host.old, subprocess.TimeoutExpired("peerhub", 30)]
+        with pytest.raises(release_flow.FlowError) as exc:
+            flow.upgrade_host()
+        assert "host peerhub --version timed out after pip attempt 1." in str(exc.value)
+        assert f"--version {VERSION} --publish --host-python" in str(exc.value)
+    elif case == "rc0-retry-budget-cap":
+        def second_attempt_near_budget():
+            if host.pip.call_count == 1:
+                return 1, b"", PIN_MISSING
+            host.advance(163)  # 180 - 5 (sleep) - 163 = 12 s left in retry budget
+            return 0, b"", b""
+
+        host.pip.side_effect = second_attempt_near_budget
+        host.version.side_effect = [host.old, host.old, host.expected]
+        flow.upgrade_host()
+        assert host.version_timeouts == [30, 30, 12]
+    elif case == "retry-probe-nonzero":
+        def lag_near_budget():
+            if host.pip.call_count == 2:
+                host.advance(158)  # 180 - 5 - 158 - 10 (sleep) = 7 s left for version probe
+            return 1, b"", PIN_MISSING
+
+        host.pip.side_effect = lag_near_budget
+        host.version.side_effect = [host.old, host.old, (1, b"", b"launcher broken")]
+        with pytest.raises(release_flow.FlowError) as exc:
+            flow.upgrade_host()
+        assert "host peerhub --version exited 1 after pip attempt 2." in str(exc.value)
+        assert "launcher broken" in str(exc.value)
+        assert f"--version {VERSION} --publish --host-python" in str(exc.value)
+        assert host.version_timeouts == [30, 30, 7]
+    else:
+        host.version.side_effect = [host.old, subprocess.TimeoutExpired("peerhub", 30)]
+        with pytest.raises(release_flow.FlowError) as exc:
+            flow.upgrade_host()
+        assert "host peerhub --version timed out after pip attempt 1." in str(exc.value)
+        assert f"--version {VERSION} --publish --host-python" in str(exc.value)
+
+
+def test_host_upgrade_caps_tail_bytes_and_escapes_for_cp1252(monkeypatch, fake_host_upgrade):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *args: flow)
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(flow, "release_run", lambda **kw: flow.upgrade_host())
+
+    long_malformed = b"HEAD_OMITTED_" + (b"x" * 6000) + b"_BAD_\xff\xfe_TAIL_KEPT"
+    sample = subprocess.CompletedProcess(["pip"], 1, b"", long_malformed)
+    tail = release_flow._pip_output_tail(sample)
+    assert len(tail.encode("utf-8")) <= release_flow.HOST_INSTALL_OUTPUT_TAIL_BYTES
+    assert "HEAD_OMITTED_" not in tail
+    assert tail.endswith("_BAD_\ufffd\ufffd_TAIL_KEPT")
+
+    host.pip.return_value = (1, b"", long_malformed)
+    raw_out, raw_err = io.BytesIO(), io.BytesIO()
+    strict_out = io.TextIOWrapper(raw_out, encoding="cp1252", errors="strict")
+    strict_err = io.TextIOWrapper(raw_err, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", strict_out)
+    monkeypatch.setattr(sys, "stderr", strict_err)
+
+    args = ["run", "--version", VERSION, "--publish", "--host-python", str(host.python)]
+    assert release_flow.main(args) == 1
+    strict_out.flush()
+    strict_err.flush()
+    out_text = raw_out.getvalue().decode("cp1252")
+    err_text = raw_err.getvalue().decode("cp1252")
+    assert "HEAD_OMITTED_" not in out_text and "HEAD_OMITTED_" not in err_text
+    assert r"_BAD_\ufffd\ufffd_TAIL_KEPT" in out_text
+    assert r"_BAD_\ufffd\ufffd_TAIL_KEPT" in err_text
+    assert f"--version {VERSION} --publish --host-python" in err_text
 
 
 def job(name, conclusion="success"):
