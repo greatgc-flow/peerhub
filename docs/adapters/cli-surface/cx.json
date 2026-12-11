@@ -504,7 +504,7 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "22555ab434b291e22368b13b56dd051647f98d6078068f76528334a053e34276"
+      "help_sha256": "6260ede29f4261b4557f045f53659caa36cd35f32deb8fee8d7a0fa38e4f1900"
     },
     "e fork": {
       "env_vars": [
@@ -544,7 +544,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "2034a1fa1c8ca1e7529aba4cf92a434641b8cd19fbdb3d1efb7b1c44ff4b0fb4"
+      "help_sha256": "91c30cac941db79cc173419df747f9e6b729134786748d00f6b74789257c771b"
     },
     "e resume": {
       "env_vars": [
@@ -586,7 +586,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "a6c93598157451144d864aada5a856dfe5eae5c76552d5553341edcee64ad27c"
+      "help_sha256": "301ca9de8006104f6cc513f24e0f671c88862524b1a2637453c6ba2613418e11"
     },
     "e review": {
       "env_vars": [
@@ -627,7 +627,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "5deb623dfd9253affb8f655122e02435197b09e3bf71aa368abf209443488156"
+      "help_sha256": "6c506d474d66e8595cce2ba6fc466767ee33628fd4675fbbb6a54a1b1a01508a"
     },
     "exec": {
       "env_vars": [
@@ -682,7 +682,7 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "22555ab434b291e22368b13b56dd051647f98d6078068f76528334a053e34276"
+      "help_sha256": "6260ede29f4261b4557f045f53659caa36cd35f32deb8fee8d7a0fa38e4f1900"
     },
     "exec fork": {
       "env_vars": [
@@ -722,7 +722,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "2034a1fa1c8ca1e7529aba4cf92a434641b8cd19fbdb3d1efb7b1c44ff4b0fb4"
+      "help_sha256": "91c30cac941db79cc173419df747f9e6b729134786748d00f6b74789257c771b"
     },
     "exec resume": {
       "env_vars": [
@@ -764,7 +764,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "a6c93598157451144d864aada5a856dfe5eae5c76552d5553341edcee64ad27c"
+      "help_sha256": "301ca9de8006104f6cc513f24e0f671c88862524b1a2637453c6ba2613418e11"
     },
     "exec review": {
       "env_vars": [
@@ -805,7 +805,7 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "5deb623dfd9253affb8f655122e02435197b09e3bf71aa368abf209443488156"
+      "help_sha256": "6c506d474d66e8595cce2ba6fc466767ee33628fd4675fbbb6a54a1b1a01508a"
     },
     "exec-server": {
       "env_vars": [
@@ -1528,5 +1528,5 @@
       "help_sha256": "9033110e5b3cc9b8e6797d1ebaf14809ce7622c68d128e34d82154586585fcf5"
     }
   },
-  "version": "0.175.0"
+  "version": "0.177.0"
 }
