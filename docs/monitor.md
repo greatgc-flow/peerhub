@@ -28,10 +28,8 @@ evidence. Automatic collection rechecks quota under the lock before probing.
 
 Codex and Claude quota readings follow the authenticated account across config roots when both roots expose the same account ID. PeerHub stores a fingerprint and falls back to hashing the config root when account identity is unavailable. After switching to an account fingerprint, refresh quota to populate the current scope. The older root-scoped readings remain in diagnostic history.
 
-Press `q` or Ctrl-C to leave the continuous terminal watch. To diagnose missing keys, set
-`PEERHUB_MONITOR_KEY_TRACE=1`, run the watch and reproduce the input before exiting. After console cleanup, stderr
-receives up to 256 JSON events covering input mode, key decoding, focus, resize and repaint counts. Row references
-use consecutive identifiers scoped to that watch. Typed characters and monitor row text stay out of the trace.
+Press `q` or Ctrl-C to leave the continuous terminal watch. `PEERHUB_MONITOR_KEY_TRACE=1` enables diagnostics
+for callers that attach a key trace to the input reader; the interactive watch does not attach this trace yet.
 
 ## Commands and output
 
@@ -291,9 +289,9 @@ for an ended or overdue ask is 30 minutes.
 | `a4` | not used by this version (the number is kept free). |
 | `a5` | an account: `login` (logged out), `token_expired`, or (low severity) `token_expiring` within 48 hours. The expiry is the login token's, not billing. |
 | `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (a current cached CLI version differs from the packaged version) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
+| `a7` | watch stopped after agy reported model-token use during a probe. See [watch and refresh](#watch-and-refresh). |
 
 Monitor reads the executable-keyed version cache shared with `profile check`. Missing, expired or timed-out version evidence is unknown. Run `peerhub profile check` to check the installed version when current evidence is needed.
-| `a7` | watch stopped after agy reported model-token use during a probe. See [watch and refresh](#watch-and-refresh). |
 
 For a lease recorded on this host and in this PID namespace, PeerHub checks process identities for PID reuse. Linux
 identities use the boot ID and process start ticks. A legacy timestamp mismatch, missing launch identity, or

@@ -44,6 +44,34 @@ def test_release_checklist_and_now_track_current_contract():
     assert "`monitor --snapshot` renders one read-only frame" in monitor
 
 
+def test_monitor_alert_table_and_key_trace_guidance_stay_consistent():
+    monitor = (ROOT / "docs" / "monitor.md").read_text(encoding="utf-8")
+
+    alerts = monitor.split("## ALERTS\n", 1)[1].split("\n## ", 1)[0]
+    assert "| `a6` |" in alerts and "| `a7` |" in alerts
+    assert alerts.index("| `a6` |") < alerts.index("| `a7` |")
+    assert "| `a6` |" + alerts.split("| `a6` |", 1)[1].splitlines()[0] + "\n| `a7` |" in alerts
+    key_trace = monitor.split("PEERHUB_MONITOR_KEY_TRACE", 1)[1].split("\n## ", 1)[0]
+    assert "interactive watch does not attach this trace yet" in key_trace
+
+
+def test_restricted_windows_shell_guidance_has_one_canonical_entry():
+    contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    cx = (ROOT / "docs" / "adapters" / "cx.md").read_text(encoding="utf-8")
+    collaboration = (ROOT / "docs" / "collaboration.md").read_text(encoding="utf-8")
+
+    assert "### Restricted Windows shell guidance" in contributing
+    assert "Do not use `pytest ... | tail`" in contributing
+    assert "../../CONTRIBUTING.md#restricted-windows-shell-guidance" in cx
+    assert "../CONTRIBUTING.md#restricted-windows-shell-guidance" in collaboration
+
+
+def test_agent_plan_recipe_prefers_compact_output():
+    collaboration = (ROOT / "docs" / "collaboration.md").read_text(encoding="utf-8")
+    assert "Prefer its compact/summary output (about 2 KB)" in collaboration
+    assert "legacy JSON output (about 20/32 KB)" in collaboration
+
+
 def _hidden_options(parser, command=""):
     options = set()
     for action in parser._actions:
