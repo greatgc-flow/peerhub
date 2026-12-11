@@ -1,1 +1,1 @@
-- Verify retained candidate suites against their producing shard jobs when release CI is rerun with `--failed` (#935).
+- Verify candidate reports when release CI is rerun with `--failed`, including when GitHub assigns new IDs to carried-over jobs (#935).

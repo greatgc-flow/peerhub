@@ -745,6 +745,7 @@ def _successful_shard_attempts(
     required_jobs = set(report_jobs.values())
     jobs_by_attempt: dict[str, dict[int, dict[str, Any]]] = {name: {} for name in required_jobs}
     first_attempt_by_id: dict[int, int] = {}
+    first_attempt_by_execution: dict[tuple[str, ...], int] = {}
     for att in range(1, max_attempt + 1):
         jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
         for job in jobs:
@@ -756,8 +757,11 @@ def _successful_shard_attempts(
             if not 1 <= producing_attempt <= att:
                 raise ValueError(f"job {name!r} has invalid producing attempt {producing_attempt} in attempt {att}")
             job_id = job.get("id")
+            execution = release_ci.job_execution_key(job)
+            if execution is not None:
+                producing_attempt = first_attempt_by_execution.setdefault(execution, producing_attempt)
             if isinstance(job_id, int):
-                # A carried-over job keeps its ID across attempt listings.
+                # Some listings also repeat the same ID for a carried-over job.
                 producing_attempt = first_attempt_by_id.setdefault(job_id, producing_attempt)
             elif reported is None:
                 raise ValueError(f"job {name!r} is missing its ID and producing attempt")
@@ -807,24 +811,24 @@ def verify_required_cases(report: ET.Element, manifest: Path = REQUIRED_RELEASE_
 def candidate_shard_attempts(
     repo: str, *, run_id: int, attempt: int, tested: str, cell: str, plan: dict[str, Any], job_head: str = "",
 ) -> dict[str, frozenset[str]]:
-    paths = [Path(f"shard-{index}.xml") for index in release_ci.shard_indices(plan)]
-    if _candidate_has_serial(plan, cell):
-        paths.append(Path("monitor-timing.xml"))
     return _successful_shard_attempts(
         repo, run_id=str(run_id), max_attempt=attempt, commit=tested, cell=cell,
-        report_paths=paths, job_head=job_head,
+        report_paths=[Path(name) for name in candidate_shard_filenames(plan, cell)], job_head=job_head,
     )
 
 
-def _candidate_has_serial(plan: dict[str, Any], cell: str) -> bool:
-    return any(entry.get("serial") for entry in plan["cells"] if f"{entry['os']}-py{entry['python']}" == cell)
+def candidate_shard_filenames(plan: dict[str, Any], cell: str) -> list[str]:
+    names = [f"shard-{index}.xml" for index in release_ci.shard_indices(plan)]
+    if any(entry.get("serial") for entry in plan["cells"] if f"{entry['os']}-py{entry['python']}" == cell):
+        names.append("monitor-timing.xml")
+    return names
 
 
 def _candidate_suite_sources(
     suites: list[ET.Element], plan: dict[str, Any], cell: str, path: Path,
 ) -> list[str]:
-    # Older reports carry the shard attempts but have no shard index. Recreate the
-    # protected partition from the verified union to identify each suite's producing job.
+    # Suites carrying producer stamps have no shard index. Recreate the protected
+    # partition from their union to identify each suite's producing job.
     case_groups = [[_testcase_node_id(case) for case in suite.findall("testcase")] for suite in suites]
     serial = [suite.get("name") == "monitor-timing" for suite in suites]
     node_ids = [node for ids, is_serial in zip(case_groups, serial, strict=True) if not is_serial for node in ids]
@@ -836,9 +840,7 @@ def _candidate_suite_sources(
     filenames = {frozenset(nodes): f"shard-{index}.xml" for index, nodes in enumerate(partitions, 1)}
     sources = ["monitor-timing.xml" if is_serial else filenames.get(frozenset(ids), "")
                for ids, is_serial in zip(case_groups, serial, strict=True)]
-    expected = {f"shard-{index}.xml" for index in indices}
-    if _candidate_has_serial(plan, cell):
-        expected.add("monitor-timing.xml")
+    expected = set(candidate_shard_filenames(plan, cell))
     if len(sources) != len(expected) or set(sources) != expected:
         raise ValueError(f"{path.name}: JUnit suites do not match the protected shard partition for {cell}")
     return sources
@@ -934,6 +936,7 @@ def verify_and_merge_shards(
                 if nid in seen_ids:
                     raise ValueError(f"{path}: duplicate testcase node ID {nid}")
                 seen_ids.add(nid)
+            # The merged artifact carries the merge attempt. Producer stamps were checked above.
             _set_suite_property(suite, "shard.attempt", attempt)
             merged.append(suite)
     missing = sorted(expected_set - seen_ids)

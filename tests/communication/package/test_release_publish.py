@@ -823,6 +823,7 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
         else:
             flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
             flow.head = head
+            flow.repo = "owner/repo"
             flow.state_path = tmp_path / "state.json"
 
             def download(*args):
@@ -834,6 +835,23 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
 
             monkeypatch.setattr(flow, "gh", download)
             flow.verify_ci_reports(run_id, attempts=attempts)
+
+
+@pytest.mark.parametrize(("cell", "filename"), [
+    ("windows-latest-py3.14", "shard-9.xml"),
+    ("windows-latest-py3.15", "monitor-timing.xml"),
+])
+def test_hosted_candidate_rejects_shard_attempts_outside_plan(cell, filename):
+    head, run_id = "a" * 40, 42
+    topology = release_ci.resolve_candidate_topology(candidate_root=REPO)
+    reports = {f"g2-rc-matrix-{name}.xml": "b" * 64 for name in topology.merge_cells}
+    with pytest.raises(release_ci.CandidateVerificationError, match="Invalid selected candidate shard attempts"):
+        release_ci.verify_ci_reports(
+            REPO, head=head, receipt=_report_receipt(head=head, run_id=run_id, reports=reports),
+            job_attempts=dict.fromkeys(topology.merge_cells.values(), 2),
+            topology=topology, required_cases=REPO / release_ci.REQUIRED_CASES_REL,
+            shard_attempts={cell: {filename: ["1"]}},
+        )
 
 
 @pytest.mark.parametrize("defect", ["unmapped", "wrong-sha", "wrong-attempt", "wrong-cell"])
@@ -886,6 +904,7 @@ def test_local_candidate_binds_every_suite_to_the_effective_merge(monkeypatch, f
     head, tested, run_id = "a" * 40, "b" * 40, 42
     flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
     flow.head = head
+    flow.repo = "owner/repo"
     path = release_ci.matrix_junit_paths(REPO)[0]
     cell = "windows-latest-py3.14"
     lane = "candidate-merge (windows-latest, 3.14)"
@@ -1525,6 +1544,7 @@ def test_local_candidate_verifier_returns_report_digests_on_success(tmp_path, mo
     monkeypatch.setattr(ev, "catalogs", lambda path: ([], set(), {}))
     flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
     flow.head = head
+    flow.repo = "owner/repo"
     flow.state_path = tmp_path / "state.json"
 
     def download(*args):

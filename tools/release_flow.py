@@ -1229,6 +1229,7 @@ class ReleaseFlow:
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
         required = self.required_jobs()
         latest: dict[str, str] = {}
+        executions: dict[str, tuple[str, ...] | None] = {}
         # A failed-only rerun keeps successful jobs from previous attempts.
         for number in range(attempt, 0, -1):
             pages = self.api(f"actions/runs/{run_id}/attempts/{number}/jobs", "--paginate", "--slurp")
@@ -1244,11 +1245,15 @@ class ReleaseFlow:
                     seen.add(name)
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
-                        producing = positive_id(job.get("run_attempt", number), "CI job attempt")
-                        if producing > number:
-                            raise FlowError(f"job {name!r} has invalid producing attempt {producing} in attempt {number}")
-                        attempts.setdefault(name, producing)
-            if required <= latest.keys():
+                        if (reported := job.get("run_attempt")) is not None:
+                            positive_id(reported, "CI job attempt")
+                        try:
+                            release_ci.record_job_attempt(job, number, executions, attempts)
+                        except (TypeError, ValueError) as exc:
+                            raise FlowError(str(exc)) from exc
+            if required <= latest.keys() and (
+                attempts is None or not any(executions[name] and attempts[name] > 1 for name in required)
+            ):
                 break
         return latest
 

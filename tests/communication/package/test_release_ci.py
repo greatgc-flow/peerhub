@@ -39,6 +39,7 @@ def job(name: str, **fields):
     ("retained-success", ""),
     ("unobserved", r"shard-1\.xml shard\.attempt '1' has no matching successful job"),
     ("failed", r"shard-1\.xml shard\.attempt '1' has no matching successful job"),
+    ("api", "could not read CI shard history"),
     ("future", r"shard\.attempt '3'"),
     ("run", r"shard\.run_id '43'"),
     ("sha", r"shard\.commit"),
@@ -63,7 +64,13 @@ def test_release_candidate_checks_producing_shard_attempt(monkeypatch, problem, 
     else:
         current.append(job(first_shard, id=1, run_attempt=1))
     rows = {f"{JOBS}/1/jobs": previous, f"{JOBS}/2/jobs": current}
-    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: rows[endpoint])
+
+    def github_rows(endpoint, _key):
+        if problem == "api":
+            raise subprocess.CalledProcessError(1, ["gh", "api", endpoint])
+        return rows[endpoint]
+
+    monkeypatch.setattr(release_ci, "github_rows", github_rows)
 
     report = ET.Element("testsuites")
     # The suite order is immaterial. For two equal-weight test cases, test_a is shard 1.
@@ -91,6 +98,80 @@ def test_release_candidate_checks_producing_shard_attempt(monkeypatch, problem, 
             [path], tested=SHA, run_id=42, job_attempts={merge_job: 2}, required_cases=manifest,
             merge_cells=topology.merge_cells, shard_plan=topology.plan, shard_history=history,
         ) == {path.name: hashlib.sha256(raw).hexdigest()}
+
+
+@pytest.mark.parametrize(("job_attempt_field", "rerun_suite_stamp"), [
+    ("omitted", "2"),
+    ("null", "2"),
+    ("listing", "1"),
+])
+def test_release_candidate_accepts_merge_only_rerun(monkeypatch, job_attempt_field, rerun_suite_stamp):
+    # Run 48675594002 on PR CI. The listings give carried-over jobs new IDs
+    # and repeat their timestamps. Use representative times for both listings.
+    run_id = 48675594002
+    tested = "b" * 40
+    topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)
+    merge_cells = {
+        cell: name.replace("candidate-merge", "windows-merge") for cell, name in topology.merge_cells.items()
+    }
+    rerun_merge = merge_cells["windows-latest-py3.15"]
+    reran = {rerun_merge, "ci-pass"}
+    required = release_ci.pr_tree_jobs(topology.plan)
+    example_shard = release_ci.shard_job_name("windows-latest", "3.14", 1)
+    previous = [
+        job(name, run_id=run_id, id=149612725477 if name == example_shard else 100 + index,
+            started_at="2026-12-10T11:00:00Z", completed_at="2026-12-10T11:03:00Z",
+            conclusion="failure" if name in reran else "success")
+        for index, name in enumerate(sorted(required))
+    ]
+    current = [
+        dict(row, id=149623791062 if row["name"] == example_shard else 200 + index)
+        for index, row in enumerate(previous)
+    ]
+    for row in current:
+        if row["name"] in reran:
+            row.update(started_at="2026-12-10T11:20:00Z", completed_at="2026-12-10T11:23:00Z",
+                       conclusion="success")
+    if job_attempt_field != "omitted":
+        for attempt, listing in enumerate((previous, current), 1):
+            for row in listing:
+                row["run_attempt"] = None if job_attempt_field == "null" else attempt
+    prefix = f"repos/{REPO}/actions/runs/{run_id}/attempts"
+    rows = {f"{prefix}/1/jobs": previous, f"{prefix}/2/jobs": current}
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: rows[endpoint])
+    monkeypatch.setattr(release_ci, "github_object", lambda _endpoint: {
+        "sha": tested, "parents": [{"sha": "c" * 40}, {"sha": SHA}],
+    })
+
+    resolved = release_ci._effective_run_job_attempts(
+        REPO, run(id=run_id, run_attempt=2, event="pull_request"), SHA, required, tested=tested,
+    )
+    assert resolved is not None
+    _, job_attempts = resolved
+    assert job_attempts == {name: 2 if name in reran else 1 for name in required}
+    history = release_ci.candidate_shard_history(REPO, run_id, tested, topology.plan, pr_tree=True)
+    reports = {}
+    for cell in merge_cells:
+        report = ET.Element("testsuites")
+        names = ci_platform.candidate_shard_filenames(topology.plan, cell)
+        assert history(cell, 2) == dict.fromkeys(names, frozenset({"1"}))
+        stamp = rerun_suite_stamp if merge_cells[cell] == rerun_merge else "1"
+        for index, name in enumerate(names, 1):
+            suite = ET.SubElement(report, "testsuite", name="monitor-timing" if name == "monitor-timing.xml" else "pytest")
+            props = ET.SubElement(suite, "properties")
+            for key, value in ci_platform._shard_bindings(tested, str(run_id), stamp, cell).items():
+                ET.SubElement(props, "property", name=key, value=value)
+            ET.SubElement(suite, "testcase", classname="tests.mod", name=f"test_{index}")
+        reports[Path(f"g2-rc-matrix-{cell}.xml")] = ET.tostring(report)
+
+    manifest = Path("required-cases.txt")
+    monkeypatch.setattr(Path, "is_file", lambda self: self == manifest or self in reports)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: reports[self])
+    monkeypatch.setattr(Path, "read_text", lambda *_a, **_kw: "tests/mod.py::test_1\n")
+    assert release_ci.verify_candidate_reports(
+        list(reports), tested=tested, run_id=run_id, job_attempts=job_attempts, required_cases=manifest,
+        merge_cells=merge_cells, shard_plan=topology.plan, shard_history=history,
+    ) == {path.name: hashlib.sha256(raw).hexdigest() for path, raw in reports.items()}
 
 
 @pytest.mark.parametrize("problem", [
