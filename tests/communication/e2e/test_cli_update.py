@@ -25,6 +25,7 @@ from peerhub.extensions.bridge_registry import DDL as SESSION_DDL, POINTER_DDL
 from peerhub.extensions.caller import host_id
 
 _PLAN_TIME = datetime(2026, 11, 22, 1, 2, 3, tzinfo=UTC)
+_POWERSHELL_STARTUP_TIMEOUT_S = 120
 
 
 def test_update_requires_exactly_one_mode(capsys, monkeypatch):
@@ -412,9 +413,22 @@ def _windows_powershell() -> str:
 
 
 def _run_printed_python(command: str) -> subprocess.CompletedProcess[str]:
+    is_windows = os.name == "nt"
     shell = ([_windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", f"{command}; exit $LASTEXITCODE"]
-             if os.name == "nt" else ["sh", "-c", command])
-    return subprocess.run(shell, capture_output=True, text=True, timeout=30, check=False)
+             if is_windows else ["sh", "-c", command])
+    # Cold Windows runners can spend well over 30 seconds starting PowerShell.
+    # Keep the allowance local to this subprocess; the POSIX shell stays bounded at 30 seconds.
+    timeout = _POWERSHELL_STARTUP_TIMEOUT_S if is_windows else 30
+    return subprocess.run(shell, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def test_printed_python_allows_cold_powershell_startup(monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: kwargs)
+
+    result = _run_printed_python("exit 0")
+
+    assert result["timeout"] == 120
 
 
 @pytest.mark.parametrize("db_name", ["core.db", "core.restore.tmp"])
