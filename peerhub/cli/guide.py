@@ -39,11 +39,11 @@ def render_guide() -> str:
         "Ask --response-out FILE? Read FILE. `peerhub result ID --full` uses receipt response_record_id.",
         "Mark a reply when you discard it as unusable. An unused but sound reply is not marked.",
         "OK% is an upper bound on usefulness and cannot establish correctness.",
-        f"Stop uncertain streams. See `peerhub explain {topics[4]}`.",
-        "`peerhub diag readiness`. Defer if no profile fits. Human watch: `peerhub monitor`.",
         *_topic_index([f"`peerhub explain {topic}`" for topic in (
             topics[2], topics[3], topics[1], topics[12], topics[6], "api-peers", "ask-timeouts")]),
         "Full index: `peerhub explain lessons`",
+        f"Stop uncertain streams. See `peerhub explain {topics[4]}`.",
+        "`peerhub diag readiness`. Defer if no profile fits. Human watch: `peerhub monitor`.",
     ])
 
 
