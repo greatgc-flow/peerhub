@@ -1,0 +1,1 @@
+- Monitor peer session rows name the lead of their latest in-scope ask (`@label`, actor JSON `lead`).

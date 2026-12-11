@@ -22,6 +22,7 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.monitor_queries import (
     EMPTY_SESSION_CURSOR, PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
     session_claim_states,
+    session_lead_keys,
 )
 from peerhub.extensions.monitor_sessions import (
     SessionPageError as SessionPageError,
@@ -395,8 +396,10 @@ def _current_version_facts(stored: dict[str, Any], sys_dir: Path | None) -> dict
 def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | None,
                     scope: str, now: float, active_handles: Collection[str], *,
                     claims: dict[str, str], running_leads: dict[str, bool | None], generations: dict[str, str | None],
+                    handle_leads: Mapping[str, str] | None = None,
                     lineage: tuple[str | None, str | None]) -> list[dict[str, Any]]:
     actors: list[dict[str, Any]] = []
+    owners: dict[str, dict[str, Any]] = {}
     for lead in (activity or {}).get("leads", []):
         session: dict[str, Any] = lead.get("session") or {}
         evidence: dict[str, Any] = session.get("_context_evidence") or {}
@@ -414,8 +417,9 @@ def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | N
             lead_liveness = "active" if running else "idle"
         else:
             lead_liveness = "retained" if alive is False else "unknown"
+        owners[lead["_key"]] = {"id": evidence_digest((scope, "lead", lead["_key"])), "label": lead.get("label")}
         actors.append({
-            "role": "lead", "id": evidence_digest((scope, "lead", lead["_key"])), "label": lead.get("label"),
+            "role": "lead", "id": owners[lead["_key"]]["id"], "label": lead.get("label"),
             "binding": {"provider": session.get("tool", lead.get("tool")), "model": session.get("model")},
             "state": session.get("state") or ("unknown" if session else "unregistered"),
             "used_tokens": used, "limit_tokens": limit,
@@ -435,8 +439,11 @@ def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | N
     for session in sessions:
         handle = session["handle"]
         in_scope = lineage_error is None and (generation is None or generations.get(handle) == generation)
-        actors.append(peer_session_actor(session, scope, now, running=handle in active_handles,
-                                         claim=claims.get(handle), in_scope=in_scope))
+        actor = peer_session_actor(session, scope, now, running=handle in active_handles,
+                                   claim=claims.get(handle), in_scope=in_scope)
+        owner = owners.get((handle_leads or {}).get(handle, ""))
+        actor["lead"] = dict(owner) if owner is not None else None
+        actors.append(actor)
     return sorted(actors, key=lambda actor: not (actor["activity"].get("running") or actor["activity"].get("alive")))
 
 
@@ -530,10 +537,13 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 output={}, errors={})
         claims = (context_activity or {}).pop("_session_claims", {})
         running_leads = (context_activity or {}).pop("_running_leads", {})
+        ask_leads = (context_activity or {}).pop("_session_leads", {})
         claim_states: dict[str, str] = {}
-        if "context" in output and claims and "sessions" not in errors:
+        handle_leads: dict[str, str] = {}
+        if "context" in output and (claims or ask_leads) and "sessions" not in errors:
             try:
                 claim_states = session_claim_states(conn, claims)
+                handle_leads = session_lead_keys(conn, ask_leads)
             except sqlite3.Error as exc:
                 if not no_bridge_monitor_tables(conn, exc):
                     errors["context"] = type(exc).__name__
@@ -639,6 +649,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             active_handles = session_page.get("active", ()) if session_page is not None else ()
             context_data["actors"] = _context_actors(
                 sessions, context_activity, actor_scope, now, active_handles, claims=claim_states, running_leads=running_leads,
+                handle_leads=handle_leads,
                 generations=(session_page or {}).get("generations", {}), lineage=workspace_generation(str(Path(db_path).resolve())),
             )
             context_data["lead_coverage"] = context_activity.get("leads_read") if context_activity else None

@@ -612,3 +612,26 @@ def test_retained_heading_reports_the_rows_the_live_view_loaded():
     whole = session_block({"actors": actors, "truncated": False, "retained_page": {"total": None, "lost": None}},
                           NOW, 100, False, None)
     assert whole is not None and whole.retained_heading() == "3 retained (1 LOST)"
+
+
+@pytest.mark.parametrize("width", [60, 100])
+def test_peer_session_rows_name_their_lead(width):
+    """#950: `@lead` follows the model when wide and the pair when narrow; a shared label gains the lead's `#id`;
+    a narrow row drops the suffix before it would cut its own label."""
+    from peerhub.cli.monitor_leads_view import session_block
+
+    def peer(key: str, label: str, owner: dict[str, Any] | None) -> dict[str, Any]:
+        return {"role": "peer", "id": key, "label": label, "state": "ACTIVE", "liveness": "active", "used_tokens": 12_000,
+                "limit_tokens": 200_000, "binding": {"model": "m1"}, "lead": owner}
+
+    leads = [{"role": "lead", "id": key, "label": "ops", "liveness": "idle"} for key in ("aaaa1111", "bbbb2222")]
+    owner = {"id": "aaaa1111", "label": "ops"}
+    actors = [*leads, peer("p1", "cx s1", owner), peer("p2", "cx " + "x" * 40, owner),
+              peer("p3", "ag s3", None), peer("p4", "cc s4", {"id": "cccc3333", "label": "solo"})]
+    block = session_block({"actors": actors}, NOW, width, False, None)
+    assert block is not None
+    rows = dict(block.shown)
+    assert rows["actor:p1"].endswith(("m1" if width == 100 else "12k/200k") + " @ops#aaaa")
+    assert rows["actor:p4"].endswith(" @solo") and "@" not in rows["actor:p3"]
+    assert rows["actor:p2"].endswith(" @ops#aaaa") is (width == 100)
+    assert all(cell_width(text) <= width for text in rows.values() if width == 60)

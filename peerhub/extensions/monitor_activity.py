@@ -396,6 +396,7 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
     built: list[dict[str, Any]] = []
     additional_running: list[dict[str, Any]] = []
     session_claims: dict[str, str] = {}
+    session_leads: dict[str, tuple[int, str]] = {}  # delivery -> (seq, lead key); the latest ask of a session wins
     running_leads: dict[str, bool | None] = {}
     local_callers: set[str] = set()
     tick = time.monotonic()
@@ -411,6 +412,8 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
             if gen_reason is None and r["wsgen_match"] and not r["sup"] and r["claim_generation"] == r["c_generation"]:
                 if local_lead and ask["lead"] is not None:
                     local_callers.add(ask["lead"]["key"])
+                if ask["lead"] is not None:
+                    session_leads[str(r["delivery_id"])] = (int(r["seq"]), ask["lead"]["key"])
                 if ask["state"] == "run":
                     session_claims[str(r["delivery_id"])] = "active"
                     if local_lead and ask["lead"] is not None:
@@ -455,6 +458,7 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
         "asks": asks,
         "_active_deliveries": [did for did in active_deliveries if did is not None],
         "_session_claims": session_claims,
+        "_session_leads": session_leads,
         "_running_leads": running_leads,
         "_local_callers": local_callers,
         "_run_health": {"run": sum(a["state"] == "run" for a in all_running),

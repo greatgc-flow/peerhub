@@ -412,3 +412,21 @@ def test_registered_lead_claim_requires_matching_process_domain(
                                  liveness=lambda *args: caller_alive)
     lead = next(actor for actor in frame["groups"]["context"]["data"]["actors"] if actor["role"] == "lead")
     assert (lead["activity"]["running"], lead["liveness"]) == (1, expected)
+
+
+def test_peer_actor_names_the_lead_of_its_latest_in_scope_ask(liveness_store):
+    """#950: a peer session row carries `lead: {id, label}` of the ask that used it, and null without caller evidence."""
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+
+    assert _peer_actor(liveness_store, read_at=liveness_store.clock.now())["lead"] is None
+    caller = {"v": 1, "tool": "cc", "session": "b" * 32, "label": "lead-a", "host": "h", "ns": "n",
+              "ask_pid": 1, "ask_created": 1.0, "cwd": "/private/lead-a"}
+    with liveness_store.cs.transaction() as conn:
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "SELECT delivery_id,stream_id,peer_id,'caller','STARTED',? FROM bridge_deliveries", (json.dumps(caller),))
+    frame = render_monitor_frame(liveness_store.db_path, ["activity", "context"], read_at=liveness_store.clock.now())
+    actors = frame["groups"]["context"]["data"]["actors"]
+    lead = next(actor for actor in actors if actor["role"] == "lead")
+    peer = next(actor for actor in actors if actor["role"] == "peer")
+    assert peer["lead"] == {"id": lead["id"], "label": "lead-a"}
+    assert "/private" not in json.dumps(peer)
