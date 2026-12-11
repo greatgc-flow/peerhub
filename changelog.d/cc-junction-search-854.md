@@ -1,0 +1,1 @@
+- cc lane briefs now warn that Grep and Glob may skip Windows directory junctions while Read still opens files behind them by path. A miss under a junction proves nothing: search the target path or Read a known file by path (#854). Tool behavior is unchanged.

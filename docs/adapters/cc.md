@@ -124,8 +124,12 @@ See [the Windows upgrade notes](../windows.md#upgrades-and-executable-locks) for
 
 ### Junctions in Windows worktrees
 
-Claude Code's Grep and Glob discovery may skip directory junctions on Windows.
-Do not infer that a skipped link is empty or that a search covered its target.
+Claude Code's Grep and Glob skip directory junctions when they recurse from a
+parent folder on Windows; passing the junction itself (or its target) as the
+search path works, and Read opens a file behind a junction by path (#854,
+reproduced 2026-12-12). The lane brief's TOOLS line says so. Do not infer that
+a skipped link is empty or that a search covered its target. Search the
+junction or its target path directly; otherwise Read a known file by path.
 For a review that needs linked content, ask the lead to provide the specific
 authorized files or an in-root snapshot packet with source paths and hashes.
 Read those files explicitly and state which paths were supplied. Keep the
