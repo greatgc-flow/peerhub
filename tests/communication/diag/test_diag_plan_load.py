@@ -45,9 +45,9 @@ def test_ram_unknown_and_low_and_checks_before_display_rounding():
 def test_format_line_is_one_short_line():
     line = L.format_load(L.load_snapshot({"cx": 1}, RESOURCES))
     assert line == (f"load: active 1 | cc 0 cx 1 ag 0 | free RAM {RAM:.1f} GB (min {L.MIN_FREE_RAM_GB}) | "
-                    f"CPU {BUSY}% of {CORES} (warn {L.CPU_BUSY_WARN_PCT}) | sampled now")
+                    f"CPU {BUSY}% of {CORES} cores (warn {L.CPU_BUSY_WARN_PCT}%) | sampled now")  # #877 e301
     other = L.format_load(L.load_snapshot({"ca": 1, "zz": 2}, L.ResourceSample()))
-    assert "ca 1" in other and "zz 2" in other and "free RAM ? GB" in other and "CPU ? of ?" in other
+    assert "ca 1" in other and "zz 2" in other and "free RAM ? GB" in other and "CPU ? of ? cores" in other
 
 
 def test_plan_json_and_text_carry_load(plan_store, capsys, monkeypatch):  # noqa: F811

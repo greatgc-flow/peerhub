@@ -213,7 +213,7 @@ def test_scoped_plan_explains_failed_capture_without_using_its_prior(monkeypatch
     assert expected_reason.replace("_", " ") in text and "80%" not in text
     assert ("last 24% aged" in text) == (expected is not None)
     if expected is not None:
-        assert "observed reset" in text and "next: unknown" in text
+        assert "observed reset" in text and "next: none known" in text
 
 
 def test_scoped_monitor_ages_own_prior_and_masks_foreign_prior(monkeypatch):
@@ -579,7 +579,7 @@ def test_plan_aged_refresh_hint_excludes_exhausted_or_elapsed_readings(left, ela
     decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
     footer = render_plan_text(decision, admission_lines=[]).splitlines()[-1]
     assert "all pool readings aged" not in footer
-    assert ("next: refresh cx X-7D" if elapsed == WEEK else "next: unknown") in footer
+    assert ("next: refresh cx X-7D" if elapsed == WEEK else "next: none known") in footer
 
 
 def test_elapsed_ag_pool_needs_a_refresh_even_with_unverified_profile_mappings():
@@ -612,11 +612,36 @@ def test_plan_empty_pick_guides_mapping_and_tier_without_unrelated_reset():
     assert "ALERT cx.standard: overdue -> peerhub monitor open rec-running" in lines
     assert lines[-2] == ("PICK  -  top tier 1, unverified mapping 1 | peerhub diag --plan --pick --tier top"
                          " | pool mappings: peerhub explain parallel-quota")
-    assert lines[-1] == "USABLE 0/2 profiles confirmed; next: unknown (top tier 1, unverified mapping 1)"
+    assert lines[-1] == "USABLE 0/2 profiles; next: none known (top tier 1, unverified mapping 1)"  # #877
     profiles["ag.standard"]["mapping"] = "verified"
     data = plan_data(report, {}, profile_facts=profiles)
     decision = plan_decision(data, frame=frame, admission={}, deferred_kinds=frozenset(), version="fixture")
     assert "next: ag G-7D resets in" in render_plan_text(decision, admission_lines=[]).splitlines()[-1]
+
+
+def test_plan_text_empty_pool_table_is_one_line_and_next_reads_as_none_known():
+    # #877 A1:diag-plan-text: no header over an empty table; the empty next step does not read "unknown".
+    from peerhub.cli.diag_plan_view import EMPTY_POOLS_LINE, plan_decision, render_plan_text
+
+    data = plan_data(_report(), {}, profile_facts={})
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    lines = render_plan_text(decision, admission_lines=[]).splitlines()
+    assert lines[-3:] == [EMPTY_POOLS_LINE, "PICK  -  no profiles in scope",
+                          "USABLE 0/0 profiles; next: none known (no profiles in scope)"]
+    assert not any("STATE" in line for line in lines)
+    assert decision["next"] == {"action": "unknown", "pool": None, "reason": "no profiles in scope"}  # JSON unchanged
+
+
+def test_plan_all_unknown_pool_list_wraps_within_the_width():
+    # #877 A1:diag-all e301: the collapsed unknown-pool list wraps at the plan width; every pool stays listed.
+    pools = [f"LONG-FAMILY-{index:02d}-7D" for index in range(12)]
+    facts = {f"ag.p{index}": {"pools": [pool]} for index, pool in enumerate(pools)}
+    out = render_plan(_report(), width=100, profile_facts=facts)
+    lines = out.splitlines()
+    assert any(line.startswith("unknown (refresh: peerhub observation refresh --peers ag): ") for line in lines)
+    assert len(", ".join(f"ag {pool}" for pool in pools)) > 100 and max(map(len, lines)) <= 100
+    joined = " ".join(out.split())
+    assert all(f"ag {pool}" in joined for pool in pools)
 
 
 def test_plan_next_reset_is_the_earliest_that_clears_a_profiles_blockers():
@@ -898,7 +923,7 @@ def test_limited_weekly_pool_combines_scoped_gates(parent_left, gate_left, gate_
     if winning_pool == gate:
         assert row["reason"] == f"{PLAN_GATE_TAG}: {gate} {gates[gate]['reason']}"
     assert {other_profile, other_account_pool}.isdisjoint(gates)
-    text = render_plan(report, profiles_by_pool=profiles, width=140)
+    text = render_plan(report, profiles_by_pool=profiles, width=400)  # one unwrapped line per collapsed group
     prefix = f"{expected_action}:" if expected_action in {"blocked", "rest"} else f"cc {child}  {expected_action}"
     line = next(line for line in text.splitlines() if line.startswith(prefix) and f"cc {child}" in line)
     assert f"limited by {parent}" in line and common["resource_pool_ref"] not in line

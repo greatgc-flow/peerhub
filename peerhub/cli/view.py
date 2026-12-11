@@ -235,7 +235,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     for group in (EXCLUDED_LABEL, "rest", "blocked", "stale", "unknown", "n/a"):
         if labels := collapsed.get(group):
             hint = " (refresh: peerhub observation refresh --peers " + " ".join(sorted(refresh[group])) + ")" if group in refresh else ""
-            lines.append(f"{group}{hint}: " + ", ".join(sorted(labels)))
+            lines.extend(_wrap(f"{group}{hint}: " + ", ".join(sorted(labels)), width))
     if groups:
         head = f"PEER POOL  ACTION  LEFT  PACE(pp)  {PLAN_BUDGET_COLUMN}  EXH / RESET"
         if any(facts.get(name, {}).get("mapping") == "unverified" for names in groups for name in names):
@@ -267,10 +267,10 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     credits, rules = plan_reset_credits(report, peers, profile_facts, profile_kinds)
     for credit in credits:
         payload = as_object(credit["payload"])
-        lines.append(format_reset_credits(credit["subject_ref"], payload.get("available_count"),
-                                          payload.get("nearest_expires_at"), credit["state"]))
+        lines.extend(_wrap(format_reset_credits(credit["subject_ref"], payload.get("available_count"),
+                                                payload.get("nearest_expires_at"), credit["state"]), width))
     lines.extend(early_restart_lines(diagnostic_early_restarts(report, peers), report.read_at, tz))
-    lines.extend(rules)
+    lines.extend(line for rule in rules for line in _wrap(rule, width))
     lines.extend(line for legend in left_step_legend(displayed_steps) for line in _wrap(legend, width))
     if load is not None:
         load_line = format_load(load, for_plan=True)

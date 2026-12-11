@@ -584,7 +584,6 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
         b"DB explicit ok\n"
         b"POOLS 0 [?]\n"
         b"no quota evidence\n"
-        b"quota: no reading\n"
         b"next: peerhub observation refresh\n"
     )
     snapshot = (
@@ -597,7 +596,7 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     expected = {
         "snapshot": terminal_frame,
         "redirected": terminal_frame + b"\n",
-        "finite": (frame + b"\n") * 2,
+        "finite": (frame + b"Coverage: complete\n\n") * 2,  # the freed row shows coverage at height 8
         "json": b'{"schema_version":"2.0","cycle":0,"phase":"initial","refresh":{"status":"NOT_STARTED"},"snapshot":'
                 + snapshot + b'}\n{"schema_version":"2.0","cycle":0,"phase":"complete","refresh":{"skipped":true},"snapshot":'
                 + snapshot + b"}\n",

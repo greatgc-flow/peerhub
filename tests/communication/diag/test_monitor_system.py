@@ -350,6 +350,29 @@ def test_gpu_vram_columns_align_with_unavailable_utilization():
     assert "100%" in first and "n/a" in second
 
 
+def test_gpu_rows_align_under_ram_and_the_heading_keeps_cpu():
+    # #877 A2 monitor-compact/expanded-pipe: GPU rows sat one column in while DISK sat under RAM;
+    # A2:monitor-scroll: a sampled CPU field that did not fit beside RAM left the (folded) heading without CPU.
+    from peerhub.cli.monitor_system_view import SYSTEM_INDENT, system_lines
+
+    data = {"ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 12, "disk_free_gb": 260, "disk_total_gb": 1900,
+            "gpus": [{"index": 0, "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
+                     {"index": 1, "utilization_pct": None, "vram_used_mib": 2048, "vram_total_mib": 16384}]}
+    wide = system_lines(data, 99)
+    assert wide[0].endswith("ok   CPU 12% [##.........|..] warn 80%")
+    assert wide[1] == f"{SYSTEM_INDENT}DISK 260/1900G free [###...................]"
+    assert wide[2] == (f"{SYSTEM_INDENT}GPU 0   72%  [#######...]   VRAM 8/12 GiB       "
+                       "GPU 1   n/a                 VRAM 2/16 GiB")
+    tty = system_lines(data, 79)
+    assert tty[0].endswith("ok   CPU 12% warn 80%") and tty[1].startswith(f"{SYSTEM_INDENT}DISK ")
+    assert tty[2] == f"{SYSTEM_INDENT}GPU0 72%  8/12GiB   GPU1 n/a  2/16GiB"
+    assert all(len(line) <= 79 for line in tty)
+    unread = system_lines({**data, "cpu_busy_pct": None}, 79)
+    assert unread[0].endswith("ok   CPU ?") and len(unread) == len(tty)
+    narrow = system_lines(data, 50)  # no SYSTEM heading: rows share the margin
+    assert narrow == ["RAM 6.6/32.0G  CPU 12%  DISK 260G", "GPU0 72%  8/12GiB   GPU1 n/a  2/16GiB"]
+
+
 def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch):
     import subprocess
     group_missing = monitor_system.system_group("fixture.db")
