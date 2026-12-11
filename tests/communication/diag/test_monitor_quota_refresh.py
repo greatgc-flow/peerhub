@@ -32,7 +32,7 @@ def _frame(items):
 @pytest.mark.parametrize("view", ["plain", "rich"])
 @pytest.mark.parametrize("width", [39, 100])
 @pytest.mark.parametrize("age,notice", [
-    (None, "quota: no reading"), (QUOTA_NOTICE_AGE_SECONDS, ""),
+    (None, "no quota evidence"), (QUOTA_NOTICE_AGE_SECONDS, ""),  # #877 e317: no rows, one missing-quota line
     (QUOTA_NOTICE_AGE_SECONDS + 1, "quota 1h old"), (5 * 3600, "quota 5h old"),
     (86400, "quota 1d old"), (8 * 86400, "quota: no reading"),
 ])
@@ -45,7 +45,9 @@ def test_stale_notice_and_refresh_command_are_separate_pool_notes(age, notice, v
             assert rows.count(notice) == 1
             command = "next: peerhub observation refresh"
             assert " ".join(rows[rows.index(notice) + 1:]).count(command) == 1
-            if notice != "quota: no reading":
+            if notice == "no quota evidence":
+                assert "quota: no reading" not in rows
+            elif notice != "quota: no reading":
                 assert command + " --peers cc" in " ".join(rows)
         else:
             assert "quota 1h old" not in rendered
@@ -456,7 +458,7 @@ def test_snapshot_and_diag_never_refresh_on_a_tty(monkeypatch, command):
     assert main(["--db", __file__, *command]) == 0
     expected = "Threats: unknown" if command == ["diag"] else "quota: no reading -> peerhub observation refresh"
     if command[0] == "monitor":
-        expected = "quota: no reading\nnext: peerhub observation refresh"
+        expected = "no quota evidence\nnext: peerhub observation refresh"  # #877 e317: one missing-quota line
     assert expected in terminal.getvalue()
 
 

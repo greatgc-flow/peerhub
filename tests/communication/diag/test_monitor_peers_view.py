@@ -565,24 +565,19 @@ def test_pr2_peers_footer_computes_age_with_fixed_clock(peers_frame):
     assert "(2026-10-16, 2d ago)" in rendered
 
 
-def test_pr2_peers_footer_clips_within_columns_minus_1(peers_frame):
-    """PR2.3: Footer line is fitted to width by ordinary clipping and stays within columns-1."""
+def test_pr2_peers_footer_wraps_within_columns_minus_1(peers_frame):
+    """PR2.3: Footer line wraps at word boundaries within columns-1; it is never cut (#877 e319)."""
     from peerhub.cli.monitor_layout import cell_width
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
-    # At width 40, entire line must stay within columns - 1 (<= 39)
-    rendered = render_grouped_frame(peers_frame, view="plain", width=40)
-    lines = rendered.splitlines()
-    footer_lines = [line for line in lines if "Model facts:" in line]
-    assert len(footer_lines) == 1
-    assert cell_width(footer_lines[0]) <= 39
-    assert footer_lines[0].endswith("…")
-
-    # At standard width 80, entire line must stay within columns - 1 (<= 79)
-    rendered_80 = render_grouped_frame(peers_frame, view="plain", width=80)
-    footer_80 = [line for line in rendered_80.splitlines() if "Model facts:" in line]
-    assert len(footer_80) == 1
-    assert cell_width(footer_80[0]) <= 79
+    for width in (40, 80):
+        lines = render_grouped_frame(peers_frame, view="plain", width=width).splitlines()
+        start = next(index for index, line in enumerate(lines) if line.startswith("Model facts:"))
+        stop = next(index for index, line in enumerate(lines) if line.endswith("claude: known ids"))
+        footer = lines[start:stop + 1]
+        assert len(footer) > 1 and all(cell_width(line) <= width - 1 for line in footer)
+        assert not any(line.endswith(("…", "~")) for line in footer)
+        assert "sources: codex debug models | agy models | claude: known ids" in " ".join(footer)
 
     # At standard width 120, entire line must stay within columns - 1 (<= 119)
     rendered_120 = render_grouped_frame(peers_frame, view="plain", width=120)

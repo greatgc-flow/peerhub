@@ -215,3 +215,19 @@ def test_expand_view_can_collapse_and_reopen_default_folds():
     view.handle("e")
     assert view.focus_id == "fold:retained" and len(view.paint().splitlines()) == 50
     assert not any(row.group == "retained" and row.kind == "row" for row in view.rows)
+
+
+def test_footer_names_a_detail_block_by_its_section_with_a_count():
+    # #877 A2:monitor-scroll e326: focus in `detail:usage` read `DETAIL:USAGE 0/5`.
+    rows = [*_doc(5), Row("head:system", "system", "heading", "SYSTEM RAM ?   CPU ?"),
+            Row("head:detail:usage", "detail:usage", "heading", "USAGE"),
+            Row("line:detail:usage:0", "detail:usage", "row", "cx.effort 3/3"),
+            Row("head:detail:pools", "detail:pools", "heading", "POOLS detail")]
+    view = ViewState(rows, height=6)
+    view.handle("end")
+    view.handle("up")
+    assert view.footer().startswith("USAGE 4/4 · rows ")
+    view.handle("end")
+    assert view.footer().startswith("POOLS 2/4 · rows ")  # a detail block counts as the section it details
+    view.handle("home")
+    assert view.footer().startswith("HEADER 1/4 · rows ")

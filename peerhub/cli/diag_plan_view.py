@@ -329,7 +329,12 @@ def _host_line(host: Mapping[str, Any]) -> str:
     return "  ".join(parts)
 
 
+EMPTY_POOLS_LINE = "POOL  none in scope"
+
+
 def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
+    if not pools:  # a header over no rows reads as a cut table
+        return [EMPTY_POOLS_LINE]
     labels = [("  " * pool["depth"]) + f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
               for pool in pools]
     width = max([len("POOL"), *map(len, labels)])
@@ -431,7 +436,7 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
         shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
         return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
     if step["action"] == "unknown":
-        return f"{count} confirmed; next: unknown ({step['reason']})"
+        return f"{count}; next: none known ({step['reason']})"
     pool = next(pool for pool in pools if pool["ref"] == step["pool"])
     label = f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
     reason = step["reason"]

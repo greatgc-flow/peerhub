@@ -50,9 +50,22 @@ def _gpu_card_narrow(gpu: dict[str, Any]) -> str:
     return f"GPU{idx} {pct_part}  {vram_part}"
 
 
-def _gpu_lines(data: dict[str, Any], width: int) -> list[str]:
+SYSTEM_INDENT = " " * len("SYSTEM ")  # continuation rows start under RAM
+
+
+def _gpu_lines(data: dict[str, Any], width: int, indent: str = SYSTEM_INDENT) -> list[str]:
+    """GPU rows aligned with the rows above them: under RAM after a SYSTEM heading, at the margin without one. A layout
+    that cannot keep the indent keeps its own one-space margin."""
     if "gpu_status" not in data and "gpus" not in data:
         return []
+    if indent:
+        shifted = _gpu_rows(data, width - len(indent) + 1)
+        if all(line.startswith(" ") for line in shifted):
+            return [indent + line[1:] for line in shifted]
+    return [line[1:] if not indent and line.startswith(" ") else line for line in _gpu_rows(data, width)]
+
+
+def _gpu_rows(data: dict[str, Any], width: int) -> list[str]:
     raw_gpus: object = data.get("gpus")
     gpus: list[dict[str, Any]] = (
         [cast(dict[str, Any], item) for item in cast(list[object], raw_gpus) if isinstance(item, dict)]
@@ -94,10 +107,11 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
     ram = f"RAM {state}"
     if free is not None and total is not None and total > 0:
         ram = f"RAM {free:.1f}/{total:.1f}G free {_bar(free / total, 22, mark=MIN_FREE_RAM_GB / total)} {state}"
-    cpu = "CPU ?"
+    cpu = cpu_short = "CPU ?"
     if (busy := finite_number(data.get("cpu_busy_pct"))) is not None:
         bar = _bar(busy / 100, 14, mark=CPU_BUSY_WARN_PCT / 100)
         cpu = f"CPU {busy:.0f}% {bar} warn {CPU_BUSY_WARN_PCT}%"
+        cpu_short = f"CPU {busy:.0f}% warn {CPU_BUSY_WARN_PCT}%"
     disk = "DISK ?"
     free = finite_number(data.get("disk_free_gb"))
     total = finite_number(data.get("disk_total_gb"))
@@ -116,6 +130,8 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
         disk = f"DISK {free:.0f}G" if free is not None else "DISK ?"
         base = [f"{ram}  {cpu}  {disk}"]
     else:
-        first = f"SYSTEM {ram}   {cpu}"
-        base = [first, f"       {disk}"] if cell_width(first) <= width else [f"SYSTEM {ram}", f"       {cpu}", f"       {disk}"]
-    return [*base, *_gpu_lines(data, width)]
+        # The SYSTEM heading keeps its CPU field (the only row a folded block shows): the bar goes before the field.
+        first = next((line for part in (cpu, cpu_short) if cell_width(line := f"SYSTEM {ram}   {part}") <= width), "")
+        base = ([first, f"{SYSTEM_INDENT}{disk}"] if first
+                else [f"SYSTEM {ram}", f"{SYSTEM_INDENT}{cpu}", f"{SYSTEM_INDENT}{disk}"])
+    return [*base, *_gpu_lines(data, width, SYSTEM_INDENT if base[0].startswith("SYSTEM") else "")]

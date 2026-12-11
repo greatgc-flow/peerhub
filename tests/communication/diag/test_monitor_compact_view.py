@@ -517,8 +517,9 @@ def test_missing_configured_pool_requests_refresh(compact_frame):
     assert "POOLS 0 [?]" in screen.splitlines() and "no quota evidence" in screen
     assert screen.count("peerhub observation refresh") == 1
     rich = render_grouped_frame(compact_frame).splitlines()  # P21: the head is a rule; the notes are the same lines
-    stale = "quota: no reading"
-    assert stale in rich[3:] and stale in screen.splitlines()[3:]
+    stale = "quota: no reading"  # #877 e317: `no quota evidence` already says it, so the frame prints one line
+    assert stale not in rich and stale not in screen.splitlines()
+    assert screen.splitlines()[3:5] == ["no quota evidence", "next: peerhub observation refresh"]
     assert rich[2].startswith("── POOLS 0 [?]") and rich[3:] == screen.splitlines()[3:]
     assert screen.splitlines()[-1].startswith("Guide: ")
     compact_frame["selected_groups"] = ["peers"]

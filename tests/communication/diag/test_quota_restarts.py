@@ -244,7 +244,10 @@ def test_plan_preserves_credit_expiry_order_and_sanitized_fields(store):
     legend, = data["reset_credit_legend"]
     displayed = render_plan(report)
     assert "cx reset credits: 2 available (nearest expiry 2026-12-03 21:01:16Z)" in displayed
-    assert legend in displayed and "next reset = use time + window length (X-7D, 2026-12-01 capture, #546)" in legend
+    # #877 e301: the reset-credit note wraps at the plan width instead of running past it
+    assert " ".join(legend.split()) in " ".join(displayed.split())
+    assert "next reset = use time + window length (X-7D, 2026-12-01 capture, #546)" in legend
+    assert len(legend) > 100 and max(map(len, displayed.splitlines())) <= 100
     assert "expiry 2026-12-03 21:01:16Z" in render_view(report, tz=timezone.utc)
     frame = monitor(conn, REDEEMED + 1)
     for expand in (False, True):

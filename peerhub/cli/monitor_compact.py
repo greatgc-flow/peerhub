@@ -61,6 +61,7 @@ COMPACT_MAX_LINES = 24
 COMPACT_MAX_BYTES = 8192
 # Design 08 D1: the frame's blocks in one order for every view; height is given back from the tail.
 BLOCK_ORDER = ("pools", "running", "actors", "recent", "system", "leads", "tokens")
+NO_READING_NOTE = quota_stale_line(None).partition(" -> ")[0]  # `quota: no reading`
 
 
 def _safe_refresh_warning_labels(value: object) -> list[str]:
@@ -366,8 +367,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     frame.pool_facts = [*pool_notices, *early_restart_lines(dict_items(capacity.get("early_restarts")), now + elapsed)]
     if as_dict(groups.get("capacity")).get("status") in {"FAILED", "ERROR"}:
         frame.pool_facts.insert(0, group_error(payload, "capacity"))
-    if not rows:
-        frame.pool_facts.insert(0, "no quota evidence")
+    if not rows:  # one missing-quota line: `quota: no reading` says the same (#877 e317)
+        frame.pool_facts = ["no quota evidence", *(fact for fact in frame.pool_facts if fact != NO_READING_NOTE)]
     omitted_notes = dict.fromkeys(f"{row['peer']} {row['pool']} {na_reason(row, row['reason'])}"
                                   for row in rows if row["state"] == QUOTA_NA and row["reason"] and not row["retired"])
     frame.pool_details["head:pools"] = (

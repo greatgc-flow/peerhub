@@ -34,6 +34,10 @@ HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP)
 _FOCUSABLE = {"heading", "row", "fold", "action"}
 
 
+def _section(group: str) -> str:
+    return group.removeprefix("detail:")
+
+
 class ViewState:
     def __init__(self, rows: Sequence[Row], height: int, *, load_more: Callable[[str], Any] | None = None,
                  build: Callable[[Mapping[str, bool]], Sequence[Row]] | None = None,
@@ -258,11 +262,12 @@ class ViewState:
 
     # -- painting ---------------------------------------------------------------------------------------------
     def footer(self) -> str:
-        heads = [row.group for row in self.rows if row.kind == "heading" and not row.group.startswith("detail:")]
-        groups = list(dict.fromkeys(heads))
+        # A `detail:<group>` block counts as its section: the footer names USAGE, never the raw DETAIL:USAGE key.
+        groups = list(dict.fromkeys(_section(row.group) for row in self.rows if row.kind == "heading"))
         focus = self.rows[self._index()] if self.rows else None
-        at = groups.index(focus.group) + 1 if focus and focus.group in groups else 0
-        label = (focus.group.upper() if focus else "")
+        section = _section(focus.group) if focus else ""
+        at = groups.index(section) + 1 if section in groups else 0
+        label = section.upper()
         first, last = self.top + 1, min(len(self.rows), self.top + self.body)
         return (f"{label} {at}/{len(groups)} · rows {first}–{last}/{len(self.rows)} · "
                 "Tab focus · Enter open · ↑↓ scroll · ? help")

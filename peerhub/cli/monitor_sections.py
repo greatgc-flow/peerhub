@@ -14,7 +14,6 @@ from peerhub.cli.monitor_layout import (
     compact_age,
     pack_fields,
     dict_items,
-    fit_text,
     format_count,
     format_bytes,
     omitted_rows,
@@ -164,7 +163,7 @@ def _field_table(fields: list[list[str]], names: Sequence[str], sep: str, width:
 
 
 def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
-    width, unicode, sep = style.width, style.unicode, style.sep
+    width, sep = style.width, style.sep
     bar, now = style.bar, style.now
     bounded, rich = style.bounded, style.rich
     read_at, elapsed_seconds = style.read_at, style.elapsed_seconds
@@ -291,8 +290,8 @@ def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
         if status in {"ok", "needs_recheck"} and checked:
             fact += f" (version check {checked[:10]})"
         facts.append(fact)
-    for fact in facts:
-        rows.extend(wrap_text(fact, max(1, width)) if rich else [fit_text(fact, width - 1, unicode)])
+    for fact in facts:  # wrapped, never cut: the source list is the fact (#877 e319)
+        rows.extend(wrap_text(fact, max(1, width if rich else width - 1)))
     return rows
 
 

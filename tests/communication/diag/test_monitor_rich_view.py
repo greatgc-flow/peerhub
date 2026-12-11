@@ -641,7 +641,7 @@ def test_a_never_refreshed_store_shows_the_no_evidence_wording_not_a_read_error(
     lines = plain(payload).splitlines()
     assert lines[0].endswith("| 0 alerts?") and "1 running" in lines[0]
     start = lines.index(f"{POOLS_HEAD} 0 [?]")
-    assert "quota: no reading" in lines[start + 1:]
+    assert "quota: no reading" not in lines  # #877 e317: one missing-quota line
     assert "no quota evidence" in lines[start + 1:]
     assert any(line.startswith("next: peerhub observation refresh") for line in lines[start + 1:])
     assert lines[1] == "DB env ok" and "/w/.peerhub/core.db" not in "\n".join(lines)

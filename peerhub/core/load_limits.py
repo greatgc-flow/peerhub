@@ -132,4 +132,4 @@ def format_load(load: Mapping[str, Any], *, for_plan: bool = False) -> str:
                      f"owner unknown {relations.get(UNKNOWN) or 0}")
     return (f"load: {active_label} {count(load['active'])}{split} | {peers} | "
             f"{flight}free RAM {ram} GB (min {load['ram_min_gb']}) | "
-            f"CPU {cpu} of {count(load['cpu_logical_cores'])} (warn {load['cpu_busy_warn_pct']}) | sampled now{ownership}")
+            f"CPU {cpu} of {count(load['cpu_logical_cores'])} cores (warn {load['cpu_busy_warn_pct']}%) | sampled now{ownership}")
