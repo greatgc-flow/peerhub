@@ -1,0 +1,1 @@
+- Resume an interrupted release re-cut even when the closed preparation PR's branch ref already points at the new cut, and search all pages of preparation PR history.

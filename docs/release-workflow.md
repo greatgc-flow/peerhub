@@ -121,7 +121,7 @@ main advances. The pinned commit must remain on main's first-parent history.
 On a newer checkout, the flow stops and reports the pinned SHA, recorded draft
 ID, and stale files. To abandon that cut and start again from the current
 commit, run `python -m tools.release_flow run --version X.Y.Z --abandon-stale`.
-For a closed unmerged preparation PR, the flag permits a re-cut only after its remote preparation branch has been deleted.
+For a closed unmerged preparation PR, the flag permits a re-cut. Delete the old remote preparation branch before re-cutting; if the branch points to the closed PR's head, the flow refuses. If a new preparation PR already exists, rerun without `--abandon-stale` to resume it.
 The flag archives the old state, live results and evidence under
 `.peerhub/work/release-flow/`. It deletes a release only after verifying the
 recorded ID belongs to an unpublished draft for that version at the old SHA.
