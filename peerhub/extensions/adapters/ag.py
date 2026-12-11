@@ -6,11 +6,14 @@ import math
 import re
 import string
 import sys
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
+from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
@@ -31,14 +34,12 @@ _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # #815: PowerShell treats curly quotes as ASCII quotes, so a curly quote could end a string the matcher saw as bare.
 # PowerShell also splits bare words on Unicode whitespace (NBSP, U+2000-U+200A, ...), takes Unicode dashes as
 # parameter prefixes and runs hashtable values in @{...}; bare words are therefore printable ASCII without @{}.
-# The class stays short because it repeats in every agy rule and argv is capped near 32k chars on Windows.
 _CURLY_QUOTES = "\u2018-\u201e"  # exactly U+2018-U+201E, all quote characters
 _POWERSHELL_BARE_EXTRA = "\x0b\x0c\x80-\U0010ffff@{}"
 _BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t{_POWERSHELL_BARE_EXTRA}"""  # the non-ASCII range covers the curly quotes
 _QUOTED_EXCLUDED = r'"$`%!\r\n' + _CURLY_QUOTES
 # #780: rg takes an explicit flag allowlist; every other flag is denied, including rg --pre,
-# -z/--search-zip and --hostname-bin, which run programs. Use positive regex syntax
-# for agy's command rules and keep them short: the settings payload shares ag's Windows argv budget with the prompt.
+# -z/--search-zip and --hostname-bin, which run programs. Use positive regex syntax for agy's command rules.
 # Quotes after an odd number of backslashes can be literal, so such quotes never match and cannot hide another
 # argument. Bare commas stay out because PowerShell splits a,b into two arguments.
 _QUOTED_ARG_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
@@ -186,7 +187,7 @@ _READ_ONLY_COMMAND_RULES = (
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
 )
 _WRITABLE_COMMAND_RULES = (
-    # One rule for both checks: the argument pattern is long and the payload shares the Windows argv budget.
+    # Both checks use the same argument pattern.
     f"command(regex:^python -m ({'|'.join(command.rpartition(' ')[2] for command in _CHECK_COMMANDS)}){_COMMAND_ARGS}$)",
     *_READ_ONLY_COMMAND_RULES,
 )
@@ -199,7 +200,7 @@ _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"
 _PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
 _WEB_RULES = ("read_url(*)", "search_web(*)")
-_SLUG_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+_SLUG_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
 # Provider-reported stops of a turn that are neither a refusal nor garbage: a transport break or a content stop
@@ -252,17 +253,52 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def check_windows_argv(argv: list[str], *, settings_json: str) -> None:
+def _permission_json(*, writable: bool, web: bool) -> str:
+    allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+    permissions = {"allow": allow}
+    if deny := _user_deny_rules(_user_settings_path()):
+        permissions["deny"] = deny
+    return json.dumps({"permissions": permissions}, separators=(",", ":"))
+
+
+def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
+    try:
+        directory.cleanup()
+    except Exception:
+        note("ag_settings_cleanup_failed", allocation=Path(directory.name).name)
+
+
+def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
+                      writable: bool, web: bool, note: Callable[..., None]) -> Path:
+    """Write permissions in a private directory owned by the invocation's cleanup stack."""
+    content = _permission_json(writable=writable, web=web)
+    try:
+        roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
+    except (OSError, RuntimeError) as exc:
+        raise PrespawnError("cannot resolve the ask workspace roots for the agy settings file") from exc
+    for locate in (tempfile.gettempdir, config_home):
+        try:
+            parent = Path(locate()).resolve()
+            if any(parent.is_relative_to(root) for root in roots):
+                continue
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory = tempfile.TemporaryDirectory(prefix="peerhub-ag-", dir=parent)
+            invocation.callback(_cleanup_settings, directory, note)
+            path = Path(directory.name) / "settings.json"
+            path.write_text(content, encoding="ascii")
+            return path
+        except (OSError, RuntimeError):
+            continue
+    raise PrespawnError("cannot write agy settings. To retry, set TEMP/TMP to a writable directory "
+                        "outside the ask workspace and all added roots")
+
+
+def check_windows_argv(argv: list[str]) -> None:
     if sys.platform != "win32":
         return
     limit = _CMD_ARGV_LIMIT if Path(argv[0]).suffix.lower() in {".cmd", ".bat"} else _WINDOWS_ARGV_LIMIT
-    if len(list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 <= limit - _WINDOWS_ARGV_SLACK:
-        return
-    settings = json.loads(settings_json)
-    if settings["permissions"].get("deny"):
-        raise PrespawnError(
-            f"deny list or prompt is too large for the Windows command line (agy user settings file {_user_settings_path()})"
-        )
+    if len(list2cmdline(argv).encode("utf-16-le", "surrogatepass")) // 2 > limit - _WINDOWS_ARGV_SLACK:
+        raise PrespawnError("agy command line exceeds the Windows launch limit")
 
 
 class AgSpec(common.ProviderSpec):
@@ -289,8 +325,7 @@ class AgSpec(common.ProviderSpec):
     }
     turn_args = ("--disable-slash-commands",)
     option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
-    # Prompt travels in argv: CreateProcess caps the command line at 32,767 chars, and the --settings grant rules take
-    # about 4.3k of it (pinned by test_ag_argv_with_a_max_prompt_fits_the_windows_command_line). POSIX: MAX_ARG_STRLEN.
+    # Leave room for other arguments under CreateProcess and POSIX MAX_ARG_STRLEN on the argv transport.
     max_prompt_bytes = 28_000 if sys.platform == "win32" else 120_000
 
     def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
@@ -354,7 +389,7 @@ class AgSpec(common.ProviderSpec):
     @classmethod
     def turn_argv(cls, model: str | None, effort: str | None, prompt: str | None, writable: bool,
                   vendor_session_id: str | None, *, options: frozenset[str], add_dirs: tuple[str, ...], web: bool,
-                  base: list[str] | None = None) -> list[str]:
+                  base: list[str] | None = None, settings_path: Path | None = None) -> list[str]:
         """Build a turn, checking the complete command when the launch base is supplied."""
         if prompt is not None and prompt.startswith("-"):
             prompt = "\n" + prompt
@@ -370,17 +405,12 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         for directory in add_dirs:
             a += ["--add-dir", directory]
-        allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
-        permissions = {"allow": allow}
-        if deny := _user_deny_rules(_user_settings_path()):
-            permissions["deny"] = deny
-        settings_json = json.dumps({"permissions": permissions}, separators=(",", ":"))
-        a += ["--settings", settings_json]
+        a += ["--settings", str(settings_path) if settings_path is not None else _permission_json(writable=writable, web=web)]
         if prompt is None:
             a += ["-p="]
         if base is not None:
             a = [*base, *a]
-            check_windows_argv(a, settings_json=settings_json)
+            check_windows_argv(a)
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:

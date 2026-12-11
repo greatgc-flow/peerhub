@@ -407,8 +407,14 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     from peerhub.extensions.runtime_contract import reply_evidence
 
     invocations = []
+    settings_paths = []
 
     def process(argv, **kwargs):
+        if kind == "ag":
+            assert argv[-2] == "--settings"
+            path = Path(argv[-1])
+            settings_paths.append(path)
+            argv = [*argv[:-1], path.read_text(encoding="ascii")]
         invocations.append((argv, kwargs))
         stdin = kwargs["stdin"]
         result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
@@ -462,6 +468,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
     assert launched() == launched(0)
+    if kind == "ag":
+        assert len(set(settings_paths)) == 3 and all(not path.parent.exists() for path in settings_paths)
     if kind == "cc":
         for _, options in invocations:
             child_env = options["env"]

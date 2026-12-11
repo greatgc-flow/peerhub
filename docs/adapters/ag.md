@@ -113,11 +113,8 @@ As a safeguard against provider changes, PeerHub copies `permissions.deny`
 unchanged from `~/.gemini/antigravity-cli/settings.json` into the per-ask settings
 alongside its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
-On Windows, PeerHub also refuses the ask if the deny list makes the inline
-settings exceed the budget for the full command line. The budget uses the
-8,191-character limit for `.cmd` and `.bat` launchers and the 32,767 UTF-16
-code-unit limit for executables, with room for launch overhead.
 An absent file leaves the ask with no extra deny rules.
+PeerHub passes `--settings` a file in a private `peerhub-ag-*` directory outside all workspace roots, trying the system temp directory first and the PeerHub config home second. A cleanup failure records the directory name.
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in

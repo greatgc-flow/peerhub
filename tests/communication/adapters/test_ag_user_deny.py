@@ -3,11 +3,10 @@ import json
 from pathlib import Path
 from subprocess import list2cmdline
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime, common, process
+from peerhub.extensions.adapters import CliRuntimeTarget, ag, ag_transport, cli_runtime
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.runtime_contract import PrespawnError
 
@@ -89,62 +88,27 @@ def test_invalid_settings_refuses_before_launch(
     ("agy.BAT", "stream", 8191),
 ], ids=["exe-argv", "cmd-argv", "bat-argv", "exe-stream", "cmd-stream", "bat-stream"])
 @pytest.mark.parametrize("over_budget", [False, True], ids=["at-limit", "over-limit"])
-def test_deny_argv_budget_boundary(
+def test_settings_path_argv_budget_boundary(
     monkeypatch: pytest.MonkeyPatch, launcher: str, transport: str, limit: int, over_budget: bool,
 ) -> None:
-    windows_sys = SimpleNamespace(platform="win32")
-    monkeypatch.setattr(ag, "sys", windows_sys)
-    decision = ag_transport.AgTransport(transport, "help", "1.5.27")
-    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", Mock(return_value=decision))
-    settings_path = Path("test-home") / ".gemini" / "antigravity-cli" / "settings.json"
-    monkeypatch.setattr(ag, "_user_settings_path", lambda: settings_path)
-    deny = ["read_file(\U0001f9ea)"]
-    monkeypatch.setattr(ag, "_user_deny_rules", lambda path: deny)
-    is_wrapper = launcher.lower().endswith((".cmd", ".bat"))
-    if is_wrapper and over_budget:
-        monkeypatch.setattr(cli_runtime, "check_argv", Mock(side_effect=AssertionError("size cap must run first")))
-    elif is_wrapper:
-        monkeypatch.setattr(process, "sys", windows_sys)
-    command = [rf"C:\Program Files\Antigravity CLI\{launcher}"]
-    target = CliRuntimeTarget("ag", Path.cwd(), command=command)
-    # JSON escapes the astral character in the deny rule. The same character in the inline prompt consumes two units.
-    record = SimpleNamespace(body="question \U0001f9ea")
-    spec = AgSpec()
-    prompt = common.render_prompt(record, [], tools=spec.brief_tools_for(writable=False))
+    monkeypatch.setattr(ag, "sys", SimpleNamespace(platform="win32"))
+    base = [f"C:/Program Files/Antigravity CLI/{launcher}", "🧪"]
+    settings = Path("ask state") / "settings.json"
 
-    def full_argv() -> list[str]:
-        options = target._launch_options
-        turn = (spec.stream_argv(None, None, options=options) if transport == "stream"
-                else spec.argv(None, None, prompt, options=options))
-        return [*command, *spec.launch_prefix(options=options), *turn]
+    def turn() -> list[str]:
+        return AgSpec.turn_argv(None, None, "question" if transport == "argv" else None, False, None,
+                                options=frozenset(), add_dirs=(), web=False, base=base, settings_path=settings)
 
-    initial_units = len(list2cmdline(full_argv()).encode("utf-16-le")) // 2
-    expected_units = limit - 64 + int(over_budget)
-    deny[0] = f"read_file(\U0001f9ea{'x' * (expected_units - initial_units)})"
-    argv = full_argv()
-    assert len(list2cmdline(argv).encode("utf-16-le")) // 2 == expected_units
-
-    class LaunchReached(Exception):
-        pass
-
-    bounded_process = Mock()
-    bounded_process.return_value.start.side_effect = LaunchReached
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", bounded_process)
+    argv = turn()
+    assert argv[argv.index("--settings") + 1] == str(settings)
+    units = len(list2cmdline(argv).encode("utf-16-le")) // 2
+    base[1] += "x" * (limit - 64 - units)
     if over_budget:
-        with pytest.raises(PrespawnError, match="deny list or prompt is too large") as error:
-            list(target.deliver("session", record, []))
-        assert str(settings_path) in str(error.value)
-        bounded_process.assert_not_called()
-    elif is_wrapper:
-        with pytest.raises(PrespawnError, match=r"argument contains characters unsafe for a \.cmd wrapper"):
-            list(target.deliver("session", record, []))
-        bounded_process.assert_not_called()
+        base[1] += "x"
+        with pytest.raises(PrespawnError, match="command line exceeds the Windows launch limit"):
+            turn()
     else:
-        with pytest.raises(LaunchReached):
-            list(target.deliver("session", record, []))
-        assert bounded_process.call_args.args[0] == argv
-        assert bounded_process.call_args.kwargs["stdin"] == (ag.encode_user_line(prompt) if transport == "stream" else None)
-        bounded_process.return_value.start.assert_called_once_with(suspended=False)
+        assert turn() == [*base, *argv[2:]]
 
 
 def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
