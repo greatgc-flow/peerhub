@@ -5,6 +5,7 @@ import pytest
 
 from peerhub.cli.app import main
 from peerhub.cli.review import run_review_summary
+from peerhub.extensions.batch import parse_review_receipt
 from tools import release_flow
 
 
@@ -35,7 +36,7 @@ def test_two_files_two_lines(monkeypatch, capsys):
 
 def test_second_review_invalid(monkeypatch, capsys):
     assert _summarize(monkeypatch, capsys, a=_review(95), b="malformed") == (
-        2, "", "review_format_invalid\n",
+        2, "", "[review_format_invalid] b:1: 'malformed'; next: expected VERDICT: AGREE or VERDICT: OBJECT\n",
     )
 
 
@@ -43,6 +44,58 @@ def test_empty_findings(monkeypatch, capsys):
     assert _summarize(monkeypatch, capsys, r=_review(95) + "\n") == (
         0, "r VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\n", "",
     )
+
+
+@pytest.mark.parametrize("review", [
+    "```\n" + _review(95) + "\n```\n",
+    "```text\n" + _review(95) + "\n```",
+    _review(95, _EMPTY.replace("SAFETY: none", "SAFETY:\nnone")),
+])
+def test_summary_accepts_review_variants(monkeypatch, capsys, review):
+    assert _summarize(monkeypatch, capsys, r=review) == (
+        0, "r VERDICT AGREE SCORE 95 SAFETY 0 PRE 0 EDGE 0\n", "",
+    )
+
+
+def test_batch_receipt_still_requires_an_unfenced_frame():
+    body = "SAFETY:\n- blocker"
+    frame = _review(95, body)
+    assert parse_review_receipt(frame) == ("AGREE", 95, body, True)
+    assert parse_review_receipt(f"```\n{frame}\n```") is None
+
+
+@pytest.mark.parametrize(("review", "location", "expected"), [
+    (_review(95).replace("AGREE", "APPROVE"), "1: 'VERDICT: APPROVE'", "VERDICT: AGREE or VERDICT: OBJECT"),
+    ("```\n" + _review(95).replace("95/100", "8/10") + "\n```", "3: 'SCORE: 8/10'",
+     "SCORE: N/100 (integer N from 0 to 100)"),
+    ("```\n" + _review(95), "9: <end of file>", "a closing ``` on its own line"),
+    ("```\n" + _review(95) + "\n```\nextra", "10: 'extra'", "end of file after the closing ```"),
+    (_review(95, _EMPTY.replace("SAFETY: none", "SAFETY:\nnone\n- finding")), "6: '- finding'",
+     "PRE-EXISTING: none or PRE-EXISTING: followed by findings"),
+    (_review(95).removesuffix("\nEND REPORT"), "7: <end of file>", "END REPORT"),
+    (_review(95, _EMPTY.replace("EDGE: none", "EDGE:\n- **VERDICT: AGREE**")),
+     "7: '- **VERDICT: AGREE**'", "a finding without a nested review marker"),
+])
+def test_summary_reports_source_line(monkeypatch, capsys, review, location, expected):
+    assert _summarize(monkeypatch, capsys, r=review) == (
+        2, "", f"[review_format_invalid] r:{location}; next: expected {expected}\n",
+    )
+
+
+def test_summary_unreadable_file(monkeypatch, capsys):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(Path, "read_text", missing)
+    assert run_review_summary(["missing.txt"]) == 2
+    assert capsys.readouterr() == (
+        "", "[review_format_invalid] missing.txt: cannot read review; next: provide a readable UTF-8 review file\n",
+    )
+
+
+def test_summary_requires_paths(capsys):
+    assert run_review_summary([]) == 2
+    assert capsys.readouterr() == ("", "[invalid_arguments] next: provide at least one review path\n")
 
 
 def test_mixed_findings(monkeypatch, capsys):
@@ -109,15 +162,19 @@ def test_review_summary_rejects_duplicate_sha_lines(monkeypatch, capsys):
     body = f"{_EMPTY}\nReviewed-SHA: {'b' * 40}\nReviewed-SHA: {sha}"
     monkeypatch.setattr(Path, "read_text", lambda path, **kw: _review(95, body))
     assert main(["review", "summary", "unused", "--expect-sha", sha]) == 2
-    assert capsys.readouterr() == ("", "review_format_invalid\n")
+    assert capsys.readouterr() == ("", f"[review_format_invalid] unused:8: 'Reviewed-SHA: {sha}'; next: expected END REPORT\n")
 
 
 def test_review_score_out_of_range(monkeypatch, capsys):
-    assert _summarize(monkeypatch, capsys, r=_review(101)) == (2, "", "review_format_invalid\n")
+    assert _summarize(monkeypatch, capsys, r=_review(101)) == (
+        2, "", "[review_format_invalid] r:2: 'SCORE: 101/100'; next: expected SCORE: N/100 (integer N from 0 to 100)\n",
+    )
 
 
 def test_malformed_review(monkeypatch, capsys):
-    assert _summarize(monkeypatch, capsys, r="SCORE: 95/100") == (2, "", "review_format_invalid\n")
+    assert _summarize(monkeypatch, capsys, r="SCORE: 95/100") == (
+        2, "", "[review_format_invalid] r:1: 'SCORE: 95/100'; next: expected VERDICT: AGREE or VERDICT: OBJECT\n",
+    )
 
 
 @pytest.mark.parametrize("body", [
@@ -129,7 +186,9 @@ def test_malformed_review(monkeypatch, capsys):
     "SAFETY:\n  orphan continuation\n- item\nPRE-EXISTING: none\nEDGE: none",
 ])
 def test_invalid_findings(monkeypatch, capsys, body):
-    assert _summarize(monkeypatch, capsys, r=_review(95, body)) == (2, "", "review_format_invalid\n")
+    rc, out, err = _summarize(monkeypatch, capsys, r=_review(95, body))
+    assert (rc, out) == (2, "")
+    assert err.startswith("[review_format_invalid] r:") and "; next: expected " in err
 
 
 def test_pyright_zero_at_column_zero():

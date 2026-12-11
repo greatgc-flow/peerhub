@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from peerhub.extensions.batch import parse_review_receipt
+from peerhub.extensions.batch import ReviewFormatError, parse_review_lines
 
 _CATEGORIES = ("SAFETY", "PRE-EXISTING", "EDGE")
 _ITEM = re.compile(r"(?:- |[0-9]+\. )[ \t]*\S")
@@ -21,48 +21,67 @@ def _reviewed_sha(text: str) -> str | None:
     return match.group(1).lower() if match else None
 
 
-def _parse_findings(report: str) -> tuple[list[int], str | None] | None:
-    lines = iter(report.split("\n"))
-    line = next(lines, None)
+def _parse_findings(report: str, *, require_sha: bool) -> tuple[list[int], str | None]:
+    lines = report.split("\n")
+    index = 0
     counts: list[int] = []
     for category in _CATEGORIES:
+        line = lines[index] if index < len(lines) else None
         if line == f"{category}: none":
             counts.append(0)
-            line = next(lines, None)
+            index += 1
             continue
         if line != f"{category}:":
-            return None
+            raise ReviewFormatError(3 + index, f"{category}: none or {category}: followed by findings")
 
+        index += 1
+        if index < len(lines) and lines[index].strip(" \t") == "none":
+            counts.append(0)
+            index += 1
+            continue
         count = 0
-        line = next(lines, None)
-        while line is not None:
+        while index < len(lines):
+            line = lines[index]
             if _ITEM.match(line):
                 count += 1
             elif not (count and line.startswith((" ", "\t"))):
                 break
-            line = next(lines, None)
+            index += 1
         if count == 0:
-            return None
+            raise ReviewFormatError(3 + index, "none, - <finding>, or 1. <finding>")
         counts.append(count)
-    return (counts, line) if next(lines, None) is None else None
+    trailer = lines[index] if index < len(lines) else None
+    if trailer is not None:
+        if not _SHA.fullmatch(trailer) and not (require_sha and trailer.lower().startswith("reviewed-sha:")):
+            raise ReviewFormatError(3 + index, "Reviewed-SHA: <commit SHA> or END REPORT")
+        if index + 1 < len(lines):
+            raise ReviewFormatError(4 + index, "END REPORT")
+    return counts, trailer
 
 
-def _summary(path: str | Path, *, require_sha: bool) -> tuple[str, int, int, int, int, str, str | None] | None:
+def _summary(path: str | Path, *, require_sha: bool) -> tuple[str, int, int, int, int, str, str | None]:
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return None
-    receipt = parse_review_receipt(text)
-    if receipt is None:
-        return None
-    verdict, score, report, _ = receipt
-    findings = _parse_findings(report)
-    if findings is None:
-        return None
-    counts, trailer = findings
-    if trailer is not None and not _SHA.fullmatch(trailer):
-        if not (require_sha and trailer.lower().startswith("reviewed-sha:")):
-            return None
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path}: cannot read review; next: provide a readable UTF-8 review file") from exc
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n").split("\n")
+    offset = 0
+    frame = lines
+    try:
+        if re.fullmatch(r"```[\w-]*", lines[0]):
+            if "```" not in lines[1:]:
+                raise ReviewFormatError(len(lines), "a closing ``` on its own line")
+            closing = lines.index("```", 1)
+            if closing != len(lines) - 1:
+                raise ReviewFormatError(closing + 1, "end of file after the closing ```")
+            offset = 1
+            frame = lines[1:-1]
+        verdict, score, report, _ = parse_review_lines(frame)
+        counts, trailer = _parse_findings(report, require_sha=require_sha)
+    except ReviewFormatError as exc:
+        index = exc.index + offset
+        found = repr(lines[index]) if index < len(lines) else "<end of file>"
+        raise ValueError(f"{path}:{index + 1}: {found}; next: expected {exc}") from exc
     safety, pre, edge = counts
     match = _REVIEWED_SHA_LINE.fullmatch(trailer or "")
     sha = match.group(1).lower() if match else None
@@ -90,17 +109,19 @@ def run_review_summary(
 
     summaries: list[tuple[str, int, int, int, int, str, str | None]] = []
     for path in paths:
-        summary = _summary(path, require_sha=expect_sha is not None)
-        if summary is None:
-            break
+        try:
+            summary = _summary(path, require_sha=expect_sha is not None)
+        except ValueError as exc:
+            print(f"[review_format_invalid] {exc}", file=sys.stderr)
+            return 2
         reviewed_sha = summary[-1]
         if expect_sha is not None and reviewed_sha != expect_sha:
             reason = f"found {reviewed_sha}" if reviewed_sha else "missing or invalid Reviewed-SHA line"
             print(f"[review_sha_unverified] {path}: expected Reviewed-SHA {expect_sha}, {reason}", file=sys.stderr)
             return 2
         summaries.append(summary)
-    if not summaries or len(summaries) != len(paths):
-        print("review_format_invalid", file=sys.stderr)
+    if not summaries:
+        print("[invalid_arguments] next: provide at least one review path", file=sys.stderr)
         return 2
     if json_output:
         print(json.dumps([dict(path=path, score=score, safety=safety, pre=pre, edge=edge,

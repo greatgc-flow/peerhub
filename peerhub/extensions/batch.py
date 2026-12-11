@@ -757,7 +757,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
 
 
 RECEIPT_MAX_TASKS = 8
-_REVIEW_FRAME = re.compile(r"VERDICT: (AGREE|OBJECT)\nSCORE: (0|[1-9][0-9]?|100)/100\nREPORT\n(.+?)\nEND REPORT\n?", re.DOTALL)
+_REVIEW_SCORE = re.compile(r"SCORE: (0|[1-9][0-9]?|100)/100")
 _REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IGNORECASE)
 _REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s*)*")
 _REVIEW_BLOCKER = re.compile(r"(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
@@ -774,15 +774,44 @@ def _review_blocker(heading: str) -> bool:
     return _REVIEW_BLOCKER.match(heading) is not None and _REVIEW_CLEAR.fullmatch(heading) is None
 
 
+class ReviewFormatError(ValueError):
+    def __init__(self, index: int, expected: str):
+        super().__init__(expected)
+        self.index = index
+
+
+def parse_review_lines(lines: list[str]) -> tuple[str, int, str, bool]:
+    if not lines or lines[0] not in ("VERDICT: AGREE", "VERDICT: OBJECT"):
+        raise ReviewFormatError(0, "VERDICT: AGREE or VERDICT: OBJECT")
+    score = _REVIEW_SCORE.fullmatch(lines[1]) if len(lines) > 1 else None
+    if score is None:
+        raise ReviewFormatError(1, "SCORE: N/100 (integer N from 0 to 100)")
+    if len(lines) < 3 or lines[2] != "REPORT":
+        raise ReviewFormatError(2, "REPORT")
+
+    blocked = False
+    for index in range(3, len(lines)):
+        if lines[index] == "END REPORT":
+            report = "\n".join(lines[3:index])
+            if not report.strip():
+                raise ReviewFormatError(3, "a nonempty report")
+            if index + 1 != len(lines):
+                raise ReviewFormatError(index + 1, "end of file after END REPORT")
+            return lines[0].removeprefix("VERDICT: "), int(score[1]), report, blocked
+        for part in lines[index].splitlines():
+            heading = _review_line(part)
+            if _REVIEW_MARKER.match(heading):
+                raise ReviewFormatError(index, "a finding without a nested review marker")
+            blocked |= _review_blocker(heading)
+    raise ReviewFormatError(len(lines), "END REPORT")
+
+
 def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
-    match = _REVIEW_FRAME.fullmatch(response.replace("\r\n", "\n").replace("\r", "\n"))
-    if match is None:
+    text = response.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        return parse_review_lines(text.removesuffix("\n").split("\n"))
+    except ReviewFormatError:
         return None
-    verdict, score, report = match.groups()
-    lines = [_review_line(line) for line in report.splitlines()]
-    if not report.strip() or any(_REVIEW_MARKER.match(line) for line in lines):
-        return None
-    return verdict, int(score), report, any(_review_blocker(line) for line in lines)
 
 
 def receipt_scope(result: Mapping[str, Any], *, expected: bool = False) -> str:
