@@ -92,6 +92,9 @@ they run in plan mode. `--writable` selects `--mode accept-edits`, which grants 
 pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
+Since agy 1.5.24, `accept-edits` and `auto` still protect `.git`, `.env` and
+`~/.gemini` and honor user Ask rules. In agy 1.5.27 print mode (`-p`), a
+`PreToolUse` hook that returns ask or deny blocks the tool.
 
 PeerHub supplies search, file listing, Git display and an exact `gh --version` allow rule in both modes.
 Use `rg` without a path argument. Use `rg -g GLOB TERM` to narrow search and
@@ -100,16 +103,21 @@ Git paths must be relative to the workspace, with no glob, drive, leading slash 
 `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 
-On agy 1.5.27, per-ask `--settings` replaces the user's permission lists. PeerHub
-copies `permissions.deny` unchanged from `~/.gemini/antigravity-cli/settings.json`
-and uses only its own allow rules. An unreadable or invalid settings file,
+On agy 1.5.27, per-ask `--settings` replaces the user's allow list, but user deny
+rules still apply. On 2026-12-10, agy denied `rg -n "B2.."` even on PeerHub
+0.38.0, before PeerHub copied denies. In the paired control, agy denied
+`rg -n "B2.." -g FILE .` under the user's rule against `..` and ran
+`rg -n "B2" -g FILE .`. [Live checks in issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
+
+As a safeguard against provider changes, PeerHub copies `permissions.deny`
+unchanged from `~/.gemini/antigravity-cli/settings.json` into the per-ask settings
+alongside its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
 On Windows, PeerHub also refuses the ask if the deny list makes the inline
 settings exceed the budget for the full command line. The budget uses the
 8,191-character limit for `.cmd` and `.bat` launchers and the 32,767 UTF-16
 code-unit limit for executables, with room for launch overhead.
 An absent file leaves the ask with no extra deny rules.
-[Issue #884](https://github.com/greatgc-flow/peerhub/issues/884)
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
