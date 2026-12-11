@@ -250,29 +250,142 @@ def _report_receipt(*, head, run_id, reports, source=None):
     return receipt
 
 
-@pytest.mark.parametrize(("prepared_attempt", "attempt", "has_files", "download_ok", "result"), [
-    pytest.param(1, 1, "true", False, "blocked", id="first-plan-download-fails"),
-    pytest.param(1, 2, "true", True, "blocked", id="publish-only-retry"),
-    pytest.param(1, 2, "false", True, "blocked", id="stale-no-op"),
-    pytest.param(2, 2, "true", True, "upload", id="retry-with-preparation"),
-    pytest.param(2, 2, "false", True, "no-op", id="verified-no-op"),
+@pytest.mark.parametrize(("prepared_attempt", "attempt", "bound_attempt", "has_files", "download_ok", "result"), [
+    pytest.param(1, 1, 1, "true", False, "blocked", id="first-plan-download-fails"),
+    pytest.param(1, 2, 1, "true", True, "upload", id="publish-only-retry"),
+    pytest.param(1, 2, 1, "false", True, "no-op", id="publish-only-verified-no-op"),
+    pytest.param(2, 2, 1, "true", True, "blocked", id="superseded-plan-id"),
+    pytest.param(2, 2, 2, "true", True, "upload", id="retry-with-preparation"),
+    pytest.param(2, 2, 2, "false", True, "no-op", id="verified-no-op"),
 ])
-def test_publish_requires_current_upload_plan(prepared_attempt, attempt, has_files, download_ok, result):
+def test_publish_requires_current_upload_plan(prepared_attempt, attempt, bound_attempt, has_files, download_ok, result):
     jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
     prepare, publish = jobs["prepare-upload"], jobs["publish"]
     marker = next(step for step in prepare["steps"] if step.get("id") == "upload-plan")
-    download = publish["steps"][0]
-    plan_name = marker["with"]["name"].replace("${{ github.run_attempt }}", str(prepared_attempt))
-    required = download["with"]["name"].replace("${{ github.run_attempt }}", str(attempt))
+    guard, download = publish["steps"][0], publish["steps"][1]
+    assert "if" not in guard and not guard.get("continue-on-error")
+    assert marker["with"]["name"] == "pypi-plan-${{ github.run_attempt }}"
+    assert not marker["with"].get("overwrite")
+    assert prepare["outputs"]["plan-artifact-id"] == "${{ steps.upload-plan.outputs.artifact-id }}"
+    assert download["with"]["artifact-ids"] == "${{ needs.prepare-upload.outputs.plan-artifact-id }}"
+    assert "name" not in download["with"]
     assert "if" not in marker and "if" not in download
     assert not download.get("continue-on-error")
     assert marker["with"]["if-no-files-found"] == "error"
     condition = publish["steps"][-1]["if"]
     assert condition == "needs.prepare-upload.outputs.has-files == 'true'"
+    produced_id = f"plan-{prepared_attempt}"
+    requested_id = f"plan-{bound_attempt}"
     observed = "blocked"
-    if plan_name == required and download_ok:
+    if attempt >= prepared_attempt and produced_id == requested_id and download_ok:
         observed = "upload" if has_files == "true" else "no-op"
     assert observed == result
+
+
+@pytest.mark.parametrize(("plan_id", "has_files", "package_id", "passes"), [
+    ("", "true", "22", False),
+    ("", "false", "", False),
+    ("   ", "true", "22", False),
+    ("0", "true", "22", False),
+    ("11", "true", "", False),
+    ("11", "true", "   ", False),
+    ("11", "true", "0", False),
+    ("11", "", "22", False),
+    ("11", "maybe", "22", False),
+    ("11", "false", "", True),
+    ("11", "true", "22", True),
+])
+def test_publish_rejects_empty_preparation_artifact_ids_before_downloads(plan_id, has_files, package_id, passes):
+    publish = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]["publish"]
+    guard, plan_download, package_download, upload = publish["steps"]
+    assert guard["shell"] == "bash" and "uses" not in guard
+    assert "if" not in guard and not guard.get("continue-on-error")
+    assert "${{" not in guard["run"]
+    assert guard["env"] == {
+        "HAS_FILES": "${{ needs.prepare-upload.outputs.has-files }}",
+        "PACKAGE_ARTIFACT_ID": "${{ needs.prepare-upload.outputs.artifact-id }}",
+        "PLAN_ARTIFACT_ID": "${{ needs.prepare-upload.outputs.plan-artifact-id }}",
+    }
+    assert plan_download["uses"].startswith("actions/download-artifact@")
+    assert package_download["uses"].startswith("actions/download-artifact@")
+    assert upload["uses"].startswith("pypa/gh-action-pypi-publish@")
+
+    script = guard["run"]
+    plan_pattern = re.search(r'\[\[\s*"\$PLAN_ARTIFACT_ID"\s*=~\s*(\S+)\s*\]\]', script)
+    pkg_pattern = re.search(r'\[\[\s*"\$PACKAGE_ARTIFACT_ID"\s*=~\s*(\S+)\s*\]\]', script)
+    assert plan_pattern is not None and pkg_pattern is not None
+    assert 'if [[ "$HAS_FILES" == true ]]; then' in script
+    assert 'elif [[ "$HAS_FILES" != false ]]; then' in script
+    ok = (
+        bool(re.fullmatch(plan_pattern.group(1), plan_id))
+        and has_files in {"true", "false"}
+        and (has_files == "false" or bool(re.fullmatch(pkg_pattern.group(1), package_id)))
+    )
+    assert ok is passes
+
+
+def test_publish_artifact_downloads_survive_failed_job_reruns():
+    jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
+
+    def upstream_jobs(job_name: str) -> set[str]:
+        seen: set[str] = set()
+        stack = list(jobs[job_name].get("needs", []))
+        while stack:
+            need = stack.pop()
+            if need not in seen:
+                seen.add(need)
+                stack.extend(jobs[need].get("needs", []))
+        return seen
+
+    uploads_by_job = {
+        name: [step for step in job.get("steps", []) if step.get("uses", "").startswith("actions/upload-artifact@")]
+        for name, job in jobs.items()
+    }
+    for job_name, steps in uploads_by_job.items():
+        for step in steps:
+            artifact_name = str(step["with"]["name"])
+            if "github.run_attempt" in artifact_name:
+                assert not step["with"].get("overwrite"), (
+                    f"{job_name} attempt-suffixed artifact {artifact_name!r} must stay immutable"
+                )
+
+    for job_name, job in jobs.items():
+        ancestors = upstream_jobs(job_name)
+        for step in job.get("steps", []):
+            if not step.get("uses", "").startswith("actions/download-artifact@"):
+                continue
+            with_args = step["with"]
+            for key in ("name", "pattern", "artifact-ids"):
+                assert "github.run_attempt" not in str(with_args.get(key, "")), (
+                    f"{job_name} downloads {key}={with_args.get(key)!r} with github.run_attempt"
+                )
+            if "run-id" in with_args:
+                continue
+            if "artifact-ids" in with_args:
+                match = re.fullmatch(r"\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}",
+                                     with_args["artifact-ids"])
+                assert match is not None, f"{job_name} must bind artifact-ids from a producer output"
+                producer, output_name = match.groups()
+                assert producer in job.get("needs", []), f"{job_name} must need producer {producer}"
+                output_expr = jobs[producer].get("outputs", {}).get(output_name, "")
+                step_match = re.fullmatch(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.artifact-id\s*\}\}", output_expr)
+                assert step_match is not None, f"{producer}.outputs.{output_name} must export upload artifact-id"
+                upload_id = step_match.group(1)
+                assert any(up.get("id") == upload_id for up in uploads_by_job[producer])
+            elif "name" in with_args:
+                target = with_args["name"]
+                producers = [up for anc in ancestors for up in uploads_by_job[anc] if up["with"]["name"] == target]
+                assert producers, f"{job_name} downloads unknown artifact {target!r}"
+                assert all(up["with"].get("overwrite") is True for up in producers)
+            else:
+                pattern = with_args["pattern"]
+                assert pattern.endswith("*"), f"{job_name} unexpected download pattern {pattern!r}"
+                prefix = pattern[:-1]
+                producers = [up for anc in ancestors for up in uploads_by_job[anc]
+                             if str(up["with"]["name"]).startswith(prefix)]
+                assert producers, f"{job_name} pattern {pattern!r} matches no upstream uploads"
+                assert all("github.run_attempt" not in str(up["with"]["name"]) and up["with"].get("overwrite") is True
+                           for up in producers)
 
 
 def test_publish_preserves_gates_and_deduplicates_upload():
@@ -287,8 +400,11 @@ def test_publish_preserves_gates_and_deduplicates_upload():
         name for name, job in wf["jobs"].items()
         if job.get("permissions", wf["permissions"]).get("id-token") == "write"
     } == {"publish"}
-    assert all("run" not in step for step in publish_job["steps"])
-    plan_download, download, publish = publish_job["steps"]
+    assert all(not step.get("uses", "").startswith("actions/checkout@") for step in publish_job["steps"])
+    guard, plan_download, download, publish = publish_job["steps"]
+    assert "uses" not in guard and not guard.get("if") and not guard.get("continue-on-error")
+    assert not re.search(r"\b(?:git|python\w*|bash|source)\b|\btools/", guard["run"])
+    assert all("run" not in step for step in (plan_download, download, publish))
     assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", plan_download["uses"])
     assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", download["uses"])
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", publish["uses"])
