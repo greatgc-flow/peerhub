@@ -164,9 +164,12 @@ Use a manifest instead when the seats get different prompts or need the reposito
 Before entering plan mode, dispatch the authorized consult and save its reply,
 issue bodies, base SHA and dated plan snapshot to files. Inside plan mode, read
 those files and use only stored-only commands: `peerhub guide`,
-`peerhub explain <topic>` and `peerhub diag --plan` without refresh. A fresh
+`peerhub explain <topic>` and `peerhub diag --plan` without refresh. Prefer its compact/summary output (about 2 KB)
+over legacy JSON output (about 20/32 KB) for agent context. A fresh
 `ask` needs plan mode exited. After exit, send only new evidence. Peers in their own plan or read-only mode cannot run `gh`; pass
 issue bodies as files.
+
+For restricted Windows cx writers, use the canonical [shell guidance](../CONTRIBUTING.md#restricted-windows-shell-guidance).
 
 ## Writing lanes
 

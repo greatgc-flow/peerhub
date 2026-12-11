@@ -1,0 +1,2 @@
+- Correct the monitor key trace description and keep the complete alert table together.
+- Centralize restricted Windows shell guidance and point cx and collaboration recipes to compact diagnostic plan output.

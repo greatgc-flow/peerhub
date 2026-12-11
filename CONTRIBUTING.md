@@ -251,6 +251,16 @@ canaries. The fresh/exact session selector canary additionally requires
 
 ## Development evidence
 
+<a id="restricted-windows-shell-guidance"></a>
+### Restricted Windows shell guidance
+
+In restricted Windows cx sessions, run native commands directly, one command per shell call. PowerShell pipelines
+that capture native output can fail with WinError 5 on the sandbox's dotnet named pipe. To capture output, redirect
+it to a file; when a pipeline is needed, run it through `cmd /c`. Do not use `pytest ... | tail` in this environment.
+
+For focused verification, run `python -m pytest -q --tb=line <files>` directly and inspect its exit code and output.
+See the [cx Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow) for scratch and `tmp_path` limits.
+
 After **any edit under `docs/m1_spec`**, run:
 
 ```bash
