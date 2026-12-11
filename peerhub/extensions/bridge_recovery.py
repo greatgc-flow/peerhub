@@ -13,7 +13,7 @@ from peerhub.core.models import json_digest
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
 from peerhub.extensions.bridge_claims import JOB_EXIT_EVIDENCE_SQL, ClaimStore, ClaimToken, StaleClaimError, read_snapshot
-from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, PersistedRecord, reservation_fence, settle_empty_ask
+from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, DeadlineWitnesses, PersistedRecord, reservation_fence
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive, recorded_job_name
 
@@ -157,6 +157,23 @@ def orphan_override(db: Path, delivery: str, invocation: int, *, apply: bool = F
         return dict(status="applied", audit_id=audit.lastrowid, **result)
 
 
+def _dead_owner(row: sqlite3.Row, now: float) -> bool:
+    generation = row["invocation_generation"] or row["delivery_generation"]
+    if generation != row["generation"]:
+        return False
+    if row["claim_detail"] is not None:
+        if claim_wrapper_alive(row["claim_detail"], reused_is_gone=True) is not False:
+            return False
+        if row["job_exit"]:
+            return True
+    return bool(BridgeLedger.dead_ask_candidates([row], now))
+
+
+def _claim_fence(conn: sqlite3.Connection, stream: str, peer: str) -> str | None:
+    row = ClaimStore.read_claim(conn, peer, stream)
+    return json_digest([row["workspace_generation"], row["owner_id"], row["generation"]]) if row is not None else None
+
+
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
     row = _open_delivery(conn, stream, peer)
     if row is None:
@@ -170,8 +187,11 @@ def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) 
                     if has_invocations else [])
         for fence in activity:
             if fence["delivery_id"] == row["delivery_id"] and (launch := BridgeLedger.reserved_job(fence)) is not None:
+                if (claim["expires_at"] > now and fence["claim_detail"] is not None
+                        and launch.wrapper_alive(fence["claim_detail"]) is not False):
+                    return None
                 return row if launch.hold_reason(fence["caller_detail"]) == "tree_exit_observed" else None
-        if claim["expires_at"] > now and not BridgeLedger.dead_ask_candidates(activity, now):
+        if claim["expires_at"] > now and not any(_dead_owner(fence, now) for fence in activity):
             return None
     return row if invocation_stopped(conn, row["delivery_id"]) else None
 
@@ -208,6 +228,7 @@ def preview(conn: sqlite3.Connection, stream: str, record: str, generation: str)
     recorded_head = before or (json.loads(head[0]).get("head") if head else None)
     return {"status": "preview", "stream_id": stream, "peer_id": row["peer_id"], "record_id": record,
             "delivery_id": row["delivery_id"], "workspace_generation": generation, "workspace": workspace,
+            "claim_fence": _claim_fence(conn, stream, row["peer_id"]),
             "recorded_head": recorded_head, "recorded_head_ask": record if before else head[1] if head else None,
             "recorded_head_source": "at_request" if before else "after_turn" if head else None,
             **workspace_changes.inspect_paths(workspace, recorded_head),
@@ -249,18 +270,26 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
         row = stranded(conn, stream, peer, generation)
         if row is None or row["delivery_id"] != inspection["delivery_id"]:
             raise ValueError("The inspected delivery is no longer stranded with confirmed process cleanup")
-        rows = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchall()
-    for fence in rows:
-        if fence["delivery_id"] == inspection["delivery_id"] and BridgeLedger.reserved_job(fence) is not None:
-            settle_empty_ask(db, fence)
-            with claims.snapshot() as conn:
-                if not invocation_stopped(conn, fence["delivery_id"]):
+        fence = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchone()
+    launch = BridgeLedger.reserved_job(fence) if fence is not None else None
+    dead = fence is not None and fence["expires_at"] > now and launch is None and _dead_owner(fence, now)
+
+    def prepare(conn: sqlite3.Connection, current_generation: str, now: float) -> None:
+        if current_generation != generation or _claim_fence(conn, stream, peer) != inspection["claim_fence"]:
+            raise ValueError("Claim changed since inspection")
+        if fence is not None:
+            if launch is not None:
+                # Keep the empty-job witness through the acquisition commit.
+                released, _ = BridgeLedger.sweep_deadlines(conn, generation, now, [(fence, launch)], witnesses, observe_only=True)
+                if not released:
                     raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
-    dead = BridgeLedger.dead_ask_candidates([r for r in rows if r["delivery_id"] == inspection["delivery_id"]], now)
-    if dead:
-        with claims.transaction() as conn:
-            BridgeLedger.release_dead_asks(conn, generation, claims.now(), dead)
-    token = claims.acquire(peer, stream, f"abandon-{uuid4().hex}", 60)
+            elif dead and not BridgeLedger.release_dead_asks(conn, generation, now, [fence]):
+                raise ValueError("Claim or invocation changed since inspection")
+        if not invocation_stopped(conn, inspection["delivery_id"]):
+            raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
+
+    with DeadlineWitnesses() as witnesses:
+        token = claims.acquire(peer, stream, f"abandon-{uuid4().hex}", 60, prepare=prepare)
     try:
         with claims.fenced(token) as conn:
             return _close_in(conn, token, inspection, cause, queue, claims.now())
