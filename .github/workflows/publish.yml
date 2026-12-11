@@ -450,6 +450,7 @@ jobs:
     outputs:
       has-files: ${{ steps.pypi-plan.outputs.has-files }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -521,7 +522,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: pypi-plan-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.prepare-upload.outputs.plan-artifact-id }}
           path: ${{ runner.temp }}/verified-pypi-plan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.prepare-upload.outputs.has-files == 'true'

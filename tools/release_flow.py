@@ -59,6 +59,7 @@ HOST_INSTALL_LEASE_WAIT_SECONDS = 30
 HOST_INSTALL_FIRST_ATTEMPT_HORIZON_SECONDS = HOST_INSTALL_LEASE_WAIT_SECONDS + HOST_INSTALL_TIMEOUT_SECONDS
 HOST_INSTALL_RETRY_BUDGET_SECONDS = 180
 HOST_INSTALL_RETRY_DELAYS = (5, 10, 20, 30)
+HOST_INSTALL_OUTPUT_TAIL_LINES = 20
 HOST_UPGRADE_BLACKOUT = "08:35-09:30"
 
 def _utcnow() -> datetime:
@@ -263,6 +264,12 @@ def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> Host
 _PIP_INDEX_INFO = re.compile(
     r"Looking in indexes: .+|\[notice\] (?:A new release of pip is available: .+|To update, run: .+)"
 )
+
+
+def _pip_output_tail(result: CommandResult, *, limit: int = HOST_INSTALL_OUTPUT_TAIL_LINES) -> str:
+    raw = b"\n".join(part for part in (result.stdout, result.stderr) if part)
+    lines = [line.rstrip() for line in raw.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    return "\n".join(lines[-limit:])
 
 
 def _pinned_distribution_missing(result: CommandResult, version: str) -> bool:
@@ -1857,7 +1864,7 @@ class ReleaseFlow:
 
         version_cmd = [str(cli), "--version"]
         expected = f"peerhub {self.version}".encode()
-        current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
+        initial = current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
         pip = [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={self.version}"]
         command = ("& " if windows else "") + format_shell_command(pip)
         resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
@@ -1891,6 +1898,7 @@ class ReleaseFlow:
                                          f"with:\n{resume}")
 
         retry_deadline: float | None = None
+        last_result: CommandResult | None = None
         attempts = 0
 
         def install_timeout(cap: float = HOST_INSTALL_TIMEOUT_SECONDS, *, before_sleep: float = 0) -> float:
@@ -1898,8 +1906,16 @@ class ReleaseFlow:
                 return cap
             remaining = retry_deadline - self.clock()
             if remaining <= before_sleep:
+                tail = _pip_output_tail(last_result) if last_result is not None else ""
+                detail = f"\n{tail}\n" if tail else " "
+                if last_result is not None and not _pinned_distribution_missing(last_result, self.version):
+                    raise FlowError(
+                        f"host pip attempt {attempts} exited {last_result.returncode} "
+                        f"({HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted)."
+                        f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
+                    )
                 raise HostUpgradePending(f"host upgrade pending ({HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget "
-                                         f"exhausted after {attempts} pip attempts). Resume with:\n{resume}")
+                                         f"exhausted after {attempts} pip attempts).{detail}Resume with:\n{resume}")
             return min(cap, remaining)
 
         while current != expected:
@@ -1936,18 +1952,29 @@ class ReleaseFlow:
             if not result.returncode:
                 actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
                 if actual != expected:
-                    raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}")
+                    tail = _pip_output_tail(result)
+                    detail = f"\n{tail}" if tail else ""
+                    raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}{detail}")
                 break
-            if not _pinned_distribution_missing(result, self.version):
-                raise FlowError(f"host pip attempt {attempts} exited {result.returncode}. Diagnose pip in "
-                                f"the selected venv, then resume with:\n{resume}")
+            last_result = result
             if retry_deadline is None:
                 retry_deadline = self.clock() + HOST_INSTALL_RETRY_BUDGET_SECONDS
             delay = HOST_INSTALL_RETRY_DELAYS[min(attempts, len(HOST_INSTALL_RETRY_DELAYS)) - 1]
             install_timeout(before_sleep=delay)
-            print(f"Host pip attempt {attempts} could not see peerhub=={self.version}. Retrying in {delay} s.", flush=True)
+            tail = _pip_output_tail(result)
+            reason = (f"could not see peerhub=={self.version}" if _pinned_distribution_missing(result, self.version)
+                      else f"exited {result.returncode}")
+            print(f"Host pip attempt {attempts} {reason}. Retrying in {delay} s." + (f"\n{tail}" if tail else ""),
+                  flush=True)
             self.sleep(delay)
             current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=install_timeout(30))).strip()
+            if current not in {initial, expected}:
+                detail = f"\n{tail}\n" if tail else " "
+                raise FlowError(
+                    f"host peerhub --version returned {current!r}; expected {expected!r} "
+                    f"after pip attempt {attempts} exited {result.returncode}."
+                    f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
+                )
         print(f"Host {expected.decode()} verified ({cli}).")
 
     def retire_candidate_ref(self, head: str) -> None:

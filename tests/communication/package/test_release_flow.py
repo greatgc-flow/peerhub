@@ -486,15 +486,91 @@ def test_host_upgrade_bounds_retries_and_rechecks_host(monkeypatch, capsys, fake
     (b"", b""),
 ], ids=["permission", "dependency", "other-pin", "hash", "certificate", "locale", "incompatible-python",
         "already-visible", "dependency-conflict", "empty-output"])
-def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, stderr, stdout):
+def test_host_upgrade_rejects_other_install_failures(fake_host_upgrade, capsys, stderr, stdout):
     host = fake_host_upgrade
     host.pip.return_value = (1, stdout, stderr)
     flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
     flow.host_python = host.python
-    with pytest.raises(release_flow.FlowError, match=rf"pip attempt 1 exited 1.*\n.*--version {re.escape(VERSION)} --publish"):
+    with pytest.raises(release_flow.FlowError) as exc:
         flow.upgrade_host()
-    assert host.trace == ["version", "lease", "pip"]
-    assert host.sleeps == []
+    assert not isinstance(exc.value, release_flow.HostUpgradePending)
+    message = str(exc.value)
+    assert f"host pip attempt 8 exited 1 ({release_flow.HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted)." in message
+    assert f"--version {VERSION} --publish --host-python" in message
+    retry_out = capsys.readouterr().out
+    expected_lines = [line.rstrip() for line in b"\n".join(p for p in (stdout, stderr) if p).decode("utf-8", errors="replace").splitlines() if line.strip()]
+    for line in expected_lines[-release_flow.HOST_INSTALL_OUTPUT_TAIL_LINES:]:
+        assert line in message
+        assert line in retry_out
+    assert host.trace == ["version", "lease", "pip"] * 8
+    assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
+
+
+@pytest.mark.parametrize("case", ["recover-unrecognized", "exhaust-bounded-tail", "winerror-32", "wrong-version"])
+def test_host_upgrade_retries_nonzero_pip_and_reports_output_tail(monkeypatch, capsys, fake_host_upgrade, case):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *args: flow)
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(flow, "release_run", lambda **kw: flow.upgrade_host())
+    args = ["run", "--version", VERSION, "--publish", "--host-python", str(host.python)]
+
+    stdout = "\n".join(f"stdout line {index}" for index in range(1, 16)).encode()
+    stderr = b"\n".join(
+        [f"stderr line {index}".encode() for index in range(16, 29)]
+        + [b"ERROR: transient CDN mismatch \xff\xfe", b"ERROR: final diagnostic line 30"]
+    )
+    if case == "recover-unrecognized":
+        def install_after_retry():
+            if host.pip.call_count == 1:
+                return 1, stdout, stderr
+            host.version.return_value = host.expected
+            return 0, b"", b""
+
+        host.pip.side_effect = install_after_retry
+        assert release_flow.main(args) == 0
+        output = capsys.readouterr()
+        assert "Host pip attempt 1 exited 1. Retrying in 5 s." in output.out
+        assert "stdout line 10" not in output.out
+        assert "stdout line 11" in output.out
+        assert "ERROR: transient CDN mismatch \ufffd\ufffd" in output.out
+        assert "ERROR: final diagnostic line 30" in output.out
+        assert "verified" in output.out
+        assert host.sleeps == [5]
+        assert host.trace == ["version", "lease", "pip", "version", "lease", "pip", "version"]
+    elif case == "exhaust-bounded-tail":
+        host.pip.return_value = (2, stdout, stderr)
+        assert release_flow.main(args) == 1
+        output = capsys.readouterr()
+        assert "Host pip attempt 1 exited 2. Retrying in 5 s." in output.out
+        assert "stdout line 10" not in output.out
+        assert "stdout line 11" in output.out
+        assert f"host pip attempt 8 exited 2 ({release_flow.HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget exhausted)." in output.err
+        assert "stdout line 10" not in output.err
+        assert "stdout line 11" in output.err
+        assert "ERROR: transient CDN mismatch \ufffd\ufffd" in output.err
+        assert "ERROR: final diagnostic line 30" in output.err
+        assert f"--version {VERSION} --publish --host-python" in output.err
+        assert host.sleeps == [5, 10, 20, 30, 30, 30, 30]
+    elif case == "winerror-32":
+        monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt", environ=os.environ))
+        host.pip.return_value = (1, b"", b"ERROR: Could not install packages due to an OSError: [WinError 32] in use")
+        assert release_flow.main(args) == release_flow.HOST_UPGRADE_PENDING_EXIT
+        output = capsys.readouterr()
+        assert "WinError 32" in output.err
+        assert host.sleeps == []
+        assert host.trace == ["version", "lease", "pip"]
+    else:
+        host.pip.return_value = (1, b"", b"ERROR: partial install failure\xff")
+        host.version.side_effect = [host.old, b"peerhub 0.2.0\n"]
+        assert release_flow.main(args) == 1
+        output = capsys.readouterr()
+        assert "host peerhub --version returned b'peerhub 0.2.0'" in output.err
+        assert "ERROR: partial install failure\ufffd" in output.err
+        assert f"--version {VERSION} --publish --host-python" in output.err
+        assert host.sleeps == [5]
+        assert host.trace == ["version", "lease", "pip", "version"]
 
 
 def job(name, conclusion="success"):

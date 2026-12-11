@@ -47,13 +47,16 @@ passes, send the NW session this live checklist:
 
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
-The first pip attempt has a 300-second timeout. An explicit pip diagnostic that
-the exact pin is missing starts a 180-second retry budget covering backoff,
-version and lease checks, and subsequent installs (#850). Delays are 5, 10, 20,
-then 30 seconds. The flow rechecks the installed version and leases before each
-retry. Budget exhaustion exits 3 with a pinned resume command.
+The first pip attempt has a 300-second timeout. A nonzero pip exit other than a
+Windows sharing violation starts a 180-second retry budget covering backoff,
+version and lease checks, and subsequent installs (#850, #968). Delays are 5,
+10, 20, then 30 seconds, and each retry prints the last 20 lines of pip output.
+The flow rechecks the installed version and leases before each retry and stops
+immediately if a different version was installed. Missing-pin budget exhaustion
+exits 3 with a pinned resume command; other persistent pip failures exit 1 with
+the bounded pip output tail and resume command.
 
-Other pip errors and timeouts stop the upgrade. A timeout may leave a partial
+Timeouts stop the upgrade and may leave a partial
 install. If the host CLI cannot report its version or leases, restore it in the
 selected venv first. From the same checkout and selected store, run the printed
 `python -m tools.release_flow run --version X.Y.Z --publish --host-python PATH`

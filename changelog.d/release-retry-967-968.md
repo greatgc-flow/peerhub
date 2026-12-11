@@ -1,0 +1,2 @@
+- `publish.yml` passes `pypi-plan` to the `publish` job by immutable artifact ID so `gh run rerun --failed` finds the plan produced by an earlier `prepare-upload` attempt (#967).
+- `release_flow` retries nonzero host `pip` exits within the 180-second post-PyPI upgrade budget unless Windows reports a sharing violation or `peerhub --version` proves a different version was installed, and includes a 20-line `pip` output tail on retries and terminal errors (#968).
