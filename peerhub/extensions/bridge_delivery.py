@@ -336,11 +336,15 @@ class BridgeDelivery(BridgeSessions):
         if warn_budget and self._on_stream_budget is not None:
             self._on_stream_budget()
 
+        latest_launch: DeadlineLaunch | None = None
+
         def publish_launch(process: dict[str, Any]) -> None:
+            nonlocal latest_launch
             if slot is not None:
                 if not slot.record_process(process):
                     raise PrespawnError("workspace pact could not record launch evidence")
                 launch = DeadlineLaunch.read(json.dumps(process))
+                latest_launch = launch
                 if launch is not None:
                     # Keep the same tree witness open until delivery has cleaned up the provider.
                     tree = cleanup.enter_context(launch.tree())
@@ -348,7 +352,7 @@ class BridgeDelivery(BridgeSessions):
                         release = slot.release
 
                         def release_if_empty() -> None:
-                            if launch.verdict(tree) == "empty":
+                            if latest_launch is launch and launch.verdict(tree) == "empty":
                                 release()
 
                         cleanup.callback(release_if_empty)

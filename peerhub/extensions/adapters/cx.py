@@ -231,6 +231,15 @@ class CxSpec(ProviderSpec):
         found = _RECONNECT.match(message.strip())
         return None if found is None else (found.group(3) or "").strip()
 
+    def tool_denial(self, item: Mapping[str, Any]) -> str | None:
+        if item.get("type") != "command_execution" or item.get("status") != "failed":
+            return None
+        output = item.get("aggregated_output")
+        if not isinstance(output, str) or not output.lstrip().startswith("exec command rejected:"):
+            return None
+        command = item.get("command")
+        return f"command_execution: {command.strip()}" if isinstance(command, str) and command.strip() else "command_execution"
+
     def stop_cause(self, text: str) -> str | None:
         if text.lstrip().startswith(_CONTENT_FILTER_PREFIX):
             return _CONTENT_FILTER_CAUSE

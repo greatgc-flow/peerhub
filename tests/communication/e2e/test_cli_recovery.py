@@ -248,6 +248,7 @@ STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
 STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
     "denied_empty": [({}, "ask_denied_empty")],
+    "denied_partial": [({}, "ask_denied_empty")],
     "uncertain": [
         ({}, "ask_uncertain"),
     ],
@@ -271,6 +272,7 @@ STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     "pending_earlier_record": [
         ({"processed_status": "failed_not_started", "detail_error": PROMPT_LIMIT_ERROR}, "ask_prompt_too_large"),
         ({"processed_status": "denied_empty"}, "ask_denied_empty"),
+        ({"processed_status": "denied_partial"}, "ask_denied_empty"),
         ({"processed_status": "uncertain"}, "ask_blocked_uncertain"),
         ({"processed_status": "not_executed"}, "ask_refusal"),
         ({"processed_status": "failed_not_started", "detail_error": "executable not found"}, "ask_launch_failed"),
@@ -1652,8 +1654,8 @@ def test_denied_empty_next_hint_is_new_stream_with_inlined_content(monkeypatch, 
     assert "diag health" not in err
 
 
-def test_ask_denied_empty_status_for_empty_response_with_denied_actions(tmp_path):
-    """#300: empty terminal + denied actions is not a usable answer; empty alone stays delivered."""
+def test_ask_denied_partial_status_for_empty_ag_response_with_denied_actions(tmp_path):
+    """Fresh and replayed empty ag denials use the same status."""
     from peerhub.extensions.ask import ask
     from tests.communication.fakes import FakeRuntimeTarget
 
@@ -1664,14 +1666,15 @@ def test_ask_denied_empty_status_for_empty_response_with_denied_actions(tmp_path
                       "denied_actions": ["command"]}),
     )
     res = ask(tmp_path / "core.db", "ag", "run a command", runtime=rt)
-    assert res["status"] == "denied_empty"
+    assert res["status"] == "denied_partial"
     assert res["certainty"] == "TERMINAL"
     assert res["response"] == ""
     assert res["denied_actions"] == ["command"]
-    assert res["error"]["code"] == "denied_empty"
+    assert res["error"]["code"] == "denied_partial"
+    assert res["workspace_changes"] == {"status": "unavailable"}
     assert "command" in res["error"]["message"]
     replay = ask(tmp_path / "core.db", "ag", "run a command", request_id=res["request_id"], runtime=rt)
-    assert replay["status"] == "denied_empty"
+    assert replay["status"] == "denied_partial"
     assert replay["denied_actions"] == ["command"]
 
 
