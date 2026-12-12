@@ -1358,6 +1358,17 @@ def test_quota_plan_and_monitor_agree_on_a_short_window(tmp_path, monkeypatch, c
     store = ObservationHarness(tmp_path / "workspace")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COLUMNS", "120")
+    # The short window gates planning only for profiles mapped to both pools.
+    config = tmp_path / ".peerhub" / "config" / "models.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        '[profiles."cx.short-window-fixture"]\n'
+        'selection_mode = "pinned"\n'
+        'model = "fixture-model"\n'
+        'pools = ["X-5H", "X-7D"]\n'
+        'pools_source = "fixture"\n',
+        encoding="utf-8", newline="\n",
+    )
     now = time.time()
     stamp = epoch_to_iso(now - 10)
 

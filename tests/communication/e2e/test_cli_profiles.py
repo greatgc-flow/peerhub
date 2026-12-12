@@ -27,8 +27,9 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] != hydrogen["model"]
     assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
     assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
-    assert hydrogen["top_tier"] is True and "hard read-only analysis, design or review" in hydrogen["use_for"]
-    assert "routine work" in hydrogen["avoid_for"] and "operations outside the qualified grant" in hydrogen["avoid_for"]
+    assert "top_tier" not in hydrogen and "not a top tier" in hydrogen["use_for"]  # #994: Neon High is the ag top seat
+    assert profiles["ag.neon"]["top_tier"] is True and "one seat" in profiles["ag.neon"]["use_for"]
+    assert "routine work" in hydrogen["avoid_for"] and "18/115" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
     assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
     assert main(["profile", "show", "ag.hydrogen"]) == 0
@@ -62,7 +63,7 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     assert sorted(name.partition(".")[0] for name in top) == ["ag", "cc", "cx"]
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
     neon = profiles["ag.neon"]
-    assert "hard read-only review" in neon["use_for"] and neon["model"] != deepthink["model"]
+    assert "hard analysis, design or review" in neon["use_for"] and neon["model"] != deepthink["model"]
     assert "pairing with another Neon seat" in neon["avoid_for"]
     assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
     assert deepthink["pools"] == neon["pools"]
