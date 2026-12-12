@@ -93,8 +93,9 @@ Commands that need approval are denied in headless mode. Use one plain
 command per call and report unavailable checks as NOT RUN. Claude Code
 evaluates the parts of a compound Bash command separately.
 
-Inspect `denied_actions` for the rejected command (redacted to 120 characters). Match the intended command in
-your settings, such as `Bash(peerhub --version)`. Check the exact form the peer attempted before changing a rule.
+Inspect `denied_actions` for the rejected command (redacted to 120 characters) and check the exact form the peer
+attempted. Editing Claude Code settings does not widen the grant: the PeerHub gate is the only Bash allow path, and
+read-only asks do not load user settings. Rephrase the ask to a granted form, or use a writable ask.
 
 `cc_local_settings=absent` means only that the worker's optional
 `.claude/settings.local.json` was missing at launch preflight; it does not mean the

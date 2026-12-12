@@ -414,6 +414,17 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
+        """#1025: a per-ask pytest basetemp outside the checkout and the configured Git filters pinned off."""
+        drivers = common.git_filter_drivers(self._workspace, env)
+        if drivers is None:
+            raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
+        basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-",
+                                                                        ignore_cleanup_errors=True))
+        if Path(basetemp).resolve().is_relative_to(Path(self._workspace).resolve()):
+            raise PrespawnError("the system temp directory is inside the workspace; read-only pytest needs one outside")
+        return common.read_only_check_env(env, basetemp, drivers)
+
     def _settings_cli_version(self, base: list[str], env: Mapping[str, str], san: Sanitizer) -> str | None:
         """The installed CLI version (cached `--version` probe), or None when it cannot be determined."""
         launch = [*base, *self._spec.launch_prefix(options=self._launch_options)]
@@ -599,6 +610,8 @@ class CliRuntimeTarget:
                 else:
                     display.mark_truncated()
 
+            if not self._writable and self._spec.contains_read_only_checks:
+                peer_env.update(self._read_only_check_env(invocation, peer_env))
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
             try:
                 settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
@@ -612,7 +625,7 @@ class CliRuntimeTarget:
                     raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
             capture =self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
-                                                             settings=settings)
+                                                             settings=settings, writable=self._writable)
             if capture is None and settings is not None:
                 raise PrespawnError(f"cannot write the {self.runtime_kind} launch settings file")
             if capture is not None:

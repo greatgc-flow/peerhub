@@ -30,7 +30,9 @@ Read-only pytest takes the same closed option set in cc and ag: `-q`, `-v`, `-x`
 workspace-relative test paths or node IDs. Everything else is out, including `-p MODULE` (imports a plugin), `-c`,
 `--rootdir`, `--confcutdir`, `-o`/`--override-ini` (`pythonpath`, `addopts`), `@argfile` and the options that write
 files (`--basetemp`, which wipes its target, `--junitxml`, `--log-file`, `cache_dir`). Writable asks keep the wider
-pytest grant.
+pytest grant. Read-only cc and ag asks also set `PYTEST_ADDOPTS` to `-p no:cacheprovider` and a per-ask
+`--basetemp` outside the checkout (replacing any inherited value) and `PYTHONDONTWRITEBYTECODE=1`; tests still run
+workspace code, so the post-ask workspace comparison stays the backstop ([#1025](https://github.com/greatgc-flow/peerhub/issues/1025)).
 
 Enforcement and known gaps by peer (details in the sections below):
 
@@ -247,9 +249,12 @@ Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` and `.` to li
 Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.
 Git pathspecs are bare relative paths with no drive, leading `/`, `~` or `..` segment. Keep `*` and `?` out of Git arguments.
 The ag and cc child environments set `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false`, `log.showSignature=false` and `status.showUntrackedFiles=normal` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clear `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index`, start a configured fsmonitor, gpg or pager, nor list untracked names behind an untracked junction ([#788](https://github.com/greatgc-flow/peerhub/issues/788), [#832](https://github.com/greatgc-flow/peerhub/issues/832)).
+In read-only asks PeerHub lists the configured filter drivers (`git config --get-regexp`) before launch and pins each
+driver's `clean`, `smudge` and `process` to empty and `required` to false, so no configured filter runs; when the
+list cannot be read the ask is refused ([#1025](https://github.com/greatgc-flow/peerhub/issues/1025)).
 Accepted residuals, confirmed with Git for Windows 2.56 ([#838](https://github.com/greatgc-flow/peerhub/issues/838)):
-a clean filter (`filter.<driver>.clean` or `.process`) that attributes select still runs when status or diff
-hashes a changed worktree file, and no flag disables it. A junction that replaces a tracked directory reads as that
+in writable asks a clean filter (`filter.<driver>.clean` or `.process`) that attributes select still runs when status
+or diff hashes a changed worktree file, and no flag disables it. A junction that replaces a tracked directory reads as that
 directory: `git diff` prints the content behind it, cc's `git grep` searches it, and `git status` lists untracked
 names inside it even in `normal` mode; `core.symlinks` and `core.fscache` do not change this. A pathspec naming a
 file behind a link (`git status -- jlink/name`) shows whether that file exists. Pinning `attr.tree` or

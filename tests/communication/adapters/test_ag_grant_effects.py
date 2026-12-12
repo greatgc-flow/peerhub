@@ -14,7 +14,7 @@ import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.cc import CcSpec
-from peerhub.extensions.adapters.common import launch_environment
+from peerhub.extensions.adapters.common import git_filter_drivers, launch_environment, read_only_check_env
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
@@ -198,6 +198,54 @@ def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp
                     f"git log {_G} --diff-merges=on -2", f"git log {_G} -G a", f"git log {_G} -S a",
                     f"git log {_G} -L1,1:f.txt", f"git log {_G} --cc -2"):
         assert ran(command, cc_env) == [], command
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+@pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
+def test_read_only_child_env_runs_no_configured_filter(fsmonitor_repo, tmp_path, spec):
+    """#1025: in a read-only ask the configured clean, smudge and process filters never run on granted Git display."""
+    repo, _, base = fsmonitor_repo
+    base = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+    (repo / ".gitattributes").write_text("*.txt filter=Crypt.v2\n", encoding="utf-8")
+    for key, name in (("clean", "clean"), ("smudge", "smudge"), ("process", "process")):
+        body = "sys.stdout.write(sys.stdin.read())" if key != "process" else "sys.exit(1)"
+        _git(repo, "config", f"filter.Crypt.v2.{key}", _marker_command(tmp_path, name, body), env=base)
+    _git(repo, "config", "filter.Crypt.v2.required", "true", env=base)
+    (repo / "f.txt").write_text("b\n", encoding="utf-8")  # same size: Git must hash the file to compare it
+    env = launch_environment(spec, base, model_turn=True)
+    drivers = git_filter_drivers(str(repo), env)
+    assert drivers == ("Crypt.v2",)
+    contained = {**env, **read_only_check_env(env, str(tmp_path / "bt"), drivers)}
+
+    def ran(command: str, child: dict[str, str], age_days: int) -> bool:
+        for marker in tmp_path.glob("*.ran"):
+            marker.unlink()
+        stamp = time.time() - 86400 * age_days
+        os.utime(repo / "f.txt", (stamp, stamp))
+        result = _run(shlex.split(command), repo, child)
+        assert child is env or result.returncode == 0, (command, result.stderr)
+        return bool(list(tmp_path.glob("*.ran")))
+
+    for age, command in enumerate(("git status", f"git diff {_G}", f"git diff {_G} --stat", "git status --short"), 1):
+        assert ran(command, env, 2 * age), command  # the fixture really runs a filter
+        assert not ran(command, contained, 2 * age + 1), command
+
+
+def test_read_only_child_env_keeps_pytest_writes_out_of_the_checkout(tmp_path):
+    """#1025: granted read-only pytest writes no cache, bytecode or basetemp in the checkout."""
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    (work / "pkg").mkdir(parents=True)
+    (work / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (work / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (work / "test_x.py").write_text("from pkg.mod import VALUE\n\ndef test_x(tmp_path):\n"
+                                    "    (tmp_path / 'f').write_text('x')\n    assert VALUE == 1\n", encoding="utf-8")
+    env = {**os.environ, **read_only_check_env({}, str(outside), ())}
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    result = _run([sys.executable, "-m", "pytest", "-q", "test_x.py"], work, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(path.relative_to(work).as_posix() for path in work.rglob("*")) == [
+        "pkg", "pkg/__init__.py", "pkg/mod.py", "test_x.py"]
+    assert list(outside.rglob("f"))
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
