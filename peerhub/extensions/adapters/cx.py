@@ -22,6 +22,7 @@ from peerhub.extensions.adapters.cx_rules import (
 )
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
+from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
 from peerhub.extensions.win_job import Job, open_ask_job
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -412,6 +413,15 @@ class CxSpec(ProviderSpec):
         if found is not None:
             return f"the provider connection broke and cx was still reconnecting at attempt {found.group(1)} of {found.group(2)}"
         return "the provider connection broke before the reply completed" if _CONNECTION_BREAK.search(text) else None
+
+    structured_option = STRUCTURED_OPTION
+
+    def structured_turn(self, turn: list[str], schema_path: Path) -> list[str]:
+        # `exec` and `exec resume` take the schema file before the trailing `--json -` (not `codex review`).
+        return [*turn[:-2], "--output-schema", str(schema_path), *turn[-2:]]
+
+    def structured_reply(self, stdout: str, text: str) -> object | None:
+        return json_object(text)
 
     def parse(self, stdout: str) -> str:
         return parse_event_reply(self, stdout)

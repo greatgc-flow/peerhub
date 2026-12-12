@@ -10,6 +10,7 @@
 - Oversized evidence: rejected before spawn
 - Self-update: off on every launch PeerHub makes (ask, probes, catalog and quota reads) by `-c check_for_update_on_startup=false` placed before the subcommand (the exact top-level key appears in the installed Codex 0.173.0 Windows binary's `ConfigToml` field list). The override lives in argv (`CxSpec.launch_args`, R-cli-no-self-update). `peerhub update` checks the installed version and the owner runs the update by hand.
 - [Named launch options](cli-options.md#named-options) list the approved cx switches and their verification requirements.
+- Structured verdicts (#979, `cx.structured_output`, default `probe`): `vote` and `review` asks pass `--output-schema FILE` to `codex exec` or `codex exec resume`, never `codex review`. FILE is `verdict.schema.json` in a per-ask temporary directory. A final message that is a schema-shaped JSON object becomes the verdict frame. Any other reply goes to the text parser.
 - Fresh asks and model pings pass `--disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest` to `codex exec`. Resumed asks pass the same flags to `codex exec resume`, whose 0.173.0 help also lists repeatable `--disable`. In the 2026-12-02 `codex exec --json` comparison on 0.173.0, the same prompt used 14,714 input tokens with these switches, down from 20,542 (28%), and returned the same reply.
 
 Create invocations are equivalent to:

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import uuid
 from collections import deque
@@ -31,6 +32,7 @@ from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIME
                                                  LaunchDeadlineExpired, SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
+from peerhub.extensions.adapters.structured import verdict_frame, write_schema
 from peerhub.extensions.process_tree import capture_process_identity, process_created
 from peerhub.extensions.runtime_contract import InvalidWebGrant, PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
 
@@ -221,6 +223,18 @@ class CliRuntimeTarget:
     # ---- helpers
     def _note(self, event: str, **kw: Any) -> None:
         self.evidence.append({"ts": _now(), "provider": self.runtime_kind, "event": event, **kw})
+
+    def _attach_schema(self, invocation: ExitStack, base: list[str], argv: list[str]) -> tuple[list[str], bool]:
+        """#979: argv with the verdict schema from a per-ask directory; unchanged (text parsing) when it cannot pass."""
+        try:
+            directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-",
+                                                                            ignore_cleanup_errors=True))
+            candidate = [*base, *self._spec.structured_turn(argv[len(base):], write_schema(Path(directory)))]
+            check_argv(candidate)  # a .cmd wrapper cannot carry the inline cc schema
+        except (OSError, ValueError) as e:
+            self._note("structured_verdict_skipped", reason=type(e).__name__)
+            return argv, False
+        return candidate, True
 
     def _base(self) -> list[str] | None:
         return list(self._command) if self._command is not None else registry.resolve_binary(self._spec)
@@ -448,6 +462,7 @@ class CliRuntimeTarget:
         capture = None
         proc: BoundedProcess | None = None
         launched = False
+        structured = self._spec.structured_option in self._launch_options
         try:
             roots = self.add_dirs
             scratch: _TestScratch | None = None
@@ -482,6 +497,8 @@ class CliRuntimeTarget:
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
                                                 options=turn_options, add_dirs=roots, web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
+                if structured:
+                    argv, structured = self._attach_schema(invocation, base, argv)
             try:
                 check_argv(argv)
             except ValueError as e:
@@ -757,6 +774,11 @@ class CliRuntimeTarget:
             raise RuntimeTargetError(common.provider_text(f"unparseable {self.runtime_kind} output: {err_msg}{background}", san),
                                      termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
                                      reason="worker_output_truncated" if worker_exit["stdout_truncated"] else "worker_output_invalid") from e
+        if structured:
+            # #979: prefer the schema-validated verdict; otherwise keep the reply text for the text parser.
+            frame = None if use_incremental_reply else verdict_frame(self._spec.structured_reply(stdout_text, text))
+            self._note("structured_verdict", source="structured" if frame is not None else "text")
+            text = frame if frame is not None else text
         cleaned_response = self._san.clean(text)
         try:
             cleaned_response.encode("utf-8")
