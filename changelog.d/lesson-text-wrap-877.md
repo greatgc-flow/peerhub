@@ -1,1 +1,0 @@
-- `peerhub explain` lessons stay within 100 columns. Symptom and Issue lines wrap under their text. The exit-codes Fix lines are indented like every other lesson. The orchestrator-check title is shorter. invalid-arguments and store-missing show `Issue: none (lesson added in 0.24.0)` instead of a bare release number (#877).
