@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -70,8 +71,11 @@ def test_literal_usage_is_normalized_and_carried_in_terminal(kind, stdout, expec
     assert SPECS[kind].parse_usage(stdout) == expected
     result = ProcessResult(123, 0, stdout.encode(), b"", False, False, 0.1,
                            stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=0 if kind == "ag" else 8)
-    process = SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: process)
+    runner = Mock(spec=cli_runtime.BoundedProcess, pid=123, job_name="fixture")
+    runner.wait.return_value = result
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Mock(return_value=runner))
+    scratch = Mock(path=Path(__file__).resolve().parents[4] / "peerhub-ask-test")
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", Mock(return_value=scratch))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
     events = list(adapter.deliver("session", SimpleNamespace(body="question"), []))
     assert events[-1][0] == "terminal"
