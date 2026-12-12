@@ -188,7 +188,7 @@ class ProviderSpec:
     ping_option_names: frozenset[str] = frozenset()
     nonpersistent_option: str | None = None
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
-    add_dir_needs_write = False
+    read_only_add_dir_error: str | None = None
     supports_web = False
 
     def brief_tools_for(self, *, writable: bool) -> str | None:

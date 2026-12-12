@@ -81,8 +81,8 @@ class CliRuntimeTarget:
         options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
                                                 task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
-        if roots and self._spec.add_dir_needs_write and not writable:
-            raise ValueError(f"--add-dir needs a writable {kind} ask")
+        if roots and not writable and self._spec.read_only_add_dir_error:
+            raise ValueError(self._spec.read_only_add_dir_error)
         self._launch_options = options if roots else options - {"add_dir"}
         self._allow_add_dir = "add_dir" in options
         missing = [d for d in roots if not Path(d).is_dir()]
