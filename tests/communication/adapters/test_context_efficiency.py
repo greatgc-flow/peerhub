@@ -72,6 +72,7 @@ def test_truncated_output_marks_provider_telemetry_unknown(monkeypatch):
         def feed(self, chunk: bytes) -> None: pass
         def close(self) -> None: pass
         def parse(self) -> str: return "OK"
+        def cc_answering_model(self) -> str | None: return None
         def parse_usage(self) -> dict[str, int] | None: return None
         def parse_session_id(self) -> str | None: return None
 

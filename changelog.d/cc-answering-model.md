@@ -1,0 +1,1 @@
+- Claude Code ask receipts record the model reported by the answering turn, making model fallbacks visible alongside the requested model (#1014).

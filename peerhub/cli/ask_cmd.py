@@ -354,6 +354,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
     metrics = metrics or {}
     profile = metrics.get("profile") or getattr(args, "receipt_profile", args.profile) or "?"
     model = metrics.get("model") or args.model or "?"
+    answering_model = result.get("answering_model")
     timing = getattr(args, "ask_started_at", None)
     elapsed_ms = round((time.monotonic() - timing) * 1000) if timing is not None else 0
     breach: dict[str, Any] = result.get("scope_breach") or {}
@@ -382,6 +383,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" ag_command_denial={value(denial)}"
         if timing is not None:
             detail += f" profile={value(profile)} model={value(model)} ms={elapsed_ms}"
+        if answering_model is not None:
+            detail += f" answering_model={value(answering_model)}"
         print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
         return
 
@@ -399,7 +402,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "denied": ",".join(result.get("denied_actions") or []) or None, "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
-              "next": hint, "model": model}
+              "next": hint, "model": model, "answering_model": answering_model}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
@@ -603,7 +606,8 @@ def run_ask(args: argparse.Namespace) -> int:
             from peerhub.cli.profile_stats import render_ask_receipt
 
             ask_id = result.get("requested_record_id")
-            print(render_ask_receipt(ask_id, args.profile, metrics, db=_explicit_db(args)), file=sys.stderr)
+            print(render_ask_receipt(ask_id, args.profile, {**metrics, "answering_model": result.get("answering_model")},
+                                     db=_explicit_db(args)), file=sys.stderr)
 
     try:
         workspace = Path(args.workspace or Path.cwd())

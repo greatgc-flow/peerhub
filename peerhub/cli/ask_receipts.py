@@ -14,7 +14,7 @@ _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
-    "worker_exit", "receipt_truncated", "execpolicy_rules",
+    "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -53,6 +53,8 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     if reason and "reason" not in row:
         row["reason"] = cause_code
     row["evidence_ref"] = evidence_ref
+    if evidence_ref and isinstance(model := result.get("answering_model"), str):
+        row["answering_model"] = model
     if isinstance(raw_exit := result.get("worker_exit"), dict):
         worker_exit = cast(dict[str, object], raw_exit)
         code = worker_exit.get("exit_code")
