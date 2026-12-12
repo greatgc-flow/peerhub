@@ -16,9 +16,9 @@ import pytest
 
 from peerhub.cli.app import main
 from peerhub.core import load_limits
-from peerhub.cli.ask_cmd import _provider_limit
+from peerhub.cli.ask_cmd import _outcome_facts, _provider_limit
 from peerhub.extensions import ask as ask_module
-from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, Sanitizer, ag, ag_transport, common, process
+from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, Sanitizer, ag, ag_transport, cli_runtime, common, process
 from peerhub.extensions.adapters.ag import AgSpec, encode_user_line, parse_ag_stream_json, terminal_quota, terminal_result
 from peerhub.extensions.adapters.common import EXCERPT_CHARS
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult
@@ -156,8 +156,10 @@ def test_02_unicode_round_trips_and_lone_surrogate_is_refused_before_launch(kit)
     assert json.loads(encode_user_line(UNICODE))["message"]["content"] == UNICODE
     events = _drain(kit.target(), UNICODE)
     assert events[-1][0] == "terminal"
-    assert [m["message"]["message"]["content"] for m in kit.messages] == [_ag_brief(UNICODE)]
-    assert kit.messages[0]["raw_newlines"] == 1 and kit.messages[0]["raw_ascii"] is True
+    (message,) = kit.messages
+    content = message["message"]["message"]["content"]
+    assert content == _ag_brief(UNICODE, content)
+    assert message["raw_newlines"] == 1 and message["raw_ascii"] is True
     assert kit.launches == 1
     for stream in (True, False):
         with pytest.raises(PrespawnError, match="prompt contains a lone surrogate at index 2"):
@@ -488,7 +490,7 @@ def test_07a_env_argv_forces_argv_without_probe(kit):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
     assert _drain(target, "short prompt")[-1][0] == "terminal"
     (launch,) = _lines(kit.launch_log)
-    assert launch["argv"][:4] == ["-p", _ag_brief("short prompt"), "--output-format", "json"]
+    assert launch["argv"][:4] == ["-p", _ag_brief("short prompt", launch["argv"][1]), "--output-format", "json"]
     assert kit.probes == []
 
 
@@ -516,8 +518,11 @@ def test_08_undetermined_is_failed_not_started(kit, bridge_h):
 
 # ---- 9: happy path
 
-def _ag_brief(task: str) -> str:
-    return f"TOOLS: {AgSpec().brief_tools_for(writable=True)}\n\n{task}"
+def _ag_brief(task: str, actual: str) -> str:
+    prefix = "TOOLS: Writable scratch directory: "
+    path, separator, _ = actual.removeprefix(prefix).partition(". Shell commands granted")
+    assert actual.startswith(prefix) and separator and Path(path).is_absolute()
+    return f"{prefix}{path}. {AgSpec().brief_tools_for(writable=True)}\n\n{task}"
 
 
 def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsys):
@@ -535,7 +540,8 @@ def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsy
     assert (out["status"], out["response"]) == ("delivered", "OK")
     assert (out["ag_transport"], out["ag_transport_source"], out["ag_cli_version"]) == ("stream", "help", "9.8.7")
     (message,) = kit.messages
-    assert message["message"]["message"]["content"] == _ag_brief(prompt)
+    content = message["message"]["message"]["content"]
+    assert content == _ag_brief(prompt, content)
     assert message["raw_newlines"] == 1 and message["raw_ascii"] is True
     assert _lines(kit.msgs)[-1] == {"eof_seen": True}
     assert kit.launches == 1
@@ -550,14 +556,19 @@ def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsy
 
 
 def test_09b_stream_cap_is_exactly_1_000_000_bytes(kit):
-    task_limit = 1_000_000 - len(_ag_brief("").encode("utf-8"))
-    with pytest.raises(PrespawnError, match="exceeding the ag inline limit of 1000000 bytes"):
+    assert _drain(kit.target(), "")[-1][0] == "terminal"
+    (initial,) = kit.messages
+    brief = _ag_brief("", initial["message"]["message"]["content"])
+    task_limit = 1_000_000 - len(brief.encode("utf-8"))
+    with pytest.raises(PrespawnError, match="prompt exceeds the inline limit with the scratch directory"):
         _drain(kit.target(), "x" * (task_limit + 1))
-    assert kit.launches == 0
-    assert _drain(kit.target(), "x" * task_limit)[-1][0] == "terminal"
-    (message,) = kit.messages
-    assert message["message"]["message"]["content"] == _ag_brief("x" * task_limit)
     assert kit.launches == 1
+    assert _drain(kit.target(), "x" * task_limit)[-1][0] == "terminal"
+    _, message = kit.messages
+    content = message["message"]["message"]["content"]
+    assert content == _ag_brief("x" * task_limit, content)
+    assert len(content.encode("utf-8")) == 1_000_000
+    assert kit.launches == 2
 
 
 # ---- 10-16: stdin writer, deadlines
@@ -635,9 +646,19 @@ def _short_writer(failure):
 
 @pytest.mark.parametrize("failure,state", [(0, "short"), (None, "short"), (BrokenPipeError(), "broken")])
 def test_11_short_parent_write_next_to_a_valid_success_stream(kit, bridge_h, monkeypatch, failure, state):
-    monkeypatch.setattr(process, "_write_some", _short_writer(failure))
-    n = len(encode_user_line(_ag_brief("m0")))
+    short_write = _short_writer(failure)
+    attempts = []
+
+    def write_some(stream, view):
+        attempts.append(bytes(view))
+        return short_write(stream, view)
+
+    monkeypatch.setattr(process, "_write_some", write_some)
     result = _cycle(bridge_h, kit.replay(RECORDED))
+    content = json.loads(attempts[0])["message"]["content"]
+    frame = encode_user_line(_ag_brief("m0", content))
+    assert attempts[0] == frame
+    n = len(frame)
     assert result.status == "uncertain"
     assert _error(result) == f"ag stdin write incomplete ({state}, {n // 2}/{n}) (exit 0); stderr: "
     assert _provider_limit(_error(result)) is None
@@ -1374,7 +1395,11 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
 
 
 @TRANSPORTS
-def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tmp_path, monkeypatch, capsys, stream):
+def test_ag_empty_after_denial_continuation_reports_partial(kit, tmp_path, monkeypatch, capsys, stream):
+    subprocess.run(["git", "init", "-q"], cwd=kit.ws, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=PeerHub", "-c", "user.email=test@example.invalid",
+                    "commit", "--allow-empty", "-qm", "base"], cwd=kit.ws, check=True, capture_output=True)
+    monkeypatch.setenv("FAKE_WRITE", str(kit.ws / "work.txt"))
     stdout = _stdout(_command_denial_events("gh pr create"), stream)
     code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream)
     replay_code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream, "--request-id", out["request_id"])
@@ -1384,14 +1409,16 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
     detail = ("gh pr create (outside the writable grant)" if stream
               else "command text unavailable (user deny rule or unknown)")
     assert receipt["ag_command_denial"] == detail
-    assert kit.launches == 1
+    assert kit.launches == 2
     assert replay["delivery_id"] == out["delivery_id"]
+    assert out["workspace_changes"]["files"] == [{"path": "work.txt", "change": "added"}]
+    assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
     for exit_code, result in ((code, out), (replay_code, replay)):
-        assert (result["status"], result["certainty"], exit_code) == ("denied_empty", "TERMINAL", 1)
+        assert (result["status"], result["class"], result["certainty"], exit_code) == ("denied_partial", "denied_partial", "TERMINAL", 1)
         assert (result["response"], result["denied_actions"]) == ("", ["command"])
         assert (result["empty_response"], result["task_effects"]) == (True, "unverified")
         assert result["ag_transport"] == ("stream" if stream else "argv")
-        assert result["error"]["code"] == "denied_empty"
+        assert result["error"]["code"] == "denied_partial"
         assert result["ag_command_denial"] == detail and detail in result["error"]["message"]
         guidance = result["guidance"]
         assert guidance["code"] == "ask_denied_empty"
@@ -1407,18 +1434,88 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
             assert "only if the brief grants WRITE" in message
 
 
-def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage(kit):
+def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage():
     checked = parse_ag_stream_json(DENIED)
     assert (checked["complete"], checked["reason"]) == (True, None)
     assert [step["step_index"] for step in checked["steps"]] == [0, 1, 2]
     observed = terminal_result(DENIED.encode())
     assert (observed["observation"], observed["status"], observed["response"]) == ("complete", "SUCCESS", "")
     assert observed["validation"] is None
-    kind, payload = _drain(kit.replay(DENIED), "run the probe")[-1]
-    assert kind == "terminal" and payload["response"] == "" and payload["denied_actions"] == ["command"]
-    assert payload["usage"] == {"input_tokens": 9044, "cached_input_tokens": 0, "output_tokens": 49}
-    assert payload["provider_telemetry"]["coverage"]["state"] == "MEASURED"
-    assert "ag_stream_validation" not in payload
+    assert observed["usage"]["input_tokens"] == 9044
+
+
+@TRANSPORTS
+@pytest.mark.parametrize(("answer", "scratch_available"), [("", True), ("continued answer", True), ("", False)])
+def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, stream, answer, scratch_available):
+    denied = _command_denial_events("gh issue view 1")
+    continued = _denied_events()
+    continued[-1]["result"].update(response=answer, denied_actions=[{"action": "read_file"}])
+    outputs = iter([_stdout(denied, stream), _stdout(continued, stream)])
+    launches = []
+    lifecycle = []
+    scratch_path = Path(__file__).parent / "scratch"
+    deadline = time.monotonic() + 20
+
+    def settings(*args, scratch, **kwargs):
+        assert scratch == scratch_path
+        lifecycle.append("settings")
+        return Path("settings.json")
+
+    def validate_scratch():
+        lifecycle.append("verify")
+        if not scratch_available:
+            raise FileNotFoundError(scratch_path)
+
+    def allocate_scratch(stack, *args):
+        lifecycle.append("allocate")
+        stack.callback(lifecycle.append, "cleanup")
+        return SimpleNamespace(path=scratch_path, validate_for_reuse=validate_scratch,
+                               track_worker=lambda job: lifecycle.append(job))
+
+    monkeypatch.setattr(ag, "ask_settings_file", settings)
+    transport = ag_transport.AgTransport("stream" if stream else "argv", "help", None)
+    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", lambda self: transport)
+
+    def worker(argv, *, stdin, on_stdout, timeout_s, **kwargs):
+        stdout = next(outputs).encode()
+        prompt = json.loads(stdin)["message"]["content"] if stdin else argv[argv.index("-p") + 1]
+        launches.append((argv, prompt, timeout_s))
+        if on_stdout is not None:
+            on_stdout(stdout)
+        result = ProcessResult(123, 0, stdout, b"", False, False, 0.1,
+                               stdin_state="complete" if stdin else "none", stdin_bytes_written=len(stdin or b""))
+        return SimpleNamespace(pid=123, job_name=f"job-{len(launches)}", deadline=deadline, start=lambda **kwargs: None,
+                               cancel_launch=lambda: None, release_launch=lambda: None, wait=lambda: result)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", worker)
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", allocate_scratch)
+    target = CliRuntimeTarget("ag", Path(__file__).parent, command=["fake.exe"], timeout_s=20, writable=True)
+    events = _drain(target, "original task")
+    if not scratch_available:
+        assert [event[0] for event in events] == ["started", "terminal"]
+        assert lifecycle == ["allocate", "settings", "job-1", "verify", "cleanup"]
+        assert events[-1][1]["denied_actions"] == ["command"]
+        return
+    assert [event[0] for event in events] == ["started", "started", "terminal"]
+    assert lifecycle == ["allocate", "settings", "job-1", "verify", "job-2", "cleanup"]
+    (initial, initial_prompt, _), (resumed, prompt, remaining) = launches
+    assert "--conversation" not in initial
+    assert resumed[resumed.index("--conversation") + 1] == denied[-1]["result"]["conversation_id"]
+    for flag in ("--mode", "--settings"):
+        assert resumed[resumed.index(flag) + 1] == initial[initial.index(flag) + 1]
+    assert 0 < remaining < 20
+    scratch_prefix = f"TOOLS: Writable scratch directory: {scratch_path}."
+    assert initial_prompt.startswith(scratch_prefix) and prompt.startswith(scratch_prefix)
+    assert initial_prompt.endswith("original task") and not prompt.endswith("original task")
+    assert "Approval is unavailable" in prompt and "python -m pytest" in prompt and "git status" in prompt
+    assert ("gh issue view 1" if stream else ag.COMMAND_DENIAL_UNKNOWN) in prompt
+    payload = events[-1][1]
+    assert (payload["response"], payload["denied_actions"]) == (answer, ["command", "read_file"])
+    receipt = {**payload, "status": "delivered", "certainty": "TERMINAL"}
+    ask_module._mark_empty_denial(receipt, "ag", "ag")
+    assert _outcome_facts(receipt, None) == {"class": "ok" if answer else "denied_partial"}
+    if not answer:
+        assert receipt["workspace_changes"] == {"status": "unavailable"}
 
 
 @pytest.mark.parametrize("output", ["json", "text"])
@@ -1479,7 +1576,7 @@ def test_ag_unknown_denied_action_uses_neutral_guidance(kit, tmp_path, monkeypat
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
     code = main([*argv, "--json", "--class", "implement"])
     result = json.loads(capsys.readouterr().out)
-    assert (code, result["status"], result["denied_actions"]) == (1, "denied_empty", ["future_tool", "<other>"])
+    assert (code, result["status"], result["denied_actions"]) == (1, "denied_partial", ["future_tool", "<other>"])
     assert _stored_denied_actions(tmp_path, result) == ["future_tool", "<other>"]
     purpose = result["guidance"]["recover"][0]["purpose"]
     assert "Denied tool actions: future_tool, <other>" in purpose
@@ -1496,15 +1593,21 @@ def _stored_denied_actions(tmp_path, result: dict) -> list[str]:
 
 
 def test_ag_replay_sanitizes_legacy_denied_names(kit, tmp_path, monkeypatch, capsys):
-    stdout = _stdout(_denied_events(), False)
+    events = _denied_events()
+    session_id = events[-1]["result"].pop("conversation_id")
+    # A legacy terminal result without a confirmed session can be seeded in one launch.
     legacy_names = ["command", "read_file", "private/path", "private detail", "x" * 41]
     with monkeypatch.context() as legacy:
         legacy.setattr(ag, "denied_action_names", lambda _: legacy_names)
-        code, first = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False)
+        code, first = _ask_ag(kit, tmp_path, monkeypatch, capsys, _stdout(events, False), False)
     assert code == 1
+    assert kit.launches == 1
     assert _stored_denied_actions(tmp_path, first) == legacy_names
-    code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False, "--request-id", first["request_id"])
-    assert (code, replay["status"], replay["denied_actions"]) == (1, "denied_empty", ["command", "read_file", "<other>"])
+    events[-1]["result"]["conversation_id"] = session_id
+    code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, _stdout(events, False), False,
+                           "--request-id", first["request_id"])
+    assert (code, replay["status"], replay["denied_actions"]) == (1, "denied_partial", ["command", "read_file", "<other>"])
+    assert replay["delivery_id"] == first["delivery_id"]
     assert "command, read_file, <other>" in replay["error"]["message"]
     assert "A file read was denied" in replay["guidance"]["summary"]
     assert all(raw not in json.dumps(replay) for raw in ("private/path", "private detail", "x" * 41))

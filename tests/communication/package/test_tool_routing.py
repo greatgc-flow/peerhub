@@ -26,7 +26,8 @@ AG_RULES = (
     "No pipes, chaining, redirection, cd, cat, or ls. "
     "Search with rg without a path argument. Use -g GLOB to narrow the search. "
     "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
-    "A denied command ends the ask."
+    "A denied command can end the turn. Approval is unavailable. If the conversation continues, "
+    "skip the denied action and report what you completed."
 )
 CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "

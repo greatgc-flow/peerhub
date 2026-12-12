@@ -2,7 +2,7 @@
 
 > See [NOW.md](../NOW.md) for active work and [CHANGELOG](../CHANGELOG.md) for release history. This page records the source version and deferred work.
 
-## Current source: v0.41.0
+## Current source: v0.42.0
 
 The 8 December audit freezes main at `5b80943f66844eff85669a9a6c61ae82ceccd303`, after the v0.34.0 release target `d20befcf5c1f4718b3aa73c2975365fcfdb9716a`. Source version, published release, candidate PR and installed-host version are separate facts. See the [current residual intake](design/roadmap-2026-12/01-requirements.md#current-residual-intake--8-december-2026), [source/document gaps](design/roadmap-2026-12/02-analysis.md#current-source-and-document-gaps--8-december-2026) and [implementation/TDD contract](design/roadmap-2026-12/06-phase-e.md#residual-implementation-contract--8-december-2026).
 

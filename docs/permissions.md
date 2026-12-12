@@ -96,6 +96,24 @@ agy 1.5.25.
 ## cc (Claude Code)
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
+#676: the file holds no Bash allow rule. A PreToolUse hook (`cc_bash_gate`) is the only allow path: it splits each Bash
+command with the token classifier shared with ag's oracle (`grant_classifier`, #789, cc profile: POSIX reading, no
+quotes, `$ % ~ { }` or backslash, no rg/grep/findstr, relative arguments only) and prints an explicit `allow` for a
+granted command; anything else, a malformed event or a gate failure exits 2 (deny). The hook sets `onFailure: block`
+(a timeout, failed start or malformed output blocks the call), the file pins `disableAllHooks: false` (it outranks
+project and local settings), and writable asks pass `--setting-sources user` so the workspace's editable
+`.claude/settings*.json` are not loaded. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
+unknown version. The gate also governs Claude Code's built-in read-only Bash approvals, and the deny rules stay as a
+backstop. The hook runs a snapshot of the gate and its two stdlib-only imports (`gate_snapshot`), taken when PeerHub
+loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. If the
+snapshot would land inside the workspace or an added directory (TEMP inside them), PeerHub refuses the launch. Without a
+known workspace there is no gate and no Bash grant. `python -m pytest` and `python -m pyright` are denied while the
+workspace holds a namesake (`pytest.py`, `pytest/`, `_pytest`, `pyright.py`, any module suffix, any case), since `-m`
+would run it; agy rules cannot see files, so ag drops those check rules at launch when a namesake exists. Writable asks add `python -m <workspace package>` and
+`python <relative path>.py`: the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
+extension or bytecode module, no link, junction or hard link, all inside the workspace), requires the package to still
+exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set
+(`python_grant.DEVICE_NAMES`, including COM0, LPT0 and superscript digits).
 The grant covers `python -m pytest`, `python -m pyright`,
 `git status|ls-files|grep`, `git diff|log|show --no-ext-diff --no-textconv`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
@@ -135,12 +153,18 @@ Keep inherited permissions narrow because they can independently allow commands.
 
 Read-only cc and ag asks may execute repository tests (#676). The owner recorded an exception on
 2026-12-08 for ag and cc asks to run pytest without an OS sandbox.
-A read-only ask closes pytest to the common option set (see the capability policy) with deny globs: a Claude
+A read-only ask closes pytest to the common option set (see the capability policy). For cc the gate enforces it
+(`grant_classifier`, the same closed set as ag); the deny globs remain a backstop: a Claude
 rule has only `*`, so at each prefix of an allowed option every next character that leaves the set is denied
 (printable ASCII for short options and values, option-name characters after `--`), as are tabs and `@argfile`.
 Bash quoting and escaping can rebuild an option from pieces the tree never sees (`"-p" x`, `-q"o"`), so a
 read-only pytest command with any `"`, `'`, backslash, `$` or backtick is denied outright; `-k` and `-m` therefore
 take bare-word expressions only.
+The exception extends (#676) to `python -m <top-level workspace package>[.sub]*` and `python <relative path>.py` in writable
+cc and ag asks: a writable peer can already edit `conftest.py` and run pytest, so this adds no capability. Packages are the
+workspace root's directories with an `__init__.py` (identifier names, no link, no stdlib or device name); ag reads them
+when the ask launches, the cc gate on every call. There is still no `python -c`, no other module and no absolute, `..`,
+drive or device path; the network, push and outside-write limits stay policy, not enforcement.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,
@@ -209,7 +233,8 @@ and `pol` are denied too. Git revision expressions such as `main..CON` are not c
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
+`python -m pyright`, plus `python -m <workspace package>[.sub]*` and `python <relative>.py` (#676; the path is a run of
+letters, digits and `_` per segment, never a device name; their arguments are bare relative words). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as

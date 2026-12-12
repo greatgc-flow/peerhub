@@ -8,12 +8,14 @@ ag-recipe: ag recipe for permissions, empty replies and long asks
          In plan mode, ag can read within a trusted -w, including worktrees (measured <DATE>).
          PeerHub grants search and Git display rules such as `rg -n NAME` and `git status --short`.
          Inline files outside -w. Use --writable for pytest, pyright and every writing turn.
-       - Empty reply: Headless agy can compose helper commands, and one denied command can empty the
-         whole reply. Read the brain transcript (.system_generated/logs/transcript.jsonl, field
-         error). For file-only reads, say "use ONLY your file read tool; run NO shell command".
-         After a confirmed read-only denial, retry with the content inlined on a new stream and
-         request ID. For writable or uncertain asks, follow peerhub explain writes-and-uncertain
-         first. See docs/adapters/ag.md#empty-responses-and-denied-tools.
+       - Empty reply: Headless agy can compose helper commands, and one denied command can leave the
+         reply empty. PeerHub can resume the turn once under the same grant. If the reply stays
+         empty, the ask reports denied_partial with workspace_changes. Read the brain transcript
+         (.system_generated/logs/transcript.jsonl, field error). For file-only reads, say "use ONLY
+         your file read tool; run NO shell command". If the reply is still empty after a confirmed
+         read-only denial, retry with the content inlined on a new stream and request ID. For
+         writable or uncertain asks, follow peerhub explain writes-and-uncertain first. See
+         docs/adapters/ag.md#empty-responses-and-denied-tools.
        - Windows commands: agy runs commands in cmd. A bash-shebang wrapper can print nothing and
          lead to a denied fallback. Allow `python <absolute script>` with absolute paths and no
          `cd`, `&&` or `cmd /c` (#516).

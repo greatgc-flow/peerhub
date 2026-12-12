@@ -1,9 +1,13 @@
 """Stage 1: reported usage and explicit, compact catch-up prompts."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from peerhub.cli.ask_cmd import _outcome_facts
+from peerhub.extensions.ask import _mark_empty_denial
 from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
 from peerhub.extensions.adapters.common import render_prompt
 from peerhub.extensions.adapters.process import ProcessResult
@@ -13,6 +17,39 @@ from peerhub.extensions.usage_normalization import unknown_usage
 from peerhub.extensions.catchup import ProjectedRecords
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(("kind", "events", "denied"), [
+    ("cc", [{"type": "result", "is_error": False, "result": "answer",
+             "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "git status"}}]}],
+     ["Bash: git status"]),
+    ("cx", [{"type": "item.completed", "item": {"type": "command_execution", "status": "failed",
+                                              "command": "git status", "aggregated_output": "exec command rejected: blocked by policy"}},
+            {"type": "item.completed", "item": {"type": "command_execution", "status": "failed",
+                                              "command": "rg pattern", "aggregated_output": "permission denied"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+            {"type": "turn.completed"}], ["command_execution: git status"]),
+], ids=["cc", "cx"])
+def test_denial_preserves_a_completed_answer(kind, events, denied, monkeypatch):
+    stdout = "".join(json.dumps(event) + "\n" for event in events).encode()
+    result = ProcessResult(123, 0, stdout, b"", False, False, 0.1, stdin_state="complete")
+
+    def worker(*args, on_stdout, **kwargs):
+        on_stdout(stdout)
+        return SimpleNamespace(pid=123, start=lambda **kwargs: None,
+                               cancel_launch=lambda: None, wait=lambda: result)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", worker)
+    # Bypass capture setup in this transport-only test.
+    monkeypatch.setattr(SPECS[kind], "launch_settings", lambda **kwargs: None)
+    monkeypatch.setattr(SPECS[kind], "prepare_instruction_capture", lambda *args, **kwargs: None)
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"])
+    event, payload = list(adapter.deliver("session", SimpleNamespace(body="question"), []))[-1]
+    receipt = {**payload, "status": "delivered", "certainty": "TERMINAL"}
+    _mark_empty_denial(receipt, kind, kind)
+    assert event == "terminal" and receipt["response"] == "answer"
+    assert receipt["denied_actions"] == denied
+    assert _outcome_facts(receipt, None) == {"class": "ok"}
 
 SAMPLES = [
     ("cc", '{"type":"system","subtype":"init"}\n'
@@ -34,8 +71,11 @@ def test_literal_usage_is_normalized_and_carried_in_terminal(kind, stdout, expec
     assert SPECS[kind].parse_usage(stdout) == expected
     result = ProcessResult(123, 0, stdout.encode(), b"", False, False, 0.1,
                            stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=0 if kind == "ag" else 8)
-    process = SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: process)
+    runner = Mock(spec=cli_runtime.BoundedProcess, pid=123, job_name="fixture")
+    runner.wait.return_value = result
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Mock(return_value=runner))
+    scratch = Mock(path=Path(__file__).resolve().parents[4] / "peerhub-ask-test")
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", Mock(return_value=scratch))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
     events = list(adapter.deliver("session", SimpleNamespace(body="question"), []))
     assert events[-1][0] == "terminal"

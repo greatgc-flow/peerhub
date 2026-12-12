@@ -127,7 +127,11 @@ def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options:
     try:
         directory = tempfile.TemporaryDirectory()
         folder = Path(directory.name)
-        content = {**(settings or {}), **(_settings(folder) if hook is not None else {})}
+        capture = _settings(folder) if hook is not None else {}
+        # Keep the launch hooks (#676: the Bash grant gate) next to the capture hook.
+        hooks = {**cast(dict[str, object], (settings or {}).get("hooks") or {}),
+                 **cast(dict[str, object], capture.get("hooks") or {})}
+        content = {**(settings or {}), **capture, **({"hooks": hooks} if hooks else {})}
         (folder / "settings.json").write_text(json.dumps(content), encoding="ascii")
         location, watched, signature = hook if hook is not None else (None, (), None)
         return Capture(directory, location, watched, signature, clock())

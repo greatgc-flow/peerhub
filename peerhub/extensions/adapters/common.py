@@ -80,7 +80,8 @@ def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
     return "\n".join(final or fallback)
 
 
-def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None, tools: str | None = None) -> str:
+def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None, tools: str | None = None,
+                  scratch: Path | None = None) -> str:
     def txt(r: Any) -> str:
         b = projected_reply_omission(r).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
@@ -98,9 +99,12 @@ def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None,
     task = txt(record)
     if tools is not None:
         tools_line = f"TOOLS: {tools}\n\n"
-        # Role-file briefs already carry the adapter's tools line.
         if not task.startswith(tools_line) and f"\n\n{tools_line}" not in task:
             task = tools_line + task
+        if scratch is not None:
+            task = task.replace(tools_line, f"TOOLS: Writable scratch directory: {scratch}. {tools}\n\n", 1)
+    elif scratch is not None:
+        task = f"TOOLS: Writable scratch directory: {scratch}\n\n{task}"
     parts.append(task)
     prompt = "\n\n".join(parts)
     if has_context:
@@ -152,6 +156,7 @@ class ProviderSpec:
     silence_mode: Literal["pipe_activity"] = "pipe_activity"
     brief_tools: str | None = None
     include_tools_in_prompt: bool = False
+    continues_after_empty_denial = False
     needs_rules_preflight: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
@@ -270,6 +275,10 @@ class ProviderSpec:
         complete), else None. Such a notice is neither a failure nor a completed run."""
         return None
 
+    def tool_denial(self, item: Mapping[str, Any]) -> str | None:
+        """Return a denial from a completed tool item when the provider identifies one."""
+        return None
+
     def stop_cause(self, text: str) -> str | None:
         """A short, precise cause when provider-reported error text says the reply stopped: a transport break or a
         content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""
@@ -285,9 +294,19 @@ class ProviderSpec:
         """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
         return None
 
-    def launch_settings(self, *, writable: bool) -> dict[str, Any] | None:
-        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None."""
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
+                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None.
+        `roots` are the ask's added directories. Raises ValueError when the settings cannot be made safe."""
         return None
+
+    def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can."""
+        return None
+
+    def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
+        """True when `launch_settings_error` needs the installed CLI version for these settings."""
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),

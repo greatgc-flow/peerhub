@@ -111,14 +111,16 @@ read/write access through the Codex Windows sandbox, and passes the child as
 asks. After the probe passes, PeerHub sets `TMPDIR`, `TEMP`, and `TMP` to that
 directory. The Codex process itself and the sandboxed commands it launches use
 this temp directory. If the probe fails, the child inherits its original temp
-settings. Leave `cx.add_dir` enabled. Read-only asks receive no scratch grant.
+settings. With no approved parent configured, PeerHub tries the system temp
+directory and applies the same checkout and access checks. Leave `cx.add_dir`
+enabled. Read-only asks receive no scratch grant.
 For existing Windows setups, move the lead's scratch setting to
 `PEERHUB_TEST_SCRATCH_PARENT`.
 
 The pytest fixtures use the child's ACL for test directories. The invocation
 records the allocation name under the approved parent. PeerHub removes the child
 after the Windows Job Object confirms that the worker and its descendants have
-exited. The lead can inventory retained `peerhub-cx-ask-*` children under the
+exited. The lead can inventory retained `peerhub-ask-*` children under the
 parent after an uncertain exit or cleanup failure.
 
 The Windows `codex sandbox` command in 0.175.0 exposes `-c`, with no dedicated

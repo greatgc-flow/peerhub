@@ -333,7 +333,9 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
         seconds = reset_in_seconds(message or "") or (reset_in_seconds(f"resets in {reset}") if reset else None)
         return {"class": "quota", "reset_in": reset_label if seconds else None,
                 "resets_at": result.get("resets_at") or (reset_label if not seconds else None), "pool": result.get("quota_pool")}
-    if result.get("status") == "denied_empty" or result.get("processed_status") == "denied_empty":
+    if "denied_partial" in (result.get("status"), result.get("processed_status")):
+        return {"class": "denied_partial"}
+    if "denied_empty" in (result.get("status"), result.get("processed_status")):
         return {"class": "tool_denied"}
     if "transport" in (message or "").lower() or "cannot determine agy stdin support" in (message or "").lower():
         return {"class": "transport"}
@@ -879,8 +881,9 @@ def run_ask(args: argparse.Namespace) -> int:
             shown = ", ".join(clean_text(str(path)) for path in listed[:5]) + (f" +{len(listed) - 5}" if len(listed) > 5 else "")
             print(f"scope breach: {breach['count']} file{'s' if breach['count'] != 1 else ''} outside --expect-paths ({shown})",
                   file=sys.stderr)
-    if advice and is_success and ag_denied:
-        print(f"denied: {', '.join(ag_denied)}", file=sys.stderr)
+    if advice and is_success and isinstance(denied, list) and denied:
+        from peerhub.core.text import clean_text
+        print(f"denied: {', '.join(clean_text(str(action)) for action in cast(list[object], denied))}", file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = action_hint or (render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}")

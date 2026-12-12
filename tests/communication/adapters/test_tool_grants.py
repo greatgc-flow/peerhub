@@ -23,7 +23,7 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import (
-    CC_BASE_DENY, CC_BASH_PREFIXES, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
+    CC_BASE_DENY, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
 )
 from tests.communication.helpers import READ_ONLY_HOST
 
@@ -45,7 +45,8 @@ def test_cli_web_argv(session, web):
     assert cc.count("--allowedTools") == (1 if web else 0) and "--disallowedTools" not in cc
     allowed = cc[cc.index("--allowedTools") + 1:cc.index("--append-system-prompt")] if web else []
     assert allowed == (["WebSearch", "WebFetch"] if web else [])
-    assert "Bash(python -m pytest:*)" in SPECS["cc"].launch_settings(writable=False)["permissions"]["allow"]
+    # #676: no Bash allow rule; the per-ask PreToolUse gate is the only allow path.
+    assert SPECS["cc"].launch_settings(writable=False)["permissions"]["allow"] == []
 
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
@@ -121,14 +122,16 @@ def test_ag_writable_command_grant():
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
-    # #676: pytest and gh read are granted in both modes; pyright only when writable.
+    # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable
+    # (workspace packages need a discovered workspace, see the tokenizer tests).
     commands += ("python -m pytest --version", 'python -m pytest "tests/x.py::test_a[b-c]" -q',
                  "python -m pytest -q -p no:cacheprovider tests/x.py",
                  "gh issue view 676", "gh issue list --state open --limit 5", "gh pr view 12 --comments",
                  "gh pr list -R owner/repo", "gh pr diff 12 --name-only", "gh pr checks 12", "gh run view 99 --log-failed",
                  "gh run list --json status", 'gh pr view 12 --json "title,state"')
-    writable_only = ("python -m pyright peerhub",)
-    for writable, mode, rule_count in ((True, "accept-edits", 6), (False, "plan", 5)):
+    writable_only = ("python -m pyright peerhub", "python tools/probe.py", "python probe.py -q",
+                     "python tests/helpers/run_it.py arg")
+    for writable, mode, rule_count in ((True, "accept-edits", 7), (False, "plan", 5)):
         for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
             assert argv[argv.index("--mode") + 1] == mode
             patterns = _ag_command_patterns(argv)
@@ -348,10 +351,8 @@ def test_cc_readonly_preapproves_only_the_enumerated_shell_grant_and_claims_no_c
     assert argv[argv.index("--allowedTools") + 1:end] == ["WebSearch", "WebFetch"] if web else "--allowedTools" not in argv
     # #786: the shell grant and its denies travel in the per-ask settings file.
     permissions = SPECS["cc"].launch_settings(writable=False)["permissions"]
-    assert permissions["allow"] == [f"Bash({prefix}:*)" for prefix in CC_BASH_PREFIXES]
-    # No bare Bash, no wildcard prefix and no other tool: every shell approval is one literal command prefix.
-    for prefix in CC_BASH_PREFIXES:
-        assert prefix.split()[0] in ("python", "git", "gh") and not set("*?[]\"'\\") & set(prefix)
+    # #676: no allow rule at all; the PreToolUse gate's explicit allow is the only shell approval.
+    assert permissions["allow"] == []
     assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY]
     note = argv[end + 1]
     assert "one plain command per call" in note

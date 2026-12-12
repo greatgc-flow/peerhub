@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -119,8 +120,11 @@ def test_terminate_unconfirmed_death_raises_runtime_error(tmp_path, monkeypatch,
 
 def test_aborted_zero_exit_never_yields_terminal(monkeypatch):
     result = process.ProcessResult(123, 0, b'{"response":"OK"}', b"", False, False, 0.1, aborted=True)
-    runner = SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *args, **kwargs: runner)
+    runner = Mock(spec=process.BoundedProcess, pid=123, job_name="fixture")
+    runner.wait.return_value = result
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Mock(return_value=runner))
+    scratch = Mock(path=Path(__file__).resolve().parents[4] / "peerhub-ask-test")
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", Mock(return_value=scratch))
     adapter = CliRuntimeTarget("ag", Path(__file__).parent, command=["fake.exe"], writable=True)
     delivery = adapter.deliver("session", SimpleNamespace(body="question"), [])
     assert next(delivery)[0] == "started"
