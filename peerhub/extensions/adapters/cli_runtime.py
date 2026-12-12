@@ -882,6 +882,9 @@ class CliRuntimeTarget:
                 detail = json.loads(stdout_text).get("ag_command_denial") if stream else None
                 payload["ag_command_denial"] = detail or ag.COMMAND_DENIAL_UNKNOWN
         elif is_cc:
+            model = answer_parser.cc_answering_model()
+            if model is not None and san.clean(model) == model:
+                payload["answering_model"] = model
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
             # The incrementally parsed final result survives stdout truncation (the retained window may have evicted it).
             cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(parser.cc_results[-1] if parser.cc_results else None)]
