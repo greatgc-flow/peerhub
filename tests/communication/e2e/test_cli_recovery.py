@@ -291,6 +291,7 @@ EXCEPTION_CONTROL_FLOW_ALLOWLIST: dict[str, str] = {
     "TypeError": "Standard library type error caught during internal argument validation.",
     "_Refused": "followup_cmd's own refusal carries its error code, exit status and hint to one error line.",
     "ImportConflict": "followup import reports a conflicting legacy import as followup_import_conflict; nothing was imported.",
+    "GateUnavailable": "cc launch settings refuse a gate snapshot in a writable root; cli_runtime turns it into PrespawnError.",
 }
 
 # Follow-up hold and busy reasons are stored or reported values, not error lines. Each registered reason must be a
