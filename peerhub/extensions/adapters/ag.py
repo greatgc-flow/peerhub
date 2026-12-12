@@ -362,19 +362,43 @@ def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (
     return json.dumps(settings, separators=(",", ":"))
 
 
+_DUPLICATE_INIT = "<duplicate init>"
+
+
 def tool_permission(events: list[dict[str, Any]]) -> str | None:
-    """The toolPermission agy resolved for this turn, from its own `init.permission_mode` (#1043)."""
+    """The toolPermission agy resolved for this turn, from its own `init.permission_mode` (#1043).
+
+    Exactly one `init`, the first event, may state it: a second `init` could contradict the first."""
+    if sum(event.get("event") == "init" for event in events) > 1:
+        return _DUPLICATE_INIT
     init = _mapping(events[0].get("init")) if events and events[0].get("event") == "init" else None
     value = init.get("permission_mode") if init is not None else None
     return value if isinstance(value, str) else None
+
+
+def stream_tool_permission(stdout: bytes) -> str | None:
+    """`tool_permission` of a captured stream; a stream that does not split into events states none."""
+    reason, events = _split_events(stdout.decode("utf-8", "replace"))
+    return None if reason is not None else tool_permission(events)
 
 
 def read_only_permission_error(value: str | None) -> str | None:
     """Why a read-only turn's resolved toolPermission is not the pinned one, or None when verified."""
     if value == READ_ONLY_TOOL_PERMISSION:
         return None
-    shown = "missing" if value is None else value if value in _TOOL_PERMISSIONS else "unknown"
+    shown = ("missing" if value is None else "duplicate init" if value == _DUPLICATE_INIT
+             else value if value in _TOOL_PERMISSIONS else "unknown")
     return f"ag read-only toolPermission not verified ({shown}, expected {READ_ONLY_TOOL_PERMISSION}); reply withheld"
+
+
+def init_allows_prompt(line: bytes) -> bool:
+    """The stdin gate of a read-only stream turn: agy prints `init` before it reads the prompt (agy 1.5.29, fresh
+    and resumed, #1043), so the prompt is sent only after that line shows the pinned toolPermission."""
+    try:
+        event: object = json.loads(line.decode("utf-8"), object_pairs_hook=unique_json_object)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and tool_permission([cast(dict[str, Any], event)]) == READ_ONLY_TOOL_PERMISSION
 
 
 def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
@@ -1204,6 +1228,11 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
 
     if res.stdout_truncated:
         raise fail("ag stream incomplete (stdout_truncated)" + tail)
+    # A withheld prompt never reached agy. A nonzero exit before any init keeps the exit diagnosis below
+    # (an absent terminal always fails); otherwise the unverified mode is the cause.
+    if res.stdin_state == "withheld" and (rc == 0 or stream_tool_permission(res.stdout) is not None):
+        error = read_only_permission_error(stream_tool_permission(res.stdout)) or "ag read-only init was not verified"
+        raise fail(error.replace("reply withheld", "prompt not sent") + tail)
     term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
     if term["observation"] == "invalid":
         raise fail(f"ag stream invalid ({term['reason']})" + tail)

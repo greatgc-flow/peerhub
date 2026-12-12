@@ -98,7 +98,7 @@ class ProcessResult:
     drain_timed_out: bool = False
     display_truncated: bool = False
     parser_failed: bool = False
-    stdin_state: str = "none"  # none | pending | complete | short | broken | error
+    stdin_state: str = "none"  # none | pending | complete | short | broken | error | withheld
     stdin_bytes_written: int = 0
     stdout_eof: bool = True
     stderr_eof: bool = True
@@ -108,6 +108,33 @@ class ProcessResult:
 def _write_some(stdin: Any, view: memoryview) -> int | None:
     """The one stdin write seam: an unbuffered write that may accept fewer bytes than offered."""
     return stdin.raw.write(view)
+
+
+class FirstLineGate:
+    """Hold the stdin payload until the child's first stdout line passes `check` (#1043).
+
+    A line that fails, stdout ending before a full line, or a first line over `max_bytes` withholds the payload."""
+
+    def __init__(self, check: Callable[[bytes], bool], max_bytes: int = 1_048_576) -> None:
+        self._check, self._max_bytes = check, max_bytes
+        self._head = bytearray()
+        self.allowed = False
+        self.decided = threading.Event()
+
+    def feed(self, chunk: bytes) -> None:
+        if self.decided.is_set():
+            return
+        self._head += chunk
+        line, newline, _ = bytes(self._head).partition(b"\n")
+        if newline or len(self._head) > self._max_bytes:
+            try:
+                self.allowed = bool(newline) and self._check(line)
+            except Exception:
+                self.allowed = False
+            self.decided.set()
+
+    def close(self) -> None:
+        self.decided.set()
 
 
 class _HeadTailBuffer:
@@ -210,8 +237,10 @@ class BoundedProcess:
                  timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  silence_timeout_s: float | None = None,
                  on_stdout: Callable[[bytes], None] | None = None,
-                 on_display: Callable[[bytes], None] | None = None) -> None:
+                 on_display: Callable[[bytes], None] | None = None,
+                 stdin_gate: FirstLineGate | None = None) -> None:
         self._argv, self._stdin, self._cwd, self._env = list(argv), stdin, cwd, without_batch_timeout(env)
+        self._stdin_gate = stdin_gate
         self._timeout_s, self._max_bytes = positive_seconds(timeout_s, "timeout_s"), max_bytes
         self._silence_timeout_s = None if silence_timeout_s is None else positive_seconds(silence_timeout_s, "silence_timeout_s")
         self._activity_lock = threading.Lock()
@@ -506,6 +535,8 @@ class BoundedProcess:
                     self._last_output = time.monotonic()
                 buf.feed(chunk)
                 if key == "out":
+                    if self._stdin_gate is not None:
+                        self._stdin_gate.feed(chunk)
                     if self._on_stdout is not None:
                         try:
                             self._on_stdout(chunk)
@@ -527,6 +558,8 @@ class BoundedProcess:
             return
         finally:
             if key == "out":
+                if self._stdin_gate is not None:
+                    self._stdin_gate.close()
                 self._display_queue.put_nowait(None)
 
     def _feed(self, p: "subprocess.Popen[bytes]") -> None:
@@ -541,6 +574,17 @@ class BoundedProcess:
                         pass
                 self._stdin_state = "none"
                 return
+            gate = self._stdin_gate
+            if gate is not None:
+                while not gate.decided.wait(0.05) and p.poll() is None and not self._aborted.is_set():
+                    pass
+                if not gate.allowed:  # never send the prompt; EOF lets the child end without a turn
+                    try:
+                        stdin.close()
+                    except (OSError, ValueError):
+                        pass
+                    self._stdin_state = "withheld"
+                    return
             payload = memoryview(self._stdin)
             state = "complete"
             try:

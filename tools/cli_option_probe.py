@@ -23,7 +23,7 @@ from filelock import FileLock
 from peerhub.extensions.adapters import ag, cc
 from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
 from peerhub.extensions.adapters.cx import CxSpec
-from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, run_bounded
+from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import (
     enabled_launch_options,
     launch_option_states,
@@ -45,7 +45,9 @@ _REVIEW_REFUSAL = re.compile(r'permission check failed for command "[^\r\n]*": u
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
             config: tuple[str, ...] = (), env: dict[str, str] | None = None,
             schema: Path | None = None, add_dirs: tuple[str, ...] = (),
-            conversation_id: str | None = None) -> ProcessResult:
+            conversation_id: str | None = None, pinned: bool = True) -> ProcessResult:
+    """`pinned=False` (the read-only permission probe's control only) drops the toolPermission pin and never sends
+    the prompt: the turn ends after agy's init line, which shows the mode agy resolved without the pin."""
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
@@ -70,6 +72,10 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         if peer == "ag" and (option is None or permission_probe):
             settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
                                                  note=lambda *args, **kwargs: None)
+            if not pinned:
+                settings = json.loads(settings_path.read_text(encoding="ascii"))
+                settings.pop("toolPermission", None)
+                settings_path.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
             argv = ag.AgSpec.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
                                        web=False, base=prefix, settings_path=settings_path)
         elif peer == "ag":
@@ -87,8 +93,10 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         if permission_probe:
             if sys.platform != "win32":
                 raise ValueError("read-only process containment is unavailable")
+            # Same stdin gate as read-only asks (#1043); the unpinned control withholds the prompt unconditionally.
+            gate = None if writable else FirstLineGate(ag.init_allows_prompt if pinned else lambda _line: False)
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
-                                  max_bytes=1_000_000).start(suspended=True, contain_tree=True)
+                                  max_bytes=1_000_000, stdin_gate=gate).start(suspended=True, contain_tree=True)
             try:
                 proc.release_launch()
             except BaseException:
@@ -437,6 +445,9 @@ def _ag_read_only_tools(cwd: Path) -> str:
             if (observed != baseline or (info.st_dev, info.st_ino) != (scratch_info.st_dev, scratch_info.st_ino)
                     or any(scratch.iterdir())):
                 raise ValueError("a read-only probe turn changed a fixture")
+            if result.stdin_state == "withheld":
+                error = ag.read_only_permission_error(ag.stream_tool_permission(result.stdout)) or "init not verified"
+                raise ValueError(error.replace("reply withheld", "prompt not sent"))
             terminal = _successful_ag_terminal(result)
             if resume is not None and terminal["conversation_id"] != resume:
                 raise ValueError("read-only probe did not resume the requested conversation")
@@ -493,8 +504,13 @@ def _ag_read_only_tools(cwd: Path) -> str:
         # #1043: a user toolPermission always-proceed must not reach a read-only turn; the per-ask pin wins.
         home = _ag_override_home()
         try:
+            override_env = {**os.environ, "USERPROFILE": str(home), "HOME": str(home)}
+            # Control: without the pin agy must load the home's always-proceed; the prompt is never sent.
+            control = _launch("ag", ag.READ_ONLY_PROBE, cwd, PONG, env=override_env, pinned=False)
+            if control.stdin_state != "withheld" or ag.stream_tool_permission(control.stdout) != "always-proceed":
+                raise ValueError("the isolated agy home did not load toolPermission always-proceed")
             check_command("out-of-grant command under a user always-proceed", override_command, outside_grant=True,
-                          env={**os.environ, "USERPROFILE": str(home), "HOME": str(home)})
+                          env=override_env)
         finally:
             shutil.rmtree(home, ignore_errors=True)
         if (cwd / override_marker).exists():

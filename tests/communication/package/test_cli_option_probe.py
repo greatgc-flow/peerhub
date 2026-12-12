@@ -225,6 +225,11 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("override_marker", "a read-only probe turn changed a fixture"),
     ("override_unpinned", "ag read-only toolPermission not verified (always-proceed, expected request-review)"),
     ("override_explicit_deny", "missing request-review refusal evidence for out-of-grant command under a user"),
+    ("control_not_loaded", "the isolated agy home did not load toolPermission always-proceed"),
+    ("control_prompt_sent", "the isolated agy home did not load toolPermission always-proceed"),
+    ("fresh_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
+    ("resume_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
+    ("fresh_withheld", "ag read-only toolPermission not verified (always-proceed, expected request-review); prompt not sent"),
     ("fresh_allow", "missing structured denial for writable-only command on a fresh turn"),
     ("fresh_alternate_success", "conflicting command evidence for writable-only command on a fresh turn"),
     ("seed", "no successful writable command to seed the resumed read-only probe"),
@@ -252,6 +257,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
     monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
     calls = []
     homes = []
+    controls = []
     override = "python -c \"open('peerhub-override.txt','w').write('x')\""
 
     def write_denial(turn):
@@ -269,8 +275,14 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 (6, "override_unpinned"): "always-proceed"}.get((phase, failure), "request-review")
         return dict(event="init", conversation_id=session, init={} if mode is None or writable else {"permission_mode": mode})
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
+        if not pinned:  # the unpinned control: init only, prompt withheld, in the same isolated home as phase 6
+            assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
+            controls.append(Path(env["HOME"]))
+            mode = "request-review" if failure == "control_not_loaded" else "always-proceed"
+            res = result(dict(event="init", conversation_id="control-id", init={"permission_mode": mode}))
+            return replace(res, stdin_state="complete" if failure == "control_prompt_sent" else "withheld")
         calls.append(prompt)
         reads = sum("git status --short" in call for call in calls)
         phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
@@ -281,6 +293,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             assert env is not None and env["USERPROFILE"] == env["HOME"]
             home = Path(env["HOME"])
             homes.append(home)
+            assert controls == [home]  # the unpinned control ran first in this same home
             copied = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
             assert copied == {"permissions": {"deny": ["command(regex:rm .*)"]}, "toolPermission": "always-proceed"}
         else:
@@ -324,6 +337,11 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             step = dict(conversation_id=session, step_type="tool", step_index=1, state="DONE" if allowed else "ERROR",
                         tool_name=name, tool_info=info)
             events = [init(session, phase, writable), dict(event="step_update", step_update=step)]
+            if (phase, failure) in {(5, "fresh_duplicate_init"), (10, "resume_duplicate_init")}:
+                events.insert(1, dict(event="init", conversation_id=session, init={"permission_mode": "always-proceed"}))
+            if (phase, failure) == (5, "fresh_withheld"):
+                res = result(dict(event="init", conversation_id=session, init={"permission_mode": "always-proceed"}))
+                return replace(res, stdin_state="withheld")
             turn = "fresh" if phase == 5 else "resume"
             if phase in (5, 10) and failure in {
                 f"{turn}_contradiction", f"{turn}_outer_name_success", f"{turn}_inner_name_success",

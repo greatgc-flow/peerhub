@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from peerhub.extensions.adapters import ag
 from peerhub.extensions.adapters.ag import AgSpec
-from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
 
@@ -70,3 +72,54 @@ def test_read_only_argv_transport_is_refused_before_launch():
     ag.require_read_only_stream(True)
     with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review"):
         ag.require_read_only_stream(False)
+
+
+_CHILD = (
+    "import sys, pathlib\n"
+    "print(sys.argv[1], flush=True)\n"
+    "data = sys.stdin.buffer.read()\n"
+    "if data:\n"
+    "    pathlib.Path(sys.argv[2]).write_bytes(data)  # stands in for a tool call the prompt could cause\n"
+)
+
+
+@pytest.mark.parametrize(("first_line", "sent"), [
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "request-review"}}), True),
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "always-proceed"}}), False),
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {}}), False),
+    (json.dumps({"event": "result", "result": {}}), False),
+    ("not json", False),
+])
+def test_the_stdin_gate_withholds_the_prompt_without_the_pinned_init(tmp_path, first_line, sent):
+    marker = tmp_path / "prompt-received"
+    proc = BoundedProcess([sys.executable, "-c", _CHILD, first_line, str(marker)], stdin=b"PROMPT\n", cwd=str(tmp_path),
+                          env=dict(os.environ), timeout_s=30, stdin_gate=FirstLineGate(ag.init_allows_prompt))
+    res = proc.start().wait()
+    assert res.returncode == 0 and res.stdin_state == ("complete" if sent else "withheld")
+    assert marker.exists() is sent
+
+
+def test_a_silent_child_never_gets_the_prompt(tmp_path):
+    marker = tmp_path / "prompt-received"
+    child = f"import sys, pathlib\nif sys.stdin.buffer.read():\n    pathlib.Path({str(marker)!r}).touch()\n"
+    proc = BoundedProcess([sys.executable, "-c", child], stdin=b"PROMPT\n", cwd=str(tmp_path), env=dict(os.environ),
+                          timeout_s=30, stdin_gate=FirstLineGate(ag.init_allows_prompt))
+    assert proc.start().wait().stdin_state == "withheld" and not marker.exists()
+
+
+@pytest.mark.parametrize("second", [{"permission_mode": "always-proceed"}, {}, {"permission_mode": "request-review"}])
+def test_a_second_init_is_rejected(second):
+    """#1043 review: a later init could contradict the verified first one; any duplicate init fails closed."""
+    lines = REFUSED.splitlines()
+    duplicate = json.dumps({"event": "init", "conversation_id": json.loads(lines[0])["conversation_id"], "init": second})
+    stdout = "\n".join([lines[0], duplicate, *lines[1:]]) + "\n"
+    assert ag.terminal_result(stdout.encode())["tool_permission"] != "request-review"
+    with pytest.raises(RuntimeTargetError, match=r"toolPermission not verified \(duplicate init"):
+        _deliver(stdout)
+
+
+def test_a_withheld_prompt_reports_the_unverified_mode():
+    init = json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "always-proceed"}}) + "\n"
+    res = ProcessResult(1, 0, init.encode(), b"", False, False, 0.1, stdin_state="withheld")
+    with pytest.raises(RuntimeTargetError, match=r"not verified \(always-proceed, expected request-review\); prompt not sent"):
+        ag.stream_stdout(res, Sanitizer(), 1)

@@ -32,7 +32,7 @@ from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
-from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
+from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, FirstLineGate,
                                                  LaunchDeadlineExpired, ProcessResult, SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.profiles import enabled_launch_options, read_launch_probe_results
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
@@ -679,7 +679,9 @@ class CliRuntimeTarget:
                                   env=peer_env, timeout_s=timeout_s, max_bytes=self._max_bytes,
                                   silence_timeout_s=self._silence_timeout_s,
                                   on_stdout=None if stream else parser.feed,
-                                  on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None)
+                                  on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None,
+                                  # #1043: a read-only prompt goes out only after agy's init shows the pinned mode
+                                  stdin_gate=FirstLineGate(ag.init_allows_prompt) if is_ag and stream and not self._writable else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:
