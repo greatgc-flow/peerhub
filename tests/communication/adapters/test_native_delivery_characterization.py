@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
 from peerhub.extensions.adapters.registry import SPECS
@@ -90,8 +90,48 @@ def deliver(kind, tape, monkeypatch, **runtime_options):
     return adapter.deliver("session", SimpleNamespace(body="question"), [])
 
 
-def run(kind, tape, monkeypatch):
-    return list(deliver(kind, tape, monkeypatch))
+def run(kind, tape, monkeypatch, **options):
+    return list(deliver(kind, tape, monkeypatch, **options))
+
+
+@pytest.mark.parametrize("version", ["2.1.294", "1.0.0", None])
+def test_cc_refuses_to_launch_the_gate_on_claude_code_without_hook_on_failure(version, monkeypatch):
+    """#676: an older or unknown Claude Code would let a failed gate fall through, so the launch fails closed."""
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", lambda self, base, env, san: version)
+    tape = Tape(CC.encode())
+    with pytest.raises(PrespawnError, match="onFailure"):
+        run("cc", tape, monkeypatch)
+    assert tape.launches == []
+
+
+def test_cc_launch_is_refused_when_temp_is_inside_the_workspace(tmp_path, monkeypatch):
+    """#676 round 3: no gate snapshot inside a writable root, and no launch without the gate (or its version check)."""
+    from peerhub.extensions.adapters import gate_snapshot
+
+    workspace = tmp_path / "ws"
+    (workspace / "tmp").mkdir(parents=True)
+    monkeypatch.setattr(__import__("tempfile"), "tempdir", str(workspace / "tmp"))
+    monkeypatch.setattr(gate_snapshot, "_directory", None)
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version",
+                        lambda self, base, env, san: pytest.fail("the version check must not be reached"))
+    tape = Tape(CC.encode())
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
+    adapter = CliRuntimeTarget("cc", workspace, command=["fake.exe"], writable=True)
+    with pytest.raises(PrespawnError, match="TEMP"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+    assert tape.launches == []
+
+
+@pytest.mark.parametrize(("probe", "expected"), [
+    (lambda *a, **k: common.CliVersion("2.1.300", "2.1.300"), "2.1.300"),
+    (lambda *a, **k: common.CliVersion(failure="timeout"), None),
+    (lambda *a, **k: (_ for _ in ()).throw(SpawnFailure("not found")), None),
+])
+@pytest.mark.real_cli_version
+def test_cc_gate_version_probe_is_unknown_on_failure(probe, expected, monkeypatch):
+    monkeypatch.setattr(common, "cached_cli_version", probe)
+    adapter = CliRuntimeTarget("cc", Path(__file__).parent, command=["fake.exe"], writable=True)
+    assert adapter._settings_cli_version(["fake.exe"], {}, adapter._san) == expected
 
 
 @pytest.mark.parametrize("kind,sample,usage", [("cc", CC, None), ("cx", CX, USAGE), ("ag", AG, USAGE)])
@@ -114,7 +154,7 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
         argv = argv[:-2]
     if kind == "cc":
         path, settings = tape.settings[0]
-        assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False)
+        assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False, workspace=Path(__file__).parent)
         assert not path.exists()  # removed with the ask
         argv = [argv[0], *argv[3:]]
     tools = SPECS[kind].brief_tools_for(writable=False)  # #676: cc and cx see their grant in the prompt too

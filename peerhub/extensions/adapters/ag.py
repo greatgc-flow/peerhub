@@ -16,6 +16,7 @@ from typing import Any, NamedTuple, cast
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
+from peerhub.extensions.adapters.python_grant import shadowed_checks, workspace_packages
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
@@ -214,14 +215,39 @@ _COMMON_COMMAND_RULES = (
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
     f"command(regex:^{_GH_READ_RULE}$)",
 )
-_WRITABLE_COMMAND_RULES = (  # writable pytest keeps the open check-argument grammar
-    *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS),
-    *_COMMON_COMMAND_RULES,
-)
-_READ_ONLY_COMMAND_RULES = (
-    *_COMMON_COMMAND_RULES,
-    f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)",
-)
+# #676: a writable ask also runs its own scripts (`python tools/x.py`, a relative path of safe runs, never absolute,
+# `..` or a device name) and `python -m <workspace package>[.sub]*`, under the same argument grammar. No `python -c`.
+# Script and module arguments are stricter than pytest's: bare words only (no quotes), and relative paths with no
+# leading `/`, drive, `..` or device name (`_relative_path`). Short options follow pytest's cluster rule, so `-c` and
+# `-p` only end a cluster; long options take `=` and a relative word.
+_SCRIPT_ARG = (f"-[abd-oq-zABD-OQ-Z0-9_]*[a-zA-Z0-9_]?|--[a-zA-Z][a-zA-Z0-9-]*(={_relative_path()})?|{_relative_path()}")
+_SCRIPT_ARGS = rf"( +({_SCRIPT_ARG}))* *"
+_PYTHON_SCRIPT_RULE = f"command(regex:^python (\\./)?({_SAFE_RUN}/)*{_SAFE_RUN}\\.py{_SCRIPT_ARGS}$)"
+
+
+def _python_module_rule(packages: tuple[str, ...]) -> str:
+    names = "|".join(re.escape(package) for package in packages)
+    return f"command(regex:^python -m ({names})(\\.{_SAFE_RUN})*{_SCRIPT_ARGS}$)"
+
+
+def _writable_command_rules(packages: tuple[str, ...] = (), shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    return (
+        # writable pytest and Pyright keep the open check-argument grammar
+        *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS
+          if command.rpartition(" ")[2] not in shadowed),
+        _PYTHON_SCRIPT_RULE,
+        *((_python_module_rule(packages),) if packages else ()),
+        *_COMMON_COMMAND_RULES,
+    )
+
+
+_WRITABLE_COMMAND_RULES = _writable_command_rules()
+_READ_ONLY_PYTEST_RULE = f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)"
+_READ_ONLY_COMMAND_RULES = (*_COMMON_COMMAND_RULES, _READ_ONLY_PYTEST_RULE)
+
+
+def _read_only_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    return (*_COMMON_COMMAND_RULES, *(() if "pytest" in shadowed else (_READ_ONLY_PYTEST_RULE,)))
 _READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                     for rule in _READ_ONLY_COMMAND_RULES)
 _WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
@@ -287,8 +313,12 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def _permission_json(*, writable: bool, web: bool, scratch: Path | None = None) -> str:
-    allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (),
+                     shadowed: frozenset[str] = frozenset(), scratch: Path | None = None) -> str:
+    """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
+    agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
+    rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
+    allow = [*rules, *(_WEB_RULES if web else ())]
     deny = list(_user_deny_rules(_user_settings_path()))
     if writable and scratch is not None:
         path = scratch.as_posix()
@@ -314,7 +344,8 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web, scratch=scratch)
+    content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else (),
+                               shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
         if scratch is not None:
@@ -349,12 +380,14 @@ def check_windows_argv(argv: list[str]) -> None:
 class AgSpec(common.ProviderSpec):
     supports_web = True
     include_tools_in_prompt = True
+    continues_after_empty_denial = True
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
         "No pipes, chaining, redirection, cd, cat, or ls. "
         "Search with rg without a path argument. Use -g GLOB to narrow the search. "
         "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
-        "A denied command ends the ask."
+        "A denied command can end the turn. Approval is unavailable. If the conversation continues, "
+        "skip the denied action and report what you completed."
     )
     can_resume = True
     reports_last_call_context = True
@@ -499,6 +532,15 @@ class AgSpec(common.ProviderSpec):
         return common.usage_fields(cast("dict[str, Any]", result).get("usage"),
                                    {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_tokens",
                                     "output_tokens": "output_tokens"})
+
+
+def denial_follow_up(payload: dict[str, Any]) -> str:
+    denied = json.dumps(payload["denied_actions"], ensure_ascii=True)
+    command = payload.get("ag_command_denial")
+    detail = f"\nDenied command evidence: {json.dumps(command, ensure_ascii=True)}." if command else ""
+    return (f"The previous turn ended without a reply after these tool denials: {denied}.{detail}\n"
+            "Continue the original task using the granted tools. Approval is unavailable. "
+            "Skip the denied actions and report the answer you can provide, including any work already completed.")
 
 
 def denied_action_names(stdout: str) -> list[str]:

@@ -88,6 +88,7 @@ def test_explain_ag_leads_with_recipe_and_records_open_observation(capsys):
     assert out.splitlines()[0].startswith("ag-recipe:")
     recipe = next(lesson for lesson in load_lessons() if lesson["id"] == "ag-recipe")
     for needle in ('--query-file and say "no tools"', "trusted project root", "--writable for pytest, pyright and every writing turn",
+                   "resume the turn once under the same grant", "denied_partial with workspace_changes",
                    "confirmed read-only denial", "new stream and request ID", "peerhub explain writes-and-uncertain",
                    "docs/adapters/ag.md"):
         assert needle in recipe["fix"], needle
@@ -237,7 +238,7 @@ def test_ag_adapter_holds_the_full_recipe():
     for needle in ("one task per ask", "Verify Flash-tier claims", "30,000 on Windows",
                    "120,000 elsewhere", "use cc/cx on a separate stream", "new request ID",
                    "temporary or scratch directory", "reviews and votes need no `--writable`", "workspace-wide edit approval",
-                   "after an empty or `denied_empty` reply from a confirmed read-only denial",
+                   "after an empty or `denied_partial` reply from a confirmed read-only denial",
                    "agy auto-denies", "three re-tests"):
         assert needle.casefold() in doc.casefold(), needle
 

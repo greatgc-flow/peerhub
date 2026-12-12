@@ -68,7 +68,7 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     if isinstance(rules, dict) and isinstance(status := cast(dict[str, object], rules).get("status"), str):
         row["execpolicy_rules"] = status  # #978: "kept" means the ask ran with the owner's Codex rules applied
     denial = result.get("ag_command_denial")
-    if row["status"] == "denied_empty" and isinstance(denial, str):
+    if row["status"] in ("denied_empty", "denied_partial") and isinstance(denial, str):
         row["ag_command_denial"] = denial
 
     action = result.get("next_action") or result.get("next")

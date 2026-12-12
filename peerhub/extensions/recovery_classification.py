@@ -71,7 +71,8 @@ def select_guidance_code(
         return ""
     if status == "abandoned" or (status == "cancelled" and reason == "operator_closed"):
         return "abandoned"
-    if status == "denied_empty" or (status == "pending_earlier_record" and processed_status == "denied_empty"):
+    if (status in ("denied_empty", "denied_partial")
+            or (status == "pending_earlier_record" and processed_status in ("denied_empty", "denied_partial"))):
         return "ask_denied_empty"
     if status == "pending_earlier_record":
         if processed_status in ("delivered", "recovered_terminal"):

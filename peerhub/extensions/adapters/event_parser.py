@@ -83,6 +83,7 @@ class IncrementalEventParser:
         self._cx_final_tail_started = False
         self._cx_final_evicted = False
         self.cx_errors: deque[str] = deque(maxlen=10)
+        self.cx_denials: deque[str] = deque(maxlen=10)
         self._cx_tail_started = False
 
         # ag state (bounded)
@@ -535,7 +536,11 @@ class IncrementalEventParser:
                     if r is not None and not self.has_tool_calls and not self.refusal_event:
                         self.refusal_event = r
             elif ev_type == "item.completed":
-                self._cx_has_completed_item |= isinstance(event.get("item"), dict)
+                item = event.get("item")
+                if isinstance(item, dict):
+                    self._cx_has_completed_item = True
+                    if self._spec is not None and (denial := self._spec.tool_denial(cast(dict[str, Any], item))):
+                        self.cx_denials.append(denial)
             elif ev_type == "turn.completed":
                 if self._cx_latest_activity_has_turn_completed:
                     self.turn_attribution_lost = True

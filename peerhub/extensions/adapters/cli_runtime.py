@@ -16,13 +16,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType, SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
 
 
+_SETTINGS_VERSION_TIMEOUT_S = 30.0  # the cached --version probe behind a launch setting's minimum CLI version
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 def _now() -> str:
@@ -55,6 +58,16 @@ WEB_NOTE = ("WEB: this ask grants the CLI's web search and page-reading tools on
             "(curl, Invoke-WebRequest, pip or git downloads) are not granted. Report web search, page open and "
             "file download separately as used, denied or not tried. If a page or file is blocked, continue from "
             "the publisher page, abstract or search result, and name each source you did not read in full.\n\n")
+
+
+@dataclass(frozen=True)
+class _AgContinuation:
+    prompt: str
+    session_id: str
+    transport: ag_transport.AgTransport
+    settings_path: Path
+    deadline: float
+    scratch: AskScratch | None
 
 
 class CliRuntimeTarget:
@@ -81,8 +94,8 @@ class CliRuntimeTarget:
         options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
                                                 task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
-        if roots and self._spec.add_dir_needs_write and not writable:
-            raise ValueError(f"--add-dir needs a writable {kind} ask")
+        if roots and not writable and self._spec.read_only_add_dir_error:
+            raise ValueError(self._spec.read_only_add_dir_error)
         self._launch_options = options if roots else options - {"add_dir"}
         self._allow_add_dir = "add_dir" in options
         missing = [d for d in roots if not Path(d).is_dir()]
@@ -394,11 +407,33 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _settings_cli_version(self, base: list[str], env: Mapping[str, str], san: Sanitizer) -> str | None:
+        """The installed CLI version (cached `--version` probe), or None when it cannot be determined."""
+        launch = [*base, *self._spec.launch_prefix(options=self._launch_options)]
+        try:
+            observed = common.cached_cli_version(
+                base, env, lambda: common.run_version_probe(launch, env=env, cwd=self._workspace,
+                                                            timeout_s=_SETTINGS_VERSION_TIMEOUT_S,
+                                                            max_bytes=self._max_bytes, san=san),
+                wait_s=_SETTINGS_VERSION_TIMEOUT_S)
+        except (SpawnFailure, OSError):
+            return None
+        return observed.version if observed.failure is None else None
+
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
                 publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Iterable[RuntimeEvent]:
+        with ExitStack() as ask_resources:
+            yield from self._deliver_turn(external_session_id, record, catch_up, publish_launch, ask_resources,
+                                          is_ag=self.runtime_kind == "ag", is_cc=self.runtime_kind == "cc")
+
+    def _deliver_turn(self, external_session_id: str, record: Any, catch_up: list[Any],
+                      publish_launch: Callable[[dict[str, Any]], None] | None, ask_resources: ExitStack, *,
+                      is_ag: bool, is_cc: bool,
+                      continuation: _AgContinuation | None = None) -> Generator[RuntimeEvent, None, None]:
         tools = self._spec.brief_tools_for(writable=self._writable) if self._spec.include_tools_in_prompt else None
-        original_prompt = common.render_prompt(record, catch_up)
-        prompt = common.render_prompt(record, catch_up, tools=tools) if tools is not None else original_prompt
+        prompt_record = record if continuation is None else SimpleNamespace(body=continuation.prompt)
+        original_prompt = common.render_prompt(prompt_record, catch_up)
+        prompt = common.render_prompt(prompt_record, catch_up, tools=tools) if tools is not None else original_prompt
         # A cycle may pick up an earlier queued prompt. Apply web only to its own grant.
         web = getattr(record, "metadata", {}).get("web") is True
         if web and not self._web:
@@ -406,20 +441,21 @@ class CliRuntimeTarget:
         # ---- genuine pre-spawn failures: nothing was created
         self.validate_execution_policy()
         stream = False
-        is_ag = self.runtime_kind == "ag"
-        if is_ag:
+        decision = continuation.transport if continuation is not None else None
+        if continuation is None and is_ag:
             surrogate = next((i for i, ch in enumerate(original_prompt) if "\ud800" <= ch <= "\udfff"), None)
             if surrogate is not None:
                 raise PrespawnError(f"prompt contains a lone surrogate at index {surrogate}")
             decision, self._ag_transport = self._ag_transport or self._ag_transport_decision(), None
             if decision.transport not in ("stream", "argv"):
                 raise PrespawnError(self._san.with_prompt(original_prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
+        if decision is not None:
             stream = decision.transport == "stream"
         web_note = WEB_NOTE if web else ""
         prompt = web_note + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
-        if n_bytes > limit:
+        if n_bytes > limit and continuation is None:
             prompt = web_note + common.render_prompt(record, catch_up, limit=limit - len(web_note.encode("utf-8")),
                                                      tools=tools)
             n_bytes = len(prompt.encode("utf-8"))
@@ -438,6 +474,8 @@ class CliRuntimeTarget:
             base.extend(self._spec.chain_launch_args)
         with self._active_lock:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
+        if continuation is not None:
+            requested_vendor_session = continuation.session_id
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
@@ -459,6 +497,7 @@ class CliRuntimeTarget:
         proc: BoundedProcess | None = None
         launched = False
         structured = self._spec.structured_option in self._launch_options
+        settings_path = None
         try:
             roots = self.add_dirs
             scratch: AskScratch | None = None
@@ -482,23 +521,32 @@ class CliRuntimeTarget:
                           "and hand them back to the lead.\n\n" + prompt)
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
+            elif continuation is not None:
+                scratch = continuation.scratch
+                if scratch is not None:
+                    try:
+                        scratch.validate_for_reuse()
+                    except (OSError, ValueError, RuntimeError) as e:
+                        raise PrespawnError("cannot verify the existing per-ask scratch") from e
             elif self._writable and self._allow_add_dir:
                 try:
-                    scratch = allocate_ask_scratch(invocation, Path(self._workspace), roots, self._note)
+                    scratch = allocate_ask_scratch(ask_resources if is_ag else invocation,
+                                                   Path(self._workspace), roots, self._note)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
                     raise PrespawnError("cannot allocate per-ask scratch outside the workspace") from e
                 if not is_ag:
                     roots = (*roots, str(scratch.path))
             if scratch is not None:
                 scratch_tools = self._spec.brief_tools_for(writable=True)
-                prompt = web_note + common.render_prompt(record, catch_up, tools=scratch_tools, scratch=scratch.path,
+                prompt = web_note + common.render_prompt(prompt_record, catch_up, tools=scratch_tools, scratch=scratch.path,
                                                          limit=limit - len(web_note.encode("utf-8")))
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch directory")
                 san = san.with_prompt(prompt)
             if is_ag:
-                settings_path = ag.ask_settings_file(invocation, Path(self._workspace), roots, writable=self._writable,
-                                                     web=web, note=self._note, scratch=scratch.path if scratch else None)
+                settings_path = continuation.settings_path if continuation is not None else ag.ask_settings_file(
+                    ask_resources, Path(self._workspace), roots, writable=self._writable, web=web, note=self._note,
+                    scratch=scratch.path if scratch else None)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)
@@ -544,8 +592,17 @@ class CliRuntimeTarget:
                     display.mark_truncated()
 
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
-            settings = self._spec.launch_settings(writable=self._writable)
-            capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
+            try:
+                settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
+                                                      roots=tuple(roots))
+            except ValueError as e:  # #676: e.g. the cc gate snapshot would land inside a writable root
+                raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
+            if settings is not None and self._spec.launch_settings_need_version(settings):
+                # #676: fail closed when the installed CLI cannot honour the settings (cc: hook `onFailure`).
+                problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, peer_env, san))
+                if problem is not None:
+                    raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
+            capture =self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
                                                              settings=settings)
             if capture is None and settings is not None:
@@ -566,8 +623,11 @@ class CliRuntimeTarget:
                 or not self._spec.enforces_read_only(argv[len(base):])
             ):
                 raise PrespawnError("chain workspace or sandbox changed before launch")
+            timeout_s = self._timeout_s if continuation is None else continuation.deadline - time.monotonic()
+            if timeout_s <= 0:
+                raise PrespawnError("the original ask deadline elapsed before continuation")
             proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
-                                  env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
+                                  env=peer_env, timeout_s=timeout_s, max_bytes=self._max_bytes,
                                   silence_timeout_s=self._silence_timeout_s,
                                   on_stdout=None if stream else parser.feed,
                                   on_display=display_callback if self._on_output is not None else None)
@@ -627,7 +687,7 @@ class CliRuntimeTarget:
                         scratch.track_worker(proc.job_name)
                     if publish_launch is not None:
                         publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
-                                        "limit_seconds": self._timeout_s})
+                                        "limit_seconds": timeout_s})
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
@@ -736,7 +796,7 @@ class CliRuntimeTarget:
         if refusal is None and (not parser.has_tool_calls and not parser.has_success
                 and not parser.refusal_evidence_incomplete and parser.oversized_count == 0):
             refusal = parser.refusal_event
-            if self.runtime_kind == "ag":
+            if is_ag:
                 refusal = ag.read_only_refusal(res, parser.saw_stdout, self._writable)
 
         if refusal is not None:
@@ -813,7 +873,7 @@ class CliRuntimeTarget:
         if not cleaned_response.strip():
             payload["empty_response"] = True
             payload["task_effects"] = "unverified"
-        if self.runtime_kind == "ag":
+        if is_ag:
             denied = (ag.denied_action_names(stdout_text) if stream or not use_incremental_reply else
                       ag.denied_actions_from_result(parser.ag_results[-1] if parser.ag_results else None))
             if denied:
@@ -821,7 +881,7 @@ class CliRuntimeTarget:
             if payload.get("empty_response") and "command" in denied:
                 detail = json.loads(stdout_text).get("ag_command_denial") if stream else None
                 payload["ag_command_denial"] = detail or ag.COMMAND_DENIAL_UNKNOWN
-        elif self.runtime_kind == "cc":
+        elif is_cc:
             model = answer_parser.cc_answering_model()
             if model is not None and san.clean(model) == model:
                 payload["answering_model"] = model
@@ -830,6 +890,10 @@ class CliRuntimeTarget:
             cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(parser.cc_results[-1] if parser.cc_results else None)]
             if cc_denied:
                 payload["denied_actions"] = cc_denied
+        elif answer_parser.cx_denials:
+            payload["denied_actions"] = list(dict.fromkeys(
+                common.provider_excerpt(action.encode("utf-8", "replace"), san, 120) for action in answer_parser.cx_denials
+            ))
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
         if stream:
@@ -861,4 +925,33 @@ class CliRuntimeTarget:
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
+        if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
+                and (self.workspace_activity is None or res.tree_exited)
+                and payload.get("empty_response") and payload.get("denied_actions")):
+            follow_up = _AgContinuation(ag.denial_follow_up(payload), vendor_session_id,
+                                        decision, settings_path, proc.deadline, scratch)
+            try:
+                with closing(self._deliver_turn(external_session_id, record, [], publish_launch, ask_resources,
+                                                is_ag=True, is_cc=False, continuation=follow_up)) as events:
+                    for event in events:
+                        if event[0] == "terminal":
+                            answer = event[1]
+                            answer["denied_actions"] = list(dict.fromkeys(payload["denied_actions"] + answer.get("denied_actions", [])))
+                            first_detail = payload.get("ag_command_denial")
+                            if first_detail and (first_detail != ag.COMMAND_DENIAL_UNKNOWN or "ag_command_denial" not in answer):
+                                answer["ag_command_denial"] = first_detail
+                            # It is unverified whether resumed ag counters are cumulative.
+                            answer.pop("usage", None)
+                            answer["provider_telemetry"] = unknown_usage("denial_continuation")
+                            yield ("terminal", answer)
+                            return
+                        if event[0] == "refusal":  # only a proven pre-work refusal reaches this path
+                            break
+                        yield event
+                        if event[0] == "timeout":
+                            return
+            except PrespawnError as exc:
+                if self.workspace_activity is not None:
+                    self.workspace_tree_exited = res.tree_exited
+                self._note("denial_continuation_not_started", reason=san.clean(str(exc), common.EXCERPT_CHARS))
         yield ("terminal", payload)

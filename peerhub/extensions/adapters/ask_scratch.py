@@ -279,6 +279,14 @@ class AskScratch:
         self._jobs: list[Job] = []
         self._uncertain = False
 
+    def validate_for_reuse(self) -> None:
+        info = self.path.lstat()
+        # On POSIX the directory's ctime can change when a worker uses it.
+        identity_fields = 3 if sys.platform == "win32" else 2
+        if (not stat.S_ISDIR(info.st_mode) or self.path.resolve(strict=True) != self.path
+                or _identity(info)[:identity_fields] != self._identity[:identity_fields]):
+            raise ValueError("scratch allocation was replaced")
+
     def track_worker(self, job_name: str | None) -> None:
         # Called before release_launch. Keep a queryable handle even after wait()
         # closes the runtime's handle.

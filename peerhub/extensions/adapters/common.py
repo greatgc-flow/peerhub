@@ -156,6 +156,7 @@ class ProviderSpec:
     silence_mode: Literal["pipe_activity"] = "pipe_activity"
     brief_tools: str | None = None
     include_tools_in_prompt: bool = False
+    continues_after_empty_denial = False
     needs_rules_preflight: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
@@ -188,7 +189,7 @@ class ProviderSpec:
     ping_option_names: frozenset[str] = frozenset()
     nonpersistent_option: str | None = None
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
-    add_dir_needs_write = False
+    read_only_add_dir_error: str | None = None
     supports_web = False
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
@@ -267,6 +268,10 @@ class ProviderSpec:
         complete), else None. Such a notice is neither a failure nor a completed run."""
         return None
 
+    def tool_denial(self, item: Mapping[str, Any]) -> str | None:
+        """Return a denial from a completed tool item when the provider identifies one."""
+        return None
+
     def stop_cause(self, text: str) -> str | None:
         """A short, precise cause when provider-reported error text says the reply stopped: a transport break or a
         content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""
@@ -282,9 +287,19 @@ class ProviderSpec:
         """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
         return None
 
-    def launch_settings(self, *, writable: bool) -> dict[str, Any] | None:
-        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None."""
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
+                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None.
+        `roots` are the ask's added directories. Raises ValueError when the settings cannot be made safe."""
         return None
+
+    def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can."""
+        return None
+
+    def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
+        """True when `launch_settings_error` needs the installed CLI version for these settings."""
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),

@@ -1,0 +1,1 @@
+- AG asks resume once after a tool denial leaves the reply empty. If the reply stays empty, the ask reports `denied_partial` with workspace change evidence. CC and CX keep completed replies and report denied actions (#676).

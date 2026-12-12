@@ -95,6 +95,13 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         meaning="Turn ended (certainty TERMINAL) with an empty response after the provider denied tool action(s); not a usable answer and task effects are unverified.",
         safe_action="Treat the reply as unusable. For ag, check denied_actions and ag_command_denial for the tool and any available command details (causes: `peerhub explain ag-recipe`). Do not resume the stream: start a new stream with the needed content inlined via --query-file, and verify the workspace.",
     ),
+    "denied_partial": ResultStatusEntry(
+        status="denied_partial",
+        exit_code=1,
+        guidance_code="ask_denied_empty",
+        meaning="The ag ask ended with a tool denial and no reply.",
+        safe_action="Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream.",
+    ),
     "failed_not_started": ResultStatusEntry(
         status="failed_not_started",
         exit_code=1,
