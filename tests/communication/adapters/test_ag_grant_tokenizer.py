@@ -15,6 +15,7 @@ import re
 import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
+from tests.communication.adapters.test_native_resume_adapters import _cc_grant_allows
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
 
@@ -276,9 +277,41 @@ def _classify(words: list[str], writable: bool, windows: bool) -> bool:
         return len(words) == 2
     if words[:1] == ["gh"]:
         return _gh_allowed(words[1:])
-    # #676: pytest is granted in both modes, pyright only when writable.
+    # #676: pytest is granted in both modes, with a closed option set when read-only; pyright only when writable.
+    if words[:3] == ["python", "-m", "pytest"] and not writable:
+        return _pytest_read_only_allowed(words[3:])
     return ((words[:3] == ["python", "-m", "pytest"] or (writable and words[:3] == ["python", "-m", "pyright"]))
             and all(_check_argument(word, windows) for word in words[3:]))
+
+
+_PYTEST_SWITCHES = {"-q", "-v", "-x", "-s", "--version", "--collect-only"}
+_PYTEST_ATTACHED = re.compile(r"--maxfail=[0-9]+|--tb=(auto|long|short|line|native|no)")
+_PYTEST_VALUES = {"-k": r"[A-Za-z0-9_ ()]+", "-m": r"[A-Za-z0-9_ ()]+", "-p": r"no:[A-Za-z0-9_]+"}
+_PYTEST_TARGET = re.compile(r"([^:\[]*)((::[A-Za-z0-9_]+)*)(\[[A-Za-z0-9_.-]*\])?")
+
+
+def _pytest_read_only_allowed(args: list[str]) -> bool:
+    """#676 review: closed read-only pytest options. No -p MODULE, -c, --rootdir, --confcutdir, -o, @argfile or
+    writing option; a target is a workspace-relative `/` path that names no device, with node names and one id."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in _PYTEST_SWITCHES or _PYTEST_ATTACHED.fullmatch(arg):
+            pass
+        elif arg in _PYTEST_VALUES:
+            i += 1
+            if i >= len(args) or re.fullmatch(_PYTEST_VALUES[arg], args[i]) is None:
+                return False
+        elif not (target := _PYTEST_TARGET.fullmatch(arg)):
+            return False
+        else:
+            path = target.group(1)
+            segments = [segment for segment in path.split("/") if segment]
+            if (path[:1] in ("", "/", "-") or not all(_PATH_SEGMENT.fullmatch(segment) for segment in segments)
+                    or _names_device(path, "/")):
+                return False
+        i += 1
+    return True
 
 
 _GH_FORMS = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("pr", "diff"), ("pr", "checks"),
@@ -434,7 +467,26 @@ GRANTED_READ_ONLY_CHECKS = (
     "gh issue view 676", "gh issue list", "gh issue list --state all --limit 20", "gh pr view 12 --comments",
     "gh pr list -R owner/repo -s open", "gh pr diff 12", "gh pr diff 12 --name-only --patch", "gh pr checks 12 --required",
     "gh run view 99 --log", "gh run view 99 --log-failed", "gh run list -L 5 --json status",
-    'gh pr view 12 --json "title,state"', "gh --version",
+    'gh pr view 12 --json "title,state"', "gh --version", 'gh pr view 12 --json "title"',
+    "python -m pytest --version", "python -m pytest --collect-only -q", "python -m pytest -x --maxfail=2 --tb=short",
+    'python -m pytest -m "not slow" tests', "python -m pytest -s -v tests/x.py::TestA::test_b",
+    "python -m pytest -p no:cacheprovider -p no:randomly .", 'python -m pytest -k "a and (b or c)" tests/',
+    "python -m pytest -k test_a -m slow ./tests",
+)
+# #676 review: options outside the closed read-only pytest set: plugin and config loading, file writes, argument files.
+DENIED_READ_ONLY_PYTEST = (
+    "python -m pytest -p xdist", "python -m pytest -p pytest_cov", "python -m pytest -p no", "python -m pytest -pxdist",
+    "python -m pytest -p nox", "python -m pytest -c pytest.ini", "python -m pytest -c x.ini tests",
+    "python -m pytest -qc x.ini", "python -m pytest --rootdir=x", "python -m pytest --rootdir x",
+    "python -m pytest --confcutdir=x", "python -m pytest -o addopts=-x", "python -m pytest -o pythonpath=x",
+    "python -m pytest --override-ini=pythonpath=x", "python -m pytest -o cache_dir=x", "python -m pytest @args.txt",
+    'python -m pytest "@args.txt"', "python -m pytest --basetemp=x", "python -m pytest --basetemp x",
+    "python -m pytest --junitxml=x.xml", "python -m pytest --junit-xml=x.xml", "python -m pytest --log-file=x",
+    "python -m pytest --log-file x", "python -m pytest -qx", "python -m pytest -rsxX", "python -m pytest -W error",
+    "python -m pytest --import-mode=append", "python -m pytest --pyargs x", "python -m pytest -p n",
+    "python -m pytest -p n -q", "python -m pytest -kx", "python -m pytest ../x.py", "python -m pytest /x/y.py",
+    r"python -m pytest tests\x.py", "python -m pytest C:/x.py", 'python -m pytest "x.py[a]::b"', "python -m pytest --cov=peerhub", "python -m pytest --version=x",
+    "python -m pytest --collect-onlyx", "python -m pytest --co-x", "python -m pytest ---version",
 )
 DENIED_READ_ONLY_CHECKS = (
     "python -m pyright", "python -m pyright peerhub", "python -m pytest CON", "python -m pytest -cnul",
@@ -446,7 +498,8 @@ DENIED_READ_ONLY_CHECKS = (
     "gh issue comment 1", "gh run rerun 1", "gh run cancel 1", "gh run download 1", "gh workflow run x",
     "gh repo view", "gh repo clone o/r", "gh auth status", "gh auth token", "gh alias set x y", "gh extension install x",
     "gh pr view 1 --repo ../x", "gh pr view 1 --repo C:/x", "gh pr view 1 -R owner", "gh pr view 1 --json a,b",
-    'gh pr view 1 --json "a;b"', 'gh pr view 1 --json "$x"', "gh pr view 1 --json", "gh pr view 1 --limit x",
+    'gh pr view 1 --json "a;b"', 'gh pr view 1 --json "$x"', 'gh pr view 1 --json ","', 'gh pr view 1 --json ",title"',
+    'gh pr view 1 --json "title,"', 'gh pr view 1 --json "a,,b"', "gh pr view 1 --json", "gh pr view 1 --limit x",
     "gh pr view 1; calc", "gh pr view 1 && calc", "gh pr view 1 | calc", "gh pr view 1 > out", "gh pr view $(calc)",
     "gh pr view `calc`", "gh pr view %COMSPEC%", "gh pr view !V!", "gh pr view 1 ^& calc", "gh pr view #1",
     "gh pr view 1\u00a0--web", "gh pr view 1 \u2013-web", "gh pr view @{a=calc}", "gh --version; calc", "gh --version x",
@@ -465,6 +518,19 @@ def test_read_only_pytest_and_gh_bypasses_stay_outside_the_grant(command):
     assert not _regex_allows(command, False) and not oracle_allows(command, False), command
     if "pyright" not in command:
         assert not _regex_allows(command, True) and not oracle_allows(command, True), command
+
+
+@pytest.mark.parametrize("command", DENIED_READ_ONLY_PYTEST)
+def test_read_only_pytest_options_are_a_closed_set(command):
+    assert not _regex_allows(command, False) and not oracle_allows(command, False), command
+    assert not _cc_grant_allows(command, writable=False), command  # the set is common to cc and ag
+
+
+@pytest.mark.parametrize("command", [command for command in GRANTED_READ_ONLY_CHECKS
+                                     if command.startswith("python -m pytest") and '"' not in command])
+def test_cc_read_only_grants_the_common_pytest_set(command):
+    """cc denies every quote, so only the unquoted forms are shared."""
+    assert _cc_grant_allows(command, writable=False), command
 
 
 @pytest.mark.parametrize("command", DENIED)

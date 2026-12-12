@@ -96,12 +96,37 @@ _BASH_DENIES = (
     # A terminal :* is Claude's command-prefix operator, so use a glob after the colon.
     *(f"python *{separator}{letter}:**" for separator in (" ", "=") for letter in ascii_letters),
 )
+# #676 review: read-only pytest takes a closed option set, common to cc and ag (ag.py _PYTEST_READ_ONLY_ARG):
+# -q -v -x -s, -k EXPR, -m EXPR, -p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and test paths.
+# A deny glob has only `*`, so the set is closed by a prefix tree: at each prefix of an allowed option every next
+# character that leaves the set is denied. Short options and option values range over printable ASCII; long option
+# names over the characters an option name (or an argparse abbreviation of one) can hold. Words ending in `=` or `:`
+# take any value: pytest validates --maxfail and --tb, and `no:NAME` only blocks a plugin. Tabs are denied so every
+# option word follows a space. This shuts out -p MODULE, -c, --rootdir, --confcutdir, -o/--override-ini, @argfile and
+# the writing options (--basetemp, --junitxml, --log-file, cache_dir). Writable asks keep the open pytest grant.
+_PYTEST_READ_ONLY_OPTIONS = ("-q", "-v", "-x", "-s", "-k", "-m", "-p no:", "--version", "--collect-only",
+                             "--maxfail=", "--tb=")
+_PRINTABLE = tuple(chr(code) for code in range(0x21, 0x7f) if chr(code) not in (*_SHELL_CHARS, "*"))
+_OPTION_NAME_CHARS = (*ascii_letters, *"0123456789", "-", "_", "=")
+
+
+def _closed_option_denies(command: str, allowed: tuple[str, ...]) -> tuple[str, ...]:
+    """Deny every option word after `command` that leaves `allowed` (see _PYTEST_READ_ONLY_OPTIONS)."""
+    prefixes = sorted({word[:end] for word in allowed for end in range(1, len(word) + 1)})
+    denies = []
+    for prefix in prefixes:
+        if prefix in allowed and prefix[-1] in "=:":
+            continue
+        following = {word[len(prefix)] for word in allowed if word.startswith(prefix) and len(word) > len(prefix)}
+        chars = _OPTION_NAME_CHARS if prefix.startswith("--") else _PRINTABLE
+        denies += [f"{command}* {prefix}{char}*" for char in chars if char not in following]
+        if " " in prefix[:-1] and prefix not in allowed:  # a value cut short: `-p no` names the module `no`
+            denies += [f"{command}* {prefix}", f"{command}* {prefix} *"]
+    return (*denies, f"{command}* -p  *", f"{command}*\t*", f"{command}* @*")
+
+
 _BASH_READ_ONLY_DENIES = (
-    *(f"python -m pytest *{option}*" for option in (
-        "--junitxml", "--junit-xml", "--result-log", "--resultlog", "--basetemp", "--rootdir",
-        "--override-ini", "--html", "--log-file", "--json-report", "--cov", "--debug", "--cache-clear",
-        "cache_dir", "addopts", "log_file",
-    )),
+    *_closed_option_denies("python -m pytest", _PYTEST_READ_ONLY_OPTIONS),
     # Bundled -o: deny every cluster of pytest's boolean short options (-h -l -q -s -v -V -x) and -o.
     "python * -o*", *_short_clusters("python", "hlqsvVxo"),
     "python -m pyright *--outputjson*", "python -m pyright *--createstub*",
@@ -171,7 +196,8 @@ class CcSpec(ProviderSpec):
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         if not writable:
-            return self.brief_tools
+            return (f"{self.brief_tools} Read-only pytest takes only -q, -v, -x, -s, -k EXPR, -m EXPR, -p no:NAME, "
+                    "--maxfail=N, --tb=STYLE, --version, --collect-only and relative test paths.")
         return (f"{self.brief_tools} Workspace edits allowed. Move or rename tracked files with git mv and "
                 "workspace-relative paths; Bash mv is denied.")
 

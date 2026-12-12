@@ -17,12 +17,19 @@ Each peer is told its tools and that no approval exists; a denial never discards
 | Read, search, list files | yes | yes |
 | Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`) | yes | yes |
 | `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes | yes |
-| `python -m pytest` | yes | yes |
+| `python -m pytest` | yes, closed options (below) | yes |
 | Workspace edits | no | yes |
 | Per-ask scratch directory | no | yes |
 | Run workspace code (`python -m <workspace package>`, `python <relative script>`) | no | yes |
 | `python -c`, network writes, push or publish, writes outside workspace and scratch | never | never |
 | `--web` research tools | only with `--web` | refused |
+
+Read-only pytest takes the same closed option set in cc and ag: `-q`, `-v`, `-x`, `-s` (each a separate word),
+`-k EXPR`, `-m EXPR`, `-p no:NAME`, `--maxfail=N`, `--tb=STYLE`, `--version`, `--collect-only` and
+workspace-relative test paths or node IDs. Everything else is out, including `-p MODULE` (imports a plugin), `-c`,
+`--rootdir`, `--confcutdir`, `-o`/`--override-ini` (`pythonpath`, `addopts`), `@argfile` and the options that write
+files (`--basetemp`, which wipes its target, `--junitxml`, `--log-file`, `cache_dir`). Writable asks keep the wider
+pytest grant.
 
 Enforcement and known gaps by peer (details in the sections below):
 
@@ -114,6 +121,9 @@ Keep inherited permissions narrow because they can independently allow commands.
 
 Read-only cc and ag asks may execute repository tests (#676). The owner recorded an exception on
 2026-12-08 for ag and cc asks to run pytest without an OS sandbox.
+A read-only ask closes pytest to the common option set (see the capability policy) with deny globs: a Claude
+rule has only `*`, so at each prefix of an allowed option every next character that leaves the set is denied
+(printable ASCII for short options and values, option-name characters after `--`), as are tabs and `@argfile`.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,
@@ -173,7 +183,8 @@ Both ag modes pass one `--settings` payload with anchored `command(regex:...)` a
 `rg`, `git status|diff|log|show|ls-files`, `python -m pytest` and `gh` read: `gh issue|pr|run view|list` and
 `gh pr diff|checks` (#676). `gh` takes only a number, `--comments`, `--log`, `--log-failed`, `--name-only`, `--patch`,
 `--required`, `--no-color`, `-c`, `--repo|-R OWNER/NAME`, `--state|-s`, `--limit|-L N` and `--json FIELD` (a quoted
-comma list is allowed). `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside
+comma list of field names is allowed). Read-only pytest takes only the common closed option set above; writable
+pytest keeps the check-argument grammar below. `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside
 the grant. A Git path and the path part of a pytest or pyright argument (before a
 `::` node ID, or an option value after `=`) may not end in a Windows device name such as `CON`, `nul.txt` or
 `sub/COM1`, because reading one can hang; to keep the rules short, a few rare 3- and 4-character names such as `col`
