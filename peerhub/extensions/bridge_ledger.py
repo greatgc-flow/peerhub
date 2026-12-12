@@ -1053,7 +1053,7 @@ class BridgeLedger(BridgeControl):
                     out["ag_stream_validation"] = data["ag_stream_validation"]
             elif kind == "refusal_detected":
                 for key in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message",
-                            "termination_confirmed", "usage"):
+                            "termination_confirmed", "usage", "workspace_changes"):
                     if key in data:
                         out[key] = data[key]
         return out

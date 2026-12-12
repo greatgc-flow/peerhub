@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -50,7 +52,8 @@ def test_cli_web_argv(session, web):
         assert argv.count("--settings") == 1
         rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
         assert [rule for rule in rules if not rule.startswith("command(")] == (
-            ["read_url(*)", "search_web(*)"] if web else []
+            ["read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)"]
+            + (["read_url(*)", "search_web(*)"] if web else [])
         )
 
 
@@ -86,6 +89,23 @@ def test_ag_read_only_denies_file_writes(monkeypatch, session):
                      AgSpec.stream_argv(None, None, writable=writable, vendor_session_id=session)):
             permissions = json.loads(argv[argv.index("--settings") + 1])["permissions"]
             assert permissions["deny"] == (user_denies if writable else [*user_denies, "write_file(*)"])
+            assert permissions.get("default") == (None if writable else "deny")
+
+
+@pytest.mark.parametrize("change", [{}, {"status": "FAIL"}, {"binary": "other"}, {"policy_version": 0}])
+def test_ag_read_only_probe_must_match_executable_and_policy(monkeypatch, change):
+    monkeypatch.setattr(ag.common, "executable_fingerprint", lambda *_: "current")
+    saved = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": ag.READ_ONLY_POLICY_VERSION}
+    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: {"ag": {ag.READ_ONLY_PROBE: saved | change}})
+    target = CliRuntimeTarget("ag", WORKSPACE, command=["agy"])
+    if change:
+        with pytest.raises(PrespawnError, match="saved tool-denial PASS"):
+            target.validate_execution_policy()
+    else:
+        target.validate_execution_policy()
+    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", dict)
+    with pytest.raises(PrespawnError, match="saved tool-denial PASS"):
+        target.validate_execution_policy()
 
 
 def test_ag_writable_command_grant():
@@ -189,9 +209,9 @@ def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
     assert argv.count("--settings") == 1
     permissions = json.loads(argv[argv.index("--settings") + 1])
     assert list(permissions) == ["permissions"]
-    assert permissions["permissions"].keys() <= {"allow", "deny"}
-    rules = permissions["permissions"]["allow"]
+    assert permissions["permissions"].keys() <= {"allow", "deny", "default"}
     prefix = "command(regex:"
+    rules = [rule for rule in permissions["permissions"]["allow"] if rule.startswith("command(")]
     for rule in rules:
         assert rule.startswith(prefix + "^") and rule.endswith("$)")
     return [re.compile(rule[len(prefix):-1]) for rule in rules]
@@ -278,13 +298,17 @@ def test_queued_web_prompt_needs_its_original_grant():
         list(target.deliver(target.create_session(), record, []))
 
 
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None, reason="requires Windows job containment and Git")
 def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
     db = tmp_path / "core.db"
     log = tmp_path / "launch.jsonl"
+    workspace = tmp_path / "worktree"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q", "--template="], cwd=workspace, check=True, capture_output=True)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kwargs: CliRuntimeTarget(
         kind, workspace, command=[sys.executable, FAKE],
         env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}, **kwargs))
-    options = dict(workspace=tmp_path, stream_id="research", timeout_s=120)
+    options = dict(workspace=workspace, stream_id="research", timeout_s=120)
     first = ask_module.ask(db, "cx", "local", request_id="first", **options)
     second = ask_module.ask(db, "cx", "research", request_id="second", web=True, **options)
     replay = ask_module.ask(db, "cx", "research", request_id="second", web=True, **options)

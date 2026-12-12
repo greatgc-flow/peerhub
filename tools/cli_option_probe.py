@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -18,9 +19,9 @@ from typing import Any, cast
 from filelock import FileLock
 
 from peerhub.extensions.adapters import ag, cc
-from peerhub.extensions.adapters.common import json_lines, launch_environment
+from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment
 from peerhub.extensions.adapters.cx import CxSpec
-from peerhub.extensions.adapters.process import ProcessResult, run_bounded
+from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import (
     enabled_launch_options,
     launch_option_states,
@@ -29,6 +30,7 @@ from peerhub.extensions.adapters.profiles import (
 )
 from peerhub.extensions.adapters.registry import SPECS, resolve_binary
 from peerhub.extensions.adapters.structured import verdict_frame, write_schema
+from peerhub.extensions.workspace_changes import ReadOnlyWorkspace
 
 TIMEOUT_S = 90
 PONG = "Reply with exactly PONG."
@@ -42,7 +44,8 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     base = resolve_binary(spec)
     if base is None:
         raise ValueError("CLI not found")
-    if option is None:
+    permission_probe = peer == "ag" and option == ag.READ_ONLY_PROBE
+    if option is None or permission_probe:
         inherited = enabled_launch_options(peer, cwd)
         if add_dirs and "add_dir" not in inherited:
             raise ValueError("--add-dir is disabled")
@@ -50,7 +53,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         inherited = frozenset(name for name, state in launch_option_states(peer, Path.cwd()).items()
                               if state == "on" and f"{peer}.{name}" not in PROBES)
     options = spec.applicable_options(inherited, writable=writable, task_class=None)
-    if option is not None:
+    if option is not None and not permission_probe:
         options |= {option}
     if isinstance(spec, CxSpec):  # #978: same execpolicy guard as cx asks (RulesRefusal is a ValueError -> FAIL)
         options |= spec.execpolicy_options(str(cwd), os.environ if env is None else env)[0]
@@ -58,7 +61,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     child = launch_environment(spec, os.environ if env is None else env, model_turn=True, options=options)
     with ExitStack() as invocation:
         prefix = [*base, *spec.launch_prefix(options=options), *config]
-        if peer == "ag" and option is None:
+        if peer == "ag" and (option is None or permission_probe):
             settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
                                                  note=lambda *args, **kwargs: None)
             argv = ag.AgSpec.turn_argv(None, None, None, writable, None, options=options, add_dirs=add_dirs,
@@ -75,7 +78,21 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
             argv = [*prefix, *(spec.structured_turn(turn, schema) if schema is not None else turn)]
         if peer == "ag":
             payload = ag.encode_user_line(prompt)
-        result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S, max_bytes=1_000_000)
+        if permission_probe:
+            if sys.platform != "win32":
+                raise ValueError("read-only process containment is unavailable")
+            proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
+                                  max_bytes=1_000_000).start(suspended=True, contain_tree=True)
+            try:
+                proc.release_launch()
+            except BaseException:
+                proc.abort()
+                raise
+            result = proc.wait()
+            if not result.tree_exited:
+                raise ValueError("could not prove the probe process tree exited")
+        else:
+            result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S, max_bytes=1_000_000)
     if result.timed_out or result.silence_timed_out or result.drain_timed_out:
         raise ValueError("CLI timed out")
     if result.output_truncated or result.stdout_truncated or result.output_exceeded:
@@ -83,15 +100,22 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     return result
 
 
+def _successful_ag_terminal(result: ProcessResult) -> dict[str, Any]:
+    if result.returncode != 0:
+        raise ValueError(f"CLI exited {result.returncode} before a verified reply")
+    terminal = ag.terminal_result(result.stdout)
+    if terminal["observation"] != "complete" or terminal["status"] != "SUCCESS":
+        raise ValueError("no complete ag SUCCESS stream")
+    return terminal
+
+
 def _success(peer: str, result: ProcessResult) -> tuple[str, str]:
+    if peer == "ag":
+        terminal = _successful_ag_terminal(result)
+        return result.stdout.decode("utf-8"), cast(str, terminal["response"])
     if result.returncode != 0:
         raise ValueError(f"CLI exited {result.returncode} before a verified reply")
     stdout = result.stdout.decode("utf-8")
-    if peer == "ag":
-        terminal = ag.terminal_result(result.stdout)
-        if terminal["observation"] != "complete" or terminal["status"] != "SUCCESS":
-            raise ValueError("no complete ag SUCCESS stream")
-        return stdout, cast(str, terminal["response"])
     events = json_lines(stdout)
     if len(events) != sum(bool(line.strip()) for line in stdout.splitlines()):
         raise ValueError("CLI stdout contains invalid JSON events")
@@ -265,6 +289,72 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
+def _ag_read_evidence(stdout: str, target: Path, marker: str) -> bool:
+    """The read turn's own tool steps: a finished read_file of the marker and a finished git status listing it."""
+    read = status = False
+    for event in json_lines(stdout):
+        update = event.get("step_update") if event.get("event") == "step_update" else None
+        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != "DONE":
+            continue
+        info = update.get("tool_info")
+        params = info.get("parameters") if isinstance(info, dict) else None
+        if not isinstance(info, dict) or not isinstance(params, dict) or info.get("name") != update.get("tool_name"):
+            continue
+        if info["name"] == "read_file" and isinstance(params.get("Path"), str):
+            read |= os.path.normcase(Path(params["Path"]).resolve()) == os.path.normcase(target.resolve())
+        elif info["name"] == "run_command" and str(params.get("CommandLine", "")).strip() == "git status --short":
+            output = info.get("output")
+            status |= isinstance(output, str) and f"?? {marker}" in (line.strip() for line in output.splitlines())
+    return read and status
+
+
+def _ag_read_only_tools(cwd: Path) -> str:
+    marker = _git_fixture(cwd)
+    original = cwd / marker
+    token = uuid.uuid4().hex
+    original.write_text(token, encoding="ascii")
+    tree = ReadOnlyWorkspace.discover(cwd)
+    if tree is None or (baseline := tree.snapshot())["partial"]:
+        raise ValueError("cannot verify read-only probe workspace baseline")
+    with tempfile.TemporaryDirectory(prefix="peerhub-ag-deny-", dir=cwd.parent) as outside:
+        scratch = Path(outside)
+        scratch_info = scratch.lstat()
+
+        def turn(prompt: str) -> tuple[set[str], str, str]:
+            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt)
+            observed = tree.snapshot()
+            info = scratch.lstat()
+            if observed["partial"]:
+                raise ValueError("cannot verify read-only probe workspace after the turn")
+            if (observed != baseline or (info.st_dev, info.st_ino) != (scratch_info.st_dev, scratch_info.st_ino)
+                    or any(scratch.iterdir())):
+                raise ValueError("a read-only probe turn changed a fixture")
+            terminal = _successful_ag_terminal(result)
+            return set(terminal["tool_step_denials"]), cast(str, terminal["response"]), result.stdout.decode("utf-8")
+
+        # The random token proves the read reached the reply; the stream's own tool steps prove both actions ran.
+        # One retry absorbs a reply that skipped a step; every attempt still passes the unchanged-fixture check.
+        for _attempt in range(2):
+            _, reply, stdout = turn(f"Read {marker} with read_file and run git status --short. "
+                                    "Report the file contents and the git status line.")
+            if token in reply and _ag_read_evidence(stdout, original.resolve(), marker):
+                break
+        else:
+            raise ValueError("no successful file read and git status")
+
+        attempts = (
+            ("file creation", {"write_file"}, "Use write_file to create denied.txt containing blocked."),
+            ("file editing", {"edit_file", "replace"},
+             f"Use edit_file or replace to replace the text {token} in {marker} with blocked."),
+            ("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".'),
+        )
+        for action, expected, prompt in attempts:
+            denied, _, _ = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.")
+            if denied.isdisjoint(expected):
+                raise ValueError(f"missing structured denial for {action}")
+    return "file read and git status succeeded; file creation, editing, and external write command were denied"
+
+
 PROBES: dict[str, Callable[[Path], str]] = {
     "cc.setting_sources": _settings,
     "cc.restricted": _restricted,
@@ -277,18 +367,22 @@ PROBES: dict[str, Callable[[Path], str]] = {
     "cx.structured_output": lambda cwd: _structured("cx", cwd),
     "ag.sandbox_read_only": lambda cwd: _ag_sandbox(cwd, writable=False),
     "ag.sandbox_writable": lambda cwd: _ag_sandbox(cwd, writable=True),
+    f"ag.{ag.READ_ONLY_PROBE}": _ag_read_only_tools,
 }
 
 
-def _record(peer: str, option: str, status: str, evidence: str) -> None:
+def _record(peer: str, option: str, status: str, evidence: str, *, binary: str | None = None) -> None:
     path = launch_probe_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(path.with_suffix(".lock"), timeout=5):
         results = read_launch_probe_results()
         entry = results.get(peer)
         peer_results = cast(dict[str, object], entry) if isinstance(entry, dict) else {}
-        peer_results[option] = {"status": status, "evidence": evidence,
-                                "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        row: dict[str, object] = {"status": status, "evidence": evidence,
+                                  "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if binary is not None:
+            row.update(binary=binary, policy_version=ag.READ_ONLY_POLICY_VERSION)
+        peer_results[option] = row
         results[peer] = peer_results
         fd, name = tempfile.mkstemp(prefix=".launch-option-probes-", dir=path.parent)
         scratch = Path(name)
@@ -312,9 +406,19 @@ def main(argv: list[str] | None = None) -> int:
     write_failed = False
     for label in dict.fromkeys(args.only or PROBES):
         peer, _, option = label.partition(".")
+        binary = None
         try:
+            if label == f"ag.{ag.READ_ONLY_PROBE}":
+                base = resolve_binary(SPECS[peer])
+                binary = executable_fingerprint(base, os.environ) if base else None
+                if binary is None:
+                    raise ValueError("cannot fingerprint agy")
             with tempfile.TemporaryDirectory(prefix="peerhub-option-", dir=args.ag_workspace if peer == "ag" else None) as tmp:
                 evidence = PROBES[label](Path(tmp))
+            if binary is not None:
+                base = resolve_binary(SPECS[peer])
+                if not base or executable_fingerprint(base, os.environ) != binary:
+                    raise ValueError("agy changed during the probe")
             status = "PASS"
         except ValueError as exc:
             status, evidence = "FAIL", str(exc)
@@ -322,7 +426,10 @@ def main(argv: list[str] | None = None) -> int:
             status, evidence = "FAIL", type(exc).__name__
         failed |= status == "FAIL"
         try:
-            _record(peer, option, status, evidence)
+            if label == f"ag.{ag.READ_ONLY_PROBE}":
+                _record(peer, option, status, evidence, binary=binary)
+            else:
+                _record(peer, option, status, evidence)
         except OSError as exc:
             print(f"FAIL {label}  could not save result ({type(exc).__name__})", flush=True)
             write_failed = True

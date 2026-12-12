@@ -1,0 +1,1 @@
+- Require verified process containment and a complete filesystem comparison for read-only workspace asks. Include ignored paths and Git metadata, hold replies until verification, and require a live tool-denial PASS for read-only ag.

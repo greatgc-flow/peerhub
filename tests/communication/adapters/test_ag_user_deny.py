@@ -68,6 +68,7 @@ def test_invalid_settings_refuses_before_launch(
     else:
         settings_path.write_text(content, encoding="utf-8")
     monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
 
     def unexpected_launch(*args: object, **kwargs: object) -> None:
         pytest.fail("agy was launched with invalid user settings")
@@ -114,6 +115,7 @@ def test_settings_path_argv_budget_boundary(
 
 def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings_path.write_text('{"permissions":', encoding="utf-8")
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
     monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision",
                         lambda self: ag_transport.AgTransport("stream", "help", "1.5.27"))
 
