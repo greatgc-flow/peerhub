@@ -8,9 +8,9 @@ collaboration: Collaboration playbook: task classes, briefs and independent revi
        --expect-paths for implementation. Sync only if the brief lacks acceptance tests. For PR
        gates and releases, see CONTRIBUTING.md#releasing. Use one opt-in top-tier seat only when the
        usual stage tier falls short on hard analysis, design or review. Mark a reply when you
-       discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if
-       unusable: command. Usable% (OK% in profile stats) is an upper bound on usefulness and cannot
-       establish correctness.
+       discard it as unusable. An unused but sound reply is not marked. Run the command after `mark
+       if unusable:` in the receipt. Usable% (OK% in profile stats) is an upper bound on usefulness
+       and cannot establish correctness.
        - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile>
          --batch-id ID --max-parallel n` (repeat `--to`). Before resuming a lane, read diag health
          --stream ID. A HEAVY resume is refused unless --allow-heavy.

@@ -1,0 +1,1 @@
+- Read-only cc asks exclude user, project and local settings grants, and read-only cx asks refuse `PEERHUB_CX_KEEP_RULES=1` (#1027).

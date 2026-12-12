@@ -3,8 +3,8 @@ Meaning:       Diagnostic evidence is unavailable or incomplete.
 Why:           The selected store, command arguments or persisted state did not satisfy the
                operation's requirements.
 Exit Codes:    Context-dependent:
-  - 4: Diagnostic evidence is unavailable or incomplete.
-  - 5: Diagnostic evidence is unavailable or incomplete.
+  - 4: A storage or read fault prevented a complete diagnostic result.
+  - 5: The requested store is unavailable.
 Avoid:         Do not blindly replay provider work whose execution may already have begun.
 Recovery Steps:
   1. Command: peerhub diag health

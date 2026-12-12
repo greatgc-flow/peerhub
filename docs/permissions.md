@@ -48,7 +48,7 @@ rolled out per peer in separate lanes; until each lands, that peer's section bel
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled; always `--ignore-rules` and `-c web_search="disabled"` | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search="disabled"` | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
+| `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled; always `--ignore-rules` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
 | `ag` | `--mode plan` with a default-deny tool policy, the per-ask search, Git display, `gh` read and pytest grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
@@ -82,7 +82,7 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 
 Use `peerhub ask cx "Find current sources for this claim" --web` or set `"web": true` on a [batch task](batch.md).
 The grant defaults to off and applies only to the requested turn. Without it, cx turns pass
-`-c web_search="disabled"`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
+`-c web_search='disabled'`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
 the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
 network restrictions in place. Each web turn starts with a `WEB:` line: the grant covers the CLI's web search
 and page-reading tools only, not shell downloads such as `curl`, and the peer reports search, page open and file
@@ -100,9 +100,9 @@ Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask
 command with the token classifier shared with ag's oracle (`grant_classifier`, #789, cc profile: POSIX reading, no
 quotes, `$ % ~ { }` or backslash, no rg/grep/findstr, relative arguments only) and prints an explicit `allow` for a
 granted command; anything else, a malformed event or a gate failure exits 2 (deny). The hook sets `onFailure: block`
-(a timeout, failed start or malformed output blocks the call), the file pins `disableAllHooks: false` (it outranks
-project and local settings), and writable asks pass `--setting-sources user` so the workspace's editable
-`.claude/settings*.json` are not loaded. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
+(a timeout, failed start or malformed output blocks the call), and the file pins `disableAllHooks: false`.
+Writable asks load user settings. Read-only asks exclude user, project and local settings through
+`--setting-sources=` or restricted mode. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
 unknown version. The gate also governs Claude Code's built-in read-only Bash approvals, and the deny rules stay as a
 backstop. The hook runs a snapshot of the gate and its two stdlib-only imports (`gate_snapshot`), taken when PeerHub
 loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. If the

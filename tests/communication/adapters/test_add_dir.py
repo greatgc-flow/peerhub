@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 import sqlite3
 import sys
 from contextlib import closing
@@ -52,7 +53,7 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     root = str(lane.resolve())
     assert fresh[fresh.index("--add-dir") + 1] == root and fresh[-2:] == ["--json", "-"]
     prefix = "sandbox_workspace_write.writable_roots="
-    [resumed_roots] = [json.loads(arg.removeprefix(prefix)) for arg in resumed if arg.startswith(prefix)]
+    [resumed_roots] = [tomllib.loads("v=" + arg.removeprefix(prefix))["v"] for arg in resumed if arg.startswith(prefix)]
     assert "resume" in resumed and resumed_roots[0] == root
     with closing(sqlite3.connect(db)) as conn:
         metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt' LIMIT 1").fetchone()[0])

@@ -36,12 +36,25 @@ _SCRATCH_PROBE = (
 )
 
 
+def _toml_literal(value: str) -> str:
+    """A TOML string for `-c`: a literal string, which carries no `"` (#983).
+
+    check_argv refuses `"` when codex.cmd cannot be unwrapped and cmd.exe runs it. A value that a literal string cannot
+    hold falls back to a basic string, which works through a direct binary and fails closed through the shim.
+    """
+    return json.dumps(value) if any(c in value for c in "'\r\n") else f"'{value}'"
+
+
+def _toml_list(values: tuple[str, ...]) -> str:
+    return "[" + ",".join(map(_toml_literal, values)) + "]"
+
+
 def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
     nonce = uuid4().bytes
     interpreter = getattr(sys, "_base_executable", sys.executable) or sys.executable
     proc = BoundedProcess(
-        [*base, "-c", 'sandbox_mode="workspace-write"',
-         "-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(roots)),
+        [*base, "-c", "sandbox_mode=" + _toml_literal("workspace-write"),
+         "-c", "sandbox_workspace_write.writable_roots=" + _toml_list(roots),
          "sandbox", "--",
          interpreter, "-B", "-I", "-S", "-c", _SCRATCH_PROBE, str(scratch.path), nonce.hex()],
         stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192,
@@ -83,7 +96,7 @@ class CxSpec(ProviderSpec):
     # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
     launch_args = ("-c", "check_for_update_on_startup=false")
     option_launch_args = {"disable_analytics": ("-c", "analytics.enabled=false")}
-    chain_launch_args = ("-c", 'approval_policy="never"')
+    chain_launch_args = ("-c", "approval_policy=" + _toml_literal("never"))
     nonpersistent_option = "ephemeral"
     tool_item_types = CX_TOOL_ITEMS
     option_turn_args = {
@@ -165,18 +178,19 @@ class CxSpec(ProviderSpec):
                     del env[name]
             env.update(scratch_env)
             return granted, scratch, None, allocation
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
             reason = "allocation_failed" if scratch is None else "restricted_token_access"
+            note("scratch_error", reason=reason, error=type(e).__name__)
             return roots, None, reason, allocation
 
     def execpolicy_options(self, workspace: str, env: Mapping[str, str], *,
-                           chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
+                           writable: bool = True, chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
         """Per-ask options and receipt evidence for rule handling (#978).
 
         Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule, or when the keep-rules
-        opt-out is set for a chain (keep-rules is single-ask only, so a chain's preflight and delivered argv match).
+        opt-out is set for a read-only ask or a chain.
         """
-        if execpolicy_guard(Path(workspace), env, chain=chain):
+        if execpolicy_guard(Path(workspace), env, writable=writable, chain=chain):
             return frozenset({KEEP_RULES_OPTION}), {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
         return frozenset(), {}
 
@@ -190,7 +204,7 @@ class CxSpec(ProviderSpec):
         if vendor_session_id is not None:
             # exec resume does not accept -s; sandbox is configured via -c sandbox_mode=...
             sandbox = "workspace-write" if writable else "read-only"
-            a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
+            a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", "sandbox_mode=" + _toml_literal(sandbox)]
         else:
             a = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
         # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them unless
@@ -203,12 +217,12 @@ class CxSpec(ProviderSpec):
             a += ["-c", f"model_reasoning_effort={effort}"]
         if add_dirs:
             if vendor_session_id is not None:
-                a += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(add_dirs))]
+                a += ["-c", "sandbox_workspace_write.writable_roots=" + _toml_list(add_dirs)]
             else:
                 for directory in add_dirs:
                     a += ["--add-dir", directory]
         # Codex defaults web_search to "cached"; without a web grant the search tool must be off (#978).
-        a += ["-c", 'web_search="live"' if web else 'web_search="disabled"']
+        a += ["-c", "web_search=" + _toml_literal("live" if web else "disabled")]
         return [*a, *self.model_turn_args(options), "--json", "-"]
 
     def enforces_read_only(self, argv: list[str]) -> bool:

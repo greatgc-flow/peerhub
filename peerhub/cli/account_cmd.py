@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def register_account_parser(subparsers: Subparsers) -> None:
     account_parser = subparsers.add_parser("account", help="Manage account-bound cc/cx peers",
                                           description="Bind a new peer and root for each account. No rebind/unbind. Overwriting a bound peer with peer register makes ask refuse; recover with a new peer and root.")
-    account_sub = account_parser.add_subparsers(dest="action", required=True)
+    account_sub = account_parser.add_subparsers(dest="action", required=True, metavar="{bind,list,show}")
     account_bind = account_sub.add_parser("bind", help="Bind a new peer to a cc/cx account root")
     account_bind.add_argument("--peer", required=True, help="New peer ID to bind")
     account_bind.add_argument("--provider", required=True, help="Provider of the account: cc or cx")

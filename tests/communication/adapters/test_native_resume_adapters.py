@@ -184,9 +184,9 @@ def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
-    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
-    if writable:  # #676: the workspace's project/local settings are not loaded for writable asks
-        prefix += ["--setting-sources", "user"]
+    setting_sources = ["--setting-sources", "user"] if writable else ["--setting-sources="]
+    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", *setting_sources,
+              "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
     fresh = spec.argv("m-test", "high", "question", writable)
     assert fresh[:len(prefix + common)] == prefix + common
@@ -509,9 +509,7 @@ def test_cc_writable_asks_load_user_settings_only():
     options = frozenset({"setting_sources", "no_chrome"})
     writable = CcSpec().argv(None, None, "q", True, options=options)
     assert writable[writable.index("--setting-sources") + 1] == "user" and writable.count("--setting-sources") == 1
-    read_only = CcSpec().argv(None, None, "q", False, options=options)
-    assert read_only[read_only.index("--setting-sources") + 1] == "project,local"
-    assert "--bare" not in writable and "--bare" not in read_only  # --bare skips hooks
+    assert "--bare" not in writable  # --bare skips hooks
 
 
 @pytest.mark.parametrize("command", [
@@ -760,7 +758,7 @@ def test_cx_fresh_and_resume_argv(writable, model, effort):
     common = ["--ignore-rules"]  # #978: user/project execpolicy rules never load
     common += ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
     common += [
-        "-c", 'web_search="disabled"',  # #978: no web grant -> no search tool (Codex default is "cached")
+        "-c", "web_search='disabled'",  # #978: no web grant -> no search tool (Codex default is "cached")
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ]
@@ -768,12 +766,12 @@ def test_cx_fresh_and_resume_argv(writable, model, effort):
     assert spec.argv(model, effort, "question", writable) == fresh + common
     resumed = spec.argv(model, effort, "question", writable, "opaque.A_1:-")
     sandbox = "workspace-write" if writable else "read-only"
-    assert resumed == ["exec", "resume", "opaque.A_1:-", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"'] + common
+    assert resumed == ["exec", "resume", "opaque.A_1:-", "--skip-git-repo-check", "-c", f"sandbox_mode='{sandbox}'"] + common
     assert "-s" not in resumed and "latest" not in resumed and "--last" not in resumed
     for granted in (spec.argv(model, effort, "q", writable, web=True),
                     spec.argv(model, effort, "q", writable, "opaque.A_1:-", web=True)):
         assert "--ignore-rules" in granted
-        assert 'web_search="live"' in granted and 'web_search="disabled"' not in granted
+        assert "web_search='live'" in granted and "web_search='disabled'" not in granted
 
 
 @pytest.mark.parametrize("writable", [False, True])
