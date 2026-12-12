@@ -267,7 +267,8 @@ def test_cc_normal_delivery_attaches_hook_and_binds_it_to_terminal_session(monke
 
     def capture(*_args, resumed, settings):
         attempts.append(resumed)
-        assert settings is not None and settings["permissions"]["allow"]  # #786: the grant shares the hook file
+        # #786/#676: the Bash gate hook, the only grant, shares the hook file; there is no allow rule.
+        assert settings is not None and settings["hooks"]["PreToolUse"] and settings["permissions"]["allow"] == []
         return SimpleNamespace(args=args, finish=finished.append)
 
     def process(argv, **kwargs):

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
 
 
+_SETTINGS_VERSION_TIMEOUT_S = 30.0  # the cached --version probe behind a launch setting's minimum CLI version
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 def _now() -> str:
@@ -406,6 +407,19 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _settings_cli_version(self, base: list[str], env: Mapping[str, str], san: Sanitizer) -> str | None:
+        """The installed CLI version (cached `--version` probe), or None when it cannot be determined."""
+        launch = [*base, *self._spec.launch_prefix(options=self._launch_options)]
+        try:
+            observed = common.cached_cli_version(
+                base, env, lambda: common.run_version_probe(launch, env=env, cwd=self._workspace,
+                                                            timeout_s=_SETTINGS_VERSION_TIMEOUT_S,
+                                                            max_bytes=self._max_bytes, san=san),
+                wait_s=_SETTINGS_VERSION_TIMEOUT_S)
+        except (SpawnFailure, OSError):
+            return None
+        return observed.version if observed.failure is None else None
+
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
                 publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Iterable[RuntimeEvent]:
         with ExitStack() as ask_resources:
@@ -578,8 +592,17 @@ class CliRuntimeTarget:
                     display.mark_truncated()
 
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
-            settings = self._spec.launch_settings(writable=self._writable)
-            capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
+            try:
+                settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
+                                                      roots=tuple(roots))
+            except ValueError as e:  # #676: e.g. the cc gate snapshot would land inside a writable root
+                raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
+            if settings is not None and self._spec.launch_settings_need_version(settings):
+                # #676: fail closed when the installed CLI cannot honour the settings (cc: hook `onFailure`).
+                problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, peer_env, san))
+                if problem is not None:
+                    raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
+            capture =self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
                                                              settings=settings)
             if capture is None and settings is not None:

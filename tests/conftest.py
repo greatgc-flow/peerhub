@@ -213,6 +213,17 @@ def _no_host_codex_rules(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
 
 
 @pytest.fixture(autouse=True)
+def _fake_cli_supports_the_cc_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#676: a cc launch with the Bash gate checks for Claude Code 2.1.295+ (hook onFailure). Fake CLIs report a
+    supported version; tests of the check itself patch `_settings_cli_version` again."""
+    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary", "real_cli_version")):
+        return
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", lambda self, base, env, san: "2.1.346")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_env_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PEERHUB_DB", raising=False)
 

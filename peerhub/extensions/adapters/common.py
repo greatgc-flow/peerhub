@@ -287,9 +287,19 @@ class ProviderSpec:
         """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
         return None
 
-    def launch_settings(self, *, writable: bool) -> dict[str, Any] | None:
-        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None."""
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
+                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None.
+        `roots` are the ask's added directories. Raises ValueError when the settings cannot be made safe."""
         return None
+
+    def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can."""
+        return None
+
+    def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
+        """True when `launch_settings_error` needs the installed CLI version for these settings."""
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
