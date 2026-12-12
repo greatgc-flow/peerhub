@@ -18,6 +18,7 @@
  "R-view-only-rounding": "Quota facts keep provider precision from probe to store to JSON; only the view layer rounds or pads. Decisions (exhausted, blocked, PACE bands, reports) use unrounded values; exhaustion means an observed zero reserve.",
  "R-adapter-boundary": "Each AI CLI's peculiarities are handled in its adapter; shared code uses one common adapter interface and names no provider.",
  "R-platform-support": "During the temporary support window, PeerHub supports Windows with Python 3.14 and 3.15. The declared support, candidate CI and installed-distribution matrix match.",
+ "R-prerelease-review": "Before every PeerHub release, the cut is reviewed from several angles and a checklist is confirmed: (a) capability guidance for each peer and model, (b) provider CLI changes for cc, cx and ag, and (c) a full review of the changed PeerHub CLI surface (owner, 2026-12-12). Publication requires the signed report for the same version.",
  "M01": "Count busy and live leads with visible coverage",
  "M02": "Show store origin once and retain exact path, source, override warning",
  "M03": "Compact byte size in KB/MB/GB",

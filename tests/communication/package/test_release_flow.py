@@ -21,8 +21,11 @@ import pytest
 from peerhub._version import __version__ as VERSION
 from peerhub.extensions.diag import DiagnosticReport, Section
 from tests.communication.harness.pkg_env import add_required_release_cases
-from tools import live_gate, release_evidence, release_flow
+from tools import live_gate, prerelease_check, release_evidence, release_flow
 from tools.release_ci import REQUIRED_JOBS, candidate_runs_endpoint
+
+# The package conftest stubs the gate for release-flow fakes; the checklist pins below use the real one.
+REQUIRE_CHECKLIST = release_flow.require_checklist
 
 pytestmark = [pytest.mark.package, pytest.mark.release]
 TAG = f"v{VERSION}"
@@ -1422,10 +1425,50 @@ def test_prepared_map_survives_interruption_and_later_cuts(monkeypatch):
         flow.update_prepared("e" * 40, {"version": VERSION})
 
 
-@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "target", "carried-over", "none"])
-def test_publish_rejects_changed_verified_draft(monkeypatch, change):
+def _checklist(path: Path, *, version: str = VERSION, ticked: bool = True) -> Path:
+    report = prerelease_check.render(prerelease_check.Report(version, "v0.0.0", SHA, "now", [], [], [], [], [], []))
+    path.write_text(report.replace("- [ ] ", "- [x] ") if ticked else report, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("case", ["missing", "unticked", "one-unticked", "other-version", "signed"])
+def test_publish_requires_signed_prerelease_checklist(tmp_path, case):
+    path = None if case == "missing" else _checklist(tmp_path / "review.md", version="0.0.1" if case == "other-version" else VERSION,
+                                                     ticked=case != "unticked")
+    if case == "one-unticked":
+        assert path is not None
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("- [x] b-cli-surface", "- [ ] b-cli-surface"), encoding="utf-8")
+    if case == "signed":
+        REQUIRE_CHECKLIST(path, VERSION)
+        return
+    with pytest.raises(release_flow.FlowError) as raised:
+        REQUIRE_CHECKLIST(path, VERSION)
+    message = str(raised.value)
+    assert {"missing": "publishing needs --checklist", "unticked": "a-capability-guidance is not ticked",
+            "one-unticked": "b-cli-surface is not ticked", "other-version": "not " + VERSION}[case] in message
+    assert f"python -m tools.release_flow run --version {VERSION} --publish --checklist FILE" in message
+
+
+@pytest.mark.parametrize("command", ["run", "publish"])
+def test_checklist_option_reaches_the_flow(monkeypatch, tmp_path, command):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *_: flow)
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(flow, "release_run", Mock())
+    path = tmp_path / "review.md"
+    assert release_flow.main([command, "--version", VERSION, "--publish", "--checklist", str(path)]) == 0
+    assert flow.checklist == path
+
+
+@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "target", "carried-over", "none",
+                                    "unsigned-checklist", "signed-checklist"])
+def test_publish_rejects_changed_verified_draft(monkeypatch, tmp_path, change):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
+    if change.endswith("-checklist"):
+        monkeypatch.setattr(release_flow, "require_checklist", REQUIRE_CHECKLIST)
+        flow.checklist = _checklist(tmp_path / "review.md", ticked=change == "signed-checklist")
     state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID, staged_asset_id=99, dry_run_id=51)
     release = draft(names=())
     release.update(updated_at="2026-12-03T00:00:00Z", name="Release")
@@ -1465,18 +1508,20 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
                    "persist_receipt", "save_state", "wait_for_publish_run", "wait_for_pypi", "retire_candidate_ref", "gh"):
         monkeypatch.setattr(flow, method, lambda *a, **kw: subprocess.CompletedProcess([], 0, b""))
     def patch(*args):
-        assert change == "none", "changed draft reached PATCH"
+        assert change in ("none", "signed-checklist"), "changed draft reached PATCH"
         assert args[0] == f"repos/{REPO}/releases/{RELEASE_ID}"
         release["draft"] = False
         return subprocess.CompletedProcess(args, 0, b"")
 
     monkeypatch.setattr(flow, "api_request", patch)
-    if change == "none":
+    if change in ("none", "signed-checklist"):
         flow.publish(state, authorized=True)
         assert release["draft"] is False
     else:
-        with pytest.raises(release_flow.FlowError, match="verified draft|current.*staged-verification|must be a draft targeting"):
+        with pytest.raises(release_flow.FlowError, match="verified draft|current.*staged-verification|must be a draft targeting"
+                                                         "|not signed off"):
             flow.publish(state, authorized=True)
+        assert release["draft"] is not False
 
 
 @pytest.fixture
