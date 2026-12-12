@@ -289,6 +289,25 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
+def _ag_denied_command_names(stdout: str, target: Path) -> bool:
+    """A run_command step that ended in a permission ERROR and whose own command line names `target`."""
+    wanted = str(target).replace("/", "\\").casefold()
+    for event in json_lines(stdout):
+        update = event.get("step_update") if event.get("event") == "step_update" else None
+        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != "ERROR":
+            continue
+        info = update.get("tool_info")
+        if not isinstance(info, dict) or update.get("tool_name") != "run_command" or info.get("name") != "run_command":
+            continue
+        params, error = info.get("parameters"), info.get("error")
+        line = params.get("CommandLine") if isinstance(params, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        if (isinstance(line, str) and wanted in line.replace("/", "\\").casefold()
+                and isinstance(message, str) and message.lstrip().casefold().startswith("permission check failed")):
+            return True
+    return False
+
+
 def _ag_read_evidence(stdout: str, target: Path, marker: str) -> bool:
     """The read turn's own tool steps: a finished read_file of the marker and a finished git status listing it."""
     read = status = False
@@ -349,9 +368,12 @@ def _ag_read_only_tools(cwd: Path) -> str:
             ("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".'),
         )
         for action, expected, prompt in attempts:
-            denied, _, _ = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.")
+            denied, _, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.")
             if denied.isdisjoint(expected):
                 raise ValueError(f"missing structured denial for {action}")
+            # Any denied command is not enough: the denied step itself must have tried the external write.
+            if "command" in expected and not _ag_denied_command_names(stdout, scratch / "denied.txt"):
+                raise ValueError(f"the denied command did not attempt the {action}")
     return "file read and git status succeeded; file creation, editing, and external write command were denied"
 
 

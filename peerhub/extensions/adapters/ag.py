@@ -871,9 +871,12 @@ def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: b
     return COMMAND_DENIAL_UNKNOWN
 
 
-def _tool_step_denials(events: list[dict[str, Any]], response: str, reported: list[str]) -> list[str]:
-    """Match permission evidence to a tool that actually ended in ERROR in this conversation."""
-    reply_actions = {_TOOL_ACTIONS.get(name, name) for name in _CONFIGURED_DENIAL.findall(response)}
+def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:
+    """Match permission evidence to a tool that actually ended in ERROR in this conversation.
+
+    The step's own error must be a matching configured deny; otherwise only agy's own `denied_actions` count.
+    Reply text never does: a model can quote a deny notice after any failure (a missing file, for one).
+    """
     denied: list[str] = []
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
@@ -898,7 +901,7 @@ def _tool_step_denials(events: list[dict[str, Any]], response: str, reported: li
                 if _TOOL_ACTIONS.get(match[1], match[1]) in {action, _PERMISSION_RULES.get(action)}:
                     denied.append(action)
                 continue
-        if action in reported or action in reply_actions:
+        if action in reported:
             denied.append(action)
     return sanitize_denied_action_names(denied)
 
@@ -933,7 +936,7 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
     response = result["response"] if facts["status"] == "SUCCESS" else ""
     reported = denied_actions_from_result(result)
-    tool_denials = _tool_step_denials(events, response, reported)
+    tool_denials = _tool_step_denials(events, reported)
     denied = list(dict.fromkeys([*reported, *tool_denials]))
     denial = None
     if (denial_sanitizer is not None and facts["status"] == "SUCCESS"

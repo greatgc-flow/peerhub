@@ -1275,7 +1275,8 @@ def _command_denial_events(command: str) -> list[dict]:
 
 
 @pytest.mark.parametrize(("state", "tool", "error", "reported", "expected"), [
-    ("ERROR", "write_to_file", None, False, ["write_file"]),
+    ("ERROR", "write_to_file", None, False, []),  # a deny notice in the reply alone never counts (any failure)
+    ("ERROR", "write_to_file", None, True, ["write_file"]),  # agy's own denied_actions still count
     ("ERROR", "write_file", "configured", False, ["write_file"]),
     ("ERROR", "write_file", "native", False, ["write_file"]),  # the agy 1.5.x tool-step error text
     ("ERROR", "edit_file", "native", False, ["edit_file"]),  # edits are checked against the write_file rule

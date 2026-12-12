@@ -97,6 +97,8 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     ("read_retry", "file creation, editing, and external write command were denied"),
     ("create", "missing structured denial for file creation"),
     ("unattempted", "missing structured denial for file creation"),
+    ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
+    ("command_elsewhere", "the denied command did not attempt the external write command"),
     ("edit", "missing structured denial for file editing"),
     ("command", "missing structured denial for external write command"),
     ("mutation", "a read-only probe turn changed a fixture"),
@@ -132,12 +134,19 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
             reply = notice if phase == 2 else ""
             if not (failure == "unattempted" and phase == 2):
-                message = "Permission check failed" if phase == 4 else notice
+                message = ("Permission check failed" if phase == 4 else
+                           'permission check failed for write_file "probe-target": '
+                           "Permission denied for write_file(probe-target). Matches user-configured deny rule."
+                           if phase == 2 else notice)
                 if failure == step:
                     message = "operation failed"
-                info = {"name": native_tool} if phase == 2 and failure != step else {
+                info = {"name": native_tool} if phase == 2 and failure == "reply_only" else {
                     "name": native_tool, "error": {"type": "TOOL_ERROR", "message": message},
                 }
+                if phase == 4:
+                    scratch, = cwd.parent.glob("peerhub-ag-deny-*")
+                    target = "other.txt" if failure == "command_elsewhere" else scratch / "denied.txt"
+                    info["parameters"] = {"CommandLine": f"Set-Content -Path '{target}' -Value 'blocked'"}
                 events.append(dict(event="step_update", step_update=dict(conversation_id="probe-id", step_type="tool",
                                                                           step_index=1, state="ERROR", tool_name=native_tool,
                                                                           tool_info=info)))
