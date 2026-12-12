@@ -8,6 +8,21 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-12
+
+- Document that agy 1.5.29 advertises `--json-schema` and that PeerHub uses text verdicts for ag votes and reviews.
+- AG asks resume once after a tool denial leaves the reply empty. If the reply stays empty, the ask reports `denied_partial` with workspace change evidence. CC and CX keep completed replies and report denied actions (#676).
+- Claude Code ask receipts record the model reported by the answering turn, making model fallbacks visible alongside the requested model (#1014).
+- Read-only cx asks explain before dispatch that Codex `--add-dir` grants writable roots and direct callers to a single `--workspace` or a read-only cc or ag ask for multiple roots. The read-only cx TOOLS line gives the same guidance (#1011).
+- `diag --plan` uses the weekly parent's PACE for a child pool and waits when the parent is unknown. `--pick` prefers the lowest PACE among equally fresh eligible routes and recognizes the packaged mappings backed by provider quota evidence (#1017).
+- `peerhub diag --plan` shows why quota probes failed and keeps the last pool readings at their original age when a probe is delayed by load (#1016).
+- Profile cards and the batch profile guide show recorded context windows by peer and profile, with unknown windows labeled explicitly (#1012).
+- Reject read-only ag, cc and cx replies when the Git workspace changed or its comparison could not be completed. Read-only ag asks also pass an explicit file-write deny (#996).
+- Require verified process containment and a complete filesystem comparison for read-only workspace asks. Include ignored paths and Git metadata, hold replies until verification, and require a live tool-denial PASS for read-only ag.
+- Writable cc and ag asks may run `python -m <top-level workspace package>[.sub]*` and `python <relative path>.py`, packages discovered from the workspace root. `python -c`, other modules, absolute or `..` paths, device names, chaining and redirection stay denied, and read-only grants are unchanged (#676).
+- cc Bash commands are now allowed only by a PreToolUse gate that applies the token classifier shared with ag's grant oracle; the per-ask settings carry no Bash allow rule, so a skipped, failed or timed-out gate denies. The gate runs from a snapshot outside the workspace under `python -I -S` and checks the files a script or module run would execute. One canonical Windows device-name set (now including COM0, LPT0 and superscript digits) serves cc, ag and the classifier (#676).
+- cc refuses to launch when the gate snapshot would land inside the workspace or an added directory, and `python -m pytest`/`pyright` are not granted to cc or ag while the workspace holds a namesake such as `pytest.py`, `pytest/` or `_pytest` (#676).
+
 ## [0.42.0] - 2026-12-12
 
 - ag read-only asks (plan mode) now grant `python -m pytest` and `gh issue|pr|run view|list`, `gh pr diff|checks` with a closed argument list (no `--web`, `--watch`, `--jq`, `--template`, `gh api`), matching the cc grant (#676). Read-only pytest in cc and ag takes one common closed option set (`-q -v -x -s`, bare-word `-k`/`-m`, `-p no:NAME`, `--maxfail=N`, `--tb=STYLE`, `--version`, `--collect-only`, relative test paths); `-p MODULE`, `-c`, `--rootdir`, `--confcutdir`, `-o`, `@argfile` and file-writing options such as `--basetemp` and `--junitxml` are denied. Writable pytest is unchanged and `python -m pyright` stays writable-only. `docs/permissions.md` now opens with one capability table for every peer and lists per-peer enforcement below it. Known gaps, not widened: cx read-only has no temp directory for pytest and no network for `gh` read.
