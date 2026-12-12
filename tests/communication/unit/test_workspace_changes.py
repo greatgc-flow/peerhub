@@ -14,9 +14,13 @@ from unittest.mock import Mock
 import pytest
 
 from peerhub.extensions import workspace_changes
+from peerhub.extensions.adapters import ag_transport
+from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from tests.communication.helpers import READ_ONLY_HOST
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+REAL_AG_DETECT = ag_transport._detect_ag_transport
+REAL_SETTINGS_VERSION = CliRuntimeTarget._settings_cli_version
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -292,10 +296,11 @@ def test_workspace_change_supersedes_provider_refusal(evidence, reason) -> None:
     bridge._settle_refusal.assert_not_called()
 
 
-@pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation"])
+@pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation",
+                                      "cc-probe-store", "ag-probe-store", "probe-and-turn"])
 def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mutation) -> None:
     from peerhub.extensions import ask as ask_mod
-    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
     from peerhub.extensions.bridge_delivery import BridgeDelivery
 
     bridge = _workspace_delivery()
@@ -313,19 +318,36 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     })
     bridge._note.side_effect = lambda *_args, **_kw: contents.update({db + "-wal": "launch recorded"})
     bridge._transition_in.side_effect = lambda *_args, **_kw: contents.update({db: "start recorded", db + "-shm": "index"})
-    kind = "ag" if mutation == "continuation" else "cc"
-    runtime = CliRuntimeTarget(kind, Path.cwd(), command=["must-not-run"])
+    kind = "ag" if mutation in ("continuation", "ag-probe-store") else "cc"
+    runtime = CliRuntimeTarget(kind, Path.cwd(), command=[sys.executable, "mock-provider"],
+                               env_unset=[ag_transport.AG_TRANSPORT_ENV])
+
+    def probe(_base, flags, **_kwargs):
+        if mutation in ("cc-probe-store", "ag-probe-store"):
+            contents[db] = "edited by probe"
+        else:
+            contents[tracked] = "edited by version probe"
+        return SimpleNamespace(**dict.fromkeys((*common.PROBE_TIMEOUT_FLAGS, "aborted", "stdout_truncated",
+                                                "output_truncated"), False), returncode=0, tree_exited=True,
+                               stdout=b"2.1.350" if flags == ["--version"] else b"--input-format stream-json",
+                               stderr=b"")
+
+    monkeypatch.setattr(common, "probe_cli", probe)
+    monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_AG_DETECT)
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", REAL_SETTINGS_VERSION)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda argv, **_: SimpleNamespace(
+        start=lambda **_: None, release_launch=lambda: None, wait=lambda: probe(argv[:-1], argv[-1:]),
+    ))
 
     def supervised(_session, _record, _catch_up, publish):
-        if mutation == "version-probe":
-            # A cold CC --version probe runs before the suspended turn publishes its launch.
-            contents[tracked] = "edited by version probe"
+        if mutation in ("version-probe", "cc-probe-store", "probe-and-turn"):
+            assert runtime._settings_cli_version(runtime._base(), runtime.env, runtime._san) == "2.1.350"
         publish({})
         yield ("started", "exec")
         before_release = getattr(runtime, "workspace_before_release", None)
         if before_release is not None:
             before_release()
-        if mutation == "store":
+        if mutation in ("store", "probe-and-turn"):
             contents[db] = "edited by the peer"
         runtime.workspace_tree_exited = True
         after_exit = getattr(runtime, "workspace_after_exit", None)
@@ -341,11 +363,15 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     monkeypatch.setattr(runtime, "deliver_supervised", supervised)
     token = SimpleNamespace(peer_id=kind, stream_id="stream")
     ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
+    if mutation == "ag-probe-store":
+        # Bridge collects execution metadata before taking the delivery baseline.
+        assert runtime.execution_metadata(renew=lambda: contents.update({db: "renewed"}))["ag_transport"] == "stream"
     with ExitStack() as cleanup:
         BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
                                     "delivery", "session", 1, [], None, cleanup)
     payload = bridge._finalize.call_args.args[2]
-    changed = {"none": [], "store": [db], "version-probe": [tracked], "continuation": [db]}[mutation]
+    changed = {"none": [], "store": [db], "version-probe": [tracked], "continuation": [db],
+               "cc-probe-store": [db], "ag-probe-store": [db], "probe-and-turn": [db, tracked]}[mutation]
     assert payload["workspace_changes"]["count"] == len(changed)
     assert payload["workspace_changes"]["files"] == [{"path": path, "change": "modified"} for path in changed]
     assert payload["response"] == (None if changed else "answer")

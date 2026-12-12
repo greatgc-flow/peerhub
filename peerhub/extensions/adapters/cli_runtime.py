@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import ExitStack, closing
+from contextlib import AbstractContextManager, ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +33,7 @@ from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scr
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
-                                                 LaunchDeadlineExpired, SpawnFailure, WorkerStartFailure, check_argv)
+                                                 LaunchDeadlineExpired, ProcessResult, SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.profiles import enabled_launch_options, read_launch_probe_results
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.adapters.structured import verdict_frame, write_schema
@@ -139,6 +139,7 @@ class CliRuntimeTarget:
         self.workspace_activity: Callable[[float], None] | None = None
         self.workspace_before_release: Callable[[], None] | None = None
         self.workspace_after_exit: Callable[[], bool] | None = None
+        self.workspace_probe_scope: Callable[[], AbstractContextManager[None]] | None = None
         self.workspace_contain_tree = False
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
@@ -225,7 +226,8 @@ class CliRuntimeTarget:
         return metadata
 
     def _ag_transport_decision(self, *, renew: Callable[[], None] | None = None) -> ag_transport.AgTransport:
-        return ag_transport.select_transport(self._launch_base, self._env, self._workspace, self._spec.binary, renew=renew)
+        return ag_transport.select_transport(self._launch_base, self._env, self._workspace, self._spec.binary, renew=renew,
+                                             probe=self._probe_workspace if self.workspace_probe_scope is not None else None)
 
     @property
     def can_resume(self) -> bool:
@@ -416,14 +418,32 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _probe_workspace(self, base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str,
+                         timeout_s: float, max_bytes: int) -> ProcessResult:
+        scope = self.workspace_probe_scope
+        assert scope is not None
+        with scope():
+            proc = BoundedProcess([*base, *args], stdin=None, cwd=cwd, env=env, timeout_s=timeout_s, max_bytes=max_bytes)
+            proc.start(suspended=True, contain_tree=True)
+            try:
+                proc.release_launch()
+                result = proc.wait()
+            except BaseException:
+                proc.abort()
+                raise
+            if not result.tree_exited:
+                raise PrespawnError("The read-only probe process tree could not be verified as exited.")
+        return result
+
     def _settings_cli_version(self, base: list[str], env: Mapping[str, str], san: Sanitizer) -> str | None:
         """The installed CLI version (cached `--version` probe), or None when it cannot be determined."""
         launch = [*base, *self._spec.launch_prefix(options=self._launch_options)]
+        probe = self._probe_workspace if self.workspace_probe_scope is not None else None
         try:
             observed = common.cached_cli_version(
                 base, env, lambda: common.run_version_probe(launch, env=env, cwd=self._workspace,
                                                             timeout_s=_SETTINGS_VERSION_TIMEOUT_S,
-                                                            max_bytes=self._max_bytes, san=san),
+                                                            max_bytes=self._max_bytes, san=san, probe=probe),
                 wait_s=_SETTINGS_VERSION_TIMEOUT_S)
         except (SpawnFailure, OSError):
             return None

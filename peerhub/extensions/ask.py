@@ -9,10 +9,10 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Sequence, cast
 
 from peerhub._model_config import (ASK_USAGE_PHASES, STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
@@ -759,6 +759,7 @@ class _WorkspaceEvidence:
         bridge.before_workspace_invocation = collector.begin
         if not writable:
             bridge.check_workspace_terminal = collector.check_terminal
+            target.workspace_probe_scope = collector.probe_scope
         return collector
 
     def __init__(self, bridge: Bridge, token: ClaimToken, target: CliRuntimeTarget, *, writable: bool) -> None:
@@ -774,10 +775,38 @@ class _WorkspaceEvidence:
         self.scope: dict[str, Any] = {}
         self.read_only_trees: list[workspace_changes.ReadOnlyWorkspace] = []
         self.bridge_store_entries: set[str] = set()
+        self.read_only_edits: dict[str, str] = {}
+        self.read_only_partial = False
         self.receipt: dict[str, Any] | None = None
 
     def _note(self, kind: str, **detail: Any) -> None:
         self.bridge._note(self.token, self.delivery, kind, **self.scope, **detail)  # pyright: ignore[reportPrivateUsage]
+
+    def _discover_read_only_trees(self) -> None:
+        if sys.platform != "win32":
+            raise PrespawnError("Read-only workspace asks require enforceable process containment on this host.")
+        if self.read_only_trees:
+            return
+        trees: list[workspace_changes.ReadOnlyWorkspace] = []
+        for root in (self.target.workspace, *self.target.add_dirs):
+            try:
+                tree = workspace_changes.ReadOnlyWorkspace.discover(root)
+            except (OSError, RuntimeError):
+                tree = None
+            if tree is None:
+                raise PrespawnError("Read-only workspace asks require a verifiable Git worktree for every workspace root.")
+            trees.append(tree)
+        self.read_only_trees = trees
+
+    @contextmanager
+    def probe_scope(self) -> Generator[None]:
+        # AG can probe while collecting execution metadata, before the delivery baseline.
+        self._discover_read_only_trees()
+        before = self._try_read_only_snapshot()
+        try:
+            yield
+        finally:
+            self._record_read_only_changes(before, self._try_read_only_snapshot())
 
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
@@ -786,19 +815,9 @@ class _WorkspaceEvidence:
         self.target.workspace_root_exited = True
         self.target.workspace_activity = None
         if not self.writable:
-            if sys.platform != "win32":
-                raise PrespawnError("Read-only workspace asks require enforceable process containment on this host.")
+            self._discover_read_only_trees()
             if self.delivery != delivery:
-                self.delivery, self.before = delivery, None
-                self.read_only_trees.clear()
-                for root in (workspace, *self.target.add_dirs):
-                    try:
-                        tree = workspace_changes.ReadOnlyWorkspace.discover(root)
-                    except (OSError, RuntimeError):
-                        tree = None
-                    if tree is None:
-                        raise PrespawnError("Read-only workspace asks require a verifiable Git worktree for every workspace root.")
-                    self.read_only_trees.append(tree)
+                self.delivery = delivery
                 self.before = self._read_only_snapshot()
                 store = Path(self.bridge.claims.db_path).resolve()
                 owned_paths = (store, store.with_name(store.name + "-wal"), store.with_name(store.name + "-shm"))
@@ -876,6 +895,12 @@ class _WorkspaceEvidence:
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
         return {"head": None, "entries": entries, "partial": False}
 
+    def _try_read_only_snapshot(self) -> workspace_changes.Snapshot | None:
+        try:
+            return self._read_only_snapshot()
+        except (OSError, RuntimeError):
+            return None
+
     def finish(self, delivery: object) -> dict[str, Any]:
         unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
         if not self.writable:
@@ -884,7 +909,7 @@ class _WorkspaceEvidence:
             if self.delivery is None or self.delivery != delivery:
                 return unknown
             if self.target.workspace_before_release is not None:
-                return unknown
+                return self._read_only_receipt(unavailable=True)
             return self._compare_read_only()
         if (self.delivery is None or self.delivery != delivery or self.primary is None or self.before is None
                 or self.target.workspace_tree_exited is not True):
@@ -915,31 +940,33 @@ class _WorkspaceEvidence:
             return {**snapshot, "entries": {path: entry for path, entry in snapshot["entries"].items()
                                             if path not in self.bridge_store_entries}}
 
-        # Only the Bridge's SQLite files can change between the two baselines. Keep any other change
-        # as evidence, even if the subsequent provider turn leaves every file alone.
-        receipt = self._read_only_changes(without_bridge_store(self.before), without_bridge_store(release))
-        self.receipt = receipt if receipt["count"] or receipt["head_changed"] else None
+        # Bridge records launch and start in SQLite here. Probe writes were checked separately.
+        self._record_read_only_changes(without_bridge_store(self.before), without_bridge_store(release))
+        self.receipt = None
         self.before = release
 
     def after_exit(self) -> bool:
-        if self.receipt is None:
-            self.receipt = self._compare_read_only()
-        return self.receipt["status"] == "observed" and self.receipt["count"] == 0
+        self.receipt = self._compare_read_only()
+        return self.receipt["status"] == "observed" and self.receipt["count"] == 0 and not self.receipt["partial"]
 
     def _compare_read_only(self) -> dict[str, Any]:
-        unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
         if self.before is None or self.target.workspace_tree_exited is not True:
-            return unknown
-        try:
-            after = self._read_only_snapshot()
-            if after["partial"]:
-                return dict(unknown, partial=True)
-            return self._read_only_changes(self.before, after)
-        except (OSError, RuntimeError):
-            return unknown
+            return self._read_only_receipt(unavailable=True)
+        self._record_read_only_changes(self.before, self._try_read_only_snapshot())
+        return self._read_only_receipt()
 
-    def _read_only_changes(self, before: workspace_changes.Snapshot, after: workspace_changes.Snapshot) -> dict[str, Any]:
-        receipt = workspace_changes.changes(before, after)
+    def _record_read_only_changes(self, before: workspace_changes.Snapshot | None,
+                                  after: workspace_changes.Snapshot | None) -> None:
+        if before is None or after is None or before["partial"] or after["partial"]:
+            self.read_only_partial = True
+        else:
+            self.read_only_edits.update(workspace_changes.changed_paths(before, after))
+
+    def _read_only_receipt(self, *, unavailable: bool = False) -> dict[str, Any]:
+        if not self.read_only_edits and (unavailable or self.read_only_partial):
+            unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
+            return dict(unknown, partial=True) if self.read_only_partial else unknown
+        receipt = workspace_changes.change_evidence(self.read_only_edits, partial=unavailable or self.read_only_partial)
         for file in receipt["files"]:
             file["path"] = clean_text(self.redact(file["path"]))[:workspace_changes.EVIDENCE_PATH_CHARS]
         receipt["summary"] = workspace_changes.summary(receipt)
@@ -953,6 +980,7 @@ class _WorkspaceEvidence:
         self.target.workspace_activity = None
         self.target.workspace_before_release = None
         self.target.workspace_after_exit = None
+        self.target.workspace_probe_scope = None
         self.target.workspace_contain_tree = False
         if not self.target.workspace_root_exited:
             return  # A later writer can reap the registration once its wrapper exits.
