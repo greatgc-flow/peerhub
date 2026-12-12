@@ -1,1 +1,0 @@
-- Read-only asks check workspace changes from CLI probes, including writes to the checkout store, and report changes found both before release and during the provider turn.

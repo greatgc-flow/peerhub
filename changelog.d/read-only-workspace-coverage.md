@@ -1,1 +1,0 @@
-- Read-only workspace comparisons include Git object payloads and cover the entire Git worktree when `-w` points to a subdirectory (#1028).
