@@ -481,6 +481,28 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     assert tree.snapshot()["partial"]
 
 
+def test_read_only_workspace_reports_git_object_payload(repo: Path) -> None:
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    oid = subprocess.check_output(["git", "hash-object", "-w", "dirty.txt"], cwd=repo, text=True).strip()
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert not result["partial"]
+    assert {"path": f".git/objects/{oid[:2]}/{oid[2:]}", "change": "added"} in result["files"]
+
+
+def test_read_only_workspace_reports_sibling_path_from_subdirectory(repo: Path) -> None:
+    lane = repo / "lane"
+    lane.mkdir()
+    tree = workspace_changes.ReadOnlyWorkspace.discover(lane)
+    assert tree is not None
+    before = tree.snapshot()
+    (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert not result["partial"]
+    assert result["files"] == [{"path": "kept.txt", "change": "modified"}]
+
+
 def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) -> None:
     linked = repo.parent / "linked"
     _git(repo, "worktree", "add", "-qb", "linked", str(linked))
@@ -491,6 +513,111 @@ def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) 
     result = workspace_changes.changes(before, tree.snapshot())
     assert not result["partial"]
     assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
+
+
+def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+    pack = repo / ".git" / "objects" / "pack" / "pack-overcap.pack"
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    pack.write_bytes(b"PACK" + b"\x00" * (32 * 1024))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    snap = tree.snapshot()
+    assert not snap["partial"]
+    assert ".git/objects/pack/pack-overcap.pack" in snap["entries"]
+
+
+def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred_deletions(
+    repo: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    assert not before["partial"]
+    pack = repo / ".git" / "objects" / "pack" / "pack-added.pack"
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    pack.write_bytes(b"PACK" + b"\x00" * (32 * 1024))
+    (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert {item["path"]: item["change"] for item in result["files"]} == {
+        ".git/objects/pack/pack-added.pack": "added",
+        "kept.txt": "modified",
+    }
+
+    (repo / "overcap.bin").write_bytes(b"x" * (32 * 1024))
+    partial_after = tree.snapshot()
+    assert partial_after["partial"]
+    partial_after["paths_complete"] = False
+    partial_after["entries"].pop("edited.txt", None)  # simulate a truncated listing omitting an untouched entry
+    partial_result = workspace_changes.changes(before, partial_after)
+    assert partial_result["partial"]
+    assert {item["path"]: item["change"] for item in partial_result["files"]} == {
+        ".git/objects/pack/pack-added.pack": "added",
+        "kept.txt": "modified",
+        "overcap.bin": "added",
+    }
+
+
+def test_read_only_receipt_keeps_confirmed_edits_when_final_snapshot_is_partial(
+    repo: Path, monkeypatch,
+) -> None:
+    from peerhub.extensions import ask as ask_mod
+
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    target = CliRuntimeTarget("cx", repo, command=[sys.executable], timeout_s=10, writable=False)
+    target.workspace_tree_exited = True
+    evidence = ask_mod._WorkspaceEvidence(SimpleNamespace(), SimpleNamespace(), target, writable=False)
+    evidence.read_only_trees = [tree]
+    evidence.before = tree.snapshot()
+    assert not evidence.before["partial"]
+
+    (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
+    (repo / "added.txt").write_text("new\n", encoding="utf-8")
+    (repo / "overcap.bin").write_bytes(b"x" * (32 * 1024))
+    assert not evidence.after_exit()
+    assert evidence.receipt is not None
+    assert evidence.receipt["status"] == "observed"
+    assert evidence.receipt["partial"] is True
+    assert {item["path"]: item["change"] for item in evidence.receipt["files"]} == {
+        "added.txt": "added",
+        "kept.txt": "modified",
+        "overcap.bin": "added",
+    }
+
+    evidence.read_only_edits.clear()
+    evidence.read_only_partial = False
+    truncated = tree.snapshot()
+    truncated["paths_complete"] = False
+    truncated["entries"].pop("edited.txt", None)
+    evidence._record_read_only_changes(evidence.before, truncated)
+    receipt = evidence._read_only_receipt()
+    assert receipt["partial"] is True
+    assert "edited.txt" not in {item["path"] for item in receipt["files"]}
+    assert {item["path"]: item["change"] for item in receipt["files"]} == {
+        "added.txt": "added",
+        "kept.txt": "modified",
+        "overcap.bin": "added",
+    }
+
+
+def test_writable_snapshot_keeps_removals_when_unrelated_hash_is_skipped(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 32)
+    (repo / "untracked.txt").write_text("bye\n", encoding="utf-8")
+    before = workspace_changes.snapshot(repo)
+    assert before is not None and not before["partial"]
+    (repo / "untracked.txt").unlink()
+    (repo / "big.txt").write_bytes(b"x" * 64)
+    after = workspace_changes.snapshot(repo)
+    assert after is not None and after["partial"] is True
+    result = workspace_changes.changes(before, after)
+    assert result["partial"] is True
+    assert {item["path"]: item["change"] for item in result["files"]} == {
+        "big.txt": "added",
+        "untracked.txt": "deleted",
+    }
 
 
 def test_read_only_ask_refuses_an_unknown_workspace_runtime(repo: Path) -> None:

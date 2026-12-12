@@ -331,7 +331,8 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
         except OSError:
             skipped = partial = True
         entries[path] = (code, digest, skipped)
-    return {"head": head.decode("ascii", "replace").strip() if head else None, "entries": entries, "partial": partial}
+    return {"head": head.decode("ascii", "replace").strip() if head else None,
+            "entries": entries, "partial": partial, "paths_complete": True}
 
 
 @dataclass(frozen=True)
@@ -339,7 +340,7 @@ class ReadOnlyWorkspace:
     """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
 
     paths: tuple[tuple[str, Path], ...]
-    object_dirs: frozenset[Path]
+    pack_dirs: frozenset[Path] = frozenset()
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -349,24 +350,23 @@ class ReadOnlyWorkspace:
         if tree is None or common is None or not ws.is_relative_to(tree.root):
             return None
         common_dir = Path(os.fsdecode(common.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
-        paths = [("", ws)]
-        if not tree.git_dir.is_relative_to(ws):
+        paths = [("", tree.root)]
+        if not tree.git_dir.is_relative_to(tree.root):
             paths.append((".git/", tree.git_dir))
-        if common_dir != tree.git_dir and not common_dir.is_relative_to(ws):
+        if common_dir != tree.git_dir and not common_dir.is_relative_to(tree.root):
             paths.append(("../.git-common/", common_dir))
-        marker = tree.root / ".git"
-        if not marker.is_relative_to(ws) and marker != tree.git_dir:
-            paths.append(("../.git-worktree", marker))
-        return cls(tuple(paths), frozenset({tree.git_dir / "objects", common_dir / "objects"}))
+        pack_dirs = frozenset({tree.git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
+        return cls(tuple(paths), pack_dirs)
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
         entries: dict[str, Entry] = {}
         budget = 0
         partial = False
+        paths_complete = True
 
         def visit(path: Path, label: str) -> None:
-            nonlocal budget, partial
+            nonlocal budget, partial, paths_complete
             if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
             info = path.lstat()
@@ -376,38 +376,50 @@ class ReadOnlyWorkspace:
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
+                paths_complete = False
             elif is_reparse:
                 partial = True
+                paths_complete = False
             elif stat.S_ISDIR(mode):
                 entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
                 with os.scandir(path) as children:
                     for child in children:
-                        if path not in self.object_dirs or child.name == "info":
-                            visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
+                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
             elif stat.S_ISREG(mode):
-                allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
-                digest = None
-                if 0 <= info.st_size <= allowance:
-                    digest, size = _bounded_digest(path, allowance)
-                    budget += size
-                if digest is None:
-                    partial = True
-                entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}", digest is None)
+                if path.parent in self.pack_dirs:
+                    entries[entry_path] = (
+                        "?",
+                        f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
+                        False,
+                    )
+                else:
+                    allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
+                    digest = None
+                    if 0 <= info.st_size <= allowance:
+                        digest, size = _bounded_digest(path, allowance)
+                        budget += size
+                    if digest is None:
+                        partial = True
+                    entries[entry_path] = (
+                        "?",
+                        f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}",
+                        digest is None,
+                    )
             else:
                 partial = True
+                paths_complete = False
 
         try:
             for label, path in self.paths:
                 if path.resolve(strict=True) != path:
                     partial = True
+                    paths_complete = False
                     continue
                 visit(path, label)
         except (OSError, RuntimeError):
             partial = True
-        if partial:
-            # A truncated listing cannot distinguish omitted paths from deleted ones.
-            return {"head": None, "entries": {}, "partial": True}
-        return {"head": None, "entries": entries, "partial": False}
+            paths_complete = False
+        return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:
@@ -435,8 +447,12 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
 
 def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
     old, new = before["entries"], after["entries"]
-    return {path: _change(old.get(path), new.get(path))
-            for path in set(old) | set(new) if _differs(old.get(path), new.get(path))}
+    paths_complete = after.get("paths_complete", not after.get("partial"))
+    return {
+        path: _change(old.get(path), new.get(path))
+        for path in set(old) | set(new)
+        if (paths_complete or path in new) and _differs(old.get(path), new.get(path))
+    }
 
 
 def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:

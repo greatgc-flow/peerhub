@@ -964,10 +964,12 @@ class _WorkspaceEvidence:
 
     def _record_read_only_changes(self, before: workspace_changes.Snapshot | None,
                                   after: workspace_changes.Snapshot | None) -> None:
-        if before is None or after is None or before["partial"] or after["partial"]:
+        if before is None or after is None:
             self.read_only_partial = True
-        else:
-            self.read_only_edits.update(workspace_changes.changed_paths(before, after))
+            return
+        if before["partial"] or after["partial"]:
+            self.read_only_partial = True
+        self.read_only_edits.update(workspace_changes.changed_paths(before, after))
 
     def _read_only_receipt(self, *, unavailable: bool = False) -> dict[str, Any]:
         if not self.read_only_edits and (unavailable or self.read_only_partial):
