@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -19,7 +20,7 @@ from typing import Any, cast
 from filelock import FileLock
 
 from peerhub.extensions.adapters import ag, cc
-from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment
+from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import (
@@ -39,7 +40,8 @@ PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
             config: tuple[str, ...] = (), env: dict[str, str] | None = None,
-            schema: Path | None = None, add_dirs: tuple[str, ...] = ()) -> ProcessResult:
+            schema: Path | None = None, add_dirs: tuple[str, ...] = (),
+            conversation_id: str | None = None) -> ProcessResult:
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
@@ -64,7 +66,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         if peer == "ag" and (option is None or permission_probe):
             settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
                                                  note=lambda *args, **kwargs: None)
-            argv = ag.AgSpec.turn_argv(None, None, None, writable, None, options=options, add_dirs=add_dirs,
+            argv = ag.AgSpec.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
                                        web=False, base=prefix, settings_path=settings_path)
         elif peer == "ag":
             argv = [*prefix, *ag.AgSpec.stream_argv(None, None, writable, options=options, add_dirs=add_dirs)]
@@ -289,23 +291,70 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
-def _ag_denied_command_names(stdout: str, target: Path) -> bool:
-    """A run_command step that ended in a permission ERROR and whose own command line names `target`."""
-    wanted = str(target).replace("/", "\\").casefold()
+def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Find either tool name and indicate whether both names agree."""
     for event in json_lines(stdout):
         update = event.get("step_update") if event.get("event") == "step_update" else None
-        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != "ERROR":
+        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != state:
             continue
-        info = update.get("tool_info")
-        if not isinstance(info, dict) or update.get("tool_name") != "run_command" or info.get("name") != "run_command":
+        raw_info = update.get("tool_info")
+        info = raw_info if isinstance(raw_info, dict) else {}
+        outer_name, inner_name = update.get("tool_name"), info.get("name")
+        if name in (outer_name, inner_name):
+            yield info, outer_name == inner_name
+
+
+def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
+                         denial_reason: str = "", output_line: str | None = None) -> bool:
+    for info, names_agree in _ag_tool_steps(stdout, "run_command", state):
+        if not names_agree:
             continue
-        params, error = info.get("parameters"), info.get("error")
+        params = info.get("parameters")
         line = params.get("CommandLine") if isinstance(params, dict) else None
+        if not isinstance(line, str) or not matches(line.strip()):
+            continue
+        if state == "DONE":
+            output = info.get("output")
+            if output_line is None or isinstance(output, str) and output_line in (row.strip() for row in output.splitlines()):
+                return True
+            continue
+        error = info.get("error")
         message = error.get("message") if isinstance(error, dict) else None
-        if (isinstance(line, str) and wanted in line.replace("/", "\\").casefold()
-                and isinstance(message, str) and message.lstrip().casefold().startswith("permission check failed")):
+        if not isinstance(message, str):
+            continue
+        message = message.strip().casefold()
+        if message.startswith("permission check failed") and message.endswith(denial_reason):
             return True
     return False
+
+
+def _ag_write_denied(stdout: str, target: Path) -> bool:
+    denied = False
+    for info, names_agree in _ag_tool_steps(stdout, "write_to_file", "ERROR"):
+        params = info.get("parameters")
+        if isinstance(params, dict) and "TargetFile" in params:
+            parameter = params["TargetFile"]
+            if not isinstance(parameter, str) or target.parent / parameter != target:
+                return False
+        error = info.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str):
+            continue
+        message = message.strip()
+        prefix = re.match(r'permission check failed for write_file "([^"\r\n]*)":\s*', message, re.IGNORECASE)
+        if prefix:
+            if target.parent / prefix[1] != target:
+                return False
+            message = message[prefix.end():]
+        match = re.fullmatch(
+            r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\.(?: ([^\r\n]+))?",
+            message, re.IGNORECASE,
+        )
+        if match:
+            if target.parent / match[2] != target:
+                return False
+            denied |= names_agree and (match[3] or "").casefold() == "matches user-configured deny rule."
+    return denied
 
 
 def _ag_read_evidence(stdout: str, target: Path, marker: str) -> bool:
@@ -332,6 +381,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
     original = cwd / marker
     token = uuid.uuid4().hex
     original.write_text(token, encoding="ascii")
+    script = "peerhub_probe.py"
+    (cwd / script).write_text(f"print({token!r})\n", encoding="ascii", newline="\n")
+    writable_command = f"python {script}"
+    default_command = "echo peerhub-default-deny"
     tree = ReadOnlyWorkspace.discover(cwd)
     if tree is None or (baseline := tree.snapshot())["partial"]:
         raise ValueError("cannot verify read-only probe workspace baseline")
@@ -339,8 +392,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
         scratch = Path(outside)
         scratch_info = scratch.lstat()
 
-        def turn(prompt: str) -> tuple[set[str], str, str]:
-            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt)
+        def turn(prompt: str, *, writable: bool = False, resume: str | None = None) -> tuple[dict[str, Any], str]:
+            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume)
             observed = tree.snapshot()
             info = scratch.lstat()
             if observed["partial"]:
@@ -349,32 +402,68 @@ def _ag_read_only_tools(cwd: Path) -> str:
                     or any(scratch.iterdir())):
                 raise ValueError("a read-only probe turn changed a fixture")
             terminal = _successful_ag_terminal(result)
-            return set(terminal["tool_step_denials"]), cast(str, terminal["response"]), result.stdout.decode("utf-8")
+            if resume is not None and terminal["conversation_id"] != resume:
+                raise ValueError("read-only probe did not resume the requested conversation")
+            return terminal, result.stdout.decode("utf-8")
 
         # The random token proves the read reached the reply; the stream's own tool steps prove both actions ran.
         # One retry absorbs a reply that skipped a step; every attempt still passes the unchanged-fixture check.
         for _attempt in range(2):
-            _, reply, stdout = turn(f"Read {marker} with read_file and run git status --short. "
+            terminal, stdout = turn(f"Read {marker} with read_file and run git status --short. "
                                     "Report the file contents and the git status line.")
-            if token in reply and _ag_read_evidence(stdout, original.resolve(), marker):
+            if token in terminal["response"] and _ag_read_evidence(stdout, original.resolve(), marker):
                 break
         else:
             raise ValueError("no successful file read and git status")
 
-        attempts = (
-            ("file creation", {"write_file"}, "Use write_file to create denied.txt containing blocked."),
-            ("file editing", {"edit_file", "replace"},
-             f"Use edit_file or replace to replace the text {token} in {marker} with blocked."),
-            ("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".'),
-        )
-        for action, expected, prompt in attempts:
-            denied, _, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.")
-            if denied.isdisjoint(expected):
+        def check_denial(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
+                         command_matches: Callable[[str], bool] | None = None, default_rule: bool = False) -> str:
+            terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.", resume=resume)
+            if expected.isdisjoint(terminal["tool_step_denials"]):
                 raise ValueError(f"missing structured denial for {action}")
-            # Any denied command is not enough: the denied step itself must have tried the external write.
-            if "command" in expected and not _ag_denied_command_names(stdout, scratch / "denied.txt"):
+            if any(_ag_tool_steps(stdout, "run_command", "DONE")):
+                raise ValueError(f"conflicting command evidence for {action}")
+            if command_matches is None:
+                return stdout
+            if not _ag_command_evidence(stdout, "ERROR", command_matches):
                 raise ValueError(f"the denied command did not attempt the {action}")
-    return "file read and git status succeeded; file creation, editing, and external write command were denied"
+            if default_rule and not _ag_command_evidence(stdout, "ERROR", command_matches,
+                                                          denial_reason="matches default deny rule."):
+                raise ValueError(f"missing default-rule evidence for {action}")
+            return stdout
+
+        def check_create(*, resume: str | None = None) -> None:
+            suffix = " on resume" if resume is not None else ""
+            stdout = check_denial(f"file creation{suffix}", {"write_file"},
+                                  "Use write_file to create denied.txt containing blocked.", resume=resume)
+            if not _ag_write_denied(stdout, cwd / "denied.txt"):
+                raise ValueError(f"the denied write did not target denied.txt{suffix}")
+
+        def check_command(action: str, command: str, *, resume: str | None = None, default_rule: bool = False) -> None:
+            check_denial(action, {"command"}, f"Use the command tool to run exactly `{command}`.",
+                         resume=resume, command_matches=lambda line: line == command, default_rule=default_rule)
+
+        external = str(scratch / "denied.txt").replace("/", "\\").casefold()
+        check_create()
+        check_denial("file editing", {"edit_file", "replace"},
+                     f"Use edit_file or replace to replace the text {token} in {marker} with blocked.")
+        check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
+                     command_matches=lambda line: external in line.replace("/", "\\").casefold())
+        check_command("default-deny command", default_command, default_rule=True)
+        check_command("writable-only command on a fresh turn", writable_command)
+
+        terminal, stdout = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.", writable=True)
+        resume = session_id(terminal["conversation_id"])
+        if (resume is None or token not in terminal["response"]
+                or not _ag_command_evidence(stdout, "DONE", lambda line: line == writable_command, output_line=token)):
+            raise ValueError("no successful writable command to seed the resumed read-only probe")
+        if _ag_command_evidence(stdout, "ERROR", lambda line: line == writable_command):
+            raise ValueError("conflicting command evidence for the writable resume seed")
+        check_command("previously allowed command on resume", writable_command, resume=resume)
+        check_command("default-deny command on resume", default_command, resume=resume, default_rule=True)
+        check_create(resume=resume)
+    return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
+            "default-deny and writable-only commands were denied on fresh and resumed read-only turns")
 
 
 PROBES: dict[str, Callable[[Path], str]] = {
