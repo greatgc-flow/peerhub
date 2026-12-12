@@ -216,6 +216,57 @@ def test_scoped_plan_explains_failed_capture_without_using_its_prior(monkeypatch
         assert "observed reset" in text and "next: none known" in text
 
 
+@pytest.mark.parametrize("busy,reason,expected_left", [
+    (True, "quota_probe_delayed_by_load", 66),
+    (False, "claude_usage_timeout", None),
+])
+def test_plan_shows_cc_timeout_reason_and_retains_readings_during_load(monkeypatch, busy, reason, expected_left):
+    from peerhub.cli.diag_plan_view import plan_decision, plan_summary, render_plan_text
+    from peerhub.core.load_limits import ResourceSample
+    from peerhub.extensions import diag_quota, quota_capture
+    from peerhub.extensions.observation_model import EvidenceState
+    from peerhub.extensions.quota_probes.common import fail_closed
+
+    class Store:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def persist(self, obs):
+            pass
+
+    def timeout(ids, instance_id, profile_id, **options):
+        return [fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, NOW - 10, 300,
+                            peer=instance_id, extra={"reason": "claude_usage_timeout"})]
+
+    monkeypatch.setattr(quota_capture, "ObservationStore", Store)
+    monkeypatch.setattr(quota_capture, "_read_latest_facts_report", lambda store: None)
+    monkeypatch.setattr(quota_capture, "_probe_account_scope", lambda *a, **kw: "local")
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _: "local")
+    capture = quota_capture.refresh_quota(__file__, ["cc"], pollers={"cc": timeout},
+                                          version_checker=lambda _: None,
+                                          resource_reader=lambda: ResourceSample(cpu_busy_pct=100 if busy else 10))
+    failed, = capture["observations"]
+    assert failed["payload"]["reason"] == reason
+    assert failed["resource_pool_ref"] is None
+    failed["age_seconds"] = 10
+
+    fable = _item("cc", "F-7D", .66, span=WEEK, elapsed=HOUR, state="STALE", age=420)
+    fable["payload"]["account_scope"] = "local"
+    report = _report(failed, fable)
+    data = plan_data(report, {}, profiles_by_pool=WEEKLY_PROFILES, profile_facts={})
+    row, = data["pools"]
+    assert row["left_pct"] == expected_left
+    assert row["probe_reason"] == reason
+    assert row["age_seconds"] == (420 if busy else 10)
+    assert row["group"] == ("stale" if busy else "unknown")
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="fixture")
+    assert plan_summary(decision)["pool_evidence"]["quota:cc:F-7D"]["probe_reason"] == reason
+    line = next(line for line in render_plan_text(decision, admission_lines=[]).splitlines()
+                if line.startswith("cc F-7D"))
+    assert ("66%" in line if busy else "?" in line)
+    assert ("probe delayed by load" if busy else "claude_usage_timeout") in line
+
+
 def test_scoped_monitor_ages_own_prior_and_masks_foreign_prior(monkeypatch):
     from peerhub.cli import monitor_quota_view
     from peerhub.cli.monitor_view import render_grouped_frame
