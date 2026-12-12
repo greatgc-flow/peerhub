@@ -106,7 +106,7 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
         argv = argv[:-2]
     if kind == "cc":
         path, settings = tape.settings[0]
-        assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False)
+        assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False, workspace=Path(__file__).parent)
         assert not path.exists()  # removed with the ask
         argv = [argv[0], *argv[3:]]
     assert (argv, stdin) == (ARGV[kind], None if kind == "ag" else b"question")

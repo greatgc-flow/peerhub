@@ -1,6 +1,7 @@
 """Claude Code CLI arguments and terminal output."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from string import ascii_letters
 from typing import Any, Mapping, cast
@@ -9,7 +10,7 @@ from peerhub.extensions.adapters.cc_instructions import prepare_capture
 from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
-from peerhub.extensions.adapters.python_grant import DEVICE_NAMES, case_variants, workspace_packages
+from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
 from peerhub.extensions.adapters.telemetry import cc_main_event
 
@@ -116,11 +117,8 @@ _BASH_READ_ONLY_DENIES = (
 _SCRIPT_FIRST = ascii_letters + "0123456789_."
 _PYTHON_OPTION_LETTERS = tuple(letter for letter in ascii_letters + "0123456789" if letter != "m")
 _MODULE_CHARS = ascii_letters + "0123456789_."
-_DEVICE_PATTERNS = tuple(
-    f"python {prefix}{variant}{tail}"
-    for name in DEVICE_NAMES for variant in case_variants(name)
-    for prefix in ("", "*/") for tail in (".*", " *")  # bare `python con` matches no allow rule (needs `.py`)
-)
+# These globs are a coarse backstop only: `*` crosses spaces and a glob cannot say "not a device name", so the
+# PreToolUse gate (`cc_bash_gate`, the shared token classifier) decides. Do not add spelling-specific denies here.
 _BASH_PYTHON_WRITABLE_DENIES = (
     "python --*", "python -",
     # Claude splits compound commands itself; these keep a script's line a single plain command regardless.
@@ -130,8 +128,17 @@ _BASH_PYTHON_WRITABLE_DENIES = (
     # A drive-relative script path (`python C:x.py`) has only one space, which the ` C:**` denies above need two for.
     # `**`, not `*`: a terminal `:*` is the legacy prefix form and would read as the command `python C`.
     *(f"python {letter}:**" for letter in ascii_letters),
-    *_DEVICE_PATTERNS,
 )
+_GATE_TIMEOUT_SECONDS = 15
+
+
+def _gate_hook(*, writable: bool, workspace: str | Path, packages: tuple[str, ...]) -> dict[str, Any]:
+    """#676: the PreToolUse hook that runs the shared token classifier on every Bash command (exec form, no shell)."""
+    script = Path(__file__).with_name("cc_bash_gate.py").resolve()
+    args = ["-I", str(script), "--workspace", str(Path(workspace).resolve()), "--packages", ",".join(packages)]
+    command = {"type": "command", "command": sys.executable, "args": [*args, *(["--writable"] if writable else [])],
+               "timeout": _GATE_TIMEOUT_SECONDS}
+    return {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}
 
 
 def _python_writable_allows(packages: tuple[str, ...]) -> list[str]:
@@ -141,10 +148,13 @@ def _python_writable_allows(packages: tuple[str, ...]) -> list[str]:
     return allow
 
 
-def permission_settings(*, writable: bool, packages: tuple[str, ...] = ()) -> dict[str, Any]:
+def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
+                        workspace: str | Path | None = None) -> dict[str, Any]:
     """The per-ask Bash grant and its denies as Claude Code settings. #786: they travel in a `--settings` file
     because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
-    `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks."""
+    `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks.
+    #676: with a workspace, every Bash command also passes the token gate; without one, no python script or module
+    is granted, because only the gate can check them."""
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
@@ -152,9 +162,12 @@ def permission_settings(*, writable: bool, packages: tuple[str, ...] = ()) -> di
         deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_WRITABLE_DENIES]
     commands = (*_BASH_COMMANDS, *_BASH_WRITABLE_COMMANDS) if writable else _BASH_COMMANDS
     allow = [f"Bash({command}:*)" for command in commands]
+    if workspace is None:
+        return {"permissions": {"allow": allow, "deny": deny}}
     if writable:
         allow += _python_writable_allows(packages)
-    return {"permissions": {"allow": allow, "deny": deny}}
+    return {"permissions": {"allow": allow, "deny": deny},
+            "hooks": _gate_hook(writable=writable, workspace=workspace, packages=packages)}
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -220,7 +233,8 @@ class CcSpec(ProviderSpec):
         return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings)
 
     def launch_settings(self, *, writable: bool, workspace: str | Path | None = None) -> dict[str, Any] | None:
-        return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else ())
+        return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else (),
+                                   workspace=workspace)
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:

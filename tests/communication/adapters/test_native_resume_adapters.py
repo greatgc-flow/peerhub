@@ -3,13 +3,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from string import ascii_letters
 from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cc_instructions, cli_runtime, common
+from peerhub.extensions.adapters import CliRuntimeTarget, cc_bash_gate, cc_instructions, cli_runtime, common
 from peerhub.extensions.adapters import process as process_module
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
@@ -142,17 +143,10 @@ CC_READ_ONLY_DENY = [
 
 
 _CC_SCRIPT_FIRST = ascii_letters + "0123456789_."
-_CC_DEVICES = ("con", "prn", "aux", "nul", *(f"{stem}{n}" for stem in ("com", "lpt") for n in "123456789"))
-
-
-def _case_spellings(name: str) -> list[str]:
-    spellings = [""]
-    for char in name:
-        spellings = [s + c for s in spellings for c in dict.fromkeys((char.lower(), char.upper()))]
-    return spellings
 
 
 # #676: writable asks run their own relative scripts and workspace packages; no other python option or module.
+# These globs are only the backstop: the PreToolUse gate (`cc_bash_gate`) decides device names and arguments.
 CC_PYTHON_ALLOW = [rule for c in _CC_SCRIPT_FIRST for rule in (f"Bash(python {c}*.py)", f"Bash(python {c}*.py *)")]
 CC_PYTHON_DENY = [
     "Bash(python --*)", "Bash(python -)",
@@ -160,19 +154,26 @@ CC_PYTHON_DENY = [
     *(f"Bash(python -{c}*)" for c in ascii_letters + "0123456789" if c != "m"),
     *(f"Bash(python -m{c}*)" for c in ascii_letters + "0123456789_."),
     *(f"Bash(python {c}:**)" for c in ascii_letters),  # not `:*`, Claude's legacy prefix form (`python C`)
-    *(f"Bash(python {prefix}{s}{tail})" for name in _CC_DEVICES for s in _case_spellings(name)
-      for prefix in ("", "*/") for tail in (".*", " *")),
 ]
+_GATE_SCRIPT = Path(cc_bash_gate.__file__).resolve()
 
 
-def cc_settings(*, writable: bool, packages: tuple[str, ...] = ()) -> dict:
-    """The golden per-ask cc settings file content."""
+def cc_settings(*, writable: bool, packages: tuple[str, ...] = (), workspace=None) -> dict:
+    """The golden per-ask cc settings file content. Python scripts and modules are granted only with the gate,
+    which needs the workspace."""
     deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *(CC_PYTHON_DENY if writable else CC_READ_ONLY_DENY)]
     # #980: headless mv needs an allow rule, so writable asks get a git mv grant under the same path denies.
-    allow = [*CC_ALLOW, "Bash(git mv:*)", *CC_PYTHON_ALLOW] if writable else CC_ALLOW
+    allow = [*CC_ALLOW, "Bash(git mv:*)"] if writable else list(CC_ALLOW)
+    if workspace is None:
+        return {"permissions": {"allow": allow, "deny": deny}}
     if writable:
+        allow += CC_PYTHON_ALLOW
         allow += [rule for package in packages for rule in (f"Bash(python -m {package}:*)", f"Bash(python -m {package}.*)")]
-    return {"permissions": {"allow": allow, "deny": deny}}
+    args = ["-I", str(_GATE_SCRIPT), "--workspace", str(Path(workspace).resolve()), "--packages", ",".join(packages)]
+    gate = {"type": "command", "command": sys.executable, "args": [*args, *(["--writable"] if writable else [])],
+            "timeout": 15}
+    return {"permissions": {"allow": allow, "deny": deny},
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [gate]}]}}
 
 
 @pytest.mark.parametrize("writable", [False, True])
@@ -193,6 +194,25 @@ def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     assert spec.launch_settings(writable=writable) == cc_settings(writable=writable)
 
 
+def _gate_allows(settings: dict, command: str, monkeypatch=None, cwd=None) -> bool:
+    """Run the settings' PreToolUse gate in process with the hook's own arguments; True when it does not deny."""
+    hooks = settings.get("hooks", {}).get("PreToolUse", [])
+    if not hooks:
+        return True
+    (gate,) = hooks[0]["hooks"]
+    args = gate["args"]
+    assert args[:2] == ["-I", str(_GATE_SCRIPT)]
+    workspace = args[args.index("--workspace") + 1]
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+             "cwd": str(cwd or workspace)}
+    stdin = sys.stdin
+    try:
+        sys.stdin = __import__("io").StringIO(json.dumps(event))
+        return cc_bash_gate.main(args[2:]) == 0
+    finally:
+        sys.stdin = stdin
+
+
 def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
     settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
     assert settings is not None
@@ -206,7 +226,7 @@ def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
             return command == prefix or command.startswith(prefix + " ")
         return re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), command) is not None
 
-    return any(map(matches, allow_rules)) and not any(map(matches, deny_rules))
+    return any(map(matches, allow_rules)) and not any(map(matches, deny_rules)) and _gate_allows(settings, command)
 
 
 @pytest.mark.parametrize("command", [
@@ -275,8 +295,8 @@ def test_cc_discovers_workspace_packages_only_for_writable_asks(tmp_path):
     workspace = _python_workspace(tmp_path)
     assert workspace_packages(workspace) == ("peerhub", "tools")
     assert CcSpec().launch_settings(writable=True, workspace=workspace) == cc_settings(
-        writable=True, packages=("peerhub", "tools"))
-    assert CcSpec().launch_settings(writable=False, workspace=workspace) == cc_settings(writable=False)
+        writable=True, packages=("peerhub", "tools"), workspace=workspace)
+    assert CcSpec().launch_settings(writable=False, workspace=workspace) == cc_settings(writable=False, workspace=workspace)
 
 
 @pytest.mark.parametrize("command", [
@@ -303,6 +323,64 @@ def test_cc_writable_python_grant_denials(command, tmp_path):
     workspace = _python_workspace(tmp_path)
     for writable in (False, True):
         assert not _cc_grant_allows(command, writable=writable, workspace=workspace), command
+
+
+# #676 review of #999: glob bypasses the gate must deny (device names after `:` or in any argument, the full device
+# set, `*` crossing spaces to a non-.py target, `=`-attached absolute or drive paths, substitution).
+_REVIEW_BYPASSES = (
+    "python nul:.py", "python con:.py", "python aux:.py", "python prn:.py", "python a.py con", "python a.py nul.txt",
+    "python a.py dir/con", "python -m peerhub --out=nul", "python com0.py", "python lpt0.py", "python com\u00b9.py",
+    "python LPT\u00b3.py", "python conin$.py", "python x.txt dummy.py", "python tools dummy.py", r"python a.py --out=C:\outside",
+    "python a.py --out=C:/outside", "python a.py --out=/etc/x", "python -m peerhub --out=/etc/x", "python a.py -o/etc/x",
+    "python a.py `whoami`", "python a.py $(whoami)", "python -m peerhub.con", "python -m tools.lpt0.x",
+)
+
+
+@pytest.mark.parametrize("command", _REVIEW_BYPASSES)
+def test_cc_gate_denies_review_bypasses(command, tmp_path):
+    workspace = _python_workspace(tmp_path)
+    for writable in (False, True):
+        settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
+        assert not _gate_allows(settings, command), command
+
+
+def test_cc_gate_checks_links_package_presence_and_cwd(tmp_path):
+    (tmp_path / "ws").mkdir()
+    workspace = _python_workspace(tmp_path / "ws")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.py").write_text("")
+    settings = CcSpec().launch_settings(writable=True, workspace=workspace)
+    assert _gate_allows(settings, "python -m tools.probe") and _gate_allows(settings, "python probe.py -q")
+    try:
+        (workspace / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pass  # no symlink privilege on this host
+    else:
+        assert not _gate_allows(settings, "python link/x.py")
+    (workspace / "tools" / "__init__.py").unlink()  # a package deleted after launch falls back to an installed one
+    assert not _gate_allows(settings, "python -m tools.probe")
+    assert not _gate_allows(settings, "python probe.py", cwd=outside)
+
+
+def test_cc_gate_fails_closed(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("not json"))
+    assert cc_bash_gate.main(["--workspace", "."]) == cc_bash_gate.DENY_EXIT
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("{}"))
+    assert cc_bash_gate.main([]) == cc_bash_gate.DENY_EXIT  # no workspace
+
+
+def test_cc_settings_file_keeps_gate_and_capture_hooks(tmp_path, monkeypatch):
+    settings = CcSpec().launch_settings(writable=True, workspace=_python_workspace(tmp_path))
+    monkeypatch.setattr(cc_instructions, "_hook_scope", lambda *args: (tmp_path, (), "sig"))
+    capture = cc_instructions.prepare_capture([], tmp_path, {}, frozenset(), (), resumed=False, settings=settings)
+    assert capture is not None
+    try:
+        content = json.loads(Path(capture.args[1]).read_text(encoding="ascii"))
+        assert set(content["hooks"]) == {"PreToolUse", cc_instructions.CC_METHOD}
+        assert content["permissions"] == settings["permissions"]
+    finally:
+        capture.close()
 
 
 def test_cc_child_env_pins_git_display_settings():
@@ -363,7 +441,8 @@ def test_cc_denies_shell_expansion_and_bundled_web(command):
 
 
 @pytest.mark.parametrize("writable", [False, True])
-def test_cc_grants_plain_checks_and_search(writable):
+def test_cc_grants_plain_checks_and_search(writable, tmp_path):
+    settings = CcSpec().launch_settings(writable=writable, workspace=tmp_path)
     for command in (
         "python -m pytest --version", "python -m pytest tests -q -p no:cacheprovider --tb=line",
         "python -m pytest tests/x.py::test_a[b-c] -q -x", "python -m pyright peerhub",
@@ -376,6 +455,8 @@ def test_cc_grants_plain_checks_and_search(writable):
         "gh pr view 1 -c", "gh pr view 1 --json title,reviews", "gh run list -L 5",
     ):
         assert _cc_grant_allows(command, writable=writable)
+        # The gate passes the same commands, except unquoted brackets, which Bash reads as a glob.
+        assert _gate_allows(settings, command) or "[" in command, command
     assert _cc_grant_allows("python -m pytest --junitxml=x", writable=True)
     assert _cc_grant_allows("python -m pytest -qo cache_dir=x", writable=True)
 
