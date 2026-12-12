@@ -1,0 +1,1 @@
+- Profile cards and the batch profile guide show recorded context windows by peer and profile, with unknown windows labeled explicitly (#1012).

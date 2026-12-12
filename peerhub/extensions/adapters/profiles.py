@@ -364,7 +364,14 @@ def _inspect_profile(profile: str, layers: list[tuple[str, dict[str, Any]]], *, 
     if include_meta:
         for key in META_KEYS:
             result["fields"][key] = {"value": effective.get(key, META_DEFAULTS[key]), "source": sources.get(key, "default")}
-    result["card"] = _card(effective, sources)
+    card = _card(effective, sources)
+    if card is not None:
+        packaged = dict(layers).get("packaged", {})
+        windows = packaged.get("context_windows", {}).get(qualified.partition(".")[0], {})
+        window = windows.get(model)
+        card["context_window"] = {"value": f"{window:,} tokens" if window is not None else "unknown",
+                                  "source": "packaged"}
+    result["card"] = card
     return result
 
 
