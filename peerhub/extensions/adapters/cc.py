@@ -1,6 +1,7 @@
 """Claude Code CLI arguments and terminal output."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from string import ascii_letters
@@ -10,6 +11,7 @@ from peerhub.extensions.adapters.cc_instructions import prepare_capture
 from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.gate_snapshot import gate_script
 from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
 from peerhub.extensions.adapters.telemetry import cc_main_event
@@ -34,16 +36,9 @@ _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 # --diff-merges make a deny list of patch options leaky). A deny glob cannot require the flags, so Claude Code's own read-only
 # approval of a plain `git diff` (if it gives one) is outside this grant's control.
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
-_BASH_COMMANDS = (
-    "python -m pytest", "python -m pyright",
-    "git status", *(f"git {command} {_GIT_PATCH_GUARD}" for command in ("diff", "log", "show")), "git ls-files",
-    "git grep",
-    "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
-    "gh run view", "gh run list",
-)
-# #980: since Claude Code 2.1.340 a headless `mv` needs an allow rule. Writable asks move tracked files with
-# `git mv`, which refuses paths outside the repository; the path-argument denies below still apply to it.
-_BASH_WRITABLE_COMMANDS = ("git mv",)
+# #676: the granted commands (pytest, Pyright, guarded Git display, git grep, gh read, and for writable asks git mv
+# (#980) and workspace Python) are defined once, by the shared token classifier (`grant_classifier`), and allowed
+# only by the PreToolUse gate; the settings carry no Bash allow rule. The denies below are a coarse backstop.
 _GH_DENIED_PREFIXES = (
     "gh actions-cache", "gh alias", "gh api", "gh attestation", "gh auth", "gh browse", "gh cache",
     "gh codespace", "gh completion", "gh config", "gh extension", "gh gist", "gh gpg-key",
@@ -110,11 +105,7 @@ _BASH_READ_ONLY_DENIES = (
 )
 
 
-# #676: writable asks run `python -m <workspace package>` and `python <relative script>.py`. A glob cannot say "does
-# not start with a dash", so the script rules enumerate the first character of the path (never `-`, `/`, `~` or a
-# backslash), which keeps `python -m <other module>` and `python -c` out; deny rules then close every other option
-# letter and glued `-m<module>`. Quotes, absolute paths, `..` and drive prefixes are already in _BASH_DENIES.
-_SCRIPT_FIRST = ascii_letters + "0123456789_."
+# #676: writable asks run `python -m <workspace package>` and `python <relative script>.py`, allowed by the gate only.
 _PYTHON_OPTION_LETTERS = tuple(letter for letter in ascii_letters + "0123456789" if letter != "m")
 _MODULE_CHARS = ascii_letters + "0123456789_."
 # These globs are a coarse backstop only: `*` crosses spaces and a glob cannot say "not a device name", so the
@@ -132,42 +123,56 @@ _BASH_PYTHON_WRITABLE_DENIES = (
 _GATE_TIMEOUT_SECONDS = 15
 
 
-def _gate_hook(*, writable: bool, workspace: str | Path, packages: tuple[str, ...]) -> dict[str, Any]:
-    """#676: the PreToolUse hook that runs the shared token classifier on every Bash command (exec form, no shell)."""
-    script = Path(__file__).with_name("cc_bash_gate.py").resolve()
-    args = ["-I", str(script), "--workspace", str(Path(workspace).resolve()), "--packages", ",".join(packages)]
+def _gate_hook(*, writable: bool, workspace: Path, packages: tuple[str, ...]) -> dict[str, Any] | None:
+    """#676: the PreToolUse hook that runs the shared token classifier on every Bash command (exec form, no shell),
+    from the trusted snapshot (`gate_snapshot`) under `python -I -S`. None when the snapshot would sit inside the
+    workspace, where the peer could edit it."""
+    script = gate_script()
+    if script.is_relative_to(workspace):
+        return None
+    args = ["-I", "-S", str(script), "--workspace", str(workspace), "--packages", ",".join(packages)]
+    # `onFailure: block`: a timeout, failed start, other exit code or malformed output blocks the call instead of
+    # continuing through the permission flow (Claude Code hooks docs, v2.1.295+; see GATE_MIN_CLI_VERSION).
     command = {"type": "command", "command": sys.executable, "args": [*args, *(["--writable"] if writable else [])],
-               "timeout": _GATE_TIMEOUT_SECONDS}
+               "timeout": _GATE_TIMEOUT_SECONDS, "onFailure": "block"}
     return {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}
 
 
-def _python_writable_allows(packages: tuple[str, ...]) -> list[str]:
-    allow = [rule for char in _SCRIPT_FIRST for rule in (f"Bash(python {char}*.py)", f"Bash(python {char}*.py *)")]
-    for package in packages:
-        allow += [f"Bash(python -m {package}:*)", f"Bash(python -m {package}.*)"]
-    return allow
+GATE_MIN_CLI_VERSION = (2, 1, 295)  # the first Claude Code with the hook `onFailure` field
+
+
+def gate_version_error(version: str | None) -> str | None:
+    """#676: the gate is only safe where a failed hook blocks; refuse an older or unknown Claude Code."""
+    minimum = ".".join(map(str, GATE_MIN_CLI_VERSION))
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    if parts is None:
+        return f"cannot confirm Claude Code {minimum}+ for the Bash gate (hook onFailure): installed version unknown"
+    if tuple(int(part) for part in parts.groups()) < GATE_MIN_CLI_VERSION:
+        return f"Claude Code {version} is older than {minimum}, which the Bash gate needs (hook onFailure); update it"
+    return None
 
 
 def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
                         workspace: str | Path | None = None) -> dict[str, Any]:
-    """The per-ask Bash grant and its denies as Claude Code settings. #786: they travel in a `--settings` file
-    because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
+    """The per-ask Bash gate and its backstop denies as Claude Code settings. #786: they travel in a `--settings`
+    file because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
     `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks.
-    #676: with a workspace, every Bash command also passes the token gate; without one, no python script or module
-    is granted, because only the gate can check them."""
+
+    #676: there is no Bash allow rule. A Bash call runs only when the gate prints `allow`; a skipped, disabled,
+    timed-out or crashed hook leaves Claude Code's headless default, which denies. Without a workspace there is no
+    gate, so no Bash command is granted."""
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
     else:
         deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_WRITABLE_DENIES]
-    commands = (*_BASH_COMMANDS, *_BASH_WRITABLE_COMMANDS) if writable else _BASH_COMMANDS
-    allow = [f"Bash({command}:*)" for command in commands]
-    if workspace is None:
-        return {"permissions": {"allow": allow, "deny": deny}}
-    if writable:
-        allow += _python_writable_allows(packages)
-    return {"permissions": {"allow": allow, "deny": deny},
-            "hooks": _gate_hook(writable=writable, workspace=workspace, packages=packages)}
+    # --settings outranks project and local settings, so this pins hooks on against a workspace `disableAllHooks`.
+    settings: dict[str, Any] = {"permissions": {"allow": [], "deny": deny}, "disableAllHooks": False}
+    hook = None if workspace is None else _gate_hook(writable=writable, workspace=Path(workspace).resolve(),
+                                                      packages=packages)
+    if hook is not None:
+        settings["hooks"] = hook
+    return settings
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -236,6 +241,12 @@ class CcSpec(ProviderSpec):
         return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else (),
                                    workspace=workspace)
 
+    def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
+        return bool(settings.get("hooks"))
+
+    def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        return gate_version_error(version) if settings.get("hooks") else None
+
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
@@ -267,7 +278,11 @@ class CcSpec(ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.model_turn_args(options)]
+        # #676: a writable peer can edit the workspace's .claude/settings*.json (allow rules apply there without
+        # folder trust), so writable asks load user settings only; the per-ask --settings file still applies.
+        turn = self.model_turn_args(options - {"setting_sources"} if writable else options)
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *turn,
+             *(["--setting-sources", "user"] if writable else [])]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:

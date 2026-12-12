@@ -5,6 +5,9 @@ A writable peer can edit conftest.py and run pytest, so running its own packages
 """
 from __future__ import annotations
 
+# Standard library only: the cc gate runs a snapshot of this module under `python -I -S` (see `gate_snapshot`).
+import importlib.machinery
+import os
 import re
 import sys
 from pathlib import Path
@@ -44,16 +47,64 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
-def inside_workspace(root: str | Path, relative: str) -> bool:
-    """#676 review: `relative` and every existing name on its way resolve inside `root` and none is a link or junction,
-    so a script or module path cannot leave the workspace through a link."""
-    base = Path(root).resolve()
-    path = base
-    for name in Path(relative).parts:
-        path = path / name
-        if _is_link(path):
-            return False
+def _plain_file(base: Path, path: Path) -> bool:
+    """A regular file inside `base`, not a link, junction or hard link (a hard link can share an outside file)."""
     try:
-        return path.resolve().is_relative_to(base)
+        return (not _is_link(path) and path.is_file() and os.stat(path).st_nlink == 1
+                and path.resolve().is_relative_to(base))
     except OSError:
         return False
+
+
+def _plain_dir(base: Path, path: Path) -> bool:
+    try:
+        return not _is_link(path) and path.is_dir() and path.resolve().is_relative_to(base)
+    except OSError:
+        return False
+
+
+# Python's path finder prefers an extension module, then source, then a sourceless .pyc of the same name.
+_SHADOWING_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES) + tuple(importlib.machinery.BYTECODE_SUFFIXES)
+
+
+def _no_shadow(directory: Path, name: str) -> bool:
+    return not any((directory / f"{name}{suffix}").exists() for suffix in _SHADOWING_SUFFIXES)
+
+
+def script_entry(root: str | Path, relative: str) -> bool:
+    """#676 review: `python <relative>` runs a plain workspace file: every directory on the way is a real directory
+    inside `root` (no link or junction) and the script is a regular, singly linked `.py` file inside it."""
+    base = Path(root).resolve()
+    path = base
+    parts = [part for part in Path(relative).parts if part != "."]
+    for name in parts[:-1]:
+        path = path / name
+        if not _plain_dir(base, path):
+            return False
+    return bool(parts) and _plain_file(base, path / parts[-1])
+
+
+def module_entry(root: str | Path, dotted: str) -> bool:
+    """#676 review: `python -m <dotted>` with the workspace first on sys.path runs only workspace files.
+
+    Every package on the way is a regular package directory (an `__init__.py`, no namespace package) and the target
+    is either a `<name>.py` module or a package with `__main__.py`, as Python's path finder resolves them (a package
+    directory before a module file), with no extension module or bytecode file of the same name that would win.
+    Every file Python runs is a plain workspace file and every directory a real one inside `root`.
+    """
+    base = Path(root).resolve()
+    names = dotted.split(".")
+    path = base
+    for name in names:
+        if not _no_shadow(path, name):
+            return False
+        package = path / name
+        if (package / "__init__.py").exists() or package.is_dir():
+            if not (_plain_dir(base, package) and _plain_file(base, package / "__init__.py")
+                    and _no_shadow(package, "__init__")):
+                return False
+            path = package
+            continue
+        # A module file ends the dotted name.
+        return name == names[-1] and _plain_file(base, path / f"{name}.py")
+    return _plain_file(base, path / "__main__.py") and _no_shadow(path, "__main__")

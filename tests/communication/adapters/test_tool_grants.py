@@ -21,7 +21,7 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import (
-    CC_BASE_DENY, CC_BASH_PREFIXES, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
+    CC_BASE_DENY, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
 )
 
 WORKSPACE = Path(__file__).parent
@@ -42,7 +42,8 @@ def test_cli_web_argv(session, web):
     assert cc.count("--allowedTools") == (1 if web else 0) and "--disallowedTools" not in cc
     allowed = cc[cc.index("--allowedTools") + 1:cc.index("--append-system-prompt")] if web else []
     assert allowed == (["WebSearch", "WebFetch"] if web else [])
-    assert "Bash(python -m pytest:*)" in SPECS["cc"].launch_settings(writable=False)["permissions"]["allow"]
+    # #676: no Bash allow rule; the per-ask PreToolUse gate is the only allow path.
+    assert SPECS["cc"].launch_settings(writable=False)["permissions"]["allow"] == []
 
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
@@ -303,10 +304,8 @@ def test_cc_readonly_preapproves_only_the_enumerated_shell_grant_and_claims_no_c
     assert argv[argv.index("--allowedTools") + 1:end] == ["WebSearch", "WebFetch"] if web else "--allowedTools" not in argv
     # #786: the shell grant and its denies travel in the per-ask settings file.
     permissions = SPECS["cc"].launch_settings(writable=False)["permissions"]
-    assert permissions["allow"] == [f"Bash({prefix}:*)" for prefix in CC_BASH_PREFIXES]
-    # No bare Bash, no wildcard prefix and no other tool: every shell approval is one literal command prefix.
-    for prefix in CC_BASH_PREFIXES:
-        assert prefix.split()[0] in ("python", "git", "gh") and not set("*?[]\"'\\") & set(prefix)
+    # #676: no allow rule at all; the PreToolUse gate's explicit allow is the only shell approval.
+    assert permissions["allow"] == []
     assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY]
     note = argv[end + 1]
     assert "one plain command per call" in note

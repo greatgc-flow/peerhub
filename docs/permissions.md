@@ -50,14 +50,21 @@ agy 1.5.25.
 ## cc (Claude Code)
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
-The same file adds a PreToolUse hook (`cc_bash_gate`, run as `python -I`) that splits every Bash command into words
-with the token classifier shared with ag's oracle (`grant_classifier`, #789) and denies, with exit code 2, any command
-outside the ask's grant, including any it cannot read and any failure of the gate itself. The prefix rules stay as a
-coarse backstop: a command must pass both. Writable asks add `python -m <workspace package>` and
-`python <relative path>.py` (#676). The gate requires the package to still exist, the script or module path to resolve
-inside the workspace without a link, and every argument to be a relative word with no `..`, root, drive, `:` or device
-name from the one canonical set (`python_grant.DEVICE_NAMES`, including COM0, LPT0 and superscript digits). Without a
-known workspace no hook is written and no python script or module is granted.
+#676: the file holds no Bash allow rule. A PreToolUse hook (`cc_bash_gate`) is the only allow path: it splits each Bash
+command with the token classifier shared with ag's oracle (`grant_classifier`, #789, cc profile: POSIX reading, no
+quotes, `$ % ~ { }` or backslash, no rg/grep/findstr, relative arguments only) and prints an explicit `allow` for a
+granted command; anything else, a malformed event or a gate failure exits 2 (deny). The hook sets `onFailure: block`
+(a timeout, failed start or malformed output blocks the call), the file pins `disableAllHooks: false` (it outranks
+project and local settings), and writable asks pass `--setting-sources user` so the workspace's editable
+`.claude/settings*.json` are not loaded. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
+unknown version. The gate also governs Claude Code's built-in read-only Bash approvals, and the deny rules stay as a
+backstop. The hook runs a snapshot of the gate and its two stdlib-only imports (`gate_snapshot`), taken when PeerHub
+loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. Without a
+known workspace there is no gate and no Bash grant. Writable asks add `python -m <workspace package>` and
+`python <relative path>.py`: the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
+extension or bytecode module, no link, junction or hard link, all inside the workspace), requires the package to still
+exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set
+(`python_grant.DEVICE_NAMES`, including COM0, LPT0 and superscript digits).
 The grant covers `python -m pytest`, `python -m pyright`,
 `git status|ls-files|grep`, `git diff|log|show --no-ext-diff --no-textconv`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only

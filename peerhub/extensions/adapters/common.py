@@ -282,6 +282,14 @@ class ProviderSpec:
         """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None."""
         return None
 
+    def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can."""
+        return None
+
+    def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
+        """True when `launch_settings_error` needs the installed CLI version for these settings."""
+        return False
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:

@@ -333,7 +333,8 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
         return (words == ["gh", "--version"] or (tuple(words[1:3]) in _GH_READ
                                                  and all(_GH_ARG.fullmatch(arg) for arg in words[3:])))
     if words[:1] == ["python"] and len(words) > 2 and words[1] == "-m" and words[2] in ("pytest", "pyright"):
-        return (writable or read_only_checks) and all(_check_argument(word, windows) for word in words[3:])
+        return ((writable or (read_only_checks and _read_only_check_args(words[3:])))
+                and all(_check_argument(word, windows) for word in words[3:]))
     if writable and words[:1] == ["python"] and len(words) > 1:
         # #676: `python -m <workspace package>[.sub]*` and `python <relative script>.py`, never `-c` or another module.
         if words[1] == "-m":
@@ -344,6 +345,18 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
         if script_path(words[1]):
             return all(_script_argument(word, windows) for word in words[2:])
     return False
+
+
+# #786: report, cache and config options that write files, denied to read-only check runs; `-o` (ini override) and
+# bundled short options (a cluster can end in `-o`) too.
+_READ_ONLY_WRITE_OPTIONS = ("--junitxml", "--junit-xml", "--result-log", "--resultlog", "--basetemp", "--rootdir",
+                            "--override-ini", "--html", "--log-file", "--json-report", "--cov", "--debug",
+                            "--cache-clear", "cache_dir", "addopts", "log_file", "--outputjson", "--createstub")
+
+
+def _read_only_check_args(args: list[str]) -> bool:
+    return not any(option in arg for arg in args for option in _READ_ONLY_WRITE_OPTIONS) and not any(
+        re.match(r"-(o|[A-Za-z]{2})", arg) for arg in args)
 
 
 def _script_argument(word: str, windows: bool) -> bool:
@@ -381,12 +394,31 @@ def _check_argument(word: str, windows: bool) -> bool:
     return not (windows and names_device(word.split("::")[0], "/\\:="))
 
 
+# cc profile (#786, #831): plain unquoted words only (the headless note says so), no search tool that follows a link
+# operand (cc searches with its Grep and Glob tools), and every argument relative: no root, `..` name or drive.
+_CC_SHELL_CHARS = frozenset("{}~$%`\"'\\")
+_CC_DENIED_HEADS = frozenset({"rg", "grep", "findstr"})
+
+
+def _cc_word_ok(word: str) -> bool:
+    for value in (word, word.partition("=")[2]):
+        if value.startswith("/") or ".." in value.split("/") or re.match(r"[A-Za-z]:", value):
+            return False
+    return True
+
+
+def _cc_allowed(command: str, words: list[str]) -> bool:
+    return (not _CC_SHELL_CHARS & set(command) and words[:1] != [] and words[0] not in _CC_DENIED_HEADS
+            and all(_cc_word_ok(word) for word in words[1:]))
+
+
 def _readings(command: str, bash_only: bool) -> list[list[str]] | None:
     if _CONTROL.search(command):
         return None
     try:
         if bash_only:
-            return [_posix_words(command)]
+            words = _posix_words(command)
+            return [words] if _cc_allowed(command, words) else None
         # A garbled check argument cannot widen writable test execution, so only search and Git commands use the
         # empty-argument and dash rules.
         strict = not command.startswith("python ")
@@ -410,8 +442,9 @@ def allows(command: str, *, writable: bool, packages: Collection[str] = (), read
     """True when every runner reading of `command` is a granted command. `packages` are the workspace packages a
     writable ask may run with `python -m`; `read_only_checks` grants pytest and Pyright to read-only asks (cc).
 
-    `bash_only` (cc, whose Bash tool always runs a POSIX shell) reads the command only as POSIX sh, but still applies
-    the Windows device checks, because Git Bash on Windows opens devices too. ag's runner varies, so ag reads all three.
+    `bash_only` is the cc profile. cc's Bash tool always runs a POSIX shell, so the command is read only as POSIX sh,
+    with the Windows device checks still on (Git Bash on Windows opens devices too), and cc's stricter shell rules
+    apply (`_cc_allowed`). ag's runner varies, so ag reads all three.
     """
     readings = _readings(command, bash_only)
     if readings is None:
