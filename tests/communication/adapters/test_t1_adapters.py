@@ -109,7 +109,7 @@ def test_t1_bridge_roundtrip_is_terminal_with_durable_response(tmp_path, mk, kin
 
 def test_t1_ask_keeps_internal_provider_telemetry_out_of_public_result(tmp_path, mk):
     # writable: this pins the public result shape, not read-only behaviour
-    result = ask(tmp_path / "core.db", "b", "Reply with OK", runtime=mk("cc", writable=True), workspace=mk.ws)
+    result = ask(tmp_path / "core.db", "b", "Reply with OK", runtime=mk("cc", writable=True), workspace=mk.ws, writable=True)
     assert result["status"] == "delivered"
     assert "provider_telemetry" not in result
 

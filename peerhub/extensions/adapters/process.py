@@ -220,6 +220,7 @@ class BoundedProcess:
         self._on_display = on_display
         self._proc: subprocess.Popen[bytes] | None = None
         self._launch_gate: int | None = None
+        self._launch_prepared = False
         self._launch_status: int | None = None
         self._job: win_job.Job | None = None
         self._containment_job: win_job.Job | None = None
@@ -370,14 +371,26 @@ class BoundedProcess:
             raise WorkerStartFailure(f"could not start process workers: {e}") from e
         return self
 
+    def prepare_launch(self) -> None:
+        """Create a suspended Windows provider before Bridge records its start."""
+        assert self._gate_job_handle is not None and not self._launch_prepared
+        self._approve_launch(b"s" + str(self._gate_job_handle).encode("ascii"), prepare=True)
+        self._launch_prepared = True
+
     def release_launch(self) -> None:
+        approval = b"1" if self._launch_prepared or self._gate_job_handle is None else str(self._gate_job_handle).encode("ascii")
+        try:
+            self._approve_launch(approval)
+        finally:
+            self.cancel_launch()
+
+    def _approve_launch(self, approval: bytes, *, prepare: bool = False) -> None:
         gate, status = self._launch_gate, self._launch_status
         assert gate is not None and status is not None
         try:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 raise LaunchDeadlineExpired("total deadline expired before launch approval")
-            approval = b"1" if self._gate_job_handle is None else str(self._gate_job_handle).encode("ascii")
             os.write(gate, approval)
             seconds = min(5.0, remaining)
             if sys.platform == "win32":
@@ -414,10 +427,13 @@ class BoundedProcess:
                         raise LaunchDeadlineExpired("total deadline expired during launch approval")
                     raise TimeoutError("supervised launch did not confirm exec")
                 error = os.read(status, 1024)
-            if error:
-                raise SpawnFailure(error.decode("utf-8", "replace"))
-        finally:
+            if prepare and error == b"ready":
+                return
+            if error or prepare:
+                raise SpawnFailure(error.decode("utf-8", "replace") or "provider launch gate closed before readiness")
+        except BaseException:
             self.cancel_launch()
+            raise
 
     def cancel_launch(self) -> None:
         gate, status = self._launch_gate, self._launch_status

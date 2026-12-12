@@ -6,9 +6,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -131,8 +132,10 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
 
 @pytest.mark.parametrize("peer", ["ag", "cc", "cx"])
 @pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("store_in_checkout", [False, True])
 @READ_ONLY_HOST
-def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool) -> None:
+def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool,
+                                                                store_in_checkout: bool) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import CliRuntimeTarget, ag
     from tests.communication.adapters.conftest import FAKE
@@ -147,7 +150,7 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
 
     monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
-    db = repo.parent / "store" / "core.db"
+    db = (repo / ".peerhub" if store_in_checkout else repo.parent / "store") / "core.db"
     options = dict(workspace=repo, request_id="r1")
     result = ask_mod.ask(db, peer, "look", **options)
     evidence = result["workspace_changes"]
@@ -194,11 +197,12 @@ def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -
     old = {"head": None, "entries": {}, "partial": False}
     new = {"head": None, "entries": {"ignored.txt": ("?", "added", False)}, "partial": False}
     samples = iter((old, new))
-    tree = SimpleNamespace(snapshot=lambda: next(samples))
+    tree = SimpleNamespace(paths=(), snapshot=lambda: next(samples))
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
-    target = SimpleNamespace(workspace=".", add_dirs=(), env={})
-    collector = ask_mod._WorkspaceEvidence(None, None, target, writable=False)
+    target = SimpleNamespace(workspace=".", add_dirs=(), env={}, workspace_before_release=None)
+    bridge = SimpleNamespace(claims=SimpleNamespace(db_path="core.db"))
+    collector = ask_mod._WorkspaceEvidence(bridge, None, target, writable=False)
     collector.begin("delivery", 1)
     collector.begin("delivery", 2)
     assert collector.finish("delivery")["status"] == "unavailable"
@@ -231,6 +235,107 @@ def test_read_only_workspace_check_withholds_incomplete_reply() -> None:
     partial = {"reason": "truncated", "partial_response": "provider text"}
     BridgeDelivery._check_workspace_outcome(bridge, "delivery", partial)
     assert partial == {"reason": "truncated", "workspace_changes": evidence}
+
+
+def test_read_only_ask_rejects_an_injected_writable_target(monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    runtime = CliRuntimeTarget("cx", Path.cwd(), command=["must-not-run"], writable=True)
+    dispatch = Mock(side_effect=AssertionError("reached dispatch checks with a mismatched grant"))
+    monkeypatch.setattr("peerhub.extensions.dispatch_policy.check_dispatch", dispatch)
+    with pytest.raises(PrespawnError, match="write grant"):
+        ask_mod.ask(Path.cwd() / "must-not-open.db", "cx", "look", writable=False, runtime=runtime)
+    dispatch.assert_not_called()
+
+
+def _workspace_delivery():
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = Mock(spec=BridgeDelivery)
+    conn = Mock()
+    bridge.claims = Mock(fenced=Mock(return_value=nullcontext(conn)), assert_current=Mock())
+    bridge.caller = bridge._stream_budget = bridge._timeout_policy = None
+    bridge._gate.return_value = None
+    bridge._fresh_info.return_value = {}
+    bridge._mark_invocation.return_value = 1
+    bridge._finalize.return_value = SimpleNamespace(response_record_id=None)
+    bridge._check_workspace_outcome.side_effect = lambda *args: BridgeDelivery._check_workspace_outcome(bridge, *args)
+    return bridge
+
+
+def test_workspace_change_supersedes_provider_refusal() -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    bridge.before_workspace_invocation = None
+    evidence = {"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}
+    bridge.check_workspace_terminal = lambda _, detail: _check_read_only_terminal(detail, evidence)
+    runtime = SimpleNamespace(runtime_kind="cx", deliver=lambda *_: iter((
+        ("started", "exec"), ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
+                                         "message": "Quota exhausted", "reset_time": "1h"}),
+    )))
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, SimpleNamespace(peer_id="cx", stream_id="stream"), runtime,
+                                    SimpleNamespace(record_id="record"), "delivery", "session", 1, [], None, cleanup)
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["reason"] == payload["error"]["code"] == "workspace_changed"
+    assert payload["response"] is None
+    assert not {"task_outcome", "refusal_reason", "message", "reset_time", "resets_at"} & payload.keys()
+    bridge._settle_refusal.assert_not_called()
+
+
+@pytest.mark.parametrize("peer_writes_store", [False, True])
+def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, peer_writes_store) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    db = ".peerhub/core.db"
+    bridge.caller = {}
+    bridge.claims.db_path = str(Path.cwd() / db)
+    store_contents = "before delivery"
+
+    def update_store(value):
+        nonlocal store_contents
+        store_contents = value
+
+    tree = workspace_changes.ReadOnlyWorkspace((("", Path.cwd()),), frozenset())
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", lambda _: {
+        "head": None, "entries": {db: ("?", store_contents, False)}, "partial": False,
+    })
+    bridge._note.side_effect = lambda *_args, **_kw: update_store("launch recorded")
+    bridge._transition_in.side_effect = lambda *_args, **_kw: update_store("start recorded")
+    runtime = CliRuntimeTarget("cx", Path.cwd(), command=["must-not-run"])
+
+    def supervised(_session, _record, _catch_up, publish):
+        publish({})
+        yield ("started", "exec")
+        before_release = getattr(runtime, "workspace_before_release", None)
+        if before_release is not None:
+            before_release()
+        if peer_writes_store:
+            update_store("edited by the peer")
+        runtime.workspace_tree_exited = True
+        after_exit = getattr(runtime, "workspace_after_exit", None)
+        if after_exit is not None:
+            after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime, "deliver_supervised", supervised)
+    token = SimpleNamespace(peer_id="cx", stream_id="stream")
+    ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
+                                    "delivery", "session", 1, [], None, cleanup)
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["workspace_changes"]["count"] == int(peer_writes_store)
+    assert payload["response"] == (None if peer_writes_store else "answer")
 
 
 @pytest.mark.parametrize("terminated", [True, False])

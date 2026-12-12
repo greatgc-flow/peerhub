@@ -137,6 +137,8 @@ class CliRuntimeTarget:
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
         self.workspace_activity: Callable[[float], None] | None = None
+        self.workspace_before_release: Callable[[], None] | None = None
+        self.workspace_after_exit: Callable[[], bool] | None = None
         self.workspace_contain_tree = False
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
@@ -678,6 +680,8 @@ class CliRuntimeTarget:
                 invocation.close()
         # ---- a process exists; only an explicit exec rejection proves the provider never started
         finished = False
+        before_release = self.workspace_before_release
+        workspace_clean = True
         try:
             try:
                 created = process_created(proc.pid)
@@ -692,13 +696,20 @@ class CliRuntimeTarget:
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
+            started = ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
             if suspended:
+                prepared = False
                 try:
                     if scratch is not None:
                         scratch.track_worker(proc.job_name)
                     if publish_launch is not None:
                         publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
                                         "limit_seconds": timeout_s})
+                    if before_release is not None:
+                        proc.prepare_launch()
+                        prepared = True
+                        yield started
+                        before_release()
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
@@ -708,12 +719,15 @@ class CliRuntimeTarget:
                            {"kind": "total", "error": f"{self.runtime_kind} timed out after {self._timeout_s} seconds"})
                     return
                 except SpawnFailure as e:
+                    if prepared:
+                        raise RuntimeTargetError(san.clean(f"cannot resume {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e
                     self.workspace_root_exited = True  # the gate rejected exec
                     self._note("prespawn_failure")
                     raise PrespawnError(san.clean(f"cannot spawn {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e
                 except OSError as e:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
-            yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
+            if before_release is None:
+                yield started
             checkpoint = self._on_timeout_checkpoint
             if self.workspace_activity is not None:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint)
@@ -725,6 +739,8 @@ class CliRuntimeTarget:
                 res = proc.wait()
             self.workspace_root_exited = res.returncode is not None
             self.workspace_tree_exited = res.tree_exited
+            if self.workspace_after_exit is not None:
+                workspace_clean = self.workspace_after_exit()
             parser.close()
             finished = True
             if capture is not None:
@@ -936,6 +952,7 @@ class CliRuntimeTarget:
         if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
+                and workspace_clean
                 and (self.workspace_activity is None or res.tree_exited)
                 and payload.get("empty_response") and payload.get("denied_actions")):
             follow_up = _AgContinuation(ag.denial_follow_up(payload), vendor_session_id,

@@ -258,19 +258,33 @@ def _run_launch_gate() -> None:
     gate, status = (msvcrt.open_osfhandle(int(handle), os.O_BINARY) for handle in sys.argv[1:3])
     for fd in (gate, status):
         os.set_inheritable(fd, False)
-    with os.fdopen(gate, "rb", buffering=0) as pipe:
-        approval = pipe.read(32)
+    approval = os.read(gate, 32)
     if not approval:
         raise SystemExit(125)
+    suspended = approval.startswith(b"s")
+    job_handle = int(approval.removeprefix(b"s"))
     try:
-        child = subprocess.Popen(sys.argv[3:], stdin=0, stdout=1, stderr=2, creationflags=subprocess.CREATE_NO_WINDOW)
+        flags = subprocess.CREATE_NO_WINDOW | (CREATE_SUSPENDED if suspended else 0)
+        resume = resolve_resume_process() if suspended else None
+        child = subprocess.Popen(sys.argv[3:], stdin=0, stdout=1, stderr=2, creationflags=flags)
+        if resume is not None:
+            try:
+                os.write(status, b"ready")
+                if os.read(gate, 1) != b"1":
+                    raise SystemExit(125)
+                resume(int(getattr(child, "_handle")))
+            except BaseException:
+                child.kill()
+                child.wait()
+                raise
     except OSError as exc:
         os.write(status, str(exc.strerror or exc).encode("utf-8", "replace")[:1024])
         raise SystemExit(126) from None
     finally:
+        os.close(gate)
         os.close(status)
     code = child.wait()
-    while _job_has_provider_members(int(approval)):
+    while _job_has_provider_members(job_handle):
         time.sleep(0.05)
     raise SystemExit(code)
 

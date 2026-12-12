@@ -65,11 +65,12 @@ def test_ca_publishes_before_launch(monkeypatch):
     assert [entry[0] for entry in calls.mock_calls[:4]] == ["runner.start", "publish", "runner.release_launch", "runner.wait"]
 
 
-def test_launch_gate_blocks_provider_until_approval():
+@pytest.mark.parametrize("staged", [False, True] if sys.platform == "win32" else [False])
+def test_launch_gate_blocks_provider_until_approval(staged):
     output = Event()
     runner = BoundedProcess([sys.executable, "-c", "import sys; print(sys.stdin.read().strip())"],
                             stdin=b"provider executed\n", cwd=".", env=os.environ, timeout_s=15,
-                            on_stdout=lambda _: output.set()).start(suspended=True)
+                            on_stdout=lambda _: output.set()).start(suspended=True, contain_tree=staged)
     try:
         assert not output.wait(0.25)
         process = dict(provider_pid=runner.pid, provider_created=process_tree.process_created(runner.pid),
@@ -78,6 +79,9 @@ def test_launch_gate_blocks_provider_until_approval():
         token = bridge_claims.ClaimToken("workspace", 1, "owner", "cx", "lane")
         bridge_ledger.arm_ask_reaper("unused.db", token, "delivery", 1, process, caller.detect_caller())
         assert not output.is_set()
+        if staged:
+            runner.prepare_launch()
+            assert not output.wait(0.25)
         runner.release_launch()
         assert runner.wait().stdout.strip() == b"provider executed"
     finally:
@@ -369,7 +373,7 @@ def test_killed_ask_deadline_survives_caller_or_reaper(tmp_path, sweep):
         # Writable: a contained read-only job dies with its caller. A non-Git workspace keeps the pre-launch snapshot cheap.
         f"runtime = CliRuntimeTarget('cx', sys.argv[3], command=[sys.executable, '-c', {provider!r}, sys.argv[2]], timeout_s=5,\n"
         "                           writable=True)\n"
-        "ask(sys.argv[1], 'cx', 'question', stream_id='lane', request_id='one', runtime=runtime)\n"
+        "ask(sys.argv[1], 'cx', 'question', stream_id='lane', request_id='one', writable=True, runtime=runtime)\n"
     )
     # No add-dir grant, so no Windows writable scratch: its access check would run this provider before the ask does.
     config = tmp_path / ".peerhub" / "config"
