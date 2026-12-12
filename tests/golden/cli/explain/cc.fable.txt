@@ -5,3 +5,4 @@ traits:          45/45, hard 100, regex 115; one headless Bash deny (#303, 5.1);
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-<DATE>.md; #303; cc-allow-rules; docs/history/quota-efficiency-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): medium to reduce token use  [packaged]
+context_window:  unknown  [packaged]

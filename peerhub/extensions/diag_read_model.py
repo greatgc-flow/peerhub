@@ -7,13 +7,13 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from peerhub.core.text import strip_controls
+from peerhub.core.text import clean_text, strip_controls
 from peerhub.core.peer_kinds import ALIASES, peer_kind
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, instant_us
+from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
@@ -564,8 +564,10 @@ def _after_scoped_probe(item: Obj, attempt: Obj, prior: Obj | None, read_at: flo
         return item
     last = (last_quota_reading(prior, as_object(prior.get("payload")), read_at)
             if prior is not None and quota_observation_order(prior) < order else None)
+    reason = as_object(attempt.get("payload")).get("reason")
     return {**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "payload": {},
             "age_seconds": attempt.get("age_seconds"), "last_observation": last,
+            **({"probe_reason": clean_text(reason)[:80]} if isinstance(reason, str) and reason else {}),
             "quota_reason": "probe_failed" if state == "ERROR" else "probe_incomplete"}
 
 
@@ -589,10 +591,23 @@ def _scoped_plan_observations(report: DiagnosticReport, *, current_only: bool) -
     result: list[Obj] = []
     for item in local:
         key = subject, ref = _plan_reading_key(item)
-        attempt = max((row for row in (attempts.get(key), attempts.get((subject, None))) if row is not None),
+        pool_attempt = attempts.get(key)
+        peer_attempt = attempts.get((subject, None))
+        attempt = max((row for row in (pool_attempt, peer_attempt) if row is not None),
                       key=quota_observation_order, default=None)
-        result.append(_after_scoped_probe(item, attempt, conclusive.get(key), report.read_at)
-                      if ref and attempt is not None else item)
+        if not ref or attempt is None:
+            result.append(item)
+            continue
+        prior = conclusive.get(key)
+        if (attempt is peer_attempt and prior is item
+                and quota_observation_order(attempt) > quota_observation_order(item)
+                and as_object(attempt.get("payload")).get("reason") == QUOTA_PROBE_LOAD_DELAY):
+            # The peer-wide delay says nothing about the pool. Respect any pool-specific failure and the reading's age.
+            if pool_attempt is not None:
+                item = _after_scoped_probe(item, pool_attempt, prior, report.read_at)
+            result.append({**item, "probe_reason": QUOTA_PROBE_LOAD_DELAY})
+        else:
+            result.append(_after_scoped_probe(item, attempt, prior, report.read_at))
     return result + rejected
 
 
@@ -714,6 +729,8 @@ def plan_pools(report: DiagnosticReport, *,
             if payload.get("account_scope"):
                 row.update(quota_reason="reset_elapsed" if facts["state"] == "reset" else "reading_aged",
                            last_observation=last_quota_reading(r.item, payload, report.read_at))
+        if probe_reason := r.item.get("probe_reason"):
+            row["probe_reason"] = probe_reason
         step = facts["remaining_step"]
         if step is not None:
             row["remaining_step"] = step

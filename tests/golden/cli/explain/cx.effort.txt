@@ -5,3 +5,4 @@ traits:          sandbox hides other processes; Win sandbox: git clone fails (#5
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; cx-sandbox-and-prompt-hygiene; docs/adapters/peer-cli-reference.md; #547; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 40/40 at 1.4k vs 3.0k output (pilot)  [packaged]
+context_window:  475,000 tokens  [packaged]

@@ -5,3 +5,4 @@ traits:          hard <DATE>: 100/100, ~1 min (1 run); top regex 18/115 (<DATE>,
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): high scored 100/100 on hard task  [packaged]
+context_window:  unknown  [packaged]

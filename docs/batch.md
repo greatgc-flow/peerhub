@@ -209,6 +209,24 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 `<peer>.<top>` (`cx.astra`, `ag.neon`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
 `ag.effort` (Hydrogen Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` is the opt-in top seat (Neon High) for hard read-only review. When two Gemini seats vote, use one Hydrogen seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
 
+### Context windows
+
+For work that needs long context, compare the reported windows below. They describe the model on the named
+peer. Session history and tool results also use that window. Unknown means the
+[packaged data](../peerhub/config_data/model-defaults.toml) has no window recorded for that peer and model.
+Check the effective profile card with `peerhub profile show ID` or `peerhub explain ID`.
+
+| Peer | Profiles | Context window |
+| --- | --- | --- |
+| cc | `cc.standard` | 1,000,000 tokens |
+| cc | `cc.effort`, `cc.deepthink`, `cc.fable` | Unknown |
+| cx | `cx.effort`, `cx.deepthink` | 475,000 tokens |
+| cx | `cx.standard`, `cx.astra` | Unknown |
+| ag | `ag.standard`, `ag.effort`, `ag.deepthink`, `ag.neon`, `ag.sonnet`, `ag.opus`, `ag.hydrogen` | Unknown |
+| ca | `ca.standard`, `ca.effort`, `ca.deepthink` | Unknown |
+| oa | `oa.standard`, `oa.effort`, `oa.deepthink` | Unknown |
+| ga | `ga.standard`, `ga.effort` | Unknown |
+
 ### Suggested seats
 
 For independent replies with facts inline, start with these pairs. Check current availability with `peerhub diag --plan`.

@@ -5,3 +5,4 @@ traits:          stage 1: 18/18 defects, score 100; Neon High used 2.2x the outp
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 18/18, score 100 at medium (stage 1)  [packaged]
+context_window:  unknown  [packaged]
