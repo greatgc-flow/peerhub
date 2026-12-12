@@ -1,1 +1,0 @@
-- Document that agy 1.5.29 advertises `--json-schema` and that PeerHub uses text verdicts for ag votes and reviews.
