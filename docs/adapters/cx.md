@@ -24,7 +24,7 @@ See [effective model profile settings](../config-hierarchy.md#model-profiles), t
 [model profile refresh recipe](../model-profiles/README.md#refresh-from-installed-clis).
 `python -m tools.model_ping` proves the answering model and effort (session log). Each profile has an evidence card: `peerhub explain cx.<profile>`. See [Compatibility](../commands.md#compatibility) for the deprecated Codex profile alias.
 
-`cx.astra` is an opt-in top profile on X-5H/X-7D. The
+`cx.astra` is an opt-in top profile on the X-7D pool. The
 [November benchmark](../benchmarks/profiles-2026-11-08.md) scored `gpt-6-astra`
 45/45 at high and ultra, and `gpt-6.1-sol` 45/45 at xhigh. One [`gpt-6.2-astra` ultra PONG probe](../model-profiles/live-check-2026-12-01.md) timed out.
 Since 2026-12-12 it uses `gpt-6.3-astra`, the Codex 0.177.3 default, which [answered PONG at medium](../model-profiles/live-check-2026-12-12.md) and is not benchmarked.

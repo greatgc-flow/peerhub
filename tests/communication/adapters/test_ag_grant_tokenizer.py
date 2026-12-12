@@ -15,6 +15,7 @@ import re
 import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
+from tests.communication.adapters.test_native_resume_adapters import _cc_grant_allows
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
 
@@ -272,8 +273,78 @@ def _classify(words: list[str], writable: bool, windows: bool) -> bool:
     # #832: diff and show run configured diff programs unless the guard flags come first.
     if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
         return all(_git_operand(arg) for arg in words[4:])
-    return (writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
+    if words[:2] == ["gh", "--version"]:
+        return len(words) == 2
+    if words[:1] == ["gh"]:
+        return _gh_allowed(words[1:])
+    # #676: pytest is granted in both modes, with a closed option set when read-only; pyright only when writable.
+    if words[:3] == ["python", "-m", "pytest"] and not writable:
+        return _pytest_read_only_allowed(words[3:])
+    return ((words[:3] == ["python", "-m", "pytest"] or (writable and words[:3] == ["python", "-m", "pyright"]))
             and all(_check_argument(word, windows) for word in words[3:]))
+
+
+_PYTEST_SWITCHES = {"-q", "-v", "-x", "-s", "--version", "--collect-only"}
+_PYTEST_ATTACHED = re.compile(r"--maxfail=[0-9]+|--tb=(auto|long|short|line|native|no)")
+_PYTEST_VALUES = {"-k": r"[A-Za-z0-9_]+", "-m": r"[A-Za-z0-9_]+", "-p": r"no:[A-Za-z0-9_]+"}
+_PYTEST_TARGET = re.compile(r"([^:\[]*)((::[A-Za-z0-9_]+)*)(\[[A-Za-z0-9_.-]*\])?")
+
+
+def _pytest_read_only_allowed(args: list[str]) -> bool:
+    """#676 review: closed read-only pytest options. No -p MODULE, -c, --rootdir, --confcutdir, -o, @argfile or
+    writing option; a target is a workspace-relative `/` path that names no device, with node names and one id."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in _PYTEST_SWITCHES or _PYTEST_ATTACHED.fullmatch(arg):
+            pass
+        elif arg in _PYTEST_VALUES:
+            i += 1
+            if i >= len(args) or re.fullmatch(_PYTEST_VALUES[arg], args[i]) is None:
+                return False
+        elif not (target := _PYTEST_TARGET.fullmatch(arg)):
+            return False
+        else:
+            path = target.group(1)
+            segments = [segment for segment in path.split("/") if segment]
+            if (path[:1] in ("", "/", "-") or not all(_PATH_SEGMENT.fullmatch(segment) for segment in segments)
+                    or _names_device(path, "/")):
+                return False
+        i += 1
+    return True
+
+
+_GH_FORMS = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("pr", "diff"), ("pr", "checks"),
+             ("run", "view"), ("run", "list")}
+_GH_SWITCHES = {"-c", "--comments", "--log", "--log-failed", "--name-only", "--patch", "--required", "--no-color"}
+_GH_VALUES = {"--repo": r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", "-R": None,
+              "--state": r"open|closed|merged|all", "-s": None, "--limit": r"[0-9]+", "-L": None,
+              "--json": r"[A-Za-z]+(,[A-Za-z]+)*"}
+_GH_ALIAS = {"-R": "--repo", "-s": "--state", "-L": "--limit"}
+
+
+def _gh_allowed(args: list[str]) -> bool:
+    """#676: a read form, then numbers, switches from a closed list and value flags with checked values.
+
+    Anything that opens a browser (`--web`), follows a run (`--watch`), runs a template or jq program, or calls the API
+    is outside the list, as is every write form.
+    """
+    if tuple(args[:2]) not in _GH_FORMS:
+        return False
+    rest, i = args[2:], 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in _GH_SWITCHES or re.fullmatch(r"[0-9]+", arg):
+            pass
+        elif arg in _GH_VALUES:
+            i += 1
+            rule = _GH_VALUES[_GH_ALIAS.get(arg, arg)]
+            if i >= len(rest) or re.fullmatch(rule, rest[i]) is None:
+                return False
+        else:
+            return False
+        i += 1
+    return True
 
 
 def _check_argument(word: str, windows: bool) -> bool:
@@ -338,7 +409,7 @@ DENIED = (
     "rg x; calc", "rg x && calc", "rg x | calc", "rg x > out", "rg $(calc)", "rg `calc`", "(rg x)", "FOO=1 rg x",
     "rg %COMSPEC%", "rg !V!", "rg x ^& calc", 'rg "a" "|" b"', "rg \"$(whoami)\"", "git -c core.fsmonitor=x status",
     "git diff --output=out", "git diff --ext-diff", "git diff -- ../x", "git show HEAD:../x", "git log C:/x",
-    "git diff -- C:x", "python -m pytest", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
+    "git diff -- C:x", "python -m pyright", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
     # MSYS grep globbing: --include ".*" becomes `. .. .git`, "*" lists links as paths, ".*" makes `..` a path
     'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"',
     # #832: diff and show without the leading guard flags; all-untracked status
@@ -389,6 +460,85 @@ def test_granted_check_commands_pass_the_tokenizer_oracle(command):
     assert _regex_allows(command, True) and oracle_allows(command, True), command
 
 
+# #676: the read-only grant has pytest and gh read, the same capability as cc and cx; pyright stays writable-only.
+GRANTED_READ_ONLY_CHECKS = (
+    "python -m pytest", "python -m pytest -q -p no:cacheprovider tests/x.py", "python -m pytest -k slow -q",
+    'python -m pytest "tests/x.py::test_a[b-c]"', "python -m pytest console.py",
+    "gh issue view 676", "gh issue list", "gh issue list --state all --limit 20", "gh pr view 12 --comments",
+    "gh pr list -R owner/repo -s open", "gh pr diff 12", "gh pr diff 12 --name-only --patch", "gh pr checks 12 --required",
+    "gh run view 99 --log", "gh run view 99 --log-failed", "gh run list -L 5 --json status",
+    'gh pr view 12 --json "title,state"', "gh --version", 'gh pr view 12 --json "title"',
+    "python -m pytest --version", "python -m pytest --collect-only -q", "python -m pytest -x --maxfail=2 --tb=short",
+    "python -m pytest -m serial tests", "python -m pytest -s -v tests/x.py::TestA::test_b",
+    "python -m pytest -p no:cacheprovider -p no:randomly .", "python -m pytest -k test_a -m slow ./tests",
+)
+# #676 review: options outside the closed read-only pytest set: plugin and config loading, file writes, argument files.
+DENIED_READ_ONLY_PYTEST = (
+    "python -m pytest -p xdist", "python -m pytest -p pytest_cov", "python -m pytest -p no", "python -m pytest -pxdist",
+    "python -m pytest -p nox", "python -m pytest -c pytest.ini", "python -m pytest -c x.ini tests",
+    "python -m pytest -qc x.ini", "python -m pytest --rootdir=x", "python -m pytest --rootdir x",
+    "python -m pytest --confcutdir=x", "python -m pytest -o addopts=-x", "python -m pytest -o pythonpath=x",
+    "python -m pytest --override-ini=pythonpath=x", "python -m pytest -o cache_dir=x", "python -m pytest @args.txt",
+    'python -m pytest "@args.txt"', "python -m pytest --basetemp=x", "python -m pytest --basetemp x",
+    "python -m pytest --junitxml=x.xml", "python -m pytest --junit-xml=x.xml", "python -m pytest --log-file=x",
+    "python -m pytest --log-file x", "python -m pytest -qx", "python -m pytest -rsxX", "python -m pytest -W error",
+    "python -m pytest --import-mode=append", "python -m pytest --pyargs x", "python -m pytest -p n",
+    "python -m pytest -p n -q", "python -m pytest -kx", "python -m pytest ../x.py", "python -m pytest /x/y.py",
+    r"python -m pytest tests\x.py", "python -m pytest C:/x.py", 'python -m pytest "x.py[a]::b"', "python -m pytest --cov=peerhub", "python -m pytest --version=x",
+    "python -m pytest --collect-onlyx", "python -m pytest --co-x", "python -m pytest ---version",
+    # Round 2: -k and -m take bare words only; Bash quoting rebuilds options from pieces (cc denies every quote).
+    'python -m pytest -k "not slow"', 'python -m pytest -m "not slow"', "python -m pytest -k 'a or b'",
+    'python -m pytest "--basetemp=x"', "python -m pytest '--basetemp=x'", 'python -m pytest "--rootdir=x"',
+    'python -m pytest "-c" x', "python -m pytest '-c' x", 'python -m pytest "-p" evil', "python -m pytest '-p' evil",
+    'python -m pytest "@argfile"', "python -m pytest '@argfile'", 'python -m pytest -p "evil"',
+    "python -m pytest -p 'evil'", 'python -m pytest -q"o" cache_dir=x', "python -m pytest -q'o' cache_dir=x",
+    'python -m pytest --"basetemp=x"', r"python -m pytest \-c x", "python -m pytest -p $X", "python -m pytest -p `x`",
+)
+DENIED_READ_ONLY_CHECKS = (
+    "python -m pyright", "python -m pyright peerhub", "python -m pytest CON", "python -m pytest -cnul",
+    'python -m pytest "x\\" "; calc; "', "python -m pytest *", "python -m pytest; calc", "python -c pass",
+    "python -m pip install x", "python -m http.server",
+    "gh pr view 12 --web", "gh pr view 12 -w", "gh issue view 1 --web", "gh run view 1 --web", "gh pr checks 1 --watch",
+    "gh run watch 1", "gh pr view 1 --jq .title", "gh pr view 1 --template x", "gh api repos/o/r", "gh pr create",
+    "gh pr merge 1", "gh pr comment 1", "gh pr checkout 1", "gh pr edit 1", "gh issue create", "gh issue close 1",
+    "gh issue comment 1", "gh run rerun 1", "gh run cancel 1", "gh run download 1", "gh workflow run x",
+    "gh repo view", "gh repo clone o/r", "gh auth status", "gh auth token", "gh alias set x y", "gh extension install x",
+    "gh pr view 1 --repo ../x", "gh pr view 1 --repo C:/x", "gh pr view 1 -R owner", "gh pr view 1 --json a,b",
+    'gh pr view 1 --json "a;b"', 'gh pr view 1 --json "$x"', 'gh pr view 1 --json ","', 'gh pr view 1 --json ",title"',
+    'gh pr view 1 --json "title,"', 'gh pr view 1 --json "a,,b"', "gh pr view 1 --json", "gh pr view 1 --limit x",
+    "gh pr view 1; calc", "gh pr view 1 && calc", "gh pr view 1 | calc", "gh pr view 1 > out", "gh pr view $(calc)",
+    "gh pr view `calc`", "gh pr view %COMSPEC%", "gh pr view !V!", "gh pr view 1 ^& calc", "gh pr view #1",
+    "gh pr view 1\u00a0--web", "gh pr view 1 \u2013-web", "gh pr view @{a=calc}", "gh --version; calc", "gh --version x",
+    "gh issue diff 1", "gh run diff 1", "gh pr", "gh", "gh pr  view  1  -c  x",
+)
+
+
+@pytest.mark.parametrize("command", GRANTED_READ_ONLY_CHECKS)
+def test_read_only_pytest_and_gh_read_pass_the_tokenizer_oracle(command):
+    for writable in (False, True):
+        assert _regex_allows(command, writable) and oracle_allows(command, writable), command
+
+
+@pytest.mark.parametrize("command", DENIED_READ_ONLY_CHECKS)
+def test_read_only_pytest_and_gh_bypasses_stay_outside_the_grant(command):
+    assert not _regex_allows(command, False) and not oracle_allows(command, False), command
+    if "pyright" not in command:
+        assert not _regex_allows(command, True) and not oracle_allows(command, True), command
+
+
+@pytest.mark.parametrize("command", DENIED_READ_ONLY_PYTEST)
+def test_read_only_pytest_options_are_a_closed_set(command):
+    assert not _regex_allows(command, False) and not oracle_allows(command, False), command
+    assert not _cc_grant_allows(command, writable=False), command  # the set is common to cc and ag
+
+
+@pytest.mark.parametrize("command", [command for command in GRANTED_READ_ONLY_CHECKS
+                                     if command.startswith("python -m pytest") and '"' not in command])
+def test_cc_read_only_grants_the_common_pytest_set(command):
+    """cc denies every quote, so only the unquoted forms are shared."""
+    assert _cc_grant_allows(command, writable=False), command
+
+
 @pytest.mark.parametrize("command", DENIED)
 def test_bypass_corpus_is_outside_the_grant(command):
     assert not _regex_allows(command, False) and not oracle_allows(command, False), command
@@ -400,6 +550,7 @@ def test_check_command_bypasses_are_outside_the_writable_grant(command):
 
 
 _HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -m pytest",
+          "python -m pyright", "gh pr view", "gh issue list", "gh run view", "gh pr diff", "gh pr checks",
           "git diff --no-ext-diff --no-textconv", "git show --no-ext-diff --no-textconv")
 _FRAGMENTS = (
     "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",

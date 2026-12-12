@@ -9,6 +9,7 @@ import pytest
 from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
+from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
 from tests.communication.adapters.test_native_resume_adapters import (
     cc_settings,
@@ -32,7 +33,9 @@ ARGV = {
         "The working directory is already the workspace. Use one plain command per call, "
         "without `cd`, chaining, pipes or redirection. Pass plain unquoted arguments without quotes, "
         "backslashes, braces, tildes, dollar or percent signs or backticks, "
-        "and write short options separately (-q -x, not -qx).",
+        "and write short options separately (-q -x, not -qx). "
+        "No approval is possible: when a command is denied, do not ask for approval, continue with other tools "
+        "and report what was denied.",
     ],
     "cx": [
         "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
@@ -114,7 +117,8 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
         assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False)
         assert not path.exists()  # removed with the ask
         argv = [argv[0], *argv[3:]]
-    assert (argv, stdin) == (ARGV[kind], None if kind == "ag" else b"question")
+    tools = SPECS[kind].brief_tools_for(writable=False)  # #676: cc and cx see their grant in the prompt too
+    assert (argv, stdin) == (ARGV[kind], None if kind == "ag" else f"TOOLS: {tools}\n\nquestion".encode())
     assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
 
 

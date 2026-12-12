@@ -15,6 +15,7 @@ retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 # tests/communication/package/test_profile_checklist.py fails for any other known pool without a packaged profile.
 [unmapped_pools]
 "A-7D" = "Argon weekly window; no packaged Argon profile (retired)"
+"X-5H" = "plan no longer reports a 5h window"
 
 [observed_versions]
 # The 2026-12-12 live-check note records the agy 1.5.29, claude 2.1.346 and Codex 0.177.3 binding probes.
@@ -55,7 +56,7 @@ model = "gpt-6-luna"
 reasoning_effort = "low"
 source = "cli:codex debug models@0.177.3 2026-12-12"
 checked = "2026-12-12"
-pools = ["X-5H", "X-7D"]
+pools = ["X-7D"]
 pools_source = "unverified"
 use_for = "cheap triage, text edits, simple checks"
 avoid_for = "code writing (hard 34/100); arithmetic or exact computed output"
@@ -70,7 +71,7 @@ model = "gpt-6.2-sol"
 reasoning_effort = "medium"
 source = "cli:codex debug models@0.177.3 2026-12-12"
 checked = "2026-12-12"
-pools = ["X-5H", "X-7D"]
+pools = ["X-7D"]
 pools_source = "unverified"
 use_for = "implementation and diff review with workspace reads and authorized checks"
 avoid_for = "out-of-grant work, installers, hooks (Windows sandbox: git clone fails, #547)"
@@ -83,15 +84,14 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): 40/40 at 1.4k vs 3.0
 # prints one stderr line when an ask uses it. Optional profile keys (all four are validated by the loader):
 #   alias_of = "<peer>.<name>"     take the binding of that profile (one level, same peer)
 #   effort_override = "<effort>"   the effort of an alias (needs alias_of)
-#   suggest = false                legacy profile key, accepted and ignored for planning
+#   suggest = false                legacy profile key, accepted and ignored (no packaged profile sets it)
 #   measurement = "unmeasured"     no recorded measurement for the model id (default "measured")
 [profiles."cx.deepthink"]
 alias_of = "cx.effort"
 effort_override = "high"
-suggest = false
 source = "cli:codex debug models@0.177.3 2026-12-12"
 checked = "2026-12-12"
-pools = ["X-5H", "X-7D"]
+pools = ["X-7D"]
 pools_source = "unverified"
 use_for = "hard review and debugging"
 avoid_for = "quick questions, routine escalation to xhigh"
@@ -107,9 +107,10 @@ top_tier = true
 selection_mode = "pinned"
 model = "gpt-6.3-astra"
 reasoning_effort = "medium"
+measurement = "unmeasured"
 source = "cli:codex debug models@0.177.3 2026-12-12"
 checked = "2026-12-12"
-pools = ["X-5H", "X-7D"]
+pools = ["X-7D"]
 pools_source = "unverified"
 use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
 avoid_for = "routine work; tight deadlines at ultra"
@@ -126,8 +127,8 @@ source = "known-id:claude --help aliases@2.1.346 2026-12-12"
 checked = "2026-12-12"
 pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
-use_for = "cheap triage, short summaries, simple lookups, self-contained code"
-avoid_for = "design decisions, code review (not benchmarked)"
+use_for = "cheap triage, short summaries and reviews, simple lookups, small code"
+avoid_for = "design decisions, hard or large-diff review"
 traits = ["effort low accepted 2026-12-01", "no gh/git or reads outside -w", "hard 100/100/98, regex 115/115"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-12"
@@ -152,7 +153,6 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18 at medium in s
 selection_mode = "pinned"
 model = "claude-opus-5-5"
 reasoning_effort = "medium"
-suggest = false
 source = "known-id:claude --help aliases@2.1.346 2026-12-12"
 checked = "2026-12-12"
 pools = ["C-5H", "C-7D"]
@@ -173,8 +173,8 @@ model = "claude-fable-5-2"
 reasoning_effort = "medium"
 source = "known-id:claude --help aliases@2.1.346 2026-12-12"
 checked = "2026-12-12"
-pools = ["F-7D", "C-7D"]
-pools_source = "claude /usage weekly_scoped_shares (claude 2.1.322, 2026-11-10, #334)"
+pools = ["F-7D", "C-5H", "C-7D"]
+pools_source = "claude /usage weekly_scoped_shares (claude 2.1.322, 2026-11-10, #334); C-5H is the all-models session window that applies to every cc model (cli_runtime.quota_pools)"
 use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
@@ -199,7 +199,6 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): low for short read-o
 [profiles."ag.effort"]
 selection_mode = "pinned"
 model = "gemini-4-hydrogen-medium"
-suggest = false
 source = "cli:agy.exe models@1.5.29 2026-12-12"
 checked = "2026-12-12"
 pools = ["G-5H", "G-7D"]
@@ -225,15 +224,18 @@ evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-202
 card_checked = "2026-12-12"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18, score 100 at medium (stage 1)"
 
+# Top tier (opt-in, never a default): Neon High is the escalation of ag.deepthink (Neon Medium) with the best Gemini
+# evidence (hard 100/100, 237 asks OK 94%). Hydrogen High scored 18/115 on the regex benchmark (1 run), so it is not a top seat.
 [profiles."ag.neon"]
+top_tier = true
 selection_mode = "pinned"
 model = "gemini-4-neon-high"
 source = "cli:agy.exe models@1.5.29 2026-12-12"
 checked = "2026-12-12"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "hard read-only review with Neon High on the Gemini pool"
-avoid_for = "pairing with another Neon seat or operations outside the qualified grant"
+use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
+avoid_for = "routine work, pairing with another Neon seat, ops outside the grant"
 traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-12"
@@ -250,11 +252,11 @@ pools = ["3P-5H", "3P-7D"]
 pools_source = "unverified"
 use_for = "review and vote seat on the 3P pool when cc's pool is low"
 avoid_for = "the same batch as a cc seat on Sonnet or operations outside the qualified grant"
-traits = ["PONG 2026-12-12 (agy 1.5.29)", "Sonnet high via agy: 3 reviews, 100% OK", "no write sandbox (#140)"]
+traits = ["PONG 2026-12-12 (agy 1.5.29)", "3 reviews at high pre-medium, 100% OK", "no write sandbox (#140)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-12"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium for 3P reviews and votes"
-fallback = "ag.standard"
+fallback = "ag.effort"
 
 [profiles."ag.opus"]
 selection_mode = "pinned"
@@ -272,15 +274,14 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce tok
 fallback = "ag.deepthink"
 
 [profiles."ag.hydrogen"]
-top_tier = true
 selection_mode = "pinned"
 model = "gemini-4-hydrogen-high"
 source = "cli:agy.exe models@1.5.29 2026-12-12"
 checked = "2026-12-12"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "opt-in, one seat for hard read-only analysis, design or review at escalation"
-avoid_for = "routine work or operations outside the qualified grant"
+use_for = "read-only analysis with Hydrogen High (not a top tier)"
+avoid_for = "hard regex-style tasks (18/115), routine work, ops outside the grant"
 traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 18/115 (2026-11-13, 1 run)", "pool mapping unverified"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-12"

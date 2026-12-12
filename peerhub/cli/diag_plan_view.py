@@ -62,6 +62,7 @@ def _pick_pool_blocker(row: Mapping[str, Any]) -> str:
 
 def _profile_blocker(facts: Mapping[str, Any], *, deferred: bool, include_top: bool) -> str | None:
     return ("deferred" if deferred else "excluded" if facts.get("excluded")
+            else "no quota pool" if facts.get("mapping") == "n/a"
             else "unverified mapping" if facts.get("mapping") != "verified"
             else "top tier" if facts.get("tier") == "top" and not include_top else None)
 

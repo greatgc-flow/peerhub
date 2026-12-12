@@ -51,10 +51,11 @@ All five are optional; the loader checks their format in every layer (an invalid
 | `alias_of` | `<peer>.<name>` of a profile of the same peer | unset | The profile takes its target's binding (`selection_mode`, `model`, `reasoning_effort`, `pools`) as defaults. Aliases resolve one level. The card is the alias's own. A text `ask` on a stderr terminal prints one notice per alias and process unless `PEERHUB_NO_RECEIPT=1`. |
 | `effort_override` | nonempty string | unset | Effort for an alias. Higher layers win across this key and `reasoning_effort`. |
 | `suggest` | `true` / `false` | `true` | Legacy key. Either boolean is accepted and ignored for planning. |
-| `measurement` | `measured` / `unmeasured` | `measured` | `unmeasured` = no recorded measurement for the model id (the API peers `ca`, `oa` and `ga` until each has one). |
+| `measurement` | `measured` / `unmeasured` | `measured` | `unmeasured` = no recorded measurement for the model id (the API peers `ca`, `oa` and `ga` until each has one, and `cx.astra` on gpt-6.3-astra). |
 | `top_tier` | `true` / `false` | `false` | Opt-in top tier. `diag --plan --pick` skips it without `--tier top`. Read from the effective layers; an alias keeps its own value. |
 
-Every `ca.*`, `oa.*` and `ga.*` profile has `measurement = "unmeasured"`.
+Every `ca.*`, `oa.*` and `ga.*` profile has `measurement = "unmeasured"`. The API peers have no quota pool, so
+`diag --plan` reports their mapping as `n/a` (pick blocker `no quota pool`), not as an unverified mapping.
 See [Compatibility](../commands.md#compatibility) for the packaged Codex alias.
 
 Personal opt-in profile (not packaged), in `~/.peerhub/config/models.toml`:
@@ -164,22 +165,22 @@ Defaults revision `2026-12-12.1`.
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D (unverified) | - | - | - |
 | ag.effort | gemini-4-hydrogen-medium | medium | G-5H, G-7D (unverified) | - | - | - |
-| ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | Yes |
-| ag.neon | gemini-4-neon-high | high | G-5H, G-7D (unverified) | - | - | - |
+| ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | - |
+| ag.neon | gemini-4-neon-high | high | G-5H, G-7D (unverified) | - | - | Yes |
 | ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.deepthink | - |
-| ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.standard | - |
+| ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.effort | - |
 | ag.standard | gemini-4-hydrogen-low | low | G-5H, G-7D (unverified) | - | - | - |
 | ca.deepthink | claude-opus-5-5 | default | - | - | - | - |
 | ca.effort | claude-sonnet-5-5 | default | - | - | - | - |
 | ca.standard | claude-haiku-5-5 | default | - | - | - | - |
 | cc.deepthink | claude-opus-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
 | cc.effort | claude-sonnet-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
-| cc.fable | claude-fable-5-2 | medium | F-7D, C-7D | - | - | Yes |
+| cc.fable | claude-fable-5-2 | medium | F-7D, C-5H, C-7D | - | - | Yes |
 | cc.standard | claude-haiku-5-5 | low | C-5H, C-7D (unverified) | - | - | - |
-| cx.astra | gpt-6.3-astra | medium | X-5H, X-7D (unverified) | - | - | Yes |
-| cx.deepthink | gpt-6.2-sol | high | X-5H, X-7D (unverified) | cx.effort | - | - |
-| cx.effort | gpt-6.2-sol | medium | X-5H, X-7D (unverified) | - | - | - |
-| cx.standard | gpt-6-luna | low | X-5H, X-7D (unverified) | - | - | - |
+| cx.astra | gpt-6.3-astra | medium | X-7D (unverified) | - | - | Yes |
+| cx.deepthink | gpt-6.2-sol | high | X-7D (unverified) | cx.effort | - | - |
+| cx.effort | gpt-6.2-sol | medium | X-7D (unverified) | - | - | - |
+| cx.standard | gpt-6-luna | low | X-7D (unverified) | - | - | - |
 | ga.effort | gemini-3.6-flash | default | - | - | - | - |
 | ga.standard | gemini-3.5-flash-lite | default | - | - | - | - |
 | oa.deepthink | gpt-6-astra | default | - | - | - | - |

@@ -1109,14 +1109,16 @@ def test_cc_cx_stdin_bytes_argv_and_metadata_are_unchanged(kit, monkeypatch, kin
     meta = target.execution_metadata()
     assert list(meta) == ["launch_options"]  # no ag transport keys for cc/cx
     assert _drain(target, prompt)[-1][1]["response"] == "OK"
-    assert bytes(written) == prompt.encode("utf-8")
+    # #676: cc and cx prompts now lead with the read-only TOOLS line; the body bytes follow unchanged.
+    delivered = f"TOOLS: {SPECS[kind].brief_tools_for(writable=False)}\n\n" + prompt
+    assert bytes(written) == delivered.encode("utf-8")
     (launch,) = _lines(kit.launch_log)
     argv = launch["argv"]
     if kind == "cc":
         assert argv[0] == "--settings"
         assert Path(argv[1]).name == "settings.json"
         argv = argv[2:]
-    assert argv == SPECS[kind].argv(None, None, prompt, False, None, options=set(meta["launch_options"]))
+    assert argv == SPECS[kind].argv(None, None, delivered, False, None, options=set(meta["launch_options"]))
     assert kit.probes == []
 
 
@@ -1294,11 +1296,14 @@ def _command_denial_events(command: str) -> list[dict]:
 
 
 @pytest.mark.parametrize(("command", "writable", "reason"), [
-    ("gh issue view 1", True, "outside the writable grant"),
+    ("gh pr create", True, "outside the writable grant"),
+    ("gh issue view 1", True, "user deny rule or unknown"),  # #676: gh read is granted
+    ("gh issue view 1", False, "user deny rule or unknown"),
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
-    ("python -m pytest --version", False, "outside the read-only grant"),
+    ("python -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
+    ("python -m pyright", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
@@ -1353,13 +1358,13 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
 
 @TRANSPORTS
 def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tmp_path, monkeypatch, capsys, stream):
-    stdout = _stdout(_command_denial_events("gh issue view 1"), stream)
+    stdout = _stdout(_command_denial_events("gh pr create"), stream)
     code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream)
     replay_code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream, "--request-id", out["request_id"])
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, stdout, stream)
     assert main([*argv, "--writable", "--receipt-only", "--request-id", out["request_id"]]) == 1
     receipt = json.loads(capsys.readouterr().out)["rows"][0]
-    detail = ("gh issue view 1 (outside the writable grant)" if stream
+    detail = ("gh pr create (outside the writable grant)" if stream
               else "command text unavailable (user deny rule or unknown)")
     assert receipt["ag_command_denial"] == detail
     assert kit.launches == 1

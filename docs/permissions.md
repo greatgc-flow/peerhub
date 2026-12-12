@@ -7,13 +7,49 @@ This page lists, per peer, what PeerHub passes, where the CLI keeps its rules, a
 Measured 2026-11-29 with claude 2.1.332, codex-cli 0.172.0 and agy 1.5.20. Re-check after a CLI update. CHANGELOG
 records later measurements.
 
+## Capability policy (one for every peer)
+
+Owner policy 2026-12-12 (#676): every peer gets the same capabilities. Peers differ only in how a CLI enforces them.
+Each peer is told its tools and that no approval exists; a denial never discards the answer.
+
+| Capability | Read-only ask (default) | `--writable` ask |
+|---|---|---|
+| Read, search, list files | yes | yes |
+| Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`) | yes | yes |
+| `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes | yes |
+| `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
+| Workspace edits | no | yes |
+| Per-ask scratch directory | no | yes |
+| Run workspace code (`python -m <workspace package>`, `python <relative script>`) | no | yes |
+| `python -c`, network writes, push or publish, writes outside workspace and scratch | never | never |
+| `--web` research tools | only with `--web` | refused |
+
+Read-only pytest takes the same closed option set in cc and ag: `-q`, `-v`, `-x`, `-s` (each a separate word),
+`-k WORD`, `-m WORD` (one bare word of letters, digits and `_`: no quoted expressions such as `-k "not slow"`),
+`-p no:NAME`, `--maxfail=N`, `--tb=STYLE`, `--version`, `--collect-only` and
+workspace-relative test paths or node IDs. Everything else is out, including `-p MODULE` (imports a plugin), `-c`,
+`--rootdir`, `--confcutdir`, `-o`/`--override-ini` (`pythonpath`, `addopts`), `@argfile` and the options that write
+files (`--basetemp`, which wipes its target, `--junitxml`, `--log-file`, `cache_dir`). Writable asks keep the wider
+pytest grant.
+
+Enforcement and known gaps by peer (details in the sections below):
+
+| Peer | How the table is enforced | Gaps against the table |
+|---|---|---|
+| `cc` | Bash prefix rules in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
+| `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off | Read-only: no temp directory for pytest and no network for `gh` read. See [cx](#cx-codex). |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
+
+The writable rows `python -m <workspace package>`, `python <relative script>` and the scratch directory are
+rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
+
 ## What PeerHub passes
 
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled; always `--ignore-rules` and `-c web_search="disabled"` | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search="disabled"` | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with the per-ask search and Git display grant below | `--mode accept-edits` with search, Git display and Python checks | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ag` | `--mode plan` with the per-ask search, Git display, `gh` read and pytest grant below | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -80,12 +116,21 @@ discovery miss does not establish that the target is empty, and reviewers must
 not follow or copy a junction outside the workspace. See the [cc adapter
 notes](adapters/cc.md#junctions-in-windows-worktrees).
 Other `gh` forms fall outside the
-allow rules and require approval in headless mode. Explicit denials also cover
+allow rules and are denied: headless mode has no approval step, so the peer must continue
+with other tools and report the denial. Every cc and cx prompt carries the `TOOLS:` line
+(as ag already does), and the cc headless note and the cx tools line say that no approval
+is possible (#676). Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
 Keep inherited permissions narrow because they can independently allow commands.
 
-Read-only cc asks may execute repository tests. The owner recorded an exception on
-2026-12-08 for writable ag and cc asks to edit and run pytest without an OS sandbox.
+Read-only cc and ag asks may execute repository tests (#676). The owner recorded an exception on
+2026-12-08 for ag and cc asks to run pytest without an OS sandbox.
+A read-only ask closes pytest to the common option set (see the capability policy) with deny globs: a Claude
+rule has only `*`, so at each prefix of an allowed option every next character that leaves the set is denied
+(printable ASCII for short options and values, option-name characters after `--`), as are tabs and `@argfile`.
+Bash quoting and escaping can rebuild an option from pieces the tree never sees (`"-p" x`, `-q"o"`), so a
+read-only pytest command with any `"`, `'`, backslash, `$` or backtick is denied outright; `-k` and `-m` therefore
+take bare-word expressions only.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,
@@ -115,6 +160,9 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   network_access = false   # a writable lane cannot push, publish or fetch
   ```
 
+  Known gaps against the capability table (#676), not widened: a read-only cx ask has no writable temp directory,
+  so pytest fixtures that need `tmp_path` fail, and the read-only sandbox has no network, so `gh` read cannot run.
+  Opening the network for `gh` alone is not possible with the sandbox's all-or-nothing `network_access`.
   A lane that must also write outside its workspace (a scratch folder next to the repository) uses
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   For pytest scratch in the unelevated Windows sandbox, follow the
@@ -139,14 +187,19 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 ### Ag command grants
 
 Both ag modes pass one `--settings` payload with anchored `command(regex:...)` allow rules for
-`rg` and `git status|diff|log|show|ls-files`. A Git path and the path part of a pytest or pyright argument (before a
+`rg`, `git status|diff|log|show|ls-files`, `python -m pytest` and `gh` read: `gh issue|pr|run view|list` and
+`gh pr diff|checks` (#676). `gh` takes only a number, `--comments`, `--log`, `--log-failed`, `--name-only`, `--patch`,
+`--required`, `--no-color`, `-c`, `--repo|-R OWNER/NAME`, `--state|-s`, `--limit|-L N` and `--json FIELD` (a quoted
+comma list of field names is allowed). Read-only pytest takes only the common closed option set above; writable
+pytest keeps the check-argument grammar below. `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside
+the grant. A Git path and the path part of a pytest or pyright argument (before a
 `::` node ID, or an option value after `=`) may not end in a Windows device name such as `CON`, `nul.txt` or
 `sub/COM1`, because reading one can hang; to keep the rules short, a few rare 3- and 4-character names such as `col`
 and `pol` are denied too. Git revision expressions such as `main..CON` are not checked. pytest and pyright arguments
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -m pytest` and `python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
+`python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as

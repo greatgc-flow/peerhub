@@ -65,10 +65,12 @@ class CxSpec(ProviderSpec):
         "Use git status and the named python -m pytest node within the workspace. "
         "Run python -m pyright only when granted. "
         "On Windows, pipe no native-command output in PowerShell; run the command alone, via cmd /c, or redirect it to a file. "
-        "Use web tools when the ask grants them. Report any unavailable operation."
+        "Use web tools when the ask grants them. Report any unavailable operation. "
+        "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
     )
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
+    include_tools_in_prompt = True  # #676: the peer sees its grant in every prompt
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
     has_rollout_context = True
