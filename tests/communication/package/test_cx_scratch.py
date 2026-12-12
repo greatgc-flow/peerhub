@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 import os
 import re
 import stat
@@ -19,6 +20,7 @@ import pytest
 
 from peerhub.extensions.adapters import ag, ask_scratch, cli_runtime, cx, gate_snapshot
 from peerhub.extensions.adapters.cli_runtime import PEER_ENV
+from peerhub.extensions.adapters.process import check_argv
 from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
 from peerhub.extensions.runtime_contract import PrespawnError
@@ -98,7 +100,7 @@ def test_writable_scratch_grant_matches_env_on_fresh_and_resume(
         assert launch["test_scratch"] == {"status": "available", "allocation": child.name}
         assert f"TOOLS: Writable scratch directory: {child}".encode() in process.call_args.kwargs["stdin"]
         roots_prefix = "sandbox_workspace_write.writable_roots="
-        resume_roots = [json.loads(arg.removeprefix(roots_prefix)) for arg in argv if arg.startswith(roots_prefix)]
+        resume_roots = [tomllib.loads("v=" + arg.removeprefix(roots_prefix))["v"] for arg in argv if arg.startswith(roots_prefix)]
         fresh_roots = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"]
         if resume:
             assert argv[argv.index("resume") + 1] == "vendor-session"
@@ -389,14 +391,36 @@ def test_scratch_probe_argv_and_fail_closed(
     scratch = ask_scratch.AskScratch(child, (1, 2, 3))  # pyright: ignore[reportPrivateUsage]
     probe_script = cx._SCRATCH_PROBE  # pyright: ignore[reportPrivateUsage]
 
-    assert cx._verify_test_scratch(scratch, ["codex"], workspace, env, roots) is available
+    assert cx._verify_test_scratch(scratch, ["codex.cmd"], workspace, env, roots) is available
 
-    spawn.assert_called_once_with([
-        "codex", "-c", 'sandbox_mode="workspace-write"',
-        "-c", "sandbox_workspace_write.writable_roots=" + json.dumps([str(child)]),
+    argv = [
+        "codex.cmd", "-c", "sandbox_mode='workspace-write'",
+        "-c", f"sandbox_workspace_write.writable_roots=['{child}']",
         "sandbox", "--", "base-python", "-B", "-I", "-S", "-c", probe_script, str(child), nonce,
-    ], stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
+    ]
+    spawn.assert_called_once_with(argv, stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
     worker.start.assert_called_once_with(suspended=True)
+    # #983: the npm codex.cmd shim runs through cmd.exe, so the real start refuses `"`; TOML literal strings avoid it.
+    monkeypatch.setattr("peerhub.extensions.adapters.process.sys", SimpleNamespace(platform="win32"))
+    check_argv(argv)
+
+
+def test_scratch_probe_start_failure_fails_closed_with_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _CHECKOUT.parent / "synthetic-scratch-child"
+    monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32", executable="python"))
+    monkeypatch.setattr(cx, "allocate_ask_scratch", Mock(return_value=SimpleNamespace(path=child)))
+    monkeypatch.setattr(cx, "BoundedProcess", Mock(return_value=Mock(start=Mock(side_effect=ValueError("unsafe")))))
+    note = Mock()
+
+    result = CX_SPEC.prepare_test_scratch(  # pyright: ignore[reportAttributeAccessIssue]
+        ExitStack(), base=["codex.cmd"], workspace=str(_CHECKOUT), env={}, roots=("it's",),
+        writable=True, allow_add_dir=True, note=note,
+    )
+
+    assert result == (("it's",), None, "restricted_token_access", child.name)
+    note.assert_called_once_with("scratch_error", reason="restricted_token_access", error="ValueError")
+    # A root a TOML literal string cannot hold falls back to a basic string (#983).
+    assert cx._toml_list(("a", "it's")) == """['a',"it's"]"""  # pyright: ignore[reportPrivateUsage]
 
 
 def _assert_no_scratch_allocations(

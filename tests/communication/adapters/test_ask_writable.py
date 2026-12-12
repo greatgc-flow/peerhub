@@ -32,7 +32,7 @@ def test_writable_cannot_be_combined_with_an_explicit_runtime(tmp_path):
 def test_resume_preserves_writable_mode_per_peer(writable):
     cx = SPECS["cx"].argv(None, None, "p", writable, vendor_session_id="thread-123")
     assert "-s" not in cx
-    assert cx[cx.index("-c") + 1] == f'sandbox_mode="{"workspace-write" if writable else "read-only"}"'
+    assert cx[cx.index("-c") + 1] == "sandbox_mode='" + ("workspace-write" if writable else "read-only") + "'"
 
     cc = SPECS["cc"].argv(None, None, "p", writable, vendor_session_id="session-123")
     if writable:
@@ -76,7 +76,7 @@ def test_ag_without_writable_runs_in_plan_mode(tmp_path, monkeypatch):
 def test_read_only_live_canary_sentinel(peer):
     """Opt-in live canary verifying whether fresh and resumed read-only asks prevent file writes.
 
-    cx guarantees read-only sandbox via -s read-only / -c sandbox_mode="read-only".
+    cx guarantees read-only sandbox via -s read-only / -c sandbox_mode='read-only'.
     cc enforces read-only in headless stream-json mode by withholding --permission-mode acceptEdits.
     ag runs read-only asks in agy's plan mode (#512).
     """

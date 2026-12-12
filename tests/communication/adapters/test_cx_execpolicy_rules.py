@@ -44,7 +44,7 @@ def test_allow_only_rules_launch_with_ignore_rules(tmp_path, monkeypatch):
     workspace, env = _layout(tmp_path, user=ALLOW, project=ALLOW)
     check_rules(workspace, env)
     argv, events, target = _deliver(monkeypatch, workspace, env)
-    assert argv is not None and "--ignore-rules" in argv and 'web_search="disabled"' in argv
+    assert argv is not None and "--ignore-rules" in argv and "web_search='disabled'" in argv
     assert "execpolicy_rules" not in events[-1][1]
     assert not [note for note in target.evidence if note["event"] == "execpolicy_rules"]
 
@@ -211,7 +211,7 @@ def test_model_ping_cx_refuses_before_launch_and_honours_keep_rules(tmp_path, mo
     assert launched == [] and observed.cause is not None and "default.rules has forbidden rules" in observed.cause
     monkeypatch.setenv(KEEP_RULES_ENV, "1")
     model_ping.ping_cx("gpt-x", None, workspace, ["codex"], frozenset())
-    assert len(launched) == 1 and "--ignore-rules" not in launched[0] and 'web_search="disabled"' in launched[0]
+    assert len(launched) == 1 and "--ignore-rules" not in launched[0] and "web_search='disabled'" in launched[0]
 
 
 def test_cli_option_probe_cx_refuses_before_launch(tmp_path, monkeypatch):
