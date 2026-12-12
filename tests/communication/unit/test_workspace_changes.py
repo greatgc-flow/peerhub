@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -193,6 +194,39 @@ def test_read_only_terminal_workspace_policy(evidence, reason) -> None:
         assert "partial_response" not in result
     else:
         assert result["response"] == "answer" and result["reply_complete"] is True
+
+
+@pytest.mark.parametrize("temp_root", ["added", "metadata"])
+def test_read_only_pytest_refuses_temp_in_monitored_root(monkeypatch, temp_root) -> None:
+    from contextlib import ExitStack, nullcontext
+
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import cli_runtime
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    workspace = Path(__file__).resolve().parent
+    added = workspace.parent / "adapters"
+    tree = workspace_changes.Worktree.discover(added)
+    assert tree is not None
+    parent = added if temp_root == "added" else tree.git_dir
+    target = cli_runtime.CliRuntimeTarget("cc", workspace, add_dirs=[added], command=["fake-claude"])
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", lambda _: {"entries": {}, "partial": False})
+    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda workspace, env: ())
+    monkeypatch.setenv("TEMP", str(parent))
+    monkeypatch.setattr(cli_runtime.tempfile, "gettempdir", lambda: os.environ["TEMP"])
+    allocations = []
+
+    def allocate(**kwargs):
+        allocations.append(kwargs)
+        return nullcontext(str(parent / "peerhub-pytest"))
+
+    monkeypatch.setattr(cli_runtime.tempfile, "TemporaryDirectory", allocate)
+    collector = ask_mod._WorkspaceEvidence(SimpleNamespace(claims=SimpleNamespace(db_path="core.db")), None, target, writable=False)
+    collector.begin("delivery", 1)
+    with ExitStack() as invocation, pytest.raises(PrespawnError, match="system temp directory"):
+        target._read_only_check_env(invocation, {})
+    assert not allocations
 
 
 def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -> None:

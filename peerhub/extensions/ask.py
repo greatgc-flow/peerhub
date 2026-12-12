@@ -816,6 +816,7 @@ class _WorkspaceEvidence:
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
         self.target.workspace_contain_tree = False
+        self.target.read_only_workspace_paths = ()
         self.target.workspace_tree_exited = None
         self.target.workspace_root_exited = True
         self.target.workspace_activity = None
@@ -839,6 +840,7 @@ class _WorkspaceEvidence:
             if self.before["partial"]:
                 raise PrespawnError("The read-only workspace baseline exceeds its limits or could not be verified.")
             self.receipt = None
+            self.target.read_only_workspace_paths = tuple(path for tree in self.read_only_trees for _, path in tree.paths)
             self.target.workspace_contain_tree = True
             self.target.workspace_after_exit = self.after_exit
             return
@@ -987,6 +989,7 @@ class _WorkspaceEvidence:
         self.target.workspace_after_exit = None
         self.target.workspace_probe_scope = None
         self.target.workspace_contain_tree = False
+        self.target.read_only_workspace_paths = ()
         if not self.target.workspace_root_exited:
             return  # A later writer can reap the registration once its wrapper exits.
         # Root exit ends registration. The comparison itself requires separate process-tree proof.
