@@ -200,7 +200,6 @@ def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp
         assert ran(command, cc_env) == [], command
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 @pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
 def test_read_only_child_env_runs_no_configured_filter(fsmonitor_repo, tmp_path, spec):
     """#1025: in a read-only ask the configured clean, smudge and process filters never run on granted Git display."""
@@ -229,6 +228,47 @@ def test_read_only_child_env_runs_no_configured_filter(fsmonitor_repo, tmp_path,
     for age, command in enumerate(("git status", f"git diff {_G}", f"git diff {_G} --stat", "git status --short"), 1):
         assert ran(command, env, 2 * age), command  # the fixture really runs a filter
         assert not ran(command, contained, 2 * age + 1), command
+
+
+def test_git_filter_discovery_ignores_inherited_git_config(fsmonitor_repo, tmp_path):
+    repo, _, base = fsmonitor_repo
+    assert _git(repo, "config", "--local", "extensions.worktreeConfig", "true", env=base).returncode == 0
+    assert _git(repo, "config", "--worktree", "filter.local.clean", "cat", env=base).returncode == 0
+    separate = tmp_path / "separate.config"
+    assert _git(repo, "config", "--file", str(separate), "filter.separate.clean", "cat", env=base).returncode == 0
+    env = {**base, "GIT_CONFIG": str(separate)}
+    assert git_filter_drivers(str(repo), env) == ("local",)
+
+
+def test_git_filter_probe_omits_git_config(monkeypatch):
+    def run(argv, *, env, **kwargs):
+        assert env == {"GIT_CONFIG_COUNT": "0"}
+        return subprocess.CompletedProcess(argv, 1, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_filter_drivers(str(Path(__file__).parent), {"Git_Config": "separate.config", "GIT_CONFIG_COUNT": "0"}) == ()
+
+
+def test_git_filter_discovery_preserves_unicode_separator():
+    driver = "two\u2028parts"
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_CONFIG")}
+    env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0=f"filter.{driver}.clean", GIT_CONFIG_VALUE_0="cat",
+               GIT_CONFIG_KEY_1=f"filter.{driver}.smudge", GIT_CONFIG_VALUE_1="cat")
+    assert driver in (git_filter_drivers(str(Path(__file__).parent), env) or ())
+
+
+@pytest.mark.parametrize(("returncode", "stdout"), [
+    (0, b"filter.valid.clean\0invalid\0"),
+    (0, b"filter.valid.clean"),
+    (1, b"filter.valid.clean\0"),
+], ids=["invalid-key", "missing-nul", "unexpected-no-match-output"])
+def test_git_filter_discovery_rejects_malformed_output(monkeypatch, returncode, stdout):
+    def run(argv, **kwargs):
+        assert "-z" in argv
+        return subprocess.CompletedProcess(argv, returncode, stdout, b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_filter_drivers(str(Path(__file__).parent), {}) is None
 
 
 def test_read_only_child_env_keeps_pytest_writes_out_of_the_checkout(tmp_path):

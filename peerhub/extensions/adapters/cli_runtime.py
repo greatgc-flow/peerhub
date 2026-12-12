@@ -138,6 +138,7 @@ class CliRuntimeTarget:
         self._active: dict[str, BoundedProcess] = {}
         self.workspace_activity: Callable[[float], None] | None = None
         self.workspace_contain_tree = False
+        self.read_only_workspace_paths: tuple[Path, ...] = ()
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
         self._account = account
@@ -419,10 +420,13 @@ class CliRuntimeTarget:
         drivers = common.git_filter_drivers(self._workspace, env)
         if drivers is None:
             raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
+        parent = Path(tempfile.gettempdir()).resolve()
+        paths = self.read_only_workspace_paths or tuple(Path(root).resolve() for root in (self._workspace, *self.add_dirs))
+        if any(parent.is_relative_to(path) for path in paths):
+            raise PrespawnError("the system temp directory is inside a monitored workspace path; read-only pytest needs one outside")
         basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-",
+                                                                        dir=parent,
                                                                         ignore_cleanup_errors=True))
-        if Path(basetemp).resolve().is_relative_to(Path(self._workspace).resolve()):
-            raise PrespawnError("the system temp directory is inside the workspace; read-only pytest needs one outside")
         return common.read_only_check_env(env, basetemp, drivers)
 
     def _settings_cli_version(self, base: list[str], env: Mapping[str, str], san: Sanitizer) -> str | None:

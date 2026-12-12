@@ -64,17 +64,26 @@ _FILTER_KEYS = re.compile(r"^filter\.(.+)\.(clean|smudge|process)$", re.IGNORECA
 
 def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
     """#1025: names of the Git filter drivers configured for `workspace` (none when Git is absent); None on failure."""
+    # GIT_CONFIG redirects `git config` without changing the config Git display commands use.
+    probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     try:
-        done = subprocess.run(["git", "config", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
-                              env=dict(env), capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+        done = subprocess.run(["git", "config", "-z", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
+                              env=probe_env, capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         return ()
     except (OSError, subprocess.SubprocessError):
         return None
-    if done.returncode not in (0, 1):  # 1: no key matched
+    if done.returncode == 1 and not done.stdout:  # no key matched
+        return ()
+    if done.returncode != 0 or not done.stdout.endswith(b"\0"):
         return None
-    lines = done.stdout.decode("utf-8", "surrogateescape").splitlines()
-    return tuple(dict.fromkeys(match.group(1) for line in lines if (match := _FILTER_KEYS.match(line.strip()))))
+    drivers: dict[str, None] = {}
+    for key in done.stdout[:-1].decode("utf-8", "surrogateescape").split("\0"):
+        match = _FILTER_KEYS.fullmatch(key)
+        if match is None:
+            return None
+        drivers[match.group(1)] = None
+    return tuple(drivers)
 
 
 def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...]) -> dict[str, str]:
