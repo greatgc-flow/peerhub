@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping
 from peerhub._model_config import TRANSPORT_PROBE_SECONDS
 from peerhub.core.load_limits import BUSY_PROBE_TIMEOUT_FACTOR, probe_timeout_factor
 from peerhub.extensions.adapters import common
-from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES, SpawnFailure
+from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES, ProcessResult, SpawnFailure
 
 AG_TRANSPORT_ENV = "PEERHUB_AG_TRANSPORT"
 _AG_PROBE_TIMEOUT_S = TRANSPORT_PROBE_SECONDS
@@ -34,13 +34,13 @@ class _HelpProbeTimeout(_HelpProbeFailure):
 
 
 def _probe_help(base: list[str], env: Mapping[str, str], cwd: str, factor: float,
-                renew: Callable[[], None] | None) -> str:
+                renew: Callable[[], None] | None, probe: Callable[..., ProcessResult]) -> str:
     retry = True
     while True:
         if renew is not None:
             renew()
         timeout_s = _AG_PROBE_TIMEOUT_S * factor
-        r = common.probe_cli(base, ["--help"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=DEFAULT_MAX_BYTES)
+        r = probe(base, ["--help"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=DEFAULT_MAX_BYTES)
         if not retry or r.aborted or not any(getattr(r, flag) for flag in common.PROBE_TIMEOUT_FLAGS):
             break
         retry = False
@@ -85,7 +85,8 @@ def _cached_help(base: list[str], env: Mapping[str, str], probe: Callable[[], st
 
 
 def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
-                         renew: Callable[[], None] | None = None) -> AgTransport:
+                         renew: Callable[[], None] | None = None,
+                         probe: Callable[..., ProcessResult] | None = None) -> AgTransport:
     """Read the CLI version and determine whether help documents stream-json input."""
     def undetermined(why: str, version: str | None = None) -> AgTransport:
         return AgTransport("undetermined", "help", version, f"cannot determine agy stdin support: {why}")
@@ -98,7 +99,7 @@ def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
             renew()
         factor = probe_timeout_factor()
         return common.run_version_probe(base, env=env, cwd=cwd, timeout_s=_AG_PROBE_TIMEOUT_S * factor,
-                                        max_bytes=DEFAULT_MAX_BYTES)
+                                        max_bytes=DEFAULT_MAX_BYTES, probe=probe)
 
     try:
         version = common.cached_cli_version(base, env, probe_version,
@@ -112,7 +113,8 @@ def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
     if version.version is None:
         return undetermined("--version printed no version")
     try:
-        transport = _cached_help(base, env, lambda: _probe_help(base, env, cwd, factor or probe_timeout_factor(), renew), renew)
+        transport = _cached_help(base, env, lambda: _probe_help(base, env, cwd, factor or probe_timeout_factor(),
+                                                               renew, probe or common.probe_cli), renew)
     except SpawnFailure as e:
         return undetermined(f"--help could not start ({e})", version.version)
     except _HelpProbeTimeout:
@@ -123,7 +125,8 @@ def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
 
 
 def select_transport(resolve_command: Callable[[], list[str] | None], env: Mapping[str, str], cwd: str,
-                     binary: str, *, renew: Callable[[], None] | None = None) -> AgTransport:
+                     binary: str, *, renew: Callable[[], None] | None = None,
+                     probe: Callable[..., ProcessResult] | None = None) -> AgTransport:
     """PEERHUB_AG_TRANSPORT=argv forces argv; unset or empty detects; anything else is a configuration error."""
     forced = env.get(AG_TRANSPORT_ENV)
     if forced == "argv":
@@ -135,4 +138,4 @@ def select_transport(resolve_command: Callable[[], list[str] | None], env: Mappi
     base = resolve_command()
     if base is None:
         return AgTransport("undetermined", "help", None, f"cannot determine agy stdin support: {common.executable_not_found(binary)}")
-    return _detect_ag_transport(base, env, cwd, renew=renew)
+    return _detect_ag_transport(base, env, cwd, renew=renew, probe=probe)

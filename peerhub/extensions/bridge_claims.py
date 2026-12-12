@@ -115,6 +115,21 @@ _FINALIZATION_TRIGGERS: dict[str, str] = {
 }
 
 
+def open_ask_snapshot(db: Path) -> sqlite3.Connection:
+    """Open committed store state without initializing SQLite sidecars on an idle store."""
+    wal = db.with_name(db.name + "-wal")
+    uri = db.as_uri() + "?mode=ro&readonly_shm=1"
+    try:
+        has_wal = wal.stat().st_size > 0
+    except FileNotFoundError:
+        has_wal = False
+    if not has_wal:
+        uri += "&immutable=1"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 @contextmanager
 def read_snapshot(db_path: str | os.PathLike[str]) -> Generator[sqlite3.Connection, None, None]:
     path = Path(db_path).resolve()

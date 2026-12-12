@@ -68,7 +68,7 @@ def test_ask_and_discover_launch_with_the_switch(tmp_path, monkeypatch, kind):
     runtime = CliRuntimeTarget(kind, tmp_path, command=[sys.executable, FAKE], timeout_s=120, writable=True,  # the workspace holds the logs
                                env_extra={"FAKE_KIND": kind, "FAKE_SWITCH_LOG": str(log)})
     assert runtime.discover()["available"] is True  # --version and --help
-    assert ask(tmp_path / "core.db", kind, "question", stream_id="lane-1", request_id="r1", runtime=runtime)["status"] == "delivered"
+    assert ask(tmp_path / "core.db", kind, "question", stream_id="lane-1", request_id="r1", writable=True, runtime=runtime)["status"] == "delivered"
     entries = _switch_log(tmp_path)
     lead, env = EXPECTED[kind]
     assert len(entries) >= 3  # the two probes and the ask itself (an ag transport probe adds more)

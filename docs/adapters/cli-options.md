@@ -16,7 +16,7 @@ that matters for peer asks.
 | `cc.no_chrome` | on | Model turns use `--no-chrome`. | cx already disables `browser_use`; ag has no equivalent. |
 | `cx.disable_analytics` | on | Asks and probes pass `-c analytics.enabled=false`. | cc has separate telemetry settings; ag's `acp --disable-telemetry` is ACP-only, with no ask equivalent. |
 | `cx.disable_workspace_network` | on | Writable asks pass `-c sandbox_workspace_write.network_access=false`. | cc and ag have no equivalent network switch in the inventory. |
-| `cc.setting_sources` | probe | Model turns use `--setting-sources project,local` when restricted mode is inactive. | cx `--ignore-user-config` is broader and is skipped in the [Codex option inventory](../history/adapter-checkpoints/cli-options-2026-12-03.md#12-codex-cli-codex-01730). ag has no equivalent. |
+| `cc.setting_sources` | probe | The standalone probe uses `--setting-sources project,local`. Writable asks use `--setting-sources user`. Non-restricted read-only asks use `--setting-sources=`. | cx `--ignore-user-config` is broader and is skipped in the [Codex option inventory](../history/adapter-checkpoints/cli-options-2026-12-03.md#12-codex-cli-codex-01730). ag has no equivalent. |
 | `cc.restricted` | probe | Eligible read-only asks use `--restricted` (rule below). | cx `-s read-only` and ag `--mode plan` are already used for read-only asks. Neither is a shell-tool removal flag. |
 | `cc.disable_claude_mds` | probe | Model turns set `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`. Lane briefs supply the role instructions. | cx and ag have no equivalent instruction-file switch in the inventory. |
 | `cc.no_session_persistence`, `cx.ephemeral` | probe | Votes use `--no-session-persistence` or `--ephemeral`, respectively. They start fresh and provide no native resume handle. | ag has no equivalent. |
@@ -31,7 +31,7 @@ The restriction applies to cc asks without `--writable` when the recorded class 
 class is `review` and the brief contains the standalone line `READ-ONLY. No tools; answer in chat.` from the
 [inline reviewer packet](../collaboration.md). Matching is case-insensitive. A review that needs Git or pytest
 omits that line and keeps its usual read-only permission policy. The read-only flag alone cannot tell the two
-kinds of review apart. Restricted mode ignores project and local settings, so the two settings-scope switches
+kinds of review apart. Restricted mode ignores user, project and local settings, so the two settings-scope switches
 are never counted together.
 
 The structured verdict schema (#979) has exactly three required fields: `verdict` (`AGREE` or `OBJECT`), `score`

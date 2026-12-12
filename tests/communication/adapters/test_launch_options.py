@@ -13,7 +13,7 @@ import pytest
 from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, profiles
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.common import launch_environment
-from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.process import ProcessResult, check_argv
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import CC, CX
@@ -68,14 +68,26 @@ def test_cx_config_override_argv() -> None:
     assert cx.launch_prefix(options=options) == [
         "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
     ]
-    assert cx.chain_launch_args == ("-c", 'approval_policy="never"')
+    assert cx.chain_launch_args == ("-c", "approval_policy='never'")
     argv = cx.argv("model", "high", "question", writable=True, vendor_session_id="session",
                   options=options, add_dirs=("extra",), web=True)
     assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"] == [
-        'sandbox_mode="workspace-write"', "model_reasoning_effort=high",
-        'sandbox_workspace_write.writable_roots=["extra"]', 'web_search="live"',
+        "sandbox_mode='workspace-write'", "model_reasoning_effort=high",
+        "sandbox_workspace_write.writable_roots=['extra']", "web_search='live'",
         "sandbox_workspace_write.network_access=false",
     ]
+
+
+@pytest.mark.parametrize("session", [None, "session"])
+@pytest.mark.parametrize("web", [False, True])
+def test_cx_argv_passes_cmd_shim_check(monkeypatch: pytest.MonkeyPatch, session: str | None, web: bool) -> None:
+    """#983: when codex.cmd cannot be unwrapped, cmd.exe runs it, so check_argv refuses `"`; cx config uses TOML literals."""
+    cx = SPECS["cx"]
+    monkeypatch.setattr("peerhub.extensions.adapters.process.sys", SimpleNamespace(platform="win32"))
+    options = frozenset({"disable_analytics", "disable_workspace_network"})
+    argv = cx.argv("model", "high", "question", writable=True, vendor_session_id=session, options=options,
+                   add_dirs=(r"D:\lane dir",), web=web)
+    check_argv(["codex.cmd", *cx.launch_prefix(options=options), *cx.chain_launch_args, *argv])
 
 
 @pytest.mark.parametrize("selectors", [["cx.standard"], ["--peer", "cx", "--model", "example"]])
@@ -136,7 +148,7 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     vote = cc.applicable_options(cc_enabled, writable=False, task_class="vote")
     assert vote == cc_enabled - {"setting_sources"}
     review = cc.applicable_options(cc_enabled, writable=False, task_class="review")
-    assert review == cc_enabled - {"restricted", "no_session_persistence"}
+    assert review == cc_enabled - {"restricted", "no_session_persistence", "setting_sources"}
     assert cc.applicable_options(cc_enabled, writable=False, task_class="review", file_only=True) == vote - {"no_session_persistence"}
     writable_review = cc.applicable_options(cc_enabled, writable=True, task_class="review", file_only=True)
     assert writable_review == review - {"no_write_tools"}
@@ -150,7 +162,7 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     start = review_args.index("--disallowedTools") + 1
     assert review_args[start:start + 4] == ["Write", "Edit", "NotebookEdit", "--model"]
     assert cc_args.count("--add-dir") == 2 and "--setting-sources" not in cc_args
-    assert "project,local" in cc.argv(None, None, "p", options=review)
+    assert "--setting-sources=" in review_args
     inherited = {"claude_code_disable_claude_mds": "1"}
     assert launch_environment(cc, inherited, model_turn=True, options=vote)["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert launch_environment(cc, inherited, model_turn=True).keys().isdisjoint(inherited)

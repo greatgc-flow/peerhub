@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from peerhub.extensions.adapters import cli_runtime
+from peerhub.extensions.adapters import cli_runtime, cx, cx_rules
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.cx_rules import (
@@ -32,10 +32,10 @@ def _layout(tmp_path: Path, *, user: str | None = None, project: str | None = No
     return workspace, {"CODEX_HOME": str(home)}
 
 
-def _deliver(monkeypatch, workspace: Path, env: dict[str, str]):
+def _deliver(monkeypatch, workspace: Path, env: dict[str, str], *, writable: bool = False):
     tape = Tape(CX.encode())
     monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
-    target = CliRuntimeTarget("cx", workspace, command=["fake.exe"], env_extra=env)
+    target = CliRuntimeTarget("cx", workspace, command=["fake.exe"], env_extra=env, writable=writable)
     events = list(target.deliver("session", type("R", (), {"body": "question"})(), []))
     return tape.launches[0][0] if tape.launches else None, events, target
 
@@ -44,7 +44,7 @@ def test_allow_only_rules_launch_with_ignore_rules(tmp_path, monkeypatch):
     workspace, env = _layout(tmp_path, user=ALLOW, project=ALLOW)
     check_rules(workspace, env)
     argv, events, target = _deliver(monkeypatch, workspace, env)
-    assert argv is not None and "--ignore-rules" in argv and 'web_search="disabled"' in argv
+    assert argv is not None and "--ignore-rules" in argv and "web_search='disabled'" in argv
     assert "execpolicy_rules" not in events[-1][1]
     assert not [note for note in target.evidence if note["event"] == "execpolicy_rules"]
 
@@ -82,9 +82,20 @@ def test_unreadable_rules_file_refuses(tmp_path, monkeypatch):
         check_rules(workspace, env)
 
 
-def test_env_opt_out_launches_without_ignore_rules_and_says_so(tmp_path, monkeypatch):
-    workspace, env = _layout(tmp_path, user=FORBID)
-    argv, events, target = _deliver(monkeypatch, workspace, {**env, KEEP_RULES_ENV: "1"})
+def test_env_opt_out_launches_without_ignore_rules_and_says_so(monkeypatch):
+    def forbidden_rules(*args):
+        raise RulesRefusal("default.rules has forbidden rules")
+
+    def unexpected_scratch(*args, **kwargs):
+        pytest.fail("the keep-rules test must not allocate real scratch")
+
+    monkeypatch.setattr(cx_rules, "check_rules", forbidden_rules)
+    monkeypatch.setattr(cx, "allocate_ask_scratch", unexpected_scratch)
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", unexpected_scratch)
+    monkeypatch.setattr(CxSpec, "prepare_test_scratch",
+                        lambda self, stack, *, roots, **kwargs: (roots, None, "grant_disabled", None))
+    workspace = Path(__file__).parent
+    argv, events, target = _deliver(monkeypatch, workspace, {KEEP_RULES_ENV: "1"}, writable=True)
     assert argv is not None and "--ignore-rules" not in argv
     assert events[-1][1]["execpolicy_rules"] == {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
     assert [note["status"] for note in target.evidence if note["event"] == "execpolicy_rules"] == ["kept"]
@@ -211,7 +222,7 @@ def test_model_ping_cx_refuses_before_launch_and_honours_keep_rules(tmp_path, mo
     assert launched == [] and observed.cause is not None and "default.rules has forbidden rules" in observed.cause
     monkeypatch.setenv(KEEP_RULES_ENV, "1")
     model_ping.ping_cx("gpt-x", None, workspace, ["codex"], frozenset())
-    assert len(launched) == 1 and "--ignore-rules" not in launched[0] and 'web_search="disabled"' in launched[0]
+    assert len(launched) == 1 and "--ignore-rules" not in launched[0] and "web_search='disabled'" in launched[0]
 
 
 def test_cli_option_probe_cx_refuses_before_launch(tmp_path, monkeypatch):

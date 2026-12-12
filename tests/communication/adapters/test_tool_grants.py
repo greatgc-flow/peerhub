@@ -34,12 +34,12 @@ WORKSPACE = Path(__file__).parent
 @pytest.mark.parametrize("web", [False, True])
 def test_cli_web_argv(session, web):
     cx = SPECS["cx"].argv(None, None, "research", vendor_session_id=session, web=web)
-    live = 'web_search="live"'
+    live = "web_search='live'"
     assert (live in cx) == web
     if web:
         assert cx[cx.index(live) - 1] == "-c"
     assert ("resume" in cx) == (session is not None)
-    assert ('sandbox_mode="read-only"' if session else "read-only") in cx
+    assert ("sandbox_mode='read-only'" if session else "read-only") in cx
 
     cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
     assert cc.count("--allowedTools") == (1 if web else 0) and "--disallowedTools" not in cc
@@ -299,7 +299,7 @@ def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
         record = SimpleNamespace(body="research", stream_id="web", metadata={"web": record_web})
         list(target.deliver(session, record, []))
     queued, requested = launched
-    assert 'web_search="live"' not in queued and 'web_search="live"' in requested
+    assert "web_search='live'" not in queued and "web_search='live'" in requested
     doc["tasks"][0]["web"] = "true"
     with pytest.raises(batch.ManifestError, match="web must be true or false"):
         batch.parse_manifest(doc, base=WORKSPACE, batch_id="web")
@@ -337,7 +337,7 @@ def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
     with pytest.raises(IdempotencyConflictError):
         ask_module.ask(db, "cx", "research", request_id="second", **options)
     fresh, resumed = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
-    assert 'web_search="live"' not in fresh and 'web_search="live"' in resumed and "resume" in resumed
+    assert "web_search='live'" not in fresh and "web_search='live'" in resumed and "resume" in resumed
 
 
 @pytest.mark.parametrize("session", [None, "prior"], ids=["fresh", "resume"])

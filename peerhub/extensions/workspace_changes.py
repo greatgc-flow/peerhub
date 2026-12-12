@@ -17,7 +17,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence, cast
+from typing import Any, Callable, Mapping, Sequence, cast
 
 import psutil
 
@@ -433,7 +433,7 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
     return before[:2] != after[:2]
 
 
-def _changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
+def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
     old, new = before["entries"], after["entries"]
     return {path: _change(old.get(path), new.get(path))
             for path in set(old) | set(new) if _differs(old.get(path), new.get(path))}
@@ -443,11 +443,14 @@ def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:
     """Files whose status or content differ between the two snapshots, with a one-line `summary`."""
     if before is None or after is None:
         return {"status": "unavailable"}
-    changed = _changed_paths(before, after)
+    return change_evidence(changed_paths(before, after), head_changed=before["head"] != after["head"],
+                           partial=before["partial"] or after["partial"])
+
+
+def change_evidence(changed: Mapping[str, str], *, head_changed: bool = False, partial: bool = False) -> dict[str, Any]:
     files = [{"path": path, "change": changed[path]} for path in sorted(changed)]
     result: dict[str, Any] = {"status": "observed", "count": len(files), "files": files[:SHOWN_FILES],
-                              "head_changed": before["head"] != after["head"],
-                              "partial": bool(before["partial"] or after["partial"] or len(files) > SHOWN_FILES)}
+                              "head_changed": head_changed, "partial": partial or len(files) > SHOWN_FILES}
     result["summary"] = summary(result)
     return result
 
@@ -455,7 +458,7 @@ def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:
 def comparison(workspace: str | Path, before: Snapshot, after: Snapshot,
                redact: Callable[[str], str]) -> dict[str, Any]:
     """Bound persisted evidence independently of the immediate ask display."""
-    changed = set(_changed_paths(before, after))
+    changed = set(changed_paths(before, after))
     old_head, new_head = before["head"], after["head"]
     complete = not (before["partial"] or after["partial"])
     if not old_head or not new_head:

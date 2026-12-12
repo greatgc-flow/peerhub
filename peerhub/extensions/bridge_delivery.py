@@ -35,6 +35,7 @@ class BridgeDelivery(BridgeSessions):
     _stream_budget: int | None
     _on_stream_budget: Callable[[], None] | None
     _timeout_policy: dict[str, object] | None
+    before_workspace_metadata: Callable[[str], None] | None = None
     before_workspace_invocation: Callable[[str, int], None] | None = None
     check_workspace_terminal: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
@@ -201,6 +202,8 @@ class BridgeDelivery(BridgeSessions):
                 before_dispatch()
             execution_metadata = getattr(runtime, "execution_metadata", None)
             if callable(execution_metadata):
+                if self.before_workspace_metadata is not None:
+                    self.before_workspace_metadata(did)
                 metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
                 if metadata:
                     self._note(token, did, "execution_metadata", NOT_STARTED, **metadata)
@@ -246,6 +249,7 @@ class BridgeDelivery(BridgeSessions):
             if conn.execute("SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'", (did,)).fetchone():
                 raise TerminalConflictError("selector rejection conflicts with the committed cancellation")
             if row["result_json"] is None and row["result_digest"] is None:
+                self._check_workspace_outcome(did, result)
                 conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=? WHERE delivery_id=?",
                              (session_receipts.dumps(result), json_digest(result, strict=False), did))
                 self._evidence(conn, token.stream_id, token.peer_id, "request_rejected", did, NOT_STARTED, **result)
@@ -527,10 +531,15 @@ class BridgeDelivery(BridgeSessions):
                 detail["worker_exit"] = refusal_payload["worker_exit"]
             if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
                 detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
-            self._check_workspace_outcome(did, detail)
-            self._note(token, did, "refusal_detected", STARTED, **detail)
-            self._fire("bridge.after_refusal_evidence")
-            return self._settle_refusal(token, rec, did, gen, detail)
+            checked = self._check_workspace_outcome(did, detail)
+            if checked is None or checked.get("reason") not in ("workspace_changed", "workspace_check_unavailable"):
+                self._note(token, did, "refusal_detected", STARTED, **detail)
+                self._fire("bridge.after_refusal_evidence")
+                return self._settle_refusal(token, rec, did, gen, detail)
+            for field in ("task_outcome", "refusal_reason", "message", "reset_time", "resets_at"):
+                checked.pop(field, None)
+            self._mark_lost(token, "tainted")
+            have_terminal, terminal = True, checked
         if incomplete is not None:  # settled like a refusal (STARTED, acked, an error and no response); the text stays in the delivery
             detail = {"reason": incomplete["code"], "message": str(incomplete.get("message") or incomplete["code"]),
                       "partial_response": incomplete.get("response")}
@@ -540,7 +549,7 @@ class BridgeDelivery(BridgeSessions):
             self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
             return self._incomplete_result(rec, did, gen, detail)
         if have_terminal:
-            if self.check_workspace_terminal is not None and isinstance(terminal, dict):
+            if not have_refusal and self.check_workspace_terminal is not None and isinstance(terminal, dict):
                 terminal = self.check_workspace_terminal(did, cast(dict[str, Any], terminal))
             mode = getattr(catch_up, "boundary", {}).get("mode")
             provenance = dict(effective_mode="resumed" if mode == "resumed" else "fresh",
@@ -563,12 +572,14 @@ class BridgeDelivery(BridgeSessions):
         self._mark_lost(token, "tainted")
         return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=no_term_detail)
 
-    def _check_workspace_outcome(self, did: str, detail: dict[str, Any]) -> None:
+    def _check_workspace_outcome(self, did: str, detail: dict[str, Any]) -> dict[str, Any] | None:
         if self.check_workspace_terminal is not None:
             checked = self.check_workspace_terminal(did, detail)
             detail["workspace_changes"] = checked["workspace_changes"]
             if "partial_response" not in checked:
                 detail.pop("partial_response", None)
+            return checked
+        return None
 
     def _settle_refusal(self, token: ClaimToken, rec: Record, did: str, gen: int,
                         detail: dict[str, Any]) -> CycleResult:

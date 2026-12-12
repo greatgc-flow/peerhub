@@ -163,7 +163,7 @@ def ping_cx(model: str, effort: str | None, cwd: Path, command: list[str], optio
     except RulesRefusal as exc:
         return Observation(cause=str(exc))
     argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only", *rules,
-            "-c", 'web_search="disabled"']  # #978: no web tool
+            "-c", "web_search='disabled'"]  # #978: no web tool
     if effort:
         argv += ["-c", f"model_reasoning_effort={effort}"]
     proc, timed_out = _turn("cx", command, [*argv, PROMPT], cwd, options)
