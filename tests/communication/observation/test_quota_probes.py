@@ -380,6 +380,69 @@ def test_poll_claude_usage_success_parsing(monkeypatch, used, step, remaining):
     assert obs.evidence.value.remaining_fraction == remaining
     assert obs.evidence.value.remaining_step == step
 
+CLAUDE_2_1_346_USAGE = """\
+You are currently using your subscription to power your Claude Code usage
+
+Current week (all models): 56% used · day 4 of 7 · resets Dec 15, 10pm (Asia/Seoul)
+Current week (Fable): 29% used · resets Dec 15, 10pm (Asia/Seoul)
+
+What's contributing to your usage?
+Approximate · sessions on this machine only · shares overlap
+
+Last 24h · 1366 requests · 31 sessions
+  47%  Check which models your subagents use · share covers whole sessions, not only subagents
+  Top skills: /release-peerhub 1%
+  Top subagents: general-purpose 8%
+"""
+
+
+def test_parse_claude_usage_2_1_346_day_segment_and_no_session_row():
+    from datetime import datetime, timezone
+    from peerhub.extensions.quota_probes.claude import _parse_claude_usage
+
+    rows, complete, tz_error = _parse_claude_usage(CLAUDE_2_1_346_USAGE, datetime(2026, 12, 12, tzinfo=timezone.utc))
+
+    assert tz_error is None and complete
+    assert {r["label"]: r["used_frac"] for r in rows} == {"C-7D": 0.56, "F-7D": 0.29}
+
+
+def test_poll_claude_usage_2_1_346_measures_weekly_and_marks_missing_session_absent(monkeypatch):
+    class FakeProc:
+        pid = 9999
+        returncode = 0
+        def communicate(self, timeout=None):
+            return (CLAUDE_2_1_346_USAGE, "")
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: FakeProc())
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "peerhub.extensions.quota_probes.common._real_binary",
+        lambda _peer, _sys_dir=None: "dummy.exe",
+    )
+
+    res = poll_claude_usage(DummyIdSource(), "inst-1", "prof-1")
+
+    measured = {r.evidence.value.quota_pool_scope: r for r in res if r.evidence.state == EvidenceState.MEASURED}
+    assert set(measured) == {"C-7D", "F-7D"}
+    assert all(r.extra["capture_complete"] is True for r in measured.values())
+    assert [r.extra["pool_scope"] for r in res if r.evidence.state == EvidenceState.ABSENT] == ["C-5H"]
+
+
+@pytest.mark.parametrize("line", [
+    "Current week (all models): 56% used · resets Dec 15, 10pm (Asia/Seoul)",
+    "Current week (all models): 56% used · day 4 of 7 · resets Dec 15, 10pm (Asia/Seoul)",
+    "Current week (all models): 56% used, day 4 of 7, resets Dec 15, 10pm (Asia/Seoul)",
+    "Current week (all models): 56% used resets Dec 15, 10pm (Asia/Seoul)",
+])
+def test_parse_claude_usage_tolerates_extra_segments_before_resets(line):
+    from datetime import datetime, timezone
+    from peerhub.extensions.quota_probes.claude import _parse_claude_usage
+
+    rows, complete, _ = _parse_claude_usage(line, datetime(2026, 12, 12, tzinfo=timezone.utc))
+
+    assert complete and [r["label"] for r in rows] == ["C-7D"]
+
+
 def test_poll_codex_usage_timeout_fail_closed(monkeypatch):
     import time
 

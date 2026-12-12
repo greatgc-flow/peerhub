@@ -123,7 +123,9 @@ def _claude_usage_emit(section: str, used_pct: str | float, reset_text: str, now
 
 # The line grammar matters: a percentage or reset after an unfamiliar heading
 # must never complete the previous known section.
-_INLINE_USAGE = re.compile(r"([^:]+):\s*([^\s%]+)%\s+used(?:\s*[,·|]\s*|\s+)resets?\s+(.+)", re.I)
+# claude 2.1.346 adds segments such as "· day 4 of 7" between "used" and "resets"; they are skipped.
+_INLINE_USAGE = re.compile(
+    r"([^:]+):\s*([^\s%]+)%\s+used(?:\s*[,·|]\s*(?!resets?\b)[^,·|]+)*(?:\s*[,·|]\s*|\s+)resets?\s+(.+)", re.I)
 _USAGE_BAR = re.compile(r"^(?:\[[=#. █▉▊▋▌▍▎▏░▒▓━─■□\-]+\]|[█▉▊▋▌▍▎▏░▒▓━─■□]+)\s*")
 _PERCENT_USED = re.compile(r"([^\s%]+)%\s+used", re.I)
 _RESET_LINE = re.compile(r"resets?\s+(.+)", re.I)
