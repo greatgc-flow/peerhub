@@ -35,14 +35,15 @@ def test_user_deny_is_carried_and_user_allow_is_ignored(settings_path: Path) -> 
 
     for original, payload in zip(baseline, _payloads(), strict=True):
         expected = json.loads(original)
-        expected["permissions"]["deny"] = deny
+        expected["permissions"]["deny"] = [*deny, *expected["permissions"].get("deny", [])]
         assert payload == json.dumps(expected, separators=(",", ":"))
 
 
-def test_absent_settings_adds_no_deny(settings_path: Path) -> None:
+def test_absent_settings_keeps_only_peerhub_denies(settings_path: Path) -> None:
     assert not settings_path.exists()
     absent = _payloads()
-    assert all(json.loads(payload)["permissions"].keys() == {"allow"} for payload in absent)
+    assert json.loads(absent[0])["permissions"]["deny"] == ["write_file(*)"]
+    assert json.loads(absent[1])["permissions"].keys() == {"allow"}
     for settings in ({}, {"permissions": {"allow": ["command(*)"], "deny": []}}):
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
         assert _payloads() == absent

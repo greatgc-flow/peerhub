@@ -195,7 +195,11 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
     status = ("failed_not_started" if delivery["certainty"] == "NOT_STARTED" else "not_executed" if refused
               else stored["reason"] if incomplete else "recovered_terminal")
-    if delivery["certainty"] != "TERMINAL" and stored.get("reason") == "operator_closed":
+    reason = stored.get("reason")
+    if (delivery["certainty"] == "TERMINAL" and "workspace_changes" in stored
+            and isinstance(reason, str) and reason in _READ_ONLY_WORKSPACE_ERRORS):
+        status = reason
+    elif delivery["certainty"] != "TERMINAL" and stored.get("reason") == "operator_closed":
         status = stored["disposition"]
     result = asdict(CycleResult(status, delivery["record_id"], delivery["delivery_id"],
                                delivery["certainty"], delivery["response_record_id"], delivery["session_generation"],
@@ -205,7 +209,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "env_scrubbed", "partial_response", "usage",
-                  "worker_exit", "execpolicy_rules") if key in stored})
+                  "worker_exit", "execpolicy_rules", "workspace_changes") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
@@ -720,19 +724,41 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
         result["scope_breach"] = workspace_changes.scope_breach(result["workspace_changes"], expect_paths)
 
 
+_READ_ONLY_WORKSPACE_ERRORS = {
+    "workspace_changed": "The workspace changed during a read-only ask.",
+    "workspace_check_unavailable": "PeerHub could not verify the Git workspace after a read-only ask.",
+}
+
+
+def _check_read_only_terminal(terminal: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
+    result = dict(terminal, workspace_changes=evidence)
+    if evidence.get("count", 0) > 0 or evidence.get("head_changed"):
+        reason = "workspace_changed"
+    elif evidence.get("reason") == "outside_git_worktree" or (
+            evidence["status"] == "observed" and not evidence.get("partial")):
+        return result
+    else:
+        reason = "workspace_check_unavailable"
+    return dict(result, reason=reason, error={"code": reason, "message": _READ_ONLY_WORKSPACE_ERRORS[reason]},
+                response=None, reply_complete=False)
+
+
 class _WorkspaceEvidence:
-    """One writable invocation's observation window, owned by the ask wrapper."""
+    """One native invocation's observation window, owned by the ask wrapper."""
 
     @classmethod
-    def attach(cls, bridge: Bridge, token: ClaimToken, target: RuntimeTarget) -> _WorkspaceEvidence | None:
+    def attach(cls, bridge: Bridge, token: ClaimToken, target: RuntimeTarget, *, writable: bool) -> _WorkspaceEvidence | None:
         if not isinstance(target, adapters.CliRuntimeTarget):
             return None
-        collector = cls(bridge, token, target)
+        collector = cls(bridge, token, target, writable=writable)
         bridge.before_workspace_invocation = collector.begin
+        if not writable:
+            bridge.check_workspace_terminal = collector.check_terminal
         return collector
 
-    def __init__(self, bridge: Bridge, token: ClaimToken, target: CliRuntimeTarget) -> None:
+    def __init__(self, bridge: Bridge, token: ClaimToken, target: CliRuntimeTarget, *, writable: bool) -> None:
         self.bridge, self.token, self.target = bridge, token, target
+        self.writable = writable
         self.redact = Sanitizer(env_secrets(target.env)).clean
         self.writer = uuid.uuid4().hex
         self.worktrees: list[workspace_changes.Worktree] = []
@@ -741,15 +767,31 @@ class _WorkspaceEvidence:
         self.before_at_s = 0.0
         self.delivery: str | None = None
         self.scope: dict[str, Any] = {}
+        self.outside_git_worktree = False
+        self.receipt: dict[str, Any] | None = None
 
     def _note(self, kind: str, **detail: Any) -> None:
         self.bridge._note(self.token, self.delivery, kind, **self.scope, **detail)  # pyright: ignore[reportPrivateUsage]
 
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
+        self.target.workspace_confirm_tree_exit = False
         self.target.workspace_tree_exited = None
         self.target.workspace_root_exited = True
         self.target.workspace_activity = None
+        if not self.writable:
+            # A read-only ask rejects observed changes regardless of who wrote them.
+            # It needs no writer registration or attribution evidence.
+            self.delivery = delivery
+            try:
+                path = Path(workspace).resolve()
+                self.outside_git_worktree = not any((parent / ".git").exists() for parent in (path, *path.parents))
+                if not self.outside_git_worktree:
+                    self.before = workspace_changes.snapshot(workspace)
+                    self.target.workspace_confirm_tree_exit = self.before is not None
+            except (OSError, RuntimeError):
+                pass
+            return
         # Register every granted Git worktree, including additional writable roots.
         unavailable = False
         alone = False
@@ -797,6 +839,25 @@ class _WorkspaceEvidence:
 
     def finish(self, delivery: object) -> dict[str, Any]:
         unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
+        if not self.writable:
+            if self.receipt is not None and self.delivery == delivery:
+                return self.receipt
+            if self.delivery is None or self.delivery != delivery:
+                return unknown
+            if self.outside_git_worktree:
+                return {"status": "unavailable", "reason": "outside_git_worktree"}
+            if self.before is None or self.target.workspace_tree_exited is not True:
+                return unknown
+            try:
+                receipt = workspace_changes.changes(self.before, workspace_changes.snapshot(self.target.workspace))
+            except (OSError, RuntimeError):
+                return unknown
+            if receipt["status"] != "observed":
+                return unknown
+            for file in receipt["files"]:
+                file["path"] = self.redact(file["path"])
+            receipt["summary"] = workspace_changes.summary(receipt)
+            return receipt
         if (self.delivery is None or self.delivery != delivery or self.primary is None or self.before is None
                 or self.target.workspace_tree_exited is not True):
             return unknown
@@ -817,8 +878,13 @@ class _WorkspaceEvidence:
         except (OSError, RuntimeError, sqlite3.Error, InvocationMarkerError):
             return unknown
 
+    def check_terminal(self, delivery: str, terminal: dict[str, Any]) -> dict[str, Any]:
+        self.receipt = self.finish(delivery)
+        return _check_read_only_terminal(terminal, self.receipt)
+
     def close(self) -> None:
         self.target.workspace_activity = None
+        self.target.workspace_confirm_tree_exit = False
         if not self.target.workspace_root_exited:
             return  # A later writer can reap the registration once its wrapper exits.
         # Root exit ends registration. The comparison itself requires separate process-tree proof.
@@ -1359,10 +1425,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     except Exception:
                         pass  # Advisory collection must not strand the persisted prompt.
 
-            traits = provider_traits(kind)  # a provider with a workspace gets its changes observed after a writable ask
-            observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
+            traits = provider_traits(kind)
+            observe = (runtime is None and getattr(traits, "workspace_access", "none") != "none"
                        and execution_workspace is not None)
-            collector = _WorkspaceEvidence.attach(bridge, token, target) if observe else None
+            collector = _WorkspaceEvidence.attach(bridge, token, target, writable=writable) if observe else None
             spec = SPECS.get(kind) if kind is not None else None
             check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:

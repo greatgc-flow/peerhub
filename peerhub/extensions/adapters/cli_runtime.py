@@ -128,6 +128,7 @@ class CliRuntimeTarget:
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
         self.workspace_activity: Callable[[float], None] | None = None
+        self.workspace_confirm_tree_exit = False
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
         self._account = account
@@ -632,17 +633,16 @@ class CliRuntimeTarget:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
             checkpoint = self._on_timeout_checkpoint
-            if self.workspace_activity is not None:
+            if self.workspace_activity is not None or self.workspace_confirm_tree_exit:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint)
                                 if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS else None,
-                                on_activity=self.workspace_activity)
+                                on_activity=self.workspace_activity, confirm_tree_exit=self.workspace_confirm_tree_exit)
             elif checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
             else:
                 res = proc.wait()
             self.workspace_root_exited = res.returncode is not None
-            if self.workspace_activity is not None:
-                self.workspace_tree_exited = res.tree_exited
+            self.workspace_tree_exited = res.tree_exited
             parser.close()
             finished = True
             if capture is not None:

@@ -125,8 +125,61 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
         assert saved["comparison_complete"] is True and saved["changed_count"] == 1
         assert saved["paths"] == ["edited.txt"] and saved["paths_omitted"] == 0
         assert str(repo) not in raw
-    read_only = ask_mod.ask(db, "cx", "look", workspace=repo, request_id="r1", stream_id="other")
-    assert "workspace_changes" not in read_only  # only writable asks are observed
+
+
+@pytest.mark.parametrize("peer", ["ag", "cc", "cx"])
+@pytest.mark.parametrize("write", [False, True])
+def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    env = {"FAKE_KIND": peer}
+    if write:
+        env["FAKE_WRITE"] = str(repo / "new.txt")
+
+    def target(kind, workspace, **options):
+        assert not options.get("writable", False)
+        return CliRuntimeTarget(kind, workspace, command=[sys.executable, FAKE], timeout_s=120, env_extra=env)
+
+    monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
+    db = repo.parent / "store" / "core.db"
+    options = dict(workspace=repo, request_id="r1")
+    result = ask_mod.ask(db, peer, "look", **options)
+    evidence = result["workspace_changes"]
+    assert evidence["status"] == "observed"
+    assert evidence["files"] == ([{"path": "new.txt", "change": "added"}] if write else [])
+    assert result["status"] == ("workspace_changed" if write else "delivered")
+    if write:
+        assert result["response"] is None and result["error"]["code"] == "workspace_changed"
+
+    (repo / "later.txt").touch()
+    replay = ask_mod.ask(db, peer, "look", **options)
+    assert replay["delivery_id"] == result["delivery_id"]
+    assert replay["status"] == ("workspace_changed" if write else "recovered_terminal")
+    assert replay["workspace_changes"] == evidence and replay["error"] == result["error"]
+
+
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"status": "observed", "count": 0, "partial": False}, None),
+    ({"status": "observed", "count": 0, "head_changed": True}, "workspace_changed"),
+    ({"status": "observed", "count": 1, "partial": True}, "workspace_changed"),
+    ({"status": "observed", "count": 0, "partial": True}, "workspace_check_unavailable"),
+    ({"status": "unavailable", "reason": "interrupted_or_unproven"}, "workspace_check_unavailable"),
+    ({"status": "unavailable", "reason": "outside_git_worktree"}, None),
+])
+def test_read_only_terminal_workspace_policy(evidence, reason) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    terminal = {"response": "answer", "reply_complete": True}
+    result = _check_read_only_terminal(terminal, evidence)
+    assert result["workspace_changes"] == evidence
+    assert result.get("reason") == reason
+    if reason:
+        assert result["error"]["code"] == reason
+        assert result["response"] is None and result["reply_complete"] is False
+    else:
+        assert result["response"] == "answer" and result["reply_complete"] is True
 
 
 def test_writable_ask_still_delivers_when_registration_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

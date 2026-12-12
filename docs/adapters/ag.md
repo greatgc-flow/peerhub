@@ -40,11 +40,10 @@ pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Re
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
 mappings remain explicit; configured availability is not measured availability.
 
-A read-only `ag` ask (no `--writable`) runs in agy's plan mode (`--mode plan`, #512). Plan mode reads files and
-answers, and asks for approval before edits and modifying commands, which a headless run never grants (measured
-2026-11-29: a write request and a shell request both returned a plan, and no file was created). It is a provider
-policy, not an OS sandbox (#140): PeerHub still treats a started ag ask as possibly having effects. `ask --writable`
-adds `--mode accept-edits`. Cached terminal replay remains available without launching the provider. Compatible
+A read-only `ag` ask (no `--writable`) runs in agy's plan mode (`--mode plan`, #512). Agy 1.5.29 wrote files in
+plan mode on 2026-12-12. PeerHub adds a `write_file(*)` deny and checks Git-visible workspace changes before accepting
+a reply. See the [permission rules and comparison scope](../permissions.md#what-peerhub-passes). `ask --writable`
+selects `--mode accept-edits`. Cached terminal replay remains available without launching the provider. Compatible
 native resume uses `--conversation SESSION_ID` for continuing asks by default.
 
 ## Quota pools

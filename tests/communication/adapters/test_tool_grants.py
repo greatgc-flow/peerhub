@@ -14,7 +14,7 @@ from peerhub.cli import ask_receipts
 from peerhub.cli.app import main
 from peerhub.core.store import IdempotencyConflictError
 from peerhub.extensions import ask as ask_module, batch
-from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, ag, cli_runtime
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.adapters.process import ProcessResult
@@ -75,6 +75,17 @@ def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
     assert result["error"]["code"] == "invalid_web_grant"
     assert hint in result["error"]["message"]
     assert not db.exists()
+
+
+@pytest.mark.parametrize("session", [None, "prior"])
+def test_ag_read_only_denies_file_writes(monkeypatch, session):
+    user_denies = ["read_file(private.txt)"]
+    monkeypatch.setattr(ag, "_user_deny_rules", lambda _: user_denies.copy())
+    for writable in (False, True):
+        for argv in (AgSpec().argv(None, None, "task", writable=writable, vendor_session_id=session),
+                     AgSpec.stream_argv(None, None, writable=writable, vendor_session_id=session)):
+            permissions = json.loads(argv[argv.index("--settings") + 1])["permissions"]
+            assert permissions["deny"] == (user_denies if writable else [*user_denies, "write_file(*)"])
 
 
 def test_ag_writable_command_grant():
@@ -177,7 +188,8 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
 def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
     assert argv.count("--settings") == 1
     permissions = json.loads(argv[argv.index("--settings") + 1])
-    assert list(permissions) == ["permissions"] and list(permissions["permissions"]) == ["allow"]
+    assert list(permissions) == ["permissions"]
+    assert permissions["permissions"].keys() <= {"allow", "deny"}
     rules = permissions["permissions"]["allow"]
     prefix = "command(regex:"
     for rule in rules:

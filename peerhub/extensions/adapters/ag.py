@@ -19,8 +19,7 @@ from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
-# #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
-# edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
+# Plan mode is provider policy. The agy 1.5.29 probe observed file writes in plan mode (#996).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
 # Windows command limits are measured in UTF-16 code units. Leave room for the NUL and cmd.exe wrapper syntax.
@@ -256,7 +255,10 @@ def _user_deny_rules(path: Path) -> list[str]:
 def _permission_json(*, writable: bool, web: bool) -> str:
     allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
     permissions = {"allow": allow}
-    if deny := _user_deny_rules(_user_settings_path()):
+    deny = _user_deny_rules(_user_settings_path())
+    if not writable and "write_file(*)" not in deny:
+        deny.append("write_file(*)")
+    if deny:
         permissions["deny"] = deny
     return json.dumps({"permissions": permissions}, separators=(",", ":"))
 

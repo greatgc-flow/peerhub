@@ -36,6 +36,7 @@ class BridgeDelivery(BridgeSessions):
     _on_stream_budget: Callable[[], None] | None
     _timeout_policy: dict[str, object] | None
     before_workspace_invocation: Callable[[str, int], None] | None = None
+    check_workspace_terminal: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     @staticmethod
     def check_preview_claim(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str,
@@ -531,6 +532,8 @@ class BridgeDelivery(BridgeSessions):
             self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
             return self._incomplete_result(rec, did, gen, detail)
         if have_terminal:
+            if self.check_workspace_terminal is not None and isinstance(terminal, dict):
+                terminal = self.check_workspace_terminal(did, cast(dict[str, Any], terminal))
             mode = getattr(catch_up, "boundary", {}).get("mode")
             provenance = dict(effective_mode="resumed" if mode == "resumed" else "fresh",
                               fallback_reason=None if mode == "resumed" else self._fresh_info(token.peer_id, token.stream_id, gen).get("reason"),

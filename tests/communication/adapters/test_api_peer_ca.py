@@ -470,6 +470,7 @@ def test_ask_builds_the_ca_target_for_the_builtin_peer_and_a_registered_peer(tmp
     db = tmp_path / "core.db"
     result = ask(db, "ca", "question", workspace=tmp_path, profile="standard")
     assert result["status"] == "delivered" and result["peer_id"] == "ca"
+    assert "workspace_changes" not in result
     CoreStore(db).register_peer(Peer(peer_id="voter", adapter_ref="ca"))
     assert ask(db, "voter", "question", workspace=tmp_path, profile="ca.effort")["status"] == "delivered"
     assert [launch["body"]["model"] for launch in launches(log)] == [resolve_profile("ca", name, tmp_path)[0]
