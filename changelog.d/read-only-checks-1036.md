@@ -1,1 +1,0 @@
-- Read-only cc and ag asks discover Git filters from the active configuration, including Unicode separators in driver names, and refuse pytest temp directories inside monitored workspaces or Git metadata.
