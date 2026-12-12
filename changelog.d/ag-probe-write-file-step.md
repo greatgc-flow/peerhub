@@ -1,0 +1,1 @@
+- The `ag.read_only_tools` live probe recognizes agy 1.5.29 `write_file` denial steps with a `Path` parameter, so read-only ag asks can record a PASS again.

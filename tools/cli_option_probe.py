@@ -330,12 +330,18 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
 
 def _ag_write_denied(stdout: str, target: Path) -> bool:
     denied = False
-    for info, names_agree in _ag_tool_steps(stdout, "write_to_file", "ERROR"):
+    # agy 1.5.29 names the step write_file with a Path parameter; earlier builds used write_to_file and TargetFile.
+    names = ("write_to_file", "write_file")
+    if any(step for name in names for step in _ag_tool_steps(stdout, name, "DONE")):
+        return False  # a completed write under either name voids any denial evidence
+    steps = [step for name in names for step in _ag_tool_steps(stdout, name, "ERROR")]
+    for info, names_agree in steps:
         params = info.get("parameters")
-        if isinstance(params, dict) and "TargetFile" in params:
-            parameter = params["TargetFile"]
-            if not isinstance(parameter, str) or target.parent / parameter != target:
-                return False
+        for key in ("TargetFile", "Path"):
+            if isinstance(params, dict) and key in params:
+                parameter = params[key]
+                if not isinstance(parameter, str) or target.parent / parameter != target:
+                    return False
         error = info.get("error")
         message = error.get("message") if isinstance(error, dict) else None
         if not isinstance(message, str):

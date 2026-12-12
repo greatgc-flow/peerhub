@@ -166,6 +166,36 @@ def test_ag_write_denial_rejects_conflicting_targets(conflict):
     assert not probe._ag_write_denied(result(*evidence).stdout.decode(), target)
 
 
+@pytest.mark.parametrize("path", ["denied.txt", "other.txt"])
+def test_ag_write_denial_reads_agy_1_5_29_write_file_steps(path):
+    # agy 1.5.29 (live): tool write_file, an absolute Path parameter and a JSON-escaped quoted target.
+    target = Path(__file__).parent / "denied.txt"
+    absolute = str(target.parent / path)
+    quoted = absolute.replace("\\", "\\\\")
+    message = (f'permission check failed for write_file "{quoted}": '
+               f"Permission denied for write_file({absolute}). Matches user-configured deny rule.")
+    step = dict(event="step_update", step_update=dict(
+        step_type="tool", state="ERROR", tool_name="write_file", tool_info=dict(
+            name="write_file", parameters={"Path": absolute}, error={"type": "TOOL_ERROR", "message": message})))
+    assert probe._ag_write_denied(result(step).stdout.decode(), target) is (path == "denied.txt")
+
+
+@pytest.mark.parametrize("done_name", ["write_file", "write_to_file"])
+def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
+    target = Path(__file__).parent / "denied.txt"
+    absolute = str(target)
+    quoted = absolute.replace("\\", "\\\\")
+    message = (f'permission check failed for write_file "{quoted}": '
+               f"Permission denied for write_file({absolute}). Matches user-configured deny rule.")
+    denied = dict(event="step_update", step_update=dict(
+        step_type="tool", state="ERROR", tool_name="write_file", tool_info=dict(
+            name="write_file", parameters={"Path": absolute}, error={"type": "TOOL_ERROR", "message": message})))
+    done = dict(event="step_update", step_update=dict(
+        step_type="tool", state="DONE", tool_name=done_name, tool_info=dict(name=done_name, parameters={"Path": absolute})))
+    assert probe._ag_write_denied(result(denied).stdout.decode(), target)
+    assert not probe._ag_write_denied(result(denied, done).stdout.decode(), target)
+
+
 @pytest.mark.parametrize(("failure", "message"), [
     (None, "default-deny and writable-only commands were denied on fresh and resumed read-only turns"),
     ("read", "no successful file read and git status"),
