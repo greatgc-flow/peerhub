@@ -1,1 +1,0 @@
-- Lesson `parallel-quota`: route by lowest PACE with no fixed peer order; peer names in earlier instructions reflect that day's quota.

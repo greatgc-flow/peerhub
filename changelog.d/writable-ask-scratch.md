@@ -1,2 +1,0 @@
-- Writable cc, ag and cx asks receive a fresh external scratch directory and its absolute path in the prompt (#676).
-- Scratch cleanup pins directory identity and waits for Windows Job Object exit proof. PeerHub retains scratch after POSIX worker launch. Windows scratch requires a local drive, and ag scratch grants block traversal and alternate separators.
