@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[3]
 TOML = tomllib.loads((REPO / "peerhub" / "config_data" / "model-defaults.toml").read_text(encoding="utf-8"))
 PACKAGED = TOML["profiles"]
 API_KINDS = ("ca", "oa", "ga")
+UNBENCHMARKED = ("cx.astra",)  # gpt-6.3-astra replaced the benchmarked gpt-6-astra (#994)
 
 
 @pytest.fixture(autouse=True)
@@ -56,8 +57,8 @@ def test_meta_fields_are_left_out_unless_asked_for(tmp_path):
 def test_packaged_flags():
     for pid, entry in PACKAGED.items():
         kind = pid.split(".", 1)[0]
-        assert entry.get("measurement") == ("unmeasured" if kind in API_KINDS else None), pid
-        assert entry.get("suggest") == (False if pid in ("cc.deepthink", "ag.effort", "cx.deepthink") else None), pid
+        assert entry.get("measurement") == ("unmeasured" if kind in API_KINDS or pid in UNBENCHMARKED else None), pid
+        assert "suggest" not in entry, pid  # #994: the legacy key is ignored, so no packaged profile carries it
     assert PACKAGED["cx.deepthink"]["alias_of"] == "cx.effort" and PACKAGED["cx.deepthink"]["effort_override"] == "high"
     assert not {"alias_of", "effort_override"} & set(PACKAGED["cx.effort"])
 
@@ -66,9 +67,10 @@ def test_packaged_flags_resolve_through_the_loader(tmp_path):
     seen = {item["profile"]: item["fields"] for item in list_profiles(tmp_path, include_meta=True)}
     assert set(seen) == set(PACKAGED)
     for pid, fields in seen.items():
-        assert fields["suggest"]["value"] is (pid not in ("cc.deepthink", "ag.effort", "cx.deepthink")), pid
-        assert fields["measurement"]["value"] == ("unmeasured" if pid.split(".", 1)[0] in API_KINDS else "measured"), pid
-    assert seen["cc.deepthink"]["suggest"] == {"value": False, "source": "packaged"}
+        assert fields["suggest"]["value"] is True, pid
+        assert fields["measurement"]["value"] == (
+            "unmeasured" if pid.split(".", 1)[0] in API_KINDS or pid in UNBENCHMARKED else "measured"), pid
+    assert seen["cc.deepthink"]["suggest"] == {"value": True, "source": "default"}
     assert seen["oa.standard"]["measurement"] == {"value": "unmeasured", "source": "packaged"}
 
 
@@ -143,7 +145,7 @@ def test_an_overlay_can_point_the_alias_at_another_profile(tmp_path, monkeypatch
 def test_alias_resolution_does_not_leak_the_target_card_or_flags(tmp_path, monkeypatch):
     ws = _overlay(tmp_path, monkeypatch, '[profiles."cx.effort"]\nsuggest = false\nmeasurement = "unmeasured"\n')
     fields = inspect_profile("cx.deepthink", ws, include_meta=True)["fields"]
-    assert fields["suggest"]["value"] is False  # its own packaged flag
+    assert fields["suggest"]["value"] is True  # the target's overlay flag is not inherited
     assert fields["measurement"]["value"] == "measured"  # not inherited from the target
     assert inspect_profile("cx.effort", ws, include_meta=True)["fields"]["measurement"]["value"] == "unmeasured"
 
@@ -278,7 +280,7 @@ def test_profile_show_lists_the_four_fields(tmp_path, capsys):
     rows = {line.split()[0]: line for line in out.splitlines()[2:] if line.strip()}
     assert "cx.effort" in rows["alias_of"] and "packaged" in rows["alias_of"]
     assert rows["effort_override"].split()[1] == "high"
-    assert rows["suggest"].split()[1] == "false" and rows["measurement"].split()[1] == "measured"
+    assert rows["suggest"].split()[1] == "true" and rows["measurement"].split()[1] == "measured"
     assert main(["profile", "show", "cx.standard", "--workspace", str(tmp_path)]) == 0
     rows = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()[2:] if line.strip()}
     assert rows["suggest"].split()[1] == "true" and "(unset)" in rows["alias_of"] and "default" in rows["alias_of"]
@@ -287,7 +289,7 @@ def test_profile_show_lists_the_four_fields(tmp_path, capsys):
 def test_profile_json_carries_the_fields(tmp_path, capsys):
     assert main(["profile", "list", "--workspace", str(tmp_path), "--format", "json"]) == 0
     listed = {p["profile"]: p["fields"] for p in json.loads(capsys.readouterr().out)["profiles"]}
-    assert listed["cx.deepthink"]["alias_of"]["value"] == "cx.effort" and listed["ag.effort"]["suggest"]["value"] is False
+    assert listed["cx.deepthink"]["alias_of"]["value"] == "cx.effort" and listed["ag.effort"]["suggest"]["value"] is True
     assert listed["ga.standard"]["measurement"]["value"] == "unmeasured"
     assert main(["profile", "show", "oa.standard", "--workspace", str(tmp_path), "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["fields"]["measurement"]["value"] == "unmeasured"

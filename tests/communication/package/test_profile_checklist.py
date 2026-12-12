@@ -119,6 +119,17 @@ def test_december_2_lead_pings_distinguish_deliveries_from_3p_refusal():
     assert '`RESOURCE_EXHAUSTED` (429), "Third-party quota reached"' in note
 
 
+def test_profile_composition_994():
+    profiles = PACKAGED["profiles"]
+    assert all("X-5H" not in p.get("pools", ()) for pid, p in profiles.items() if pid.startswith("cx."))
+    assert "C-5H" in profiles["cc.fable"]["pools"]
+    assert profiles["ag.neon"].get("top_tier") is True and "top_tier" not in profiles["ag.hydrogen"]
+    assert profiles["cx.astra"]["measurement"] == "unmeasured"
+    assert profiles["ag.sonnet"]["fallback"] == "ag.effort"
+    assert "code review" not in profiles["cc.standard"]["avoid_for"]
+    assert not any("suggest" in p for p in profiles.values())
+
+
 def test_packaged_provider_optional_pool_fallbacks(packaged_profiles):
     invalid, _ = profile_stats.fallback_findings(list(packaged_profiles.values()))
     assert not invalid, invalid
