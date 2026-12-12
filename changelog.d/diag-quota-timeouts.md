@@ -1,0 +1,1 @@
+- `peerhub diag --plan` shows why quota probes failed and keeps the last pool readings at their original age when a probe is delayed by load (#1016).
