@@ -6,16 +6,21 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from peerhub.extensions import workspace_changes
+from peerhub.extensions.adapters import ag_transport
+from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from tests.communication.helpers import READ_ONLY_HOST
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+REAL_AG_DETECT = ag_transport._detect_ag_transport
+REAL_SETTINGS_VERSION = CliRuntimeTarget._settings_cli_version
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -131,8 +136,10 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
 
 @pytest.mark.parametrize("peer", ["ag", "cc", "cx"])
 @pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("store_in_checkout", [False, True])
 @READ_ONLY_HOST
-def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool) -> None:
+def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool,
+                                                                store_in_checkout: bool) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import CliRuntimeTarget, ag
     from tests.communication.adapters.conftest import FAKE
@@ -147,7 +154,7 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
 
     monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
-    db = repo.parent / "store" / "core.db"
+    db = (repo / ".peerhub" if store_in_checkout else repo.parent / "store") / "core.db"
     options = dict(workspace=repo, request_id="r1")
     result = ask_mod.ask(db, peer, "look", **options)
     evidence = result["workspace_changes"]
@@ -194,11 +201,12 @@ def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -
     old = {"head": None, "entries": {}, "partial": False}
     new = {"head": None, "entries": {"ignored.txt": ("?", "added", False)}, "partial": False}
     samples = iter((old, new))
-    tree = SimpleNamespace(snapshot=lambda: next(samples))
+    tree = SimpleNamespace(paths=(), snapshot=lambda: next(samples))
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
-    target = SimpleNamespace(workspace=".", add_dirs=(), env={})
-    collector = ask_mod._WorkspaceEvidence(None, None, target, writable=False)
+    target = SimpleNamespace(workspace=".", add_dirs=(), env={}, workspace_before_release=None)
+    bridge = SimpleNamespace(claims=SimpleNamespace(db_path="core.db"))
+    collector = ask_mod._WorkspaceEvidence(bridge, None, target, writable=False)
     collector.begin("delivery", 1)
     collector.begin("delivery", 2)
     assert collector.finish("delivery")["status"] == "unavailable"
@@ -231,6 +239,172 @@ def test_read_only_workspace_check_withholds_incomplete_reply() -> None:
     partial = {"reason": "truncated", "partial_response": "provider text"}
     BridgeDelivery._check_workspace_outcome(bridge, "delivery", partial)
     assert partial == {"reason": "truncated", "workspace_changes": evidence}
+
+
+def test_read_only_ask_rejects_an_injected_writable_target(monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    runtime = CliRuntimeTarget("cx", Path.cwd(), command=["must-not-run"], writable=True)
+    dispatch = Mock(side_effect=AssertionError("reached dispatch checks with a mismatched grant"))
+    monkeypatch.setattr("peerhub.extensions.dispatch_policy.check_dispatch", dispatch)
+    with pytest.raises(PrespawnError, match="write grant"):
+        ask_mod.ask(Path.cwd() / "must-not-open.db", "cx", "look", writable=False, runtime=runtime)
+    dispatch.assert_not_called()
+
+
+def _workspace_delivery():
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = Mock(spec=BridgeDelivery)
+    conn = Mock()
+    bridge.claims = Mock(fenced=Mock(return_value=nullcontext(conn)), assert_current=Mock())
+    bridge.caller = bridge._stream_budget = bridge._timeout_policy = None
+    bridge._gate.return_value = None
+    bridge._fresh_info.return_value = {}
+    bridge._mark_invocation.return_value = 1
+    bridge._finalize.return_value = SimpleNamespace(response_record_id=None)
+    bridge._check_workspace_outcome.side_effect = lambda *args: BridgeDelivery._check_workspace_outcome(bridge, *args)
+    return bridge
+
+
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}, "workspace_changed"),
+    ({"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN, "partial": True},
+     "workspace_check_unavailable"),
+], ids=["changed", "partial"])
+def test_workspace_change_supersedes_provider_refusal(evidence, reason) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    bridge.before_workspace_invocation = None
+    bridge.check_workspace_terminal = lambda _, detail: _check_read_only_terminal(detail, evidence)
+    runtime = SimpleNamespace(runtime_kind="cx", deliver=lambda *_: iter((
+        ("started", "exec"), ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
+                                         "message": "Quota exhausted", "reset_time": "1h"}),
+    )))
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, SimpleNamespace(peer_id="cx", stream_id="stream"), runtime,
+                                    SimpleNamespace(record_id="record"), "delivery", "session", 1, [], None, cleanup)
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["reason"] == payload["error"]["code"] == reason
+    assert payload["workspace_changes"] == evidence
+    assert payload["response"] is None
+    assert not {"task_outcome", "refusal_reason", "message", "reset_time", "resets_at"} & payload.keys()
+    bridge._settle_refusal.assert_not_called()
+
+
+@pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation",
+                                      "cc-probe-store", "ag-probe-store", "probe-and-turn"])
+def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mutation) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    db = ".peerhub/core.db"
+    tracked = ".peerhub/tracked.txt"
+    bridge.caller = {}
+    bridge.claims.db_path = str(Path.cwd() / db)
+    contents = {db: "before delivery", tracked: "tracked content"}
+
+    tree = workspace_changes.ReadOnlyWorkspace((("", Path.cwd()),), frozenset())
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", lambda _: {
+        "head": None, "entries": {path: ("?", value, False) for path, value in contents.items()}, "partial": False,
+    })
+    bridge._note.side_effect = lambda *_args, **_kw: contents.update({db + "-wal": "launch recorded"})
+    bridge._transition_in.side_effect = lambda *_args, **_kw: contents.update({db: "start recorded", db + "-shm": "index"})
+    kind = "ag" if mutation in ("continuation", "ag-probe-store") else "cc"
+    runtime = CliRuntimeTarget(kind, Path.cwd(), command=[sys.executable, "mock-provider"],
+                               env_unset=[ag_transport.AG_TRANSPORT_ENV])
+
+    def probe(_base, flags, **_kwargs):
+        if mutation in ("cc-probe-store", "ag-probe-store"):
+            contents[db] = "edited by probe"
+        else:
+            contents[tracked] = "edited by version probe"
+        return SimpleNamespace(**dict.fromkeys((*common.PROBE_TIMEOUT_FLAGS, "aborted", "stdout_truncated",
+                                                "output_truncated"), False), returncode=0, tree_exited=True,
+                               stdout=b"2.1.350" if flags == ["--version"] else b"--input-format stream-json",
+                               stderr=b"")
+
+    monkeypatch.setattr(common, "probe_cli", probe)
+    monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_AG_DETECT)
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", REAL_SETTINGS_VERSION)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda argv, **_: SimpleNamespace(
+        start=lambda **_: None, release_launch=lambda: None, wait=lambda: probe(argv[:-1], argv[-1:]),
+    ))
+
+    def supervised(_session, _record, _catch_up, publish):
+        if mutation in ("version-probe", "cc-probe-store", "probe-and-turn"):
+            assert runtime._settings_cli_version(runtime._base(), runtime.env, runtime._san) == "2.1.350"
+        publish({})
+        yield ("started", "exec")
+        before_release = getattr(runtime, "workspace_before_release", None)
+        if before_release is not None:
+            before_release()
+        if mutation in ("store", "probe-and-turn"):
+            contents[db] = "edited by the peer"
+        runtime.workspace_tree_exited = True
+        after_exit = getattr(runtime, "workspace_after_exit", None)
+        if after_exit is not None:
+            after_exit()
+        if mutation == "continuation":
+            assert before_release is not None and after_exit is not None
+            before_release()
+            contents[db] = "edited by the continued turn"
+            after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime, "deliver_supervised", supervised)
+    token = SimpleNamespace(peer_id=kind, stream_id="stream")
+    ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
+    if mutation == "ag-probe-store":
+        # Bridge collects execution metadata before taking the delivery baseline.
+        assert runtime.execution_metadata(renew=lambda: contents.update({db: "renewed"}))["ag_transport"] == "stream"
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
+                                    "delivery", "session", 1, [], None, cleanup)
+    payload = bridge._finalize.call_args.args[2]
+    changed = {"none": [], "store": [db], "version-probe": [tracked], "continuation": [db],
+               "cc-probe-store": [db], "ag-probe-store": [db], "probe-and-turn": [db, tracked]}[mutation]
+    assert payload["workspace_changes"]["count"] == len(changed)
+    assert payload["workspace_changes"]["files"] == [{"path": path, "change": "modified"} for path in changed]
+    assert payload["response"] == (None if changed else "answer")
+
+
+@READ_ONLY_HOST
+def test_read_only_ag_probe_edits_survive_request_rejection(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_errors import SessionNotFoundError
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(Bridge, "_resolve_session", Mock(side_effect=SessionNotFoundError("Session not found.")))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    db = repo.parent / "store" / "core.db"
+    options = dict(runtime=runtime, workspace=repo, request_id="probe-rejection")
+
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["error"]["code"]) == ("failed_not_started", "session_not_found")
+    assert result["workspace_changes"]["files"] == [{"path": "probe.txt", "change": "added"}]
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert replay["workspace_changes"] == result["workspace_changes"]
+    runtime.execution_metadata.assert_called_once()
 
 
 @pytest.mark.parametrize("terminated", [True, False])

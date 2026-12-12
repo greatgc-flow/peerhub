@@ -1,0 +1,1 @@
+- Read-only asks distinguish PeerHub's checkout-store writes from peer writes, reject mismatched grants on injected CLI runtimes, and preserve workspace-change failures when the provider reports a refusal.

@@ -208,8 +208,7 @@ def ask_entry(tmp_path, monkeypatch):
 
         monkeypatch.setattr(ask, "ask", ask_with_runtime if use_override else real_ask)
         # Writable: `deliver` is mocked, so no contained process can prove a read-only ask left the workspace alone.
-        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json",
-                     *(() if use_override else ("--writable",))])
+        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json", "--writable"])
 
     return db, override_root, run, starts
 

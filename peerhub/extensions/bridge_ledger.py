@@ -33,7 +33,8 @@ from peerhub._reply_completeness import (
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.bridge_claims import (
-    JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot, serialize_terminal_result,
+    JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError,
+    open_ask_snapshot, read_snapshot, serialize_terminal_result,
 )
 from peerhub.extensions.bridge_control import BUILTIN_PEER_MARKS, MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, BridgeControl
 from peerhub.extensions.bridge_errors import (
@@ -678,7 +679,8 @@ class BridgeLedger(BridgeControl):
         generation, stream, peer, delivery, invocation = binding
         if (db.resolve().parent / "workspace.generation").read_text(encoding="utf-8") != generation:
             return False
-        with read_snapshot(db) as conn:
+        # The observer can run while the caller verifies the stopped tree's workspace.
+        with closing(open_ask_snapshot(db.resolve())) as conn:
             # Observe settled deliveries after lease expiry as well.
             row = cls.claim_activity(conn, generation, -math.inf, scope=(stream, peer)).fetchone()
             return (row is not None and (row["delivery_id"], row["invocation_no"]) == (delivery, invocation)

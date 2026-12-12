@@ -607,8 +607,9 @@ def parse_cli_version(text: str) -> CliVersion:
 
 
 def run_version_probe(base: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
-                      max_bytes: int, san: Sanitizer | None = None) -> CliVersion:
-    result = probe_cli(base, ["--version"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=max_bytes)
+                      max_bytes: int, san: Sanitizer | None = None,
+                      probe: Callable[..., ProcessResult] | None = None) -> CliVersion:
+    result = (probe or probe_cli)(base, ["--version"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=max_bytes)
     for flag in (*PROBE_TIMEOUT_FLAGS, "aborted", "stdout_truncated", "output_truncated"):
         if getattr(result, flag):
             return CliVersion(failure=flag, timeout_s=timeout_s if flag in PROBE_TIMEOUT_FLAGS else None)

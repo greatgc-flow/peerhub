@@ -26,6 +26,7 @@ from peerhub.extensions.usage_normalization import unknown_usage
 from peerhub.extensions.ask import ask
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
 from tests.communication.bridge_helpers import bseed, sql
+from tests.communication.helpers import READ_ONLY_HOST
 from tests.communication.test_provider_refusal import AG_QUOTA_EXIT_3_OUTPUT as Q_STDERR
 
 PY = sys.executable
@@ -971,10 +972,10 @@ def test_20_no_relaunch_after_one_launch(kit, bridge_h, monkeypatch, tmp_path, n
     assert bridge_h.delivery_cycle("b", "s", target).status in ("blocked_uncertain", "idle")
     assert kit.launches == 1
     db = tmp_path / "askdb" / "peerhub.db"
-    once = ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target)
+    once = ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
     assert once["status"] in ("uncertain", "delivered")
     assert kit.launches == 2
-    ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target)
+    ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
     assert kit.launches == 2
 
 
@@ -1191,9 +1192,9 @@ def test_d_b_unknown_step_type_with_success_is_delivered_and_named_in_the_eviden
     assert telemetry["usage"]["coverage"] == {"state": "UNKNOWN", "reason": "unknown_step_type"}
     assert bridge_h.bridge.delivery_details(result.delivery_id)["ag_stream_validation"] == expected
     db = tmp_path / "askdb" / "peerhub.db"
-    first = ask(db, "ag", "unknown step", stream_id="r", request_id="r1", runtime=kit.replay(stream))
+    first = ask(db, "ag", "unknown step", stream_id="r", request_id="r1", runtime=kit.replay(stream), writable=True)
     assert (first["status"], first["ag_stream_validation"]) == ("delivered", expected)
-    again = ask(db, "ag", "unknown step", stream_id="r", request_id="r1", runtime=kit.replay(stream))
+    again = ask(db, "ag", "unknown step", stream_id="r", request_id="r1", runtime=kit.replay(stream), writable=True)
     assert (again["status"], again["ag_stream_validation"]) == ("recovered_terminal", expected)
     assert kit.launches == 3
 
@@ -1544,6 +1545,20 @@ def test_ag_nonempty_denied_action_receipt(kit, tmp_path, monkeypatch, capsys, s
 def _read_only_ws(kit) -> None:
     """Read-only asks fail closed without a verifiable Git worktree for the workspace."""
     subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
+
+
+@READ_ONLY_HOST
+def test_ag_read_only_first_turn_edit_blocks_continuation(kit, tmp_path, monkeypatch, capsys):
+    _read_only_ws(kit)
+    monkeypatch.setenv("FAKE_WRITE", str(kit.ws / "work.txt"))
+    stdout = _stdout(_command_denial_events("gh issue view 1"), True)
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, stdout, True)
+
+    assert main([*argv, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert kit.launches == 1
+    assert (result["status"], result["response"]) == ("workspace_changed", None)
+    assert result["workspace_changes"]["files"] == [{"path": "work.txt", "change": "added"}]
 
 
 @TRANSPORTS
