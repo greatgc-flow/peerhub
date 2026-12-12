@@ -1,0 +1,1 @@
+- Preserve read-only workspace changes made before provider release, and fail workspace verification when a provider refusal leaves the workspace unverified.

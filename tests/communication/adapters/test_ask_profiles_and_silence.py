@@ -169,10 +169,10 @@ def test_silence_timeout_is_uncertain_and_cannot_replay(tmp_path):
                                env_extra={"FAKE_KIND": "cx", "FAKE_MODE": "hang", "FAKE_LOG": str(log)},
                                writable=True)  # not about read-only; the workspace holds the store
     db = tmp_path / "core.db"
-    first = ask(db, "cx", "question", request_id="one", runtime=runtime)
+    first = ask(db, "cx", "question", request_id="one", writable=True, runtime=runtime)
     assert first["status"] == "uncertain" and first["certainty"] == "STARTED"
     assert first["response"] is None
-    assert ask(db, "cx", "question", request_id="one", runtime=runtime)["status"] == "blocked_uncertain"
+    assert ask(db, "cx", "question", request_id="one", writable=True, runtime=runtime)["status"] == "blocked_uncertain"
     assert len(calls(log)) == 1
     assert CoreStore(db).get_offset("cx", first["stream_id"]).read_through_position == 0
 
