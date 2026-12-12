@@ -9,6 +9,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -20,7 +21,12 @@ from peerhub.extensions.adapters import ag, cc
 from peerhub.extensions.adapters.common import json_lines, launch_environment
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.process import ProcessResult, run_bounded
-from peerhub.extensions.adapters.profiles import launch_option_states, launch_probe_path, read_launch_probe_results
+from peerhub.extensions.adapters.profiles import (
+    enabled_launch_options,
+    launch_option_states,
+    launch_probe_path,
+    read_launch_probe_results,
+)
 from peerhub.extensions.adapters.registry import SPECS, resolve_binary
 from peerhub.extensions.adapters.structured import verdict_frame, write_schema
 
@@ -29,28 +35,47 @@ PONG = "Reply with exactly PONG."
 PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 
 
-def _launch(peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = False,
+def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
             config: tuple[str, ...] = (), env: dict[str, str] | None = None,
-            schema: Path | None = None) -> ProcessResult:
+            schema: Path | None = None, add_dirs: tuple[str, ...] = ()) -> ProcessResult:
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
         raise ValueError("CLI not found")
-    inherited = frozenset(name for name, state in launch_option_states(peer, Path.cwd()).items()
-                          if state == "on" and f"{peer}.{name}" not in PROBES)
-    options = spec.applicable_options(inherited, writable=writable, task_class=None) | {option}
+    if option is None:
+        inherited = enabled_launch_options(peer, cwd)
+        if add_dirs and "add_dir" not in inherited:
+            raise ValueError("--add-dir is disabled")
+    else:
+        inherited = frozenset(name for name, state in launch_option_states(peer, Path.cwd()).items()
+                              if state == "on" and f"{peer}.{name}" not in PROBES)
+    options = spec.applicable_options(inherited, writable=writable, task_class=None)
+    if option is not None:
+        options |= {option}
     if isinstance(spec, CxSpec):  # #978: same execpolicy guard as cx asks (RulesRefusal is a ValueError -> FAIL)
         options |= spec.execpolicy_options(str(cwd), os.environ if env is None else env)[0]
-    turn = spec.argv(None, None, prompt, writable, options=options)
-    if schema is not None:
-        turn = spec.structured_turn(turn, schema)
     payload = prompt.encode("utf-8") if spec.stdin_prompt else None
-    if peer == "ag":
-        turn = ag.AgSpec.stream_argv(None, None, writable, options=options)
-        payload = ag.encode_user_line(prompt)
     child = launch_environment(spec, os.environ if env is None else env, model_turn=True, options=options)
-    result = run_bounded([*base, *spec.launch_prefix(options=options), *config, *turn], stdin=payload,
-                         cwd=str(cwd), env=child, timeout_s=TIMEOUT_S, max_bytes=1_000_000)
+    with ExitStack() as invocation:
+        prefix = [*base, *spec.launch_prefix(options=options), *config]
+        if peer == "ag" and option is None:
+            settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
+                                                 note=lambda *args, **kwargs: None)
+            argv = ag.AgSpec.turn_argv(None, None, None, writable, None, options=options, add_dirs=add_dirs,
+                                       web=False, base=prefix, settings_path=settings_path)
+        elif peer == "ag":
+            argv = [*prefix, *ag.AgSpec.stream_argv(None, None, writable, options=options, add_dirs=add_dirs)]
+        else:
+            if option is None and (settings := spec.launch_settings(writable=writable)) is not None:
+                folder = Path(invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-grant-")))
+                path = folder / "settings.json"
+                path.write_text(json.dumps(settings), encoding="ascii")
+                prefix += ["--settings", str(path)]
+            turn = spec.argv(None, None, prompt, writable, options=options, add_dirs=add_dirs)
+            argv = [*prefix, *(spec.structured_turn(turn, schema) if schema is not None else turn)]
+        if peer == "ag":
+            payload = ag.encode_user_line(prompt)
+        result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S, max_bytes=1_000_000)
     if result.timed_out or result.silence_timed_out or result.drain_timed_out:
         raise ValueError("CLI timed out")
     if result.output_truncated or result.stdout_truncated or result.output_exceeded:

@@ -1,0 +1,1 @@
+- Add `python -m tools.grant_conformance_probe --live` to compare cc, cx and ag grants with the #676 baseline matrix using disposable Git fixtures and tool evidence.
