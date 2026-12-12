@@ -1,0 +1,1 @@
+- Read-only cx asks explain before dispatch that Codex `--add-dir` grants writable roots and direct callers to a single `--workspace` or a read-only cc or ag ask for multiple roots. The read-only cx TOOLS line gives the same guidance (#1011).

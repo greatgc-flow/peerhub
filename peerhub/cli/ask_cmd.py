@@ -636,13 +636,12 @@ def run_ask(args: argparse.Namespace) -> int:
             except sqlite3.DatabaseError:
                 # A qualified profile can establish a denial while the registry is unavailable.
                 kind, separator, profile_name = (args.profile or "").partition(".")
-                if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].add_dir_needs_write):
+                if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].read_only_add_dir_error):
                     raise
         spec = SPECS.get(kind) if kind else None
-        if readonly_roots and spec is not None and spec.add_dir_needs_write:
-            message = f"--add-dir needs a writable {kind} ask"
+        if readonly_roots and spec is not None and (message := spec.read_only_add_dir_error):
             report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
-                             action=f"{message}; remove --add-dir for a read-only ask", provider_kind=kind)
+                             action=message, provider_kind=kind)
             return INVALID_ARGUMENTS_EXIT
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
