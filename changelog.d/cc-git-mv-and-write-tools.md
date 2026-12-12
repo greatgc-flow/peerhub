@@ -1,0 +1,2 @@
+- Writable cc asks may move tracked files with `git mv` and workspace-relative paths, because Claude Code 2.1.340 and later deny a headless `mv` without an allow rule. The existing path denies still apply, and the TOOLS line says that Bash `mv` is denied (#980).
+- Read-only cc asks pass `--disallowedTools Write Edit NotebookEdit` as defense in depth once the new `cc.no_write_tools` launch option passes its live probe (`python -m tools.cli_option_probe --live --only cc.no_write_tools`). Removed tools are never offered, so `denied_actions` stay unchanged (#981).

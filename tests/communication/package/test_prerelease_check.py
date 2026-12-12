@@ -1,0 +1,104 @@
+"""Pin the read-only pre-release review report with a fake tools.cli_surface."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tools import cli_surface, prerelease_check
+from tools.prerelease_check import Report, SurfaceRun
+
+pytestmark = pytest.mark.package
+
+CHECK_OUTPUT = (
+    "cx: version 0.176.0 -> 0.177.1\n"
+    "cx exec: help changed\n"
+    "cx exec: - flag --sandbox <MODE>\n"
+    "cx exec: + flag --web-search\n"
+    "USED-BY\n"
+    "cx exec: - flag --sandbox <MODE> (peerhub/extensions/adapters/cx.py)\n"
+)
+
+
+def test_cli_surface_check_and_status_are_reused_with_used_by_impacts(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_main(argv: list[str]) -> int:
+        calls.append(argv)
+        print(CHECK_OUTPUT if argv == ["check"] else "cx: version 0.176.0 -> 0.177.1", end="\n")
+        return 1
+
+    monkeypatch.setattr(cli_surface, "main", fake_main)
+    status, check = (prerelease_check.run_cli_surface(command) for command in ("status", "check"))
+    assert calls == [["status"], ["check"]]
+    assert status.result == "changed" and status.changes == ["cx: version 0.176.0 -> 0.177.1"]
+    assert check.changes[-1] == "cx exec: + flag --web-search"
+    assert check.used_by == ["cx exec: - flag --sandbox <MODE> (peerhub/extensions/adapters/cx.py)"]
+
+    text = prerelease_check.render(_report(cli_surface=[status, check]))
+    assert "| `python -m tools.cli_surface check` | changed |" in text
+    assert "```text\ncx: version 0.176.0 -> 0.177.1\ncx exec: help changed\n" in text
+    assert "- cx exec: - flag --sandbox <MODE> (peerhub/extensions/adapters/cx.py)" in text
+    assert "python -m tools.cli_surface update" in text
+
+    unused = SurfaceRun("check", 1, ("cc (root): help changed", "USED-BY", "(no matching adapter or profile tokens)"))
+    assert unused.used_by == [] and "- none (no changed token" in prerelease_check.render(_report(cli_surface=[unused]))
+    failed = SurfaceRun("check", 2, ("cli_surface: ag: executable not found",))
+    assert "| scan error (exit 2) |" in prerelease_check.render(_report(cli_surface=[failed]))
+
+
+def _report(**changes: object) -> Report:
+    values: dict[str, object] = dict(
+        version="1.2.3", since="v1.2.2", head="a" * 40, generated="2026-12-12T00:00:00+00:00",
+        versions=[("cc", "2.1.345", "2.1.340", "drift"), ("ag", None, "1.0.0", "CLI not found")],
+        cli_surface=[SurfaceRun("status", 0, ()), SurfaceRun("check", 0, ())],
+        surface=[("help/ask.txt", "changed", "-a\n+b\n")], sources=["peerhub/cli/ask_cmd.py"],
+        fragments=[("977-checklist.md", "- Added a check.")], probes=[("cc.restricted", "PASS", "2026-12-01", "PONG | ok")])
+    values.update(changes)
+    return Report(**values)  # pyright: ignore[reportArgumentType]
+
+
+def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
+    text = prerelease_check.render(_report())
+    assert "Version: 1.2.3\nSince: v1.2.2\n" in text
+    assert "| cc | 2.1.345 | 2.1.340 | drift |" in text and "| ag | UNKNOWN | 1.0.0 | CLI not found |" in text
+    assert "| `python -m tools.cli_surface status` | unchanged |" in text and "USED-BY impacts" not in text
+    assert "| help/ask.txt | changed |" in text and "`peerhub/cli/ask_cmd.py`" in text
+    assert "- `977-checklist.md`: - Added a check." in text
+    assert "| cc.restricted | PASS | 2026-12-01 | PONG \\| ok |" in text
+    boxes = re.findall(r"^- \[ \] ([\w-]+):", text, re.MULTILINE)
+    assert boxes == [key for key, _, _ in prerelease_check.JUDGMENT_ITEMS]
+    assert "(sign-off: lead + one independent peer)" in text
+    assert prerelease_check.signoff_errors(text, "1.2.3") == [f"judgment item {key} is not ticked" for key in boxes]
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [x] "), "1.2.3") == []
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [X] "), "1.2.4") == ["report is for version 1.2.3, not 1.2.4"]
+
+    empty = prerelease_check.render(_report(surface=None, sources=[], fragments=[], probes=[]))
+    assert "No golden CLI snapshot at v1.2.2" in empty and "Changed CLI and guidance sources: none" in empty
+    assert "## 4. Pending changelog fragments\n\nNone." in empty and "cli_option_probe --live" in empty
+    assert "No help or explain output changed." in prerelease_check.render(_report(surface=[]))
+
+
+def test_surface_diff_and_offline_collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rows = prerelease_check.surface_diff({"help/a.txt": "x\n", "help/gone.txt": "y\n", "help/same.txt": "z\n"},
+                                         {"help/a.txt": "x2\n", "help/new.txt": "n\n", "help/same.txt": "z\n"})
+    assert [(name, status) for name, status, _ in rows] == [
+        ("help/a.txt", "changed"), ("help/gone.txt", "removed"), ("help/new.txt", "added")]
+
+    from tools import cli_snapshot
+    (tmp_path / "changelog.d").mkdir()
+    (tmp_path / "changelog.d" / "1-x.md").write_text("- Note.\n", encoding="utf-8")
+    monkeypatch.setattr(prerelease_check, "golden_at", lambda root, tag: {"help/a.txt": "x\n"})
+    monkeypatch.setattr(prerelease_check, "git", lambda root, *args, **kw: b"HEADSHA\n" if args[0] == "rev-parse" else b"")
+    monkeypatch.setattr(prerelease_check, "launch_probes", lambda: [])
+    monkeypatch.setattr(cli_snapshot, "capture", lambda: {"help/a.txt": "x\n"})
+
+    def forbidden(_command: str) -> SurfaceRun:
+        raise AssertionError("offline collection ran a provider CLI")
+
+    report = prerelease_check.collect(tmp_path, "v1.0.0", "1.0.1", offline=True, surface_runner=forbidden)
+    assert report.head == "HEADSHA" and report.surface == [] and report.fragments == [("1-x.md", "- Note.")]
+    assert [(run.command, run.result) for run in report.cli_surface] == [
+        ("status", "not run (--offline)"), ("check", "not run (--offline)")]
+    assert all(result == "offline" for *_, result in report.versions)

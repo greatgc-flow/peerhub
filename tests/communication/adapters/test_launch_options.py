@@ -18,7 +18,7 @@ from tests.communication.adapters.test_native_resume_adapters import CC, CX
 
 WORKSPACE = Path(__file__).parent
 PROBE_OPTIONS = {
-    "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence"},
+    "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence", "no_write_tools"},
     "cx": {"ephemeral", "bounded_retries"},
     "ag": {"sandbox_read_only", "sandbox_writable"},
 }
@@ -134,9 +134,17 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     review = cc.applicable_options(cc_enabled, writable=False, task_class="review")
     assert review == cc_enabled - {"restricted", "no_session_persistence"}
     assert cc.applicable_options(cc_enabled, writable=False, task_class="review", file_only=True) == vote - {"no_session_persistence"}
-    assert cc.applicable_options(cc_enabled, writable=True, task_class="review", file_only=True) == review
+    writable_review = cc.applicable_options(cc_enabled, writable=True, task_class="review", file_only=True)
+    assert writable_review == review - {"no_write_tools"}
+    assert "--disallowedTools" not in cc.argv(None, None, "p", writable=True, options=writable_review)
     cc_args = cc.argv(None, None, "p", options=vote, add_dirs=("one", "two"))
     assert {"--restricted", "--no-session-persistence", "--no-chrome"} <= set(cc_args)
+    # #981: the variadic list ends at the next option, so it names exactly the three write tools.
+    start = cc_args.index("--disallowedTools") + 1
+    assert cc_args[start:start + 4] == ["Write", "Edit", "NotebookEdit", "--add-dir"]
+    review_args = cc.argv("m", None, "p", options=review)
+    start = review_args.index("--disallowedTools") + 1
+    assert review_args[start:start + 4] == ["Write", "Edit", "NotebookEdit", "--model"]
     assert cc_args.count("--add-dir") == 2 and "--setting-sources" not in cc_args
     assert "project,local" in cc.argv(None, None, "p", options=review)
     inherited = {"claude_code_disable_claude_mds": "1"}

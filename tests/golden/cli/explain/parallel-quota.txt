@@ -2,13 +2,14 @@ parallel-quota: Size parallel work: policy, freshness, task fit, then PACE
   Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns
            HTTP 429.
   Fix: Read peerhub diag --plan once per turn. Apply workspace policy, check freshness and choose
-       profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. PACE
-       is even-burn remaining minus actual remaining, in percentage points. Negative PACE means
-       slower use than even burn. Spread work across eligible pools, including distinct pools of one
-       peer. Size the wave from HOST and RUN, including active asks from other sessions. For
-       per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all.
-       Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run.
-       Validation makes no provider calls. Execution spends quota.
+       profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first, with
+       no fixed peer order; a peer named in an earlier instruction or brief reflects that day's
+       quota, not a standing preference. PACE is even-burn remaining minus actual remaining, in
+       percentage points. Negative PACE means slower use than even burn. Spread work across eligible
+       pools, including distinct pools of one peer. Size the wave from HOST and RUN, including
+       active asks from other sessions. For per-pool in-flight counts and thresholds, use the load
+       line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID
+       --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
        - Refresh and reread if a launch depends on stale quota. Use the plan's peerhub observation
          refresh --peers PEER command. Refresh selects a peer even when one pool drives the
          decision. Defer exhausted pools and reconcile uncertain work before retrying. Use spare
