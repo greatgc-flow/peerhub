@@ -9,6 +9,7 @@ from peerhub.extensions.adapters.cc_instructions import prepare_capture
 from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
 from peerhub.extensions.adapters.telemetry import cc_main_event
 
 
@@ -228,6 +229,16 @@ class CcSpec(ProviderSpec):
         for directory in add_dirs:
             a += ["--add-dir", directory]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
+
+    structured_option = STRUCTURED_OPTION
+
+    def structured_turn(self, turn: list[str], schema_path: Path) -> list[str]:
+        # `--json-schema` takes the schema itself; the help documents no file form.
+        return [*turn, "--json-schema", VERDICT_SCHEMA_JSON]
+
+    def structured_reply(self, stdout: str, text: str) -> object | None:
+        results = [e for e in json_lines(stdout) if e.get("type") == "result" and cc_main_event(e)]
+        return results[-1].get("structured_output") if results else None
 
     def parse(self, stdout: str) -> str:
         return parse_event_reply(self, stdout)

@@ -17,6 +17,7 @@ from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
+from peerhub.extensions.adapters.structured import STRUCTURED_CLASSES
 from peerhub._reply_completeness import projected_reply_omission
 
 MAX_PROMPT_BYTES = 1_000_000
@@ -208,9 +209,22 @@ class ProviderSpec:
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
+        if self.structured_option is not None and task_class not in STRUCTURED_CLASSES:
+            options = options - {self.structured_option}
         if self.nonpersistent_option is not None and task_class != "vote":
             return options - {self.nonpersistent_option}
         return options
+
+    # #979: the launch option that asks the CLI for a schema-validated vote/review verdict, or None.
+    structured_option: str | None = None
+
+    def structured_turn(self, turn: list[str], schema_path: Path) -> list[str]:
+        """The turn arguments with the verdict schema attached (`schema_path` holds the schema JSON)."""
+        return turn
+
+    def structured_reply(self, stdout: str, text: str) -> object | None:
+        """The schema-validated result of a completed turn, or None when the CLI reported none."""
+        return None
 
     catalog_args: tuple[str, ...] = ()
     optional_profile_pools: frozenset[str] = frozenset()

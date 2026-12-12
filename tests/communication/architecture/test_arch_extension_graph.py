@@ -152,13 +152,14 @@ def test_cli_adapter_layers_import_only_their_dependencies():
     actual = edges(ROOT / "adapters", "peerhub.extensions.adapters")
     allowed = {
         "ag_transport": {"common", "process"},
-        "cc": {"cc_instructions", "common", "event_parser", "process", "telemetry"},
+        "cc": {"cc_instructions", "common", "event_parser", "process", "structured", "telemetry"},
         "cc_instructions": {"cc_instruction_hook", "common"},
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
-                        "profiles", "registry", "sanitize", "telemetry"},
+                        "profiles", "registry", "sanitize", "structured", "telemetry"},
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
         "live_output": {"common", "telemetry"},
         "registry": {"ag", "cc", "common", "cx"},
+        "structured": set(),  # leaf: stdlib-only verdict schema and parser
     }
     assert {name: actual.get(name, set()) for name in allowed} == allowed
     assert "cli_runtime" not in actual["api"]

@@ -18,8 +18,9 @@ from tests.communication.adapters.test_native_resume_adapters import CC, CX
 
 WORKSPACE = Path(__file__).parent
 PROBE_OPTIONS = {
-    "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence", "no_write_tools"},
-    "cx": {"ephemeral", "bounded_retries"},
+    "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence", "structured_output",
+           "no_write_tools"},
+    "cx": {"ephemeral", "bounded_retries", "structured_output"},
     "ag": {"sandbox_read_only", "sandbox_writable"},
 }
 
@@ -153,7 +154,8 @@ def test_adapter_flags_follow_ask_scope_and_transport():
 
     cx = SPECS["cx"]
     cx_enabled = frozenset({"disable_workspace_network", "disable_analytics", *PROBE_OPTIONS["cx"]})
-    assert cx.applicable_options(cx_enabled, writable=False, task_class="review") == {"bounded_retries", "disable_analytics"}
+    assert cx.applicable_options(cx_enabled, writable=False, task_class="review") == {
+        "bounded_retries", "disable_analytics", "structured_output"}
     writable = cx.applicable_options(cx_enabled, writable=True, task_class="vote")
     args = cx.argv(None, None, "p", writable=True, options=writable)
     assert {"sandbox_workspace_write.network_access=false", "--ephemeral", "unbounded_connection_retries"} <= set(args)

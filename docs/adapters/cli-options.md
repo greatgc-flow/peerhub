@@ -22,6 +22,7 @@ that matters for peer asks.
 | `cc.no_session_persistence`, `cx.ephemeral` | probe | Votes use `--no-session-persistence` or `--ephemeral`, respectively. They start fresh and provide no native resume handle. | ag has no equivalent. |
 | `cc.no_write_tools` | probe | Read-only asks pass `--disallowedTools Write Edit NotebookEdit` behind the permission policy (#981). Removed tools are never offered, so they add no `denied_actions`. | cx `-s read-only` and ag `--mode plan` already confine read-only asks. |
 | `cx.bounded_retries` | probe | Asks use `--disable unbounded_connection_retries`. | cc's `CLAUDE_CODE_MAX_RETRIES` is a binary-only general retry cap, with no verified reconnect equivalent. ag has no equivalent. |
+| `cc.structured_output`, `cx.structured_output` | probe | `vote` and `review` asks request a schema-validated verdict: cc `--json-schema <schema>`, cx `exec --output-schema FILE` (rule below). | ag 1.5.28 advertises no schema flag in the captured surface; agy 1.5.29 is unchecked. `codex review` is not used. |
 | `ag.sandbox_read_only`, `ag.sandbox_writable` | probe | ag uses `--sandbox` with plan or accept-edits mode, independently verified. | cx already uses its OS sandbox. cc uses permission policy and has no equivalent terminal-sandbox flag in the inventory. |
 | `cc.add_dir`, `ag.add_dir`, `cx.add_dir` | on | An explicit `--add-dir DIR` adds an existing directory using the native flag. cx requires `--writable` and uses writable-roots config on native resume. | All three CLI adapters support additional roots. |
 
@@ -31,6 +32,15 @@ class is `review` and the brief contains the standalone line `READ-ONLY. No tool
 omits that line and keeps its usual read-only permission policy. The read-only flag alone cannot tell the two
 kinds of review apart. Restricted mode ignores project and local settings, so the two settings-scope switches
 are never counted together.
+
+The structured verdict schema (#979) has exactly three required fields: `verdict` (`AGREE` or `OBJECT`), `score`
+(integer 0-100) and `report` (string). PeerHub writes it to `verdict.schema.json` in a per-ask temporary directory
+for cx and passes it inline for cc, whose help documents no file form. A cc `.cmd` wrapper cannot carry the inline
+JSON, so that launch omits the flag and records `structured_verdict_skipped`. After the turn, PeerHub reads cc's
+`structured_output` result field or parses cx's final message as JSON. A schema-shaped object becomes the usual
+`VERDICT/SCORE/REPORT` frame, which is stored as the reply. Without one, the reply text is kept for the existing
+text parser. The ask evidence records `structured_verdict` with source `structured` or `text`. Other classes are
+unchanged.
 
 For cx role-file asks and batches, the adapter supplies the same `TOOLS` line. Name the authorized workspace
 reads and pytest node in the brief. Grant `python -m pyright` explicitly when needed. See the
@@ -67,6 +77,7 @@ The Claude scope probe uses a local, nonexistent remote and dry-run push, the re
 init tool inventory, and the instruction-file probe checks a disposable marker. The vote checks look for the
 emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
+The structured-output checks request a fixed AGREE 90 verdict and require it in the structured result.
 The command exits 1 for a failed check or 2 when it cannot save a result. Run it again after changing the installed CLI
 or its relevant permissions. The saved results are local; report any verified gap here.
 

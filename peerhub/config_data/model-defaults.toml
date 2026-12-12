@@ -512,6 +512,7 @@ setting_sources = "probe"
 restricted = "probe"
 disable_claude_mds = "probe"
 no_session_persistence = "probe"
+structured_output = "probe"
 no_write_tools = "probe"
 add_dir = "on"
 
@@ -520,6 +521,7 @@ disable_analytics = "on"
 disable_workspace_network = "on"
 ephemeral = "probe"
 bounded_retries = "probe"
+structured_output = "probe"
 add_dir = "on"
 
 [launch_options.ag]

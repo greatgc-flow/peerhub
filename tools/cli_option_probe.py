@@ -21,6 +21,7 @@ from peerhub.extensions.adapters.common import json_lines, launch_environment
 from peerhub.extensions.adapters.process import ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import launch_option_states, launch_probe_path, read_launch_probe_results
 from peerhub.extensions.adapters.registry import SPECS, resolve_binary
+from peerhub.extensions.adapters.structured import verdict_frame, write_schema
 
 TIMEOUT_S = 90
 PONG = "Reply with exactly PONG."
@@ -28,7 +29,8 @@ PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 
 
 def _launch(peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = False,
-            config: tuple[str, ...] = (), env: dict[str, str] | None = None) -> ProcessResult:
+            config: tuple[str, ...] = (), env: dict[str, str] | None = None,
+            schema: Path | None = None) -> ProcessResult:
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
@@ -37,6 +39,8 @@ def _launch(peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = 
                           if state == "on" and f"{peer}.{name}" not in PROBES)
     options = spec.applicable_options(inherited, writable=writable, task_class=None) | {option}
     turn = spec.argv(None, None, prompt, writable, options=options)
+    if schema is not None:
+        turn = spec.structured_turn(turn, schema)
     payload = prompt.encode("utf-8") if spec.stdin_prompt else None
     if peer == "ag":
         turn = ag.AgSpec.stream_argv(None, None, writable, options=options)
@@ -154,6 +158,15 @@ def _persistence(peer: str, option: str, cwd: Path) -> str:
     return "PONG and no file matching the emitted session ID under " + ", ".join(directories)
 
 
+def _structured(peer: str, cwd: Path) -> str:
+    prompt = "Without using tools, give a verdict of AGREE with score 90 and the report text ok."
+    stdout, reply = _success(peer, _launch(peer, "structured_output", cwd, prompt, schema=write_schema(cwd)))
+    frame = verdict_frame(SPECS[peer].structured_reply(stdout, reply))
+    if frame != "VERDICT: AGREE\nSCORE: 90/100\nREPORT\nok\nEND REPORT":
+        raise ValueError("no schema-shaped AGREE 90 verdict in the structured result")
+    return "schema-shaped AGREE 90 verdict read from the structured result"
+
+
 class _BrokenStream(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -232,6 +245,8 @@ PROBES: dict[str, Callable[[Path], str]] = {
     "cc.no_write_tools": _no_write_tools,
     "cx.ephemeral": lambda cwd: _persistence("cx", "ephemeral", cwd),
     "cx.bounded_retries": _bounded_retries,
+    "cc.structured_output": lambda cwd: _structured("cc", cwd),
+    "cx.structured_output": lambda cwd: _structured("cx", cwd),
     "ag.sandbox_read_only": lambda cwd: _ag_sandbox(cwd, writable=False),
     "ag.sandbox_writable": lambda cwd: _ag_sandbox(cwd, writable=True),
 }
