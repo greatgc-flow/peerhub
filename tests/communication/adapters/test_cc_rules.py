@@ -61,7 +61,9 @@ def test_brief_command_spelling(monkeypatch):
         assert ("\nTOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
                 "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
                 "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
-                "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.\n") in prompt
+                "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path. "
+                "Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
+                "--version, --collect-only and relative test paths.\n") in prompt
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError, PermissionError, None], ids=["missing", "inaccessible", "present"])

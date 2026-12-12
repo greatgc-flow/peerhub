@@ -177,19 +177,50 @@ _GIT_ARGS = (
 _GIT_COMMANDS = ("status", "log", "ls-files")
 _GIT_PATCH_COMMANDS = ("diff", "show")
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
-_CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
+_PYTEST_COMMAND = "python -m pytest"  # #676: granted in both modes, like cc
+_WRITABLE_CHECK_COMMANDS = ("python -m pyright",)  # writable only
+_CHECK_COMMANDS = (_PYTEST_COMMAND, *_WRITABLE_CHECK_COMMANDS)
+# #676 review: read-only pytest takes a closed option set, common to cc and ag (cc.py _PYTEST_READ_ONLY_OPTIONS).
+# Out: -p MODULE (imports a plugin), -c, --rootdir, --confcutdir, -o/--override-ini (pythonpath, addopts), @argfile,
+# and the options that write files (--basetemp wipes its target, --junitxml, --log-file, cache_dir). A -k or -m
+# expression is one bare word of letters, digits and `_`, as in cc, which denies every quote. Test paths are
+# workspace-relative with `/` (see _relative_path), optionally with `::` node names and, quoted, one `[...]` id.
+_PYTEST_EXPR = r"[a-zA-Z0-9_]+"
+_PYTEST_NODE = r"(::[a-zA-Z0-9_]+)*"
+_PYTEST_READ_ONLY_ARG = (
+    r"-[qvxs]|--version|--collect-only|--maxfail=[0-9]+|--tb=(auto|long|short|line|native|no)"
+    rf"|-[km] +{_PYTEST_EXPR}|-p +no:[a-zA-Z0-9_]+"
+    rf'|({_relative_path()}){_PYTEST_NODE}|"({_relative_path()}){_PYTEST_NODE}(\[[a-zA-Z0-9_.-]*\])?"'
+)
+_PYTEST_READ_ONLY_OPTIONS = ("-q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, --version, "
+                             "--collect-only and relative test paths")
 _GH_VERSION_COMMAND = "gh --version"
+# #676: gh read, the same forms cc grants. Arguments are bare words from a closed list: no `--web` (opens a browser),
+# no `--watch`, no `--jq`/`--template`, no `gh api`. A quoted `--json` field list may hold commas, which PowerShell
+# would split in a bare word. The network is the CLI's own (policy, as for cc).
+_GH_REPO = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*/[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
+_GH_ARG = (r"[0-9]+|-c|--comments|--log|--log-failed|--name-only|--patch|--required|--no-color"
+           rf"|(--repo|-R) +{_GH_REPO}|(--state|-s) +(open|closed|merged|all)|(--limit|-L) +[0-9]+"
+           r'|--json +([a-zA-Z]+|"[a-zA-Z]+(,[a-zA-Z]+)*")')
+_GH_READ_FORMS = ("gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
+                  "gh run view", "gh run list")
+_GH_READ_RULE = rf"gh ((issue|pr|run) (view|list)|pr (diff|checks))( +({_GH_ARG}))* *"
 _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
-                       *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND)
-_READ_ONLY_COMMAND_RULES = (
+                       *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND,
+                       *_GH_READ_FORMS, _PYTEST_COMMAND)
+_COMMON_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
+    f"command(regex:^{_GH_READ_RULE}$)",
 )
-_WRITABLE_COMMAND_RULES = (
-    # Both checks use the same argument pattern.
-    f"command(regex:^python -m ({'|'.join(command.rpartition(' ')[2] for command in _CHECK_COMMANDS)}){_COMMAND_ARGS}$)",
-    *_READ_ONLY_COMMAND_RULES,
+_WRITABLE_COMMAND_RULES = (  # writable pytest keeps the open check-argument grammar
+    *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS),
+    *_COMMON_COMMAND_RULES,
+)
+_READ_ONLY_COMMAND_RULES = (
+    *_COMMON_COMMAND_RULES,
+    f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)",
 )
 _READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                     for rule in _READ_ONLY_COMMAND_RULES)
@@ -333,9 +364,10 @@ class AgSpec(common.ProviderSpec):
         return {**static, **common.git_display_env(env)}
 
     def brief_tools_for(self, *, writable: bool) -> str:
-        commands = (*_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
+        commands = (*_WRITABLE_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
         mode = "writable" if writable else "read-only"
-        scratch = "" if writable else " Read-only asks get no scratch grant."
+        scratch = "" if writable else (f" Read-only asks get no scratch grant. "
+                                       f"Read-only pytest takes only {_PYTEST_READ_ONLY_OPTIONS}.")
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
             f"Write git diff {_GIT_PATCH_GUARD} ARGS and git show {_GIT_PATCH_GUARD} ARGS, guard first. "
