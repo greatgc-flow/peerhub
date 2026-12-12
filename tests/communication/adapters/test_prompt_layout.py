@@ -45,11 +45,12 @@ def test_catch_up_preamble_is_optional_at_the_transport_limit(monkeypatch, extra
     target = CliRuntimeTarget("cx", Path.cwd())
     history = [SimpleNamespace(position=1, record_id="r1", author_peer_id="user", kind="prompt", body="first")]
     prefix = "[1 prompt] first\n\n"
+    tools = f"TOOLS: {CxSpec().brief_tools_for(writable=False)}\n\n"  # #676: cx prompts carry the TOOLS line
     # A multibyte final request pins the limit in bytes, independent of character count.
-    current = "é" + "x" * (MAX_PROMPT_BYTES - len(prefix) - 2 + extra_bytes)
+    current = "é" + "x" * (MAX_PROMPT_BYTES - len(prefix) - len(tools.encode("utf-8")) - 2 + extra_bytes)
 
     def capture_argv(self, model, effort, prompt, writable, session, **_options):
-        assert prompt == prefix + current
+        assert prompt == prefix + tools + current
         raise PrespawnError("captured transport prompt")
 
     monkeypatch.setattr(target, "_base", lambda: ["unused"])

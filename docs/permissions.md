@@ -80,7 +80,10 @@ discovery miss does not establish that the target is empty, and reviewers must
 not follow or copy a junction outside the workspace. See the [cc adapter
 notes](adapters/cc.md#junctions-in-windows-worktrees).
 Other `gh` forms fall outside the
-allow rules and require approval in headless mode. Explicit denials also cover
+allow rules and are denied: headless mode has no approval step, so the peer must continue
+with other tools and report the denial. Every cc and cx prompt carries the `TOOLS:` line
+(as ag already does), and the cc headless note and the cx tools line say that no approval
+is possible (#676). Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
 Keep inherited permissions narrow because they can independently allow commands.
 

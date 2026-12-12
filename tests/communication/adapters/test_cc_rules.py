@@ -16,7 +16,7 @@ from tests.communication.fakes import FakeRuntimeTarget
 
 
 RULES = Path(".claude/settings.local.json")
-RECIPE_FIELDS = {"next_action", "rules_source", "rules_target"}
+RECIPE_FIELDS = {"next_action", "rules_source", "rules_target"}  # #676: no copy recipe is offered any more
 
 
 def test_brief_command_spelling(monkeypatch):
@@ -164,7 +164,7 @@ def lane(tmp_path, monkeypatch, capsys):
 
 def test_missing_worker_file(lane):
     rc, result = lane.invoke()
-    assert (rc, result["cc_allow_rules"], lane.runtime.count("deliver")) == (0, "absent", 1)
+    assert (rc, result["cc_local_settings"], lane.runtime.count("deliver")) == (0, "absent", 1)
     assert lane.stat_calls == [lane.target]
     assert RECIPE_FIELDS.isdisjoint(result)
 
@@ -173,7 +173,7 @@ def test_present_worker_file(lane):
     lane.target.write_text("{}", encoding="utf-8")
     lane.content_reads.clear()
     rc, result = lane.invoke()
-    assert (rc, result["cc_allow_rules"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
+    assert (rc, result["cc_local_settings"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
     assert lane.stat_calls == [lane.target]
     assert lane.content_reads == []
     assert RECIPE_FIELDS.isdisjoint(result)
@@ -182,7 +182,7 @@ def test_present_worker_file(lane):
 def test_inaccessible_worker_file(lane):
     lane.mode = "inaccessible"
     rc, result = lane.invoke()
-    assert (rc, result["cc_allow_rules"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
+    assert (rc, result["cc_local_settings"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
     assert lane.stat_calls == [lane.target]
     assert lane.content_reads == []
     assert RECIPE_FIELDS.isdisjoint(result)
@@ -192,24 +192,22 @@ def test_tool_denied_recipe(lane):
     lane.deny()
     rc, result = lane.invoke()
     assert (rc, result["status"], result["class"], lane.runtime.count("deliver")) == (1, "denied_empty", "tool_denied", 1)
-    assert result["cc_allow_rules"] == "absent"
-    assert result["next_action"] == "copy_cc_rules"
-    assert result["rules_source"] == str(lane.source)
-    assert result["rules_target"] == str(lane.target)
+    assert result["cc_local_settings"] == "absent"
+    assert RECIPE_FIELDS.isdisjoint(result)  # #676: the per-ask grant is always sent; no copy hint
     assert lane.content_reads == []
 
 
 def test_non_cc_peer_has_no_fact(lane):
     rc, result = lane.invoke(peer="cx")
     assert (rc, lane.runtime.count("deliver")) == (0, 1)
-    assert "cc_allow_rules" not in result
+    assert "cc_local_settings" not in result
     assert lane.git_calls == lane.stat_calls == []
 
 
 def test_read_only_cc_skips_check(lane):
     rc, result = lane.invoke(writable=False)
     assert (rc, lane.runtime.count("deliver")) == (0, 1)
-    assert "cc_allow_rules" not in result
+    assert "cc_local_settings" not in result
     assert lane.git_calls == lane.stat_calls == []
 
 
@@ -217,7 +215,7 @@ def test_read_only_cc_skips_check(lane):
 def test_unresolved_copy_pair(lane, mode):
     lane.mode = mode
     rc, result = lane.invoke()
-    assert (rc, result["cc_allow_rules"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
+    assert (rc, result["cc_local_settings"], lane.runtime.count("deliver")) == (0, "unchecked", 1)
     assert lane.stat_calls == []
     assert RECIPE_FIELDS.isdisjoint(result)
 
@@ -226,7 +224,7 @@ def test_denied_present_target_has_no_copy_action(lane):
     lane.target.write_text("{}", encoding="utf-8")
     lane.deny()
     rc, result = lane.invoke()
-    assert (rc, result["class"], result["cc_allow_rules"], lane.runtime.count("deliver")) == (1, "tool_denied", "unchecked", 1)
+    assert (rc, result["class"], result["cc_local_settings"], lane.runtime.count("deliver")) == (1, "tool_denied", "unchecked", 1)
     assert RECIPE_FIELDS.isdisjoint(result)
 
 
@@ -237,19 +235,19 @@ def test_dangling_symlink_counts_as_present(lane):
         pytest.skip(f"cannot create a symlink: {exc}")
     lane.deny()
     rc, result = lane.invoke()
-    assert (rc, result["class"], result["cc_allow_rules"]) == (1, "tool_denied", "unchecked")
+    assert (rc, result["class"], result["cc_local_settings"]) == (1, "tool_denied", "unchecked")
     assert RECIPE_FIELDS.isdisjoint(result)
 
 
 def test_settled_replay_skips_check(lane):
     lane.deny()
     rc, first = lane.invoke()
-    assert (rc, first["next_action"]) == (1, "copy_cc_rules")
+    assert (rc, "next_action" in first) == (1, False)
     lane.stat_calls.clear()
     lane.git_calls.clear()
     rc, replay = lane.invoke(request=first["request_id"])
     assert (rc, replay["class"], lane.runtime.count("deliver")) == (1, "tool_denied", 1)
-    assert "cc_allow_rules" not in replay
+    assert "cc_local_settings" not in replay
     assert RECIPE_FIELDS.isdisjoint(replay)
     assert lane.git_calls == lane.stat_calls == []
 
@@ -268,10 +266,9 @@ def test_batch_worker_fact(lane, denied):
 
     rows = batch.run_batch([task], batch_id="test", max_parallel=1, db=str(lane.db), argv_builder=worker_argv)
     row = rows["tasks"][0]
-    assert (row["cc_allow_rules"], lane.runtime.count("deliver")) == ("absent", 1)
+    assert (row["cc_local_settings"], lane.runtime.count("deliver")) == ("absent", 1)
+    assert RECIPE_FIELDS.isdisjoint(row)
     if denied:
-        assert (row["reason"], row["next_action"]) == ("denied_empty", "copy_cc_rules")
-        assert (row["rules_source"], row["rules_target"]) == (str(lane.source), str(lane.target))
+        assert row["reason"] == "denied_empty"
     else:
         assert row["status"] == "COMPLETED"
-        assert RECIPE_FIELDS.isdisjoint(row)

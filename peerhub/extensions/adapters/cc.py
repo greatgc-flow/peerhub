@@ -20,7 +20,9 @@ HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends
                  "The working directory is already the workspace. Use one plain command per call, "
                  "without `cd`, chaining, pipes or redirection. Pass plain unquoted arguments without quotes, "
                  "backslashes, braces, tildes, dollar or percent signs or backticks, "
-                 "and write short options separately (-q -x, not -qx).")
+                 "and write short options separately (-q -x, not -qx). "
+                 "No approval is possible: when a command is denied, do not ask for approval, continue with other tools "
+                 "and report what was denied.")
 BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 
@@ -140,6 +142,7 @@ class CcSpec(ProviderSpec):
                    "a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
+    include_tools_in_prompt = True  # #676: the peer sees its grant, so it stops trying denied commands
     needs_rules_preflight = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"

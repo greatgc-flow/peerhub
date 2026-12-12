@@ -32,7 +32,8 @@ CX_TOOLS = (
     "Use git status and the named python -m pytest node within the workspace. "
     "Run python -m pyright only when granted. "
     "On Windows, pipe no native-command output in PowerShell; run the command alone, via cmd /c, or redirect it to a file. "
-    "Use web tools when the ask grants them. Report any unavailable operation."
+    "Use web tools when the ask grants them. Report any unavailable operation. "
+    "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
 )
 
 

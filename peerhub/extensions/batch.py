@@ -640,7 +640,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         out_row: dict[str, Any] = {**row, "status": status, "elapsed_s": round(time.monotonic() - started, 3)}
         if result is not None:
             out_row.update({key: result[key] for key in ("timeout_policy", "timeout_event", "blocked_by", "background_cause",
-                                                        "cc_allow_rules", "next_action", "rules_source", "rules_target")
+                                                        "cc_local_settings", "next_action")
                             if key in result})
         if timed_out:
             out_row["timeout_event"] = dict(kind="batch_watchdog", limit_seconds=worker_limit,
