@@ -48,7 +48,7 @@ rolled out per peer in separate lanes; until each lands, that peer's section bel
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled; always `--ignore-rules` and `-c web_search="disabled"` | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search="disabled"` | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
+| `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled; always `--ignore-rules` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
 | `ag` | `--mode plan` with a default-deny tool policy, the per-ask search, Git display, `gh` read and pytest grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
@@ -82,7 +82,7 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 
 Use `peerhub ask cx "Find current sources for this claim" --web` or set `"web": true` on a [batch task](batch.md).
 The grant defaults to off and applies only to the requested turn. Without it, cx turns pass
-`-c web_search="disabled"`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
+`-c web_search='disabled'`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
 the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
 network restrictions in place. Each web turn starts with a `WEB:` line: the grant covers the CLI's web search
 and page-reading tools only, not shell downloads such as `curl`, and the peer reports search, page open and file

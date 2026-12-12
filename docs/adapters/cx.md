@@ -41,7 +41,7 @@ for refresh commands and vendor limitations.
 
 `ask --writable` selects `-s workspace-write`; fresh sessions otherwise use
 `-s read-only`. Compatible continuing asks use `exec resume SESSION_ID` with
-`-c sandbox_mode="workspace-write"` (or `"read-only"` when not writable) because
+`-c sandbox_mode='workspace-write'` (or `'read-only'` when not writable) because
 resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
 See [tool permissions and web access](../permissions.md#web-access).
@@ -79,10 +79,13 @@ checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and
 for the chain approval policy (`approval_policy`). `--ask-for-approval` appears
 in root help, outside the `exec` and `exec resume` option lists. Those execution
 commands use `-c` for reasoning effort (`model_reasoning_effort`), web search
-(`web_search="live"` with a web grant, else `web_search="disabled"`, since Codex
+(`web_search='live'` with a web grant, else `web_search='disabled'`, since Codex
 defaults to `cached`), and the workspace network override
 (`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
-mode and additional writable roots (`sandbox_workspace_write.writable_roots`).
+mode and additional writable roots (`sandbox_workspace_write.writable_roots`). PeerHub writes
+these string values as TOML literal strings (single quotes): when `codex.cmd`
+cannot be resolved to its Node entry point, `cmd.exe` runs it and PeerHub
+refuses `"` in its arguments (#983).
 
 A nonzero exit with the provider's cybersecurity content-filter refusal and
 complete stdout showing only thread setup or no events settles as `not_executed`
@@ -125,11 +128,15 @@ exited. The lead can inventory retained `peerhub-ask-*` children under the
 parent after an uncertain exit or cleanup failure.
 
 The Windows `codex sandbox` command in 0.175.0 exposes `-c`, with no dedicated
-workspace-write mode or writable-root flag. The probe passes `sandbox_mode`
-and `sandbox_workspace_write.writable_roots` through `-c`. It requires a
+workspace-write mode or writable-root flag; 0.177.3 marks `-c` deprecated but
+still applies it. The probe passes `sandbox_mode`
+and `sandbox_workspace_write.writable_roots` through `-c` as TOML literal
+strings (single quotes), as above. A root that contains `'` falls back to a
+TOML basic string, which fails closed through `codex.cmd`. The probe requires a
 successful exit and a matching nonce from the child. If allocation or the
 probe fails, including when the CLI rejects the overrides, PeerHub withholds
-the grant and reports scratch unavailable. Tests that use `tmp_path` cannot run on a restricted grant
+the grant and reports scratch unavailable; a `scratch_error` note records the
+error class when the probe could not start. Tests that use `tmp_path` cannot run on a restricted grant
 without usable scratch when native pytest creates directories with an
 owner-only ACL. The restricted token cannot enter those directories, including
 with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,
