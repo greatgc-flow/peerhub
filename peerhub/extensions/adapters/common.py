@@ -278,8 +278,10 @@ class ProviderSpec:
         """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
         return None
 
-    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None) -> dict[str, Any] | None:
-        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None."""
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
+                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None.
+        `roots` are the ask's added directories. Raises ValueError when the settings cannot be made safe."""
         return None
 
     def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:

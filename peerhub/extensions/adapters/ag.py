@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, cast
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
-from peerhub.extensions.adapters.python_grant import workspace_packages
+from peerhub.extensions.adapters.python_grant import shadowed_checks, workspace_packages
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
@@ -230,10 +230,11 @@ def _python_module_rule(packages: tuple[str, ...]) -> str:
     return f"command(regex:^python -m ({names})(\\.{_SAFE_RUN})*{_SCRIPT_ARGS}$)"
 
 
-def _writable_command_rules(packages: tuple[str, ...] = ()) -> tuple[str, ...]:
+def _writable_command_rules(packages: tuple[str, ...] = (), shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
     return (
         # writable pytest and Pyright keep the open check-argument grammar
-        *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS),
+        *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS
+          if command.rpartition(" ")[2] not in shadowed),
         _PYTHON_SCRIPT_RULE,
         *((_python_module_rule(packages),) if packages else ()),
         *_COMMON_COMMAND_RULES,
@@ -241,10 +242,12 @@ def _writable_command_rules(packages: tuple[str, ...] = ()) -> tuple[str, ...]:
 
 
 _WRITABLE_COMMAND_RULES = _writable_command_rules()
-_READ_ONLY_COMMAND_RULES = (
-    *_COMMON_COMMAND_RULES,
-    f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)",
-)
+_READ_ONLY_PYTEST_RULE = f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)"
+_READ_ONLY_COMMAND_RULES = (*_COMMON_COMMAND_RULES, _READ_ONLY_PYTEST_RULE)
+
+
+def _read_only_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    return (*_COMMON_COMMAND_RULES, *(() if "pytest" in shadowed else (_READ_ONLY_PYTEST_RULE,)))
 _READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                     for rule in _READ_ONLY_COMMAND_RULES)
 _WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
@@ -307,8 +310,12 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = ()) -> str:
-    allow = [*(_writable_command_rules(packages) if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (),
+                     shadowed: frozenset[str] = frozenset()) -> str:
+    """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
+    agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
+    rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
+    allow = [*rules, *(_WEB_RULES if web else ())]
     permissions = {"allow": allow}
     if deny := _user_deny_rules(_user_settings_path()):
         permissions["deny"] = deny
@@ -325,7 +332,8 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None]) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else ())
+    content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else (),
+                               shadowed=shadowed_checks(workspace))
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
     except (OSError, RuntimeError) as exc:

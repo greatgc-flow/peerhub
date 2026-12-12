@@ -144,6 +144,29 @@ def test_every_canonical_device_name_is_denied_by_ag_and_the_classifier(name):
             assert not _regex_allows(command, True) and not oracle_allows(command, True), command
 
 
+@pytest.mark.parametrize("namesake", ["pytest.py", "pytest", "_pytest", "PYTEST.PY", "pytest.pyc", "pyright.py"])
+def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
+    """#676 round 3: agy rules match command text only, so a check whose module a workspace file or directory would
+    replace (`python -m pytest` puts the working directory first on sys.path) is not granted at launch."""
+    from contextlib import ExitStack
+
+    module = "pyright" if namesake.startswith("pyright") else "pytest"
+    target = tmp_path / namesake
+    target.mkdir() if "." not in namesake else target.write_text("")
+
+    def allowed(writable: bool) -> list[str]:
+        with ExitStack() as stack:
+            path = ag_module.ask_settings_file(stack, tmp_path, (), writable=writable, web=False, note=lambda *a, **k: None)
+            return json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"]
+
+    for writable in (False, True):
+        rules = [re.compile(rule[len("command(regex:"):-1]) for rule in allowed(writable)]
+        assert not any(rule.fullmatch(f"python -m {module} -q") for rule in rules), (namesake, writable)
+        assert any(rule.fullmatch("git status") for rule in rules)
+    other = "pytest" if module == "pyright" else "pyright"
+    assert any(re.fullmatch(rule[len("command(regex:"):-1], f"python -m {other} -q") for rule in allowed(True))
+
+
 def test_python_grant_is_writable_only_and_needs_discovered_packages():
     assert not _regex_allows("python tools/x.py", False) and not _regex_allows("python -m peerhub x", False)
     assert _regex_allows("python tools/x.py", True)

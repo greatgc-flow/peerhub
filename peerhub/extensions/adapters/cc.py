@@ -154,13 +154,20 @@ _BASH_PYTHON_WRITABLE_DENIES = (
 _GATE_TIMEOUT_SECONDS = 15
 
 
-def _gate_hook(*, writable: bool, workspace: Path, packages: tuple[str, ...]) -> dict[str, Any] | None:
+class GateUnavailable(ValueError):
+    """#676: the Bash gate cannot be placed safely, so the ask must not launch."""
+
+
+def _gate_hook(*, writable: bool, workspace: Path, packages: tuple[str, ...],
+               roots: tuple[Path, ...] = ()) -> dict[str, Any]:
     """#676: the PreToolUse hook that runs the shared token classifier on every Bash command (exec form, no shell),
-    from the trusted snapshot (`gate_snapshot`) under `python -I -S`. None when the snapshot would sit inside the
-    workspace, where the peer could edit it."""
+    from the trusted snapshot (`gate_snapshot`) under `python -I -S`. Raises GateUnavailable when the snapshot would
+    sit inside the workspace or another root the ask can reach (for example TEMP inside the checkout), where the
+    peer could edit it."""
     script = gate_script()
-    if script.is_relative_to(workspace):
-        return None
+    if any(script.is_relative_to(root) for root in (workspace, *roots)):
+        raise GateUnavailable(f"the cc Bash gate snapshot {script.parent} would be inside the ask's workspace or an "
+                              "added directory; set TEMP outside them")
     args = ["-I", "-S", str(script), "--workspace", str(workspace), "--packages", ",".join(packages)]
     # `onFailure: block`: a timeout, failed start, other exit code or malformed output blocks the call instead of
     # continuing through the permission flow (Claude Code hooks docs, v2.1.295+; see GATE_MIN_CLI_VERSION).
@@ -184,14 +191,15 @@ def gate_version_error(version: str | None) -> str | None:
 
 
 def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
-                        workspace: str | Path | None = None) -> dict[str, Any]:
+                        workspace: str | Path | None = None, roots: tuple[str, ...] = ()) -> dict[str, Any]:
     """The per-ask Bash gate and its backstop denies as Claude Code settings. #786: they travel in a `--settings`
     file because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
     `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks.
 
     #676: there is no Bash allow rule. A Bash call runs only when the gate prints `allow`; a skipped, disabled,
     timed-out or crashed hook leaves Claude Code's headless default, which denies. Without a workspace there is no
-    gate, so no Bash command is granted."""
+    gate, so no Bash command is granted. `roots` are the ask's added directories; GateUnavailable when the gate
+    snapshot would sit inside the workspace or one of them."""
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
@@ -199,10 +207,9 @@ def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
         deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_WRITABLE_DENIES]
     # --settings outranks project and local settings, so this pins hooks on against a workspace `disableAllHooks`.
     settings: dict[str, Any] = {"permissions": {"allow": [], "deny": deny}, "disableAllHooks": False}
-    hook = None if workspace is None else _gate_hook(writable=writable, workspace=Path(workspace).resolve(),
-                                                      packages=packages)
-    if hook is not None:
-        settings["hooks"] = hook
+    if workspace is not None:
+        settings["hooks"] = _gate_hook(writable=writable, workspace=Path(workspace).resolve(), packages=packages,
+                                       roots=tuple(Path(root).resolve() for root in roots))
     return settings
 
 
@@ -270,9 +277,10 @@ class CcSpec(ProviderSpec):
                                     *, resumed: bool, settings: Mapping[str, Any] | None = None) -> InstructionCapture | None:
         return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings)
 
-    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None) -> dict[str, Any] | None:
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
+                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
         return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else (),
-                                   workspace=workspace)
+                                   workspace=workspace, roots=roots)
 
     def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
         return bool(settings.get("hooks"))

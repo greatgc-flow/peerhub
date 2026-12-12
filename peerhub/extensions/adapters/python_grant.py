@@ -43,6 +43,26 @@ def workspace_packages(root: str | Path | None) -> tuple[str, ...]:
     return tuple(found)
 
 
+# #676 review: `python -m pytest` puts the working directory first on sys.path, so a workspace module or directory
+# named like the check tool (or a module it imports first) runs instead of the installed one.
+CHECK_NAMESAKES = {"pytest": ("pytest", "_pytest"), "pyright": ("pyright",)}
+
+
+def shadowed_checks(root: str | Path | None) -> frozenset[str]:
+    """The check modules (`pytest`, `pyright`) a file or directory directly under `root` would shadow. A workspace
+    that cannot be read shadows all of them."""
+    if root is None:
+        return frozenset(CHECK_NAMESAKES)
+    base = Path(root)
+    suffixes = ("", *importlib.machinery.all_suffixes())
+    try:
+        names = {entry.name.lower() for entry in base.iterdir()}
+    except OSError:
+        return frozenset(CHECK_NAMESAKES)
+    return frozenset(module for module, namesakes in CHECK_NAMESAKES.items()
+                     if any(f"{name}{suffix}".lower() in names for name in namesakes for suffix in suffixes))
+
+
 def _is_link(path: Path) -> bool:
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 

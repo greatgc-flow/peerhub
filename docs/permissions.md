@@ -95,8 +95,11 @@ project and local settings), and writable asks pass `--setting-sources user` so 
 `.claude/settings*.json` are not loaded. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
 unknown version. The gate also governs Claude Code's built-in read-only Bash approvals, and the deny rules stay as a
 backstop. The hook runs a snapshot of the gate and its two stdlib-only imports (`gate_snapshot`), taken when PeerHub
-loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. Without a
-known workspace there is no gate and no Bash grant. Writable asks add `python -m <workspace package>` and
+loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. If the
+snapshot would land inside the workspace or an added directory (TEMP inside them), PeerHub refuses the launch. Without a
+known workspace there is no gate and no Bash grant. `python -m pytest` and `python -m pyright` are denied while the
+workspace holds a namesake (`pytest.py`, `pytest/`, `_pytest`, `pyright.py`, any module suffix, any case), since `-m`
+would run it; agy rules cannot see files, so ag drops those check rules at launch when a namesake exists. Writable asks add `python -m <workspace package>` and
 `python <relative path>.py`: the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
 extension or bytecode module, no link, junction or hard link, all inside the workspace), requires the package to still
 exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set

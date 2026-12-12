@@ -548,7 +548,11 @@ class CliRuntimeTarget:
                     display.mark_truncated()
 
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
-            settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace)
+            try:
+                settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
+                                                      roots=tuple(roots))
+            except ValueError as e:  # #676: e.g. the cc gate snapshot would land inside a writable root
+                raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             if settings is not None and self._spec.launch_settings_need_version(settings):
                 # #676: fail closed when the installed CLI cannot honour the settings (cc: hook `onFailure`).
                 problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, peer_env, san))

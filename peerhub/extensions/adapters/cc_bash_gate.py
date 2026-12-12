@@ -31,7 +31,7 @@ def _deny(reason: str) -> int:
 def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str, ...]) -> str | None:
     """None when the policy grants the event's Bash command, else the reason to deny it."""
     from peerhub.extensions.adapters.grant_classifier import allows, command_words
-    from peerhub.extensions.adapters.python_grant import module_entry, script_entry, workspace_packages
+    from peerhub.extensions.adapters.python_grant import module_entry, script_entry, shadowed_checks, workspace_packages
 
     if not isinstance(event, dict):
         return "malformed hook event"
@@ -54,6 +54,8 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
         return "the command cannot be read"
     if words[:1] == ["python"] and words[1:2] != ["-m"] and not script_entry(workspace, words[1]):
         return "the script is not a plain file inside the workspace"
+    if words[:2] == ["python", "-m"] and words[2] in shadowed_checks(workspace):
+        return f"a workspace file or directory shadows the installed {words[2]}"
     if words[:2] == ["python", "-m"] and words[2] not in ("pytest", "pyright"):
         # -P or PYTHONSAFEPATH would drop the workspace from the front of sys.path and run an installed namesake.
         if os.environ.get("PYTHONSAFEPATH") or not module_entry(workspace, words[2]):

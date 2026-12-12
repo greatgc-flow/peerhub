@@ -99,6 +99,24 @@ def test_cc_refuses_to_launch_the_gate_on_claude_code_without_hook_on_failure(ve
     assert tape.launches == []
 
 
+def test_cc_launch_is_refused_when_temp_is_inside_the_workspace(tmp_path, monkeypatch):
+    """#676 round 3: no gate snapshot inside a writable root, and no launch without the gate (or its version check)."""
+    from peerhub.extensions.adapters import gate_snapshot
+
+    workspace = tmp_path / "ws"
+    (workspace / "tmp").mkdir(parents=True)
+    monkeypatch.setattr(__import__("tempfile"), "tempdir", str(workspace / "tmp"))
+    monkeypatch.setattr(gate_snapshot, "_directory", None)
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version",
+                        lambda self, base, env, san: pytest.fail("the version check must not be reached"))
+    tape = Tape(CC.encode())
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
+    adapter = CliRuntimeTarget("cc", workspace, command=["fake.exe"], writable=True)
+    with pytest.raises(PrespawnError, match="TEMP"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+    assert tape.launches == []
+
+
 @pytest.mark.parametrize(("probe", "expected"), [
     (lambda *a, **k: common.CliVersion("2.1.300", "2.1.300"), "2.1.300"),
     (lambda *a, **k: common.CliVersion(failure="timeout"), None),

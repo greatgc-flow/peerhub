@@ -16,6 +16,7 @@ from peerhub.extensions.adapters import process as process_module
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters import cc as cc_module
 from peerhub.extensions.adapters.cc import HEADLESS_NOTE, CcSpec
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.python_grant import workspace_packages
@@ -531,6 +532,40 @@ def test_cc_refuses_the_gate_without_hook_on_failure_support(version, ok, tmp_pa
     assert CcSpec().launch_settings_need_version(settings)
     assert (CcSpec().launch_settings_error(settings, version) is None) == ok
     assert not CcSpec().launch_settings_need_version(CcSpec().launch_settings(writable=True))  # no gate, no Bash
+
+
+@pytest.mark.parametrize("inside", ["workspace", "added_dir"])
+def test_cc_refuses_the_gate_when_its_snapshot_would_be_writable(inside, tmp_path, monkeypatch):
+    """#676 round 3: TEMP inside the workspace (or an added directory) would put the gate where the peer can edit it,
+    so the settings cannot be built and the launch is refused instead of running without a gate."""
+    workspace, added = tmp_path / "ws", tmp_path / "added"
+    workspace.mkdir()
+    added.mkdir()
+    temp = (workspace if inside == "workspace" else added) / "tmp"
+    temp.mkdir()
+    monkeypatch.setattr(__import__("tempfile"), "tempdir", str(temp))
+    monkeypatch.setattr(gate_snapshot, "_directory", None)
+    for writable in (False, True):
+        with pytest.raises(cc_module.GateUnavailable, match="TEMP"):
+            CcSpec().launch_settings(writable=writable, workspace=workspace, roots=(str(added),))
+
+
+@pytest.mark.parametrize("namesake", ["pytest.py", "pytest", "_pytest", "_pytest.py", "pytest.pyc", "Pytest.py",
+                                      "pyright.py"])
+def test_cc_gate_denies_checks_shadowed_by_a_workspace_namesake(namesake, tmp_path):
+    """#676 round 3: `python -m pytest` runs a workspace pytest.py, pytest/ or _pytest before any option matters."""
+    workspace = tmp_path / "ws"  # not _python_workspace: that one already holds a pytest/ package
+    (workspace / "peerhub").mkdir(parents=True)
+    (workspace / "peerhub" / "__init__.py").write_text("")
+    module = "pyright" if namesake.startswith("pyright") else "pytest"
+    for writable in (False, True):
+        settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
+        assert _gate_allows(settings, f"python -m {module} -q")
+    target = workspace / namesake
+    target.mkdir() if "." not in namesake else target.write_text("")
+    for writable in (False, True):
+        settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
+        assert not _gate_allows(settings, f"python -m {module} -q"), (namesake, writable)
 
 
 def test_cc_gate_decisions_ignore_checkout_edits(tmp_path):
