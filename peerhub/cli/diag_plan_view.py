@@ -74,13 +74,12 @@ def _profile_refs(peer: str, facts: Mapping[str, Any]) -> list[str]:
 
 def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
                    include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Eligible profiles in --pick order (fresh evidence first, then highest usable rate, most left, the dispatch peer
-    order and the id) and the count of skipped profiles by their first disqualifying reason."""
+    """Rank eligible profiles by freshness, lowest limiting PACE, usable rate, reserve and profile ID."""
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
     for pool in cast(list[dict[str, Any]], data["pools"]):
         by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
-    ranked: list[tuple[tuple[bool, float, float, int, str], dict[str, Any]]] = []
+    ranked: list[tuple[tuple[bool, float, float, float, str], dict[str, Any]]] = []
     skipped: dict[str, int] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
@@ -97,9 +96,11 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
         limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
         left = limiting.get("effective_left_pct", limiting["left_pct"])
         rate = facts.get("usable_pct", 0)
-        ranked.append(((aged, -rate, -left, _peer_rank(peer), name),
+        paces = (row.get("routing_pace_pt", row.get("pace_pt")) for row in readings)
+        pace = max((value for value in paces if value is not None), default=None)
+        ranked.append(((aged, float("inf") if pace is None else pace, -rate, -left, name),
                        {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left, "aged": aged,
-                        "pace_pp": limiting.get("pace_pt"), "usable_pct": facts.get("usable_pct")}))
+                        "pace_pp": pace, "usable_pct": facts.get("usable_pct")}))
     return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], skipped
 
 
@@ -133,7 +134,7 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
         state = "aged" if row.get("quota_reason") == "legacy_scope" else str(health["state"])
         rows.append({"peer": row["peer"], "pool": row["pool"], "pool_ref": ref, "state": state,
                      "aged": bool(row["stale"]), "reason": "", "retired": False, "family": pool_family(str(row["pool"])),
-                     "profiles": row.get("profiles") or [], "pace_pt": row.get("pace_pt"),
+                     "profiles": row.get("profiles") or [], "pace_pt": row.get("routing_pace_pt"),
                      "health": {"stale": bool(row["stale"]), "state": state,
                                 "remaining_fraction": None if left is None else left / 100},
                      "_plan": row})
@@ -147,7 +148,7 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     forecast = plan.get("forecast")
     own_action, _ = plan_action(plan["left_pct"], plan.get("pace_pt"), forecast if isinstance(forecast, str) else "")
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
-            "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
+            "left_pct": plan["left_pct"], "pace_pp": row["pace_pt"],
             "resets_at": None if reset is None else _utc(read_at + reset),
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
             "pick_ready": _pick_ready(plan), "age_seconds": plan.get("age_seconds"),
@@ -216,7 +217,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     rows: list[dict[str, Any]] = [{"peer": peer, "used": peers[peer].get("active"), "cap": peer_caps.get(peer)}
             for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))]
     if alerts is not None:
-        alerts[:0] = _cap_alerts(rows)
+        alerts[:0] = _cap_alerts(rows, candidates)
     shared = (frame or {}).get("decision")
     leads = shared.get("leads") if shared else None
     pools = [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered]
@@ -379,11 +380,13 @@ def _pool_evidence_text(pool: Mapping[str, Any]) -> str:
     return detail
 
 
-def _cap_alerts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Design 08 E: one alert per peer at its pact cap, naming the first peer in dispatch order still under its cap."""
+def _cap_alerts(rows: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One alert per capped peer, with a fallback from the same eligible routes as PICK."""
     full = [row for row in rows if row["cap"] is not None and (finite_number(row["used"]) or 0) >= row["cap"]]
-    spare = [row["peer"] for row in rows if row not in full]
-    action = "queue" + (f" or use {clean_text(spare[0])}" if spare else "")
+    capped = {row["peer"] for row in full}
+    peers = (candidate["profile"].partition(".")[0] for candidate in candidates)
+    fallback = next((peer for peer in peers if peer not in capped), None)
+    action = "queue" + (f" or use {clean_text(fallback)}" if fallback else "")
     return [{"code": f"{row['peer']}_at_cap", "subject": row["peer"], "kind": f"at cap {_count(row['used'])}/{row['cap']}",
              "severity": "high", "action": action} for row in full]
 

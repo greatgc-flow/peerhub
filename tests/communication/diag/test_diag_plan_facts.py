@@ -34,6 +34,60 @@ def _rows(report, profiles=None):
     return {r["resource_pool_ref"]: r for r in plan_data(report, {}, profiles_by_pool=profiles)["pools"]}
 
 
+@pytest.mark.parametrize("peer,parent_pool,child_pool,consumers", [
+    ("cc", "C-7D", "F-7D", WEEKLY_PROFILES),
+    ("ag", "G-7D", "G-5H", {"G-7D": ["ag.deepthink"], "G-5H": ["ag.deepthink"]}),
+])
+@pytest.mark.parametrize("parent_left", [None, .7])
+def test_plan_child_routes_with_its_weekly_parent(peer, parent_pool, child_pool, consumers, parent_left):
+    from peerhub.cli.diag_plan_view import plan_decision
+
+    parent = _item(peer, parent_pool, parent_left, span=WEEK, elapsed=WEEK / 2,
+                   state="UNKNOWN" if parent_left is None else "MEASURED")
+    child = _item(peer, child_pool, .6, span=WEEK if child_pool.endswith("7D") else SHORT, elapsed=HOUR)
+    data = plan_data(_report(parent, child), {}, profiles_by_pool=consumers, profile_facts={})
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="test")
+    pools = {row["ref"]: row for row in decision["pools"]}
+    parent_row, child_row = pools[parent["resource_pool_ref"]], pools[child["resource_pool_ref"]]
+    assert child_row["parent"] == parent_pool
+    assert child_row["pace_pp"] == parent_row["pace_pp"] == (None if parent_left is None else -20)
+    if parent_left is None:
+        assert child_row["state"] == "?" and child_row["action"] == "wait" and not child_row["pick_ready"]
+
+
+@pytest.mark.parametrize("peer,pool,short,expected", [
+    ("cx", "X-7D", None, "cx.deepthink"),
+    ("cc", "C-7D", "C-5H", "cc.deepthink"),
+    ("ag", "G-7D", "G-5H", "ag.deepthink"),
+    ("ag", "3P-7D", "3P-5H", "ag.opus"),
+])
+def test_pick_uses_packaged_mapping_for_a_usable_pool(monkeypatch, peer, pool, short, expected):
+    from peerhub.cli.diag_cmd import _diagnostic_profiles, render_plan_pick
+    from peerhub.extensions.adapters import profiles
+    from peerhub.extensions.diag_read_model import plan_profile_facts
+
+    layer = profiles.packaged_profile_layer()
+    monkeypatch.setattr(profiles, "_load_layers", lambda _: [("packaged", layer)])
+    catalog = []
+    _, consumers = _diagnostic_profiles(catalog)
+    evidence = [_item(peer, pool, .8, span=WEEK, elapsed=WEEK / 2)]
+    if short:
+        evidence.append(_item(peer, short, .8, span=SHORT, elapsed=SHORT / 2))
+    data = plan_data(_report(*evidence), {}, profiles_by_pool=consumers,
+                     profile_facts=plan_profile_facts(catalog, []))
+    assert render_plan_pick(data).startswith(f"PICK profile={expected} pool=")
+
+
+def test_pick_prefers_lowest_pace_over_rate_and_reserve():
+    from peerhub.cli.diag_cmd import render_plan_pick
+
+    report = _report(_item("cc", "C-7D", .7, span=WEEK, elapsed=WEEK * .7),
+                     _item("cx", "X-7D", .8, span=WEEK, elapsed=WEEK / 2))
+    profiles = {"cc.standard": {"pools": ["C-7D"], "mapping": "verified", "usable_pct": 80},
+                "cx.standard": {"pools": ["X-7D"], "mapping": "verified", "usable_pct": 100}}
+    assert render_plan_pick(plan_data(report, {}, profile_facts=profiles)).startswith("PICK profile=cc.standard ")
+
+
 def test_pace_inputs_keep_the_measured_pool_and_effective_parent_separate():
     parent = _item("cc", "C-7D", 0.7, span=WEEK, elapsed=0.4 * WEEK, age=0)
     child = _item("cc", "F-7D", 0.9, span=WEEK, elapsed=0.5 * WEEK, age=0)

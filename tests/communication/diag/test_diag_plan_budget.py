@@ -219,20 +219,19 @@ def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):
     assert "pools" in bare and "load" in bare
 
 
-def test_pick_skips_top_tier_and_orders_cx_ag_cc(diag_plan_fixture, capsys, monkeypatch):
+def test_pick_skips_top_tier_and_orders_by_pace(diag_plan_fixture, capsys, monkeypatch):
     pick = _run(diag_plan_fixture, capsys, "--plan", "--pick").strip()
     name = pick.split()[1].removeprefix("profile=")
-    assert name not in TOP_TIER and name == "cx.default"  # cx.default and cx.fast tie: the profile id breaks it
+    assert name == "cx.default"  # Codex has the lowest weekly PACE. The profile ID breaks its internal tie.
     top = _run(diag_plan_fixture, capsys, "--plan", "--pick", "--tier", "top").strip()
-    assert top.split()[1] == "profile=cx.astra"  # equal pools: the top tier is admitted, cx first
+    assert top.split()[1] == "profile=cx.astra"  # The top-tier profile joins the same pool and wins by ID.
     even = [(peer, f"{family}-{window}", left, span, elapsed) for peer, family in (("cx", "X"), ("ag", "G"), ("cc", "C"))
             for window, left, span, elapsed in (("7D", .6, WEEK, 3 * DAY), ("5H", .8, 5 * HOUR, 2 * HOUR))]
     monkeypatch.setattr(f"{__name__}.POOLS", even)
     tied = _run(diag_plan_fixture, capsys, "--plan", "--pick").strip()
-    assert tied.split()[1] == "profile=cx.default"  # equal candidates across peers: cx, then ag, then cc
-    monkeypatch.delitem(PROFILES, "cx.default")
-    monkeypatch.delitem(PROFILES, "cx.fast")
-    assert _run(diag_plan_fixture, capsys, "--plan", "--pick").split()[1] == "profile=ag.default"
+    assert tied.split()[1] == "profile=ag.default"  # The profile ID breaks an exact tie.
+    monkeypatch.delitem(PROFILES, "ag.default")
+    assert _run(diag_plan_fixture, capsys, "--plan", "--pick").split()[1] == "profile=cc.standard"
 
 
 def test_packaged_top_tier_profiles_carry_the_top_tier():
@@ -349,14 +348,18 @@ def test_plan_keeps_start_admission(diag_plan_fixture, capsys, monkeypatch):
 def test_plan_shows_pact_caps_and_cap_alerts(diag_plan_fixture, capsys, monkeypatch):
     """#796 E1/E3: a configured pact fills RUN caps and raises one alert per peer at its cap."""
     monkeypatch.setattr("peerhub.extensions.dispatch_policy.WorkspacePact", _Pact)
+    monkeypatch.setattr(f"{__name__}.POOLS", [
+        (peer, pool, .9 if pool in {"G-7D", "G-5H"} else left, span, elapsed)
+        for peer, pool, left, span, elapsed in POOLS
+    ])
     lines = _run(diag_plan_fixture, capsys, "--plan").splitlines()
     assert lines[1].split() == ["RUN", "4/8", "cx", "1/3", "ag", "0/2", "cc", "3/3"]
     alerts = [line for line in lines if line.startswith("ALERT")]
-    assert alerts[0] == "ALERT cc: at cap 3/3 -> queue or use cx" and len(alerts) == len(ALERTS) + 1
+    assert alerts[0] == "ALERT cc: at cap 3/3 -> queue or use ag" and len(alerts) == len(ALERTS) + 1
     data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
     assert data["running"] == {"used": 4, "cap": 8} and data["peers"][2] == {"peer": "cc", "used": 3, "cap": 3}
     summary = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary"))
-    assert summary["run"] == [4, 8] and summary["alerts"][0] == ["cc_at_cap", "cc", "queue or use cx"]
+    assert summary["run"] == [4, 8] and summary["alerts"][0] == ["cc_at_cap", "cc", "queue or use ag"]
 
 
 def test_pact_caps_reader(tmp_path, monkeypatch):

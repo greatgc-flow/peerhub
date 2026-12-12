@@ -57,12 +57,13 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 
 ### Seats by stage (owner, 2026-12-02)
 
-One task passes through stages; each stage has one goal and a default seat. Escalate only on the trigger; spread work
-by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for work no other seat fits.
+One task passes through stages. Choose a profile that meets the stage's requirements, then use the lowest 7D PACE
+shown by `peerhub diag --plan` among eligible pools in the same freshness tier, with no fixed peer order.
+Escalate only on the trigger.
 
 | Stage | Goal | Default seat | Escalate when |
 |---|---|---|---|
-| Analysis | Facts with sources, scope, risks, the open questions | `deepthink` of the family with most quota left | the decision is large or contested: one top-tier seat |
+| Analysis | Facts with sources, scope, risks, the open questions | `deepthink` | the decision is large or contested: one top-tier seat |
 | Design | One design pass with a decision and its reasons | `deepthink` | — |
 | Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
 | Test | Focused regression and edge-case checks. See [local verification](../CONTRIBUTING.md#development-setup). | `effort` | — |

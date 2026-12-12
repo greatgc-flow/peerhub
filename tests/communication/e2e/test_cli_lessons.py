@@ -466,7 +466,7 @@ def test_orchestrator_check_lesson_and_upgrade_discovery(capsys):
 
 def test_parallel_quota_lesson_names_the_decision_order():
     (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
-    assert lesson["title"] == "Size parallel work: policy, freshness, task fit, then PACE"
+    assert lesson["title"] == "Route eligible parallel work by lowest PACE"
     assert lesson["updated"] == "0.30.5"
 
 

@@ -494,8 +494,9 @@ def _plan_family(row: QuotaRow) -> tuple[str, str]:
 
 
 def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
-                     projected: list[PoolRow]) -> None:
+                     projected: list[PoolRow], rows_by_ref: Mapping[str, QuotaRow]) -> dict[str, QuotaRow]:
     families: dict[tuple[str, str], list[_PlanWindow]] = {}
+    parents: dict[str, QuotaRow] = {}
     for entry in own:
         families.setdefault(_plan_family(entry[0]), []).append(entry)
     for (r, _, _, _), row, pool in zip(own, out, projected):
@@ -504,12 +505,15 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
         window = parse_window(r.pool)[0]
         parent = None
         if pool.parent is not None:
-            parent = pool.parent["pool"]
+            parent = rows_by_ref[pool.parent["pool_ref"]]
         elif window < WEEK_SECONDS and family != "?":
-            parent = next((s.pool for s, _, action, _ in siblings
+            parent = next((s for s, _, action, _ in siblings
                            if action != "n/a" and parse_window(s.pool)[0] == WEEK_SECONDS), None)
+        if parent is not None:
+            parents[r.ref] = parent
         row.update(age_seconds=r.age, ttl_seconds=r.ttl if r.ttl is not None else QUOTA_TTL_SECONDS,
-                   family=FAMILIES.get(family, "?"), parent=parent)
+                   family=FAMILIES.get(family, "?"), parent=None if parent is None else parent.pool)
+    return parents
 
 
 def plan_observations(report: DiagnosticReport, *, current_only: bool = False) -> list[Obj]:
@@ -695,7 +699,6 @@ def plan_pools(report: DiagnosticReport, *,
     projected = _project_quota_rows(rows, report.read_at, consumers, require_consumers=profiles_by_pool is not None)
     healths = {r.ref: row.own_health for r, row in zip(rows, projected)}
     rows_by_ref = {r.ref: r for r in rows}
-    parents = {r.ref: rows_by_ref[row.parent["pool_ref"]] for r, row in zip(rows, projected) if row.parent is not None}
     use_family = profiles_by_pool is None  # library callers without profile metadata
     own: list[_PlanWindow] = []
     for r in rows:
@@ -740,7 +743,7 @@ def plan_pools(report: DiagnosticReport, *,
             facts = pool_health(item, None, report.read_at)
             if facts["state"] == "out":
                 exhausted[ref] = (QuotaRow(item), facts["left_pct"], "blocked", _PLAN_ZERO_REASONS["out"])
-    _plan_pool_facts(own, out, projected)
+    routing_parents = _plan_pool_facts(own, out, projected, rows_by_ref)
     # A stale sibling cannot supply the action of a fresh pool.
     stale_refs = {ref for ref, health in healths.items() if health['stale']}
     gates = _plan_gate_windows(own, consumers, exhausted, stale_refs, profiles_by_pool)
@@ -748,14 +751,24 @@ def plan_pools(report: DiagnosticReport, *,
     for window, row, pool in zip(own, out, projected):
         r = window[0]
         own_health = healths[r.ref]
-        parent = parents.get(r.ref)
-        facts = own_health if parent is None else pool.health
-        if parent is not None and (pool.parent is None or pool.parent["reading"] is not parent.item):
+        parent = rows_by_ref[pool.parent["pool_ref"]] if pool.parent is not None else None
+        facts: PoolHealth = pool.health
+        if parent is not None and pool.parent is not None and pool.parent["reading"] is not parent.item:
             # Stored refs that differ only in stripped controls can collide in the plan's display index.
             facts = pool_health(r.item, parent.item, report.read_at)
         row.update(_plan_advice(window, parent, facts, own_health, gates.get(r.ref, []), exhausted,
                                 use_family=use_family))
+        # Route on the weekly PACE while keeping each window's own evidence and gates.
+        routing_parent = routing_parents.get(r.ref)
+        if routing_parent is not None:
+            routing_parent = routing_parents.get(routing_parent.ref, routing_parent)
+        routing_health = own_health if routing_parent is None else healths[routing_parent.ref]
+        if routing_parent is not None and routing_health["state"] == "?" and facts["state"] in {"ok", "low", "fast", "aged"}:
+            facts = {**facts, "state": "?"}
+            if row["action"] != "blocked":
+                row.update(action="blocked", binding=routing_parent.pool, reason=f"{routing_parent.pool}: left unknown; refresh")
         row.update(
+            routing_pace_pt=routing_health["pace_pt"],
             fast=own_health["state"] == "fast",
             even_left_pct=facts["even_left_pct"], exhaust_in_seconds=facts["exhaust_in_seconds"],
             exhaust_margin_seconds=facts["exhaust_margin_seconds"],

@@ -1,0 +1,1 @@
+- `diag --plan` uses the weekly parent's PACE for a child pool and waits when the parent is unknown. `--pick` prefers the lowest PACE among equally fresh eligible routes and recognizes the packaged mappings backed by provider quota evidence (#1017).
