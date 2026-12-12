@@ -2,6 +2,6 @@ Profile: cx.deepthink (gpt-6.2-sol / high)
 use_for:         hard review and debugging  [packaged]
 avoid_for:       quick questions, routine escalation to xhigh  [packaged]
 traits:          medium/high/xhigh: 40/40 defects each; 1.4k / 3.0k / 5.5k output tokens per run; xhigh only after a verified miss at high  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): high kept for hard review  [packaged]

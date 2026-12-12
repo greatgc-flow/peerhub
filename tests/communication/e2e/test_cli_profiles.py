@@ -75,7 +75,7 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     catalog_path = "docs/model-profiles/live-check-2026-12-02.md"
     probe_path = "docs/model-profiles/live-check-2026-12-03.md"
     pending_path = "docs/model-profiles/live-check-2026-12-06.md"
-    current_path = "docs/model-profiles/live-check-2026-12-10.md"
+    current_path = "docs/model-profiles/live-check-2026-12-12.md"
     note = Path(catalog_path).read_text(encoding="utf-8")
     probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
@@ -86,13 +86,13 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         model = card["model"]
         assert card["selection_mode"] == "pinned"
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
-        # The 2026-12-10 PONG on agy 1.5.27 clears the 2026-12-06 quota-pending re-check; both stay cited.
-        assert card["checked"] == "2026-12-10" and "PONG 2026-12-10 (agy 1.5.27)" in card["traits"]
+        # The 2026-12-12 PONG on agy 1.5.29 renews the 2026-12-10 one; the 2026-12-06 quota-pending re-check stays cited.
+        assert card["checked"] == "2026-12-12" and "PONG 2026-12-12 (agy 1.5.29)" in card["traits"]
         assert {catalog_path, probe_path, pending_path, current_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")
                    for row in pending_rows)
-        assert any(row.startswith(f"| `{name}` | `agy` 1.5.27 | `{model}` | `{model}` | PONG |") for row in current_rows)
+        assert any(row.startswith(f"| `{name}` | `agy` 1.5.29 | `{model}` | `{model}` | PONG |") for row in current_rows)
         assert f"`{model.rpartition('-')[0]}`" in note
     assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
     assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]
