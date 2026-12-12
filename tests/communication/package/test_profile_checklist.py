@@ -17,6 +17,9 @@ from peerhub.extensions import profile_stats
 from peerhub.extensions.adapters.common import CliVersion
 from peerhub.extensions.adapters.profiles import list_profiles
 from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.quota_probes.agy import AGY_QUOTA_FAMILIES
+from peerhub.extensions.quota_probes.claude import _CC_CONFIGURED_POOLS as CC_CONFIGURED_POOLS
+from peerhub.extensions.quota_probes.codex import CODEX_QUOTA_POOLS
 
 from tools.profile_evidence import EVIDENCE, read_evidence
 from tools.render_model_profiles import current_evidence
@@ -73,6 +76,32 @@ def test_single_top_tier_seat_per_cli_family_matches_batch_guidance():
     (tier_line,) = (line for line in doc.splitlines() if line.startswith("`<peer>.<top>`"))
     assert set(MENTION.findall(tier_line)) == top
     assert "never a default" in tier_line and "when the stage's usual tier is insufficient" in tier_line
+
+
+def test_cli_family_tier_ladders_are_complete_and_not_redundant(packaged_profiles):
+    """One top tier per family is covered above. Here: each family has the standard/effort/deepthink ladder, no two
+    profiles of a family resolve to the same model, effort and pools, and no two share a `use_for`."""
+    for peer in SPECS:
+        family = {pid: row for pid, row in packaged_profiles.items() if pid.partition(".")[0] == peer}
+        assert {f"{peer}.{tier}" for tier in ("standard", "effort", "deepthink")} <= family.keys(), peer
+        bindings, uses = {}, {}
+        for pid, row in family.items():
+            fields = row["fields"]
+            binding = (fields["model"]["value"], fields["effort"]["value"], tuple(fields["pools"]["value"] or ()))
+            assert bindings.setdefault(binding, pid) == pid, f"{pid} repeats the binding of {bindings[binding]}"
+            use_for = row["card"]["use_for"]["value"]
+            assert uses.setdefault(use_for, pid) == pid, f"{pid} repeats the use_for of {uses[use_for]}"
+
+
+def test_every_known_quota_pool_is_mapped_or_declared_unmapped(packaged_profiles):
+    """A pool PeerHub observes must back at least one packaged profile, or be named in `[unmapped_pools]` with a reason."""
+    known = {pool for _, pool in AGY_QUOTA_FAMILIES} | set(CC_CONFIGURED_POOLS) | set(CODEX_QUOTA_POOLS)
+    mapped = {pool for row in packaged_profiles.values() for pool in row["fields"]["pools"]["value"] or ()}
+    declared = PACKAGED["unmapped_pools"]
+    assert all(isinstance(reason, str) and reason.strip() for reason in declared.values())
+    assert declared.keys() <= known, f"declared pools PeerHub no longer knows: {sorted(declared.keys() - known)}"
+    assert not declared.keys() & mapped, f"declared unmapped but mapped: {sorted(declared.keys() & mapped)}"
+    assert known - mapped == declared.keys(), f"pools without a packaged profile: {sorted(known - mapped - declared.keys())}"
 
 
 def test_december_2_lead_pings_distinguish_deliveries_from_3p_refusal():
