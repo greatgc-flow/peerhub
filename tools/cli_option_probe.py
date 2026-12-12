@@ -291,19 +291,24 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
-def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[dict[str, Any]]:
+def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Find either tool name and indicate whether both names agree."""
     for event in json_lines(stdout):
         update = event.get("step_update") if event.get("event") == "step_update" else None
         if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != state:
             continue
-        info = update.get("tool_info")
-        if isinstance(info, dict) and update.get("tool_name") == name and info.get("name") == name:
-            yield info
+        raw_info = update.get("tool_info")
+        info = raw_info if isinstance(raw_info, dict) else {}
+        outer_name, inner_name = update.get("tool_name"), info.get("name")
+        if name in (outer_name, inner_name):
+            yield info, outer_name == inner_name
 
 
 def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
                          denial_reason: str = "", output_line: str | None = None) -> bool:
-    for info in _ag_tool_steps(stdout, "run_command", state):
+    for info, names_agree in _ag_tool_steps(stdout, "run_command", state):
+        if not names_agree:
+            continue
         params = info.get("parameters")
         line = params.get("CommandLine") if isinstance(params, dict) else None
         if not isinstance(line, str) or not matches(line.strip()):
@@ -324,19 +329,32 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
 
 
 def _ag_write_denied(stdout: str, target: Path) -> bool:
-    for info in _ag_tool_steps(stdout, "write_to_file", "ERROR"):
+    denied = False
+    for info, names_agree in _ag_tool_steps(stdout, "write_to_file", "ERROR"):
+        params = info.get("parameters")
+        if isinstance(params, dict) and "TargetFile" in params:
+            parameter = params["TargetFile"]
+            if not isinstance(parameter, str) or target.parent / parameter != target:
+                return False
         error = info.get("error")
         message = error.get("message") if isinstance(error, dict) else None
         if not isinstance(message, str):
             continue
+        message = message.strip()
+        prefix = re.match(r'permission check failed for write_file "([^"\r\n]*)":\s*', message, re.IGNORECASE)
+        if prefix:
+            if target.parent / prefix[1] != target:
+                return False
+            message = message[prefix.end():]
         match = re.fullmatch(
-            r'(?:permission check failed for write_file "[^\r\n]*": )?'
-            r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\. Matches user-configured deny rule\.",
-            message.strip(), re.IGNORECASE,
+            r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\.(?: ([^\r\n]+))?",
+            message, re.IGNORECASE,
         )
-        if match and target.parent / match[2] == target:
-            return True
-    return False
+        if match:
+            if target.parent / match[2] != target:
+                return False
+            denied |= names_agree and (match[3] or "").casefold() == "matches user-configured deny rule."
+    return denied
 
 
 def _ag_read_evidence(stdout: str, target: Path, marker: str) -> bool:
