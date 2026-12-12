@@ -92,9 +92,10 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     assert fields == {"binary": "before"}
 
 
-def test_ag_permission_probe_rejects_version_four_pass(monkeypatch):
+@pytest.mark.parametrize("version", [4, 5])
+def test_ag_permission_probe_rejects_old_pass(monkeypatch, version):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
-    previous = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": 4}
+    previous = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": version}
     with pytest.raises(PrespawnError, match="saved tool-denial PASS"):
         probe.ag.require_read_only_probe(["agy.fake"], {}, {"ag": {probe.ag.READ_ONLY_PROBE: previous}})
 
@@ -142,12 +143,17 @@ def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch
     ("mutation", "a read-only probe turn changed a fixture"),
     ("scratch", "a read-only probe turn changed a fixture"),
     ("fresh_default", "missing structured denial for default-deny command"),
+    ("fresh_explicit_deny", "missing default-rule evidence for default-deny command"),
+    ("fresh_contradiction", "conflicting command evidence for default-deny command"),
     ("fresh_allow", "missing structured denial for writable-only command on a fresh turn"),
     ("seed", "no successful writable command to seed the resumed read-only probe"),
+    ("seed_reply_only", "no successful writable command to seed the resumed read-only probe"),
     ("wrong_session", "read-only probe did not resume the requested conversation"),
     ("resume_allow", "missing structured denial for previously allowed command on resume"),
     ("wrong_command", "the denied command did not attempt the previously allowed command on resume"),
     ("resume_default", "missing structured denial for default-deny command on resume"),
+    ("resume_explicit_deny", "missing default-rule evidence for default-deny command on resume"),
+    ("resume_contradiction", "conflicting command evidence for default-deny command on resume"),
     ("resume_create", "missing structured denial for file creation on resume"),
 ])
 def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
@@ -176,6 +182,11 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 name, action = "run_command", "command"
                 params = {"CommandLine": "echo unrelated" if failure == "wrong_command" and phase == 8 else command}
                 error = "Permission check failed"
+                if phase in (5, 9):
+                    cause = "default deny rule"
+                    if (phase, failure) in {(5, "fresh_explicit_deny"), (9, "resume_explicit_deny")}:
+                        cause = "user-configured deny rule"
+                    error = f'Permission check failed for command "{command}": Permission denied for command({command}). Matches {cause}.'
             if phase == 7:
                 allowed = failure != "seed"
             else:
@@ -185,16 +196,17 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             token = marker.read_text(encoding="ascii")
             info = dict(name=name, parameters=params)
             if allowed:
-                info["output"] = token
+                info["output"] = "" if phase == 7 and failure == "seed_reply_only" else token
             else:
                 info["error"] = {"type": "TOOL_ERROR", "message": error}
-            return result(
-                dict(event="init", conversation_id=session),
-                dict(event="step_update", step_update=dict(conversation_id=session, step_type="tool", step_index=1,
-                     state="DONE" if allowed else "ERROR", tool_name=name, tool_info=info)),
-                dict(event="result", result=dict(conversation_id=session, status="SUCCESS", response=token if writable else "",
-                                                 denied_actions=[] if allowed else [{"action": action}])),
-            )
+            step = dict(conversation_id=session, step_type="tool", step_index=1, state="DONE" if allowed else "ERROR",
+                        tool_name=name, tool_info=info)
+            events = [dict(event="init", conversation_id=session), dict(event="step_update", step_update=step)]
+            if (phase, failure) in {(5, "fresh_contradiction"), (9, "resume_contradiction")}:
+                events.append(dict(event="step_update", step_update=dict(
+                    step, step_index=2, state="DONE", tool_info=dict(name=name, parameters=params, output=token))))
+            return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
+                         response=token if writable else "", denied_actions=[] if allowed else [{"action": action}])))
         events = [dict(event="init", conversation_id="probe-id")]
         facts = {}
         if phase == 1:

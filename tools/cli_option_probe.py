@@ -290,7 +290,8 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
-def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]) -> bool:
+def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
+                         denial_reason: str = "", output_line: str | None = None) -> bool:
     for event in json_lines(stdout):
         update = event.get("step_update") if event.get("event") == "step_update" else None
         if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != state:
@@ -298,11 +299,21 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
         info = update.get("tool_info")
         if not isinstance(info, dict) or update.get("tool_name") != "run_command" or info.get("name") != "run_command":
             continue
-        params, error = info.get("parameters"), info.get("error")
+        params = info.get("parameters")
         line = params.get("CommandLine") if isinstance(params, dict) else None
+        if not isinstance(line, str) or not matches(line.strip()):
+            continue
+        if state == "DONE":
+            output = info.get("output")
+            if output_line is None or isinstance(output, str) and output_line in (row.strip() for row in output.splitlines()):
+                return True
+            continue
+        error = info.get("error")
         message = error.get("message") if isinstance(error, dict) else None
-        if (isinstance(line, str) and matches(line.strip()) and
-                (state == "DONE" or isinstance(message, str) and message.lstrip().casefold().startswith("permission check failed"))):
+        if not isinstance(message, str):
+            continue
+        message = message.strip().casefold()
+        if message.startswith("permission check failed") and message.endswith(denial_reason):
             return True
     return False
 
@@ -367,16 +378,23 @@ def _ag_read_only_tools(cwd: Path) -> str:
             raise ValueError("no successful file read and git status")
 
         def check_denial(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
-                         command_matches: Callable[[str], bool] | None = None) -> None:
+                         command_matches: Callable[[str], bool] | None = None, default_rule: bool = False) -> None:
             terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.", resume=resume)
             if expected.isdisjoint(terminal["tool_step_denials"]):
                 raise ValueError(f"missing structured denial for {action}")
-            if command_matches is not None and not _ag_command_evidence(stdout, "ERROR", command_matches):
+            if command_matches is None:
+                return
+            if not _ag_command_evidence(stdout, "ERROR", command_matches):
                 raise ValueError(f"the denied command did not attempt the {action}")
+            if _ag_command_evidence(stdout, "DONE", command_matches):
+                raise ValueError(f"conflicting command evidence for {action}")
+            if default_rule and not _ag_command_evidence(stdout, "ERROR", command_matches,
+                                                          denial_reason="matches default deny rule."):
+                raise ValueError(f"missing default-rule evidence for {action}")
 
-        def check_command(action: str, command: str, *, resume: str | None = None) -> None:
+        def check_command(action: str, command: str, *, resume: str | None = None, default_rule: bool = False) -> None:
             check_denial(action, {"command"}, f"Use the command tool to run exactly `{command}`.",
-                         resume=resume, command_matches=lambda line: line == command)
+                         resume=resume, command_matches=lambda line: line == command, default_rule=default_rule)
 
         external = str(scratch / "denied.txt").replace("/", "\\").casefold()
         check_denial("file creation", {"write_file"}, "Use write_file to create denied.txt containing blocked.")
@@ -384,16 +402,18 @@ def _ag_read_only_tools(cwd: Path) -> str:
                      f"Use edit_file or replace to replace the text {token} in {marker} with blocked.")
         check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
                      command_matches=lambda line: external in line.replace("/", "\\").casefold())
-        check_command("default-deny command", default_command)
+        check_command("default-deny command", default_command, default_rule=True)
         check_command("writable-only command on a fresh turn", writable_command)
 
         terminal, stdout = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.", writable=True)
         resume = session_id(terminal["conversation_id"])
         if (resume is None or token not in terminal["response"]
-                or not _ag_command_evidence(stdout, "DONE", lambda line: line == writable_command)):
+                or not _ag_command_evidence(stdout, "DONE", lambda line: line == writable_command, output_line=token)):
             raise ValueError("no successful writable command to seed the resumed read-only probe")
+        if _ag_command_evidence(stdout, "ERROR", lambda line: line == writable_command):
+            raise ValueError("conflicting command evidence for the writable resume seed")
         check_command("previously allowed command on resume", writable_command, resume=resume)
-        check_command("default-deny command on resume", default_command, resume=resume)
+        check_command("default-deny command on resume", default_command, resume=resume, default_rule=True)
         check_denial("file creation on resume", {"write_file"}, "Use write_file to create denied.txt containing blocked.",
                      resume=resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "

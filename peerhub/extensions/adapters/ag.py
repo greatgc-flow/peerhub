@@ -271,7 +271,7 @@ _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 _WEB_RULES = ("read_url(*)", "search_web(*)")
 _READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
 READ_ONLY_PROBE = "read_only_tools"
-READ_ONLY_POLICY_VERSION = 5  # Require fresh and resumed default-deny and writable-grant checks.
+READ_ONLY_POLICY_VERSION = 6  # Require default-rule attribution and success evidence from the command itself.
 # Literal components and portable filenames, including dotfiles and internal spaces.
 _SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
 _SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
