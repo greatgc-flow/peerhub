@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,11 +22,12 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
+from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
@@ -53,12 +55,6 @@ WEB_NOTE = ("WEB: this ask grants the CLI's web search and page-reading tools on
             "(curl, Invoke-WebRequest, pip or git downloads) are not granted. Report web search, page open and "
             "file download separately as used, denied or not tried. If a page or file is blocked, continue from "
             "the publisher page, abstract or search result, and name each source you did not read in full.\n\n")
-
-
-class _TestScratch(Protocol):
-    @property
-    def path(self) -> Path: ...
-    def track_worker(self, job_name: str | None) -> None: ...
 
 
 class CliRuntimeTarget:
@@ -465,7 +461,7 @@ class CliRuntimeTarget:
         structured = self._spec.structured_option in self._launch_options
         try:
             roots = self.add_dirs
-            scratch: _TestScratch | None = None
+            scratch: AskScratch | None = None
             scratch_reason: str | None = None
             allocation: str | None = None
             prepare_scratch = getattr(self._spec, "prepare_test_scratch", None)
@@ -486,9 +482,23 @@ class CliRuntimeTarget:
                           "and hand them back to the lead.\n\n" + prompt)
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
+            elif self._writable and self._allow_add_dir:
+                try:
+                    scratch = allocate_ask_scratch(invocation, Path(self._workspace), roots, self._note)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+                    raise PrespawnError("cannot allocate per-ask scratch outside the workspace") from e
+                if not is_ag:
+                    roots = (*roots, str(scratch.path))
+            if scratch is not None:
+                scratch_tools = self._spec.brief_tools_for(writable=True)
+                prompt = web_note + common.render_prompt(record, catch_up, tools=scratch_tools, scratch=scratch.path,
+                                                         limit=limit - len(web_note.encode("utf-8")))
+                if len(prompt.encode("utf-8")) > limit:
+                    raise PrespawnError("prompt exceeds the inline limit with the scratch directory")
+                san = san.with_prompt(prompt)
             if is_ag:
                 settings_path = ag.ask_settings_file(invocation, Path(self._workspace), roots, writable=self._writable,
-                                                     web=web, note=self._note)
+                                                     web=web, note=self._note, scratch=scratch.path if scratch else None)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)
@@ -606,6 +616,8 @@ class CliRuntimeTarget:
                                               provider_identity=capture_process_identity(proc.pid))
             if scratch_evidence:
                 process["test_scratch"] = scratch_evidence
+            if scratch is not None:
+                process["ask_scratch"] = scratch.path.name
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
@@ -619,6 +631,8 @@ class CliRuntimeTarget:
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
+                    if scratch is not None and proc.termination_confirmed is True:
+                        scratch.worker_exited()
                     self.workspace_root_exited = proc.termination_confirmed is True
                     finished = True
                     yield ("timeout", self._timeout_s, proc.termination_confirmed,
@@ -632,10 +646,10 @@ class CliRuntimeTarget:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
             checkpoint = self._on_timeout_checkpoint
-            if self.workspace_activity is not None:
+            if self.workspace_activity is not None or (scratch is not None and sys.platform != "win32"):
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint)
                                 if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS else None,
-                                on_activity=self.workspace_activity)
+                                on_activity=self.workspace_activity, confirm_tree=scratch is not None)
             elif checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
             else:
@@ -643,6 +657,8 @@ class CliRuntimeTarget:
             self.workspace_root_exited = res.returncode is not None
             if self.workspace_activity is not None:
                 self.workspace_tree_exited = res.tree_exited
+            if scratch is not None and (res.tree_exited or res.termination_confirmed is True):
+                scratch.worker_exited()
             parser.close()
             finished = True
             if capture is not None:
@@ -652,6 +668,8 @@ class CliRuntimeTarget:
                 proc.cancel_launch()
                 if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
                     proc.abort()
+                    if scratch is not None and proc.termination_confirmed is True:
+                        scratch.worker_exited()
                     self.workspace_root_exited |= proc.termination_confirmed is True
                     self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
                     if capture is not None:

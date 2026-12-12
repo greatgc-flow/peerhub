@@ -1,0 +1,1 @@
+- Writable cc, ag and cx asks receive a fresh external scratch directory and its absolute path in the prompt (#676).

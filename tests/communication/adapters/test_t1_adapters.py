@@ -56,6 +56,18 @@ def exited(a):
     return next(e for e in a.evidence if e["event"] == "exited")
 
 
+def _writable_ag_prompt(call, task, workspace):
+    prompt = call["prompt"]
+    prefix = "TOOLS: Writable scratch directory: "
+    path, separator, rest = prompt.removeprefix(prefix).partition(". Shell commands granted")
+    scratch = Path(path)
+    tools = SPECS["ag"].brief_tools_for(writable=True)
+    assert prompt.startswith(prefix) and separator
+    assert scratch.is_absolute() and not scratch.is_relative_to(workspace)
+    assert f"Shell commands granted{rest}" == f"{tools}\n\n{task}"
+    return prompt
+
+
 # ---------------------------------------------------------------- success
 @pytest.mark.parametrize("kind", KINDS)
 def test_t1_success_events_and_invocation_shape(mk, kind):
@@ -71,8 +83,8 @@ def test_t1_success_events_and_invocation_shape(mk, kind):
     assert os.path.samefile(c["cwd"], mk.ws)
     assert "Reply with OK" in c["prompt"]
     if kind == "ag":
-        tools = SPECS["ag"].brief_tools_for(writable=True)
-        assert c["argv"][:2] == ["-p", f"TOOLS: {tools}\n\nReply with OK"] and "--model" in c["argv"]
+        assert c["argv"][:2] == ["-p", _writable_ag_prompt(c, "Reply with OK", mk.ws)]
+        assert "--model" in c["argv"]
     else:
         assert "Reply with OK" not in " ".join(c["argv"])  # prompt travels on stdin, never in argv
     assert a.binding().split("#")[0] == ("m-test/low" if kind != "ag" else "m-test/default")
@@ -104,8 +116,8 @@ def test_t1_ask_keeps_internal_provider_telemetry_out_of_public_result(tmp_path,
 def test_t1_prompt_is_passed_literally_without_shell(mk):
     nasty = "a & b; $(whoami) `x` | > out.txt \"q\" %PATH%"
     drain(mk("ag").deliver("s", rec(nasty), []))
-    tools = SPECS["ag"].brief_tools_for(writable=True)
-    assert calls(mk.log)[0]["argv"][1] == f"TOOLS: {tools}\n\n{nasty}"
+    (call,) = calls(mk.log)
+    assert call["argv"][:2] == ["-p", _writable_ag_prompt(call, nasty, mk.ws)]
     assert not (mk.ws / "out.txt").exists()
 
 

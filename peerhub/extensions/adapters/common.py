@@ -80,7 +80,8 @@ def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
     return "\n".join(final or fallback)
 
 
-def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None, tools: str | None = None) -> str:
+def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None, tools: str | None = None,
+                  scratch: Path | None = None) -> str:
     def txt(r: Any) -> str:
         b = projected_reply_omission(r).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
@@ -98,9 +99,12 @@ def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None,
     task = txt(record)
     if tools is not None:
         tools_line = f"TOOLS: {tools}\n\n"
-        # Role-file briefs already carry the adapter's tools line.
         if not task.startswith(tools_line) and f"\n\n{tools_line}" not in task:
             task = tools_line + task
+        if scratch is not None:
+            task = task.replace(tools_line, f"TOOLS: Writable scratch directory: {scratch}. {tools}\n\n", 1)
+    elif scratch is not None:
+        task = f"TOOLS: Writable scratch directory: {scratch}\n\n{task}"
     parts.append(task)
     prompt = "\n\n".join(parts)
     if has_context:

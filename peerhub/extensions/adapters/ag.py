@@ -253,8 +253,13 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def _permission_json(*, writable: bool, web: bool) -> str:
+def _permission_json(*, writable: bool, web: bool, scratch: Path | None = None) -> str:
     allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+    if writable and scratch is not None:
+        path = scratch.as_posix()
+        if not scratch.is_absolute() or re.search(r"[*?\[\]{}()\\\r\n]", path):
+            raise PrespawnError("agy scratch path cannot be represented as a literal permission root")
+        allow.append(f"write_file({path}/**)")
     permissions = {"allow": allow}
     if deny := _user_deny_rules(_user_settings_path()):
         permissions["deny"] = deny
@@ -269,11 +274,13 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
-                      writable: bool, web: bool, note: Callable[..., None]) -> Path:
+                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web)
+    content = _permission_json(writable=writable, web=web, scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
+        if scratch is not None:
+            roots.append(scratch)
     except (OSError, RuntimeError) as exc:
         raise PrespawnError("cannot resolve the ask workspace roots for the agy settings file") from exc
     for locate in (tempfile.gettempdir, config_home):

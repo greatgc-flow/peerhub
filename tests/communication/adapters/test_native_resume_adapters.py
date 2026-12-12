@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from string import ascii_letters
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -427,9 +428,16 @@ def test_ag_stream_fresh_and_resume_argv(session):
     assert argv == [*expected, *settings, "-p="]
 
 
+@pytest.fixture
+def scratch_path(monkeypatch):
+    scratch = Path(__file__).resolve().parents[4] / "peerhub-ask-test"
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", Mock(return_value=Mock(path=scratch)))
+    return scratch
+
+
 @pytest.mark.parametrize("kind,sample,source", [("cc", CC, "cc.result.session_id"), ("cx", CX, "cx.thread.started"),
                                                    ("ag", AG, "ag.conversation_id")])
-def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypatch):
+def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypatch, scratch_path):
     from peerhub.extensions.runtime_contract import reply_evidence
 
     invocations = []
@@ -440,14 +448,17 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
             assert argv[-2] == "--settings"
             path = Path(argv[-1])
             settings_paths.append(path)
-            argv = [*argv[:-1], path.read_text(encoding="ascii")]
+            settings = json.loads(path.read_text(encoding="ascii"))
+            settings["permissions"]["allow"].remove(f"write_file({scratch_path.as_posix()}/**)")
+            argv = [*argv[:-1], json.dumps(settings, separators=(",", ":"))]
         invocations.append((argv, kwargs))
         stdin = kwargs["stdin"]
         result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
                                stdin_state="none" if stdin is None else "complete", stdin_bytes_written=len(stdin or b""))
         if kwargs["on_stdout"] is not None:
             kwargs["on_stdout"](result.stdout)
-        return SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
+        return SimpleNamespace(pid=123, job_name="fixture", start=lambda *, suspended=False: None,
+                               cancel_launch=lambda: None, release_launch=lambda: None, wait=lambda **_: result)
 
     monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
     turn_vars = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
@@ -470,7 +481,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
-    prompt = f"TOOLS: {spec.brief_tools_for(writable=True)}\n\nquestion" if kind == "ag" else "question"
+    prompt = common.render_prompt(record, [], tools=spec.brief_tools_for(writable=True), scratch=scratch_path) if kind == "ag" else "question"
 
     def launched(index=-1):
         argv = invocations[index][0]
@@ -503,14 +514,16 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
 
 
 @pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
+@pytest.mark.usefixtures("scratch_path")
 def test_invalid_vendor_binding_and_failed_terminal(kind, sample, monkeypatch):
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
     assert adapter.resume_session("session", vendor_session_id="bad/id") == "rejected"
     assert adapter.resume_session("session", vendor_session_id="a" * 201) == "rejected"
     result = ProcessResult(123, 1, sample.encode(), b"error", False, False, 0.1,
                            stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=0 if kind == "ag" else 8)
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
-        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    runner = Mock(spec=cli_runtime.BoundedProcess, pid=123, job_name="fixture")
+    runner.wait.return_value = result
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Mock(return_value=runner))
     events = adapter.deliver("session", SimpleNamespace(body="question"), [])
     assert next(events)[0] == "started"
     with pytest.raises(RuntimeTargetError, match=f"{kind} exited 1"):
@@ -547,6 +560,7 @@ def test_resume_rejects_reply_for_different_vendor_session(kind, sample, monkeyp
 
 
 @pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
+@pytest.mark.usefixtures("scratch_path")
 def test_native_resume_requires_terminal_identity(kind, sample, monkeypatch):
     if kind == "cc":
         stdout = sample.replace(',"session_id":"opaque.A_1:-"', "")
@@ -556,8 +570,9 @@ def test_native_resume_requires_terminal_identity(kind, sample, monkeypatch):
         stdout = sample.replace(',"conversation_id":"opaque.A_1:-"', "")
     result = ProcessResult(123, 0, stdout.encode(), b"", False, False, 0.1,
                            stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=8)
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
-        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    runner = Mock(spec=cli_runtime.BoundedProcess, pid=123, job_name="fixture")
+    runner.wait.return_value = result
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", Mock(return_value=runner))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
     assert adapter.resume_session("session", vendor_session_id="expected") == "ok"
     with pytest.raises(RuntimeTargetError, match="could not confirm"):
