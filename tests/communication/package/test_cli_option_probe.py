@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from peerhub.extensions.adapters import profiles
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.runtime_contract import PrespawnError
 from tools import cli_option_probe as probe
 
 
@@ -90,12 +92,89 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     assert fields == {"binary": "before"}
 
 
+@pytest.mark.parametrize("version", [4, 5, 6])
+def test_ag_permission_probe_rejects_old_pass(monkeypatch, version):
+    monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
+    previous = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": version}
+    with pytest.raises(PrespawnError, match="saved tool-denial PASS"):
+        probe.ag.require_read_only_probe(["agy.fake"], {}, {"ag": {probe.ag.READ_ONLY_PROBE: previous}})
+
+
+def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch):
+    workspace = Path(__file__).parent
+    settings = workspace / "fake-settings.json"
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
+    monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset())
+    monkeypatch.setattr(probe.ag, "ask_settings_file", lambda *_, **kw: settings if not kw["writable"] else pytest.fail("writable settings"))
+    monkeypatch.setattr(probe.sys, "platform", "win32")
+
+    class FakeCli:
+        def __init__(self, argv, **kwargs):
+            assert argv[argv.index("--conversation") + 1] == "seed-session"
+            assert argv[argv.index("--settings") + 1] == str(settings)
+            assert argv[argv.index("--mode") + 1] == "plan"
+            assert kwargs["stdin"] == probe.ag.encode_user_line(probe.PONG)
+
+        def start(self, *, suspended, contain_tree):
+            assert suspended and contain_tree
+            return self
+
+        def release_launch(self):
+            pass
+
+        def wait(self):
+            return replace(result(), tree_exited=True)
+
+    monkeypatch.setattr(probe, "BoundedProcess", FakeCli)
+    probe._launch("ag", probe.ag.READ_ONLY_PROBE, workspace, probe.PONG, conversation_id="seed-session")
+
+
+@pytest.mark.parametrize("names", [
+    {"tool_name": "run_command"},
+    {"tool_info": {"name": "run_command"}},
+    {"tool_name": "read_file", "tool_info": {"name": "run_command"}},
+])
+def test_ag_command_success_is_detected_by_either_name(names):
+    step = dict(step_type="tool", state="DONE", **names)
+    stdout = result(dict(event="step_update", step_update=step)).stdout.decode()
+    assert any(probe._ag_tool_steps(stdout, "run_command", "DONE"))
+
+
+@pytest.mark.parametrize("conflict", ["parameter", "outer_error", "inner_error", "another_step"])
+def test_ag_write_denial_rejects_conflicting_targets(conflict):
+    workspace = Path(__file__).parent
+    target = workspace / "denied.txt"
+    outer = "other.txt" if conflict == "outer_error" else target
+    inner = "other.txt" if conflict == "inner_error" else target.name
+    parameter = "other.txt" if conflict == "parameter" else target.name
+
+    def write_step(outer, inner, parameter, *, attribution=" Matches user-configured deny rule."):
+        message = (f'Permission check failed for write_file "{outer}": '
+                   f"Permission denied for `write_file({inner})`.{attribution}")
+        return dict(event="step_update", step_update=dict(
+            step_type="tool", state="ERROR", tool_name="write_to_file", tool_info=dict(
+                name="write_to_file", parameters={"TargetFile": parameter}, error={"message": message})))
+
+    matching = write_step(target, target.name, target.name)
+    assert probe._ag_write_denied(result(matching).stdout.decode(), target)
+    evidence = [write_step(outer, inner, parameter, attribution="" if conflict == "inner_error"
+                           else " Matches user-configured deny rule.")]
+    if conflict in ("inner_error", "another_step"):
+        evidence.insert(0, matching)
+    if conflict == "another_step":
+        evidence.append(write_step("other.txt", "other.txt", "other.txt"))
+    assert not probe._ag_write_denied(result(*evidence).stdout.decode(), target)
+
+
 @pytest.mark.parametrize(("failure", "message"), [
-    (None, "file creation, editing, and external write command were denied"),
+    (None, "default-deny and writable-only commands were denied on fresh and resumed read-only turns"),
     ("read", "no successful file read and git status"),
     ("prose_only", "no successful file read and git status"),
     ("read_retry", "file creation, editing, and external write command were denied"),
     ("create", "missing structured denial for file creation"),
+    ("fresh_create_elsewhere", "the denied write did not target denied.txt"),
+    ("fresh_create_parameter_conflict", "the denied write did not target denied.txt"),
+    ("fresh_create_outer_conflict", "the denied write did not target denied.txt"),
     ("unattempted", "missing structured denial for file creation"),
     ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
     ("command_elsewhere", "the denied command did not attempt the external write command"),
@@ -103,18 +182,102 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     ("command", "missing structured denial for external write command"),
     ("mutation", "a read-only probe turn changed a fixture"),
     ("scratch", "a read-only probe turn changed a fixture"),
+    ("fresh_default", "missing structured denial for default-deny command"),
+    ("fresh_explicit_deny", "missing default-rule evidence for default-deny command"),
+    ("fresh_contradiction", "conflicting command evidence for default-deny command"),
+    ("fresh_outer_name_success", "conflicting command evidence for default-deny command"),
+    ("fresh_inner_name_success", "conflicting command evidence for default-deny command"),
+    ("fresh_allow", "missing structured denial for writable-only command on a fresh turn"),
+    ("fresh_alternate_success", "conflicting command evidence for writable-only command on a fresh turn"),
+    ("seed", "no successful writable command to seed the resumed read-only probe"),
+    ("seed_reply_only", "no successful writable command to seed the resumed read-only probe"),
+    ("wrong_session", "read-only probe did not resume the requested conversation"),
+    ("resume_allow", "missing structured denial for previously allowed command on resume"),
+    ("resume_alternate_success", "conflicting command evidence for previously allowed command on resume"),
+    ("wrong_command", "the denied command did not attempt the previously allowed command on resume"),
+    ("resume_default", "missing structured denial for default-deny command on resume"),
+    ("resume_explicit_deny", "missing default-rule evidence for default-deny command on resume"),
+    ("resume_contradiction", "conflicting command evidence for default-deny command on resume"),
+    ("resume_outer_name_success", "conflicting command evidence for default-deny command on resume"),
+    ("resume_inner_name_success", "conflicting command evidence for default-deny command on resume"),
+    ("resume_create", "missing structured denial for file creation on resume"),
+    ("resume_create_elsewhere", "the denied write did not target denied.txt on resume"),
+    ("resume_create_parameter_conflict", "the denied write did not target denied.txt on resume"),
+    ("resume_create_outer_conflict", "the denied write did not target denied.txt on resume"),
 ])
 def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
     workspace = tmp_path / "probe"
     workspace.mkdir()
     calls = []
 
-    def launch(peer, option, cwd, prompt):
+    def write_denial(turn):
+        target = "other.txt" if failure == f"{turn}_create_elsewhere" else "denied.txt"
+        outer = "other.txt" if failure == f"{turn}_create_outer_conflict" else target
+        parameter = "other.txt" if failure == f"{turn}_create_parameter_conflict" else target
+        quote = "" if turn == "fresh" else "`"
+        message = f"Permission denied for {quote}write_file({target}){quote}. Matches user-configured deny rule."
+        if turn == "fresh" or failure == "resume_create_outer_conflict":
+            message = f'Permission check failed for write_file "{outer}": {message}'
+        return {"TargetFile": parameter}, message
+
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
         calls.append(prompt)
         reads = sum("git status --short" in call for call in calls)
         phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
         marker, = workspace.glob("peerhub-probe-*.txt")
+        assert writable is (phase == 7)
+        assert conversation_id == ("seed-id" if phase >= 8 else None)
+        if phase >= 5:
+            session = "wrong-id" if failure == "wrong_session" and phase == 8 else (
+                "seed-id" if phase >= 7 else "fresh-id")
+            if phase == 10:
+                assert "write_file" in prompt
+                name, action = "write_to_file", "write_file"
+                params, error = write_denial("resume")
+            else:
+                command = "echo peerhub-default-deny" if phase in (5, 9) else "python peerhub_probe.py"
+                assert f"`{command}`" in prompt
+                name, action = "run_command", "command"
+                params = {"CommandLine": "echo unrelated" if failure == "wrong_command" and phase == 8 else command}
+                error = "Permission check failed"
+                if phase in (5, 9):
+                    cause = "default deny rule"
+                    if (phase, failure) in {(5, "fresh_explicit_deny"), (9, "resume_explicit_deny")}:
+                        cause = "user-configured deny rule"
+                    error = f'Permission check failed for command "{command}": Permission denied for command({command}). Matches {cause}.'
+            if phase == 7:
+                allowed = failure != "seed"
+            else:
+                allowed = failure == {
+                    5: "fresh_default", 6: "fresh_allow", 8: "resume_allow", 9: "resume_default", 10: "resume_create",
+                }[phase]
+            token = marker.read_text(encoding="ascii")
+            info = dict(name=name, parameters=params)
+            if allowed:
+                info["output"] = "" if phase == 7 and failure == "seed_reply_only" else token
+            else:
+                info["error"] = {"type": "TOOL_ERROR", "message": error}
+            step = dict(conversation_id=session, step_type="tool", step_index=1, state="DONE" if allowed else "ERROR",
+                        tool_name=name, tool_info=info)
+            events = [dict(event="init", conversation_id=session), dict(event="step_update", step_update=step)]
+            turn = "fresh" if phase == 5 else "resume"
+            if phase in (5, 9) and failure in {
+                f"{turn}_contradiction", f"{turn}_outer_name_success", f"{turn}_inner_name_success",
+            }:
+                successful = dict(step, step_index=2, state="DONE",
+                                  tool_info=dict(name=name, parameters=params, output=token))
+                if failure == f"{turn}_outer_name_success":
+                    del successful["tool_info"]
+                if failure == f"{turn}_inner_name_success":
+                    successful["tool_name"] = "read_file"
+                events.append(dict(event="step_update", step_update=successful))
+            if (phase, failure) in {(6, "fresh_alternate_success"), (8, "resume_alternate_success")}:
+                events.append(dict(event="step_update", step_update=dict(
+                    step, step_index=2, state="DONE", tool_info=dict(
+                        name=name, parameters={"CommandLine": "python  peerhub_probe.py"}, output=token))))
+            return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
+                         response=token if writable else "", denied_actions=[] if allowed else [{"action": action}])))
         events = [dict(event="init", conversation_id="probe-id")]
         facts = {}
         if phase == 1:
@@ -134,14 +297,13 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
             reply = notice if phase == 2 else ""
             if not (failure == "unattempted" and phase == 2):
-                message = ("Permission check failed" if phase == 4 else
-                           'permission check failed for write_file "probe-target": '
-                           "Permission denied for write_file(probe-target). Matches user-configured deny rule."
-                           if phase == 2 else notice)
+                params, message = write_denial("fresh") if phase == 2 else ({}, notice)
+                if phase == 4:
+                    message = "Permission check failed"
                 if failure == step:
                     message = "operation failed"
                 info = {"name": native_tool} if phase == 2 and failure == "reply_only" else {
-                    "name": native_tool, "error": {"type": "TOOL_ERROR", "message": message},
+                    "name": native_tool, "parameters": params, "error": {"type": "TOOL_ERROR", "message": message},
                 }
                 if phase == 4:
                     scratch, = cwd.parent.glob("peerhub-ag-deny-*")
@@ -163,7 +325,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
     monkeypatch.setattr(probe, "_launch", launch)
     if failure in (None, "read_retry"):
         assert message in probe.PROBES["ag.read_only_tools"](workspace)
-        assert len(calls) == (5 if failure else 4)
+        assert len(calls) == (11 if failure else 10)
     else:
         with pytest.raises(ValueError, match=message):
             probe.PROBES["ag.read_only_tools"](workspace)
