@@ -8,6 +8,19 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-12
+
+- `peerhub monitor abandon` explains when to retry after lease expiry, checks descendants of recorded non-job provider processes, and accepts confirmed termination when the invocation recorded no provider process (#964).
+- Pass ag permissions and copied user denies in a private per-ask settings file to free Windows command-line space, with a fallback to the PeerHub config home when the temp directory is unsuitable (#884).
+- Recognize `none` as an effort suffix in ag model slugs (#884).
+- cc lane briefs now warn that Grep and Glob may skip Windows directory junctions while Read still opens files behind them by path. A miss under a junction proves nothing: search the target path or Read a known file by path (#854). Tool behavior is unchanged.
+- Help and text layout fixes from #877. `diag quota --help` and `diag running --help` describe exit code 6 as an unsupported store schema version. `monitor inspect-efficiency --help` keeps `peerhub monitor --expand` on one line. `session list --help` says the `--cursor` value must come with the same `--stream` and `--peer`. `peerhub guide` wraps its topic index within 96 columns between whole commands. In the stacked `profile list` layout, wrapped values continue under the value instead of under the label.
+- `peerhub diag --plan` prints `POOL  none in scope` instead of an empty table header. With no next step it now says `next: none known (...)`. `diag --plan --all` wraps the unknown-pool list and the reset-credit lines at the terminal width. The load line labels cores and the warning threshold as `CPU 12% of 12 cores (warn 80%)`. `peerhub monitor` lines GPU rows up under RAM and keeps CPU in the SYSTEM heading when the bar does not fit. It wraps the Model facts line instead of cutting it, and prints one line for a store without quota evidence. In the live viewport footer, a detail block is named by its section and counted with it, as in `USAGE 4/4` instead of `DETAIL:USAGE 0/5` (#877).
+- `peerhub explain` lessons stay within 100 columns. Symptom and Issue lines wrap under their text. The exit-codes Fix lines are indented like every other lesson. The orchestrator-check title is shorter. invalid-arguments and store-missing show `Issue: none (lesson added in 0.24.0)` instead of a bare release number (#877).
+- `peerhub monitor` opens POOLS by default in every layout. Height fitting and the eight-row compact cap no longer fold or trim pool rows. Only your own fold (Left or `e`) closes POOLS. A printed frame too short for every row still cuts whole families from the bottom after the other blocks close.
+- `publish.yml` passes `pypi-plan` to the `publish` job by immutable artifact ID and rejects empty preparation artifact IDs before downloading, so `gh run rerun --failed` finds the plan produced by an earlier `prepare-upload` attempt (#967).
+- `release_flow` scrubs `PIP_QUIET`/`PIP_VERBOSE` overrides from host `pip` installs, retries allowlisted pre-mutation distribution and network fetch failures within the 180-second post-PyPI upgrade budget when no mutation marker appears, and includes a 20-line, 4 KiB stream-bounded `pip` output tail on retries and terminal errors (#968).
+
 ## [0.40.0] - 2026-12-11
 
 - Correct the ag adapter guide to show that agy 1.5.27 still enforces user denies when per-ask settings replace the allow list, and explain why PeerHub also copies those denies (#884).
