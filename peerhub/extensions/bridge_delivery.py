@@ -35,6 +35,7 @@ class BridgeDelivery(BridgeSessions):
     _stream_budget: int | None
     _on_stream_budget: Callable[[], None] | None
     _timeout_policy: dict[str, object] | None
+    before_workspace_metadata: Callable[[str], None] | None = None
     before_workspace_invocation: Callable[[str, int], None] | None = None
     check_workspace_terminal: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
@@ -201,6 +202,8 @@ class BridgeDelivery(BridgeSessions):
                 before_dispatch()
             execution_metadata = getattr(runtime, "execution_metadata", None)
             if callable(execution_metadata):
+                if self.before_workspace_metadata is not None:
+                    self.before_workspace_metadata(did)
                 metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
                 if metadata:
                     self._note(token, did, "execution_metadata", NOT_STARTED, **metadata)
@@ -246,6 +249,7 @@ class BridgeDelivery(BridgeSessions):
             if conn.execute("SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'", (did,)).fetchone():
                 raise TerminalConflictError("selector rejection conflicts with the committed cancellation")
             if row["result_json"] is None and row["result_digest"] is None:
+                self._check_workspace_outcome(did, result)
                 conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=? WHERE delivery_id=?",
                              (session_receipts.dumps(result), json_digest(result, strict=False), did))
                 self._evidence(conn, token.stream_id, token.peer_id, "request_rejected", did, NOT_STARTED, **result)

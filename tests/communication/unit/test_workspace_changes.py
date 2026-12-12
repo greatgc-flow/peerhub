@@ -377,6 +377,36 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     assert payload["response"] == (None if changed else "answer")
 
 
+@READ_ONLY_HOST
+def test_read_only_ag_probe_edits_survive_request_rejection(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_errors import SessionNotFoundError
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(Bridge, "_resolve_session", Mock(side_effect=SessionNotFoundError("Session not found.")))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    db = repo.parent / "store" / "core.db"
+    options = dict(runtime=runtime, workspace=repo, request_id="probe-rejection")
+
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["error"]["code"]) == ("failed_not_started", "session_not_found")
+    assert result["workspace_changes"]["files"] == [{"path": "probe.txt", "change": "added"}]
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert replay["workspace_changes"] == result["workspace_changes"]
+    runtime.execution_metadata.assert_called_once()
+
+
 @pytest.mark.parametrize("terminated", [True, False])
 def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
     from peerhub.extensions.adapters.process import BoundedProcess

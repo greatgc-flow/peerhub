@@ -758,6 +758,7 @@ class _WorkspaceEvidence:
         collector = cls(bridge, token, target, writable=writable)
         bridge.before_workspace_invocation = collector.begin
         if not writable:
+            bridge.before_workspace_metadata = collector.bind_delivery
             bridge.check_workspace_terminal = collector.check_terminal
             target.workspace_probe_scope = collector.probe_scope
         return collector
@@ -781,6 +782,10 @@ class _WorkspaceEvidence:
 
     def _note(self, kind: str, **detail: Any) -> None:
         self.bridge._note(self.token, self.delivery, kind, **self.scope, **detail)  # pyright: ignore[reportPrivateUsage]
+
+    def bind_delivery(self, delivery: str) -> None:
+        self.delivery = delivery
+        self.receipt = None
 
     def _discover_read_only_trees(self) -> None:
         if sys.platform != "win32":
@@ -816,7 +821,7 @@ class _WorkspaceEvidence:
         self.target.workspace_activity = None
         if not self.writable:
             self._discover_read_only_trees()
-            if self.delivery != delivery:
+            if self.before is None or self.delivery != delivery:
                 self.delivery = delivery
                 self.before = self._read_only_snapshot()
                 store = Path(self.bridge.claims.db_path).resolve()
@@ -831,11 +836,11 @@ class _WorkspaceEvidence:
                 if self.bridge_store_entries:
                     # Bridge writes launch and start receipts before release, then settles after the exit snapshot.
                     self.target.workspace_before_release = self.before_release
-                    self.target.workspace_after_exit = self.after_exit
-            if self.before is None or self.before["partial"]:
+            if self.before["partial"]:
                 raise PrespawnError("The read-only workspace baseline exceeds its limits or could not be verified.")
             self.receipt = None
             self.target.workspace_contain_tree = True
+            self.target.workspace_after_exit = self.after_exit
             return
         # Register every granted Git worktree, including additional writable roots.
         unavailable = False
@@ -904,11 +909,11 @@ class _WorkspaceEvidence:
     def finish(self, delivery: object) -> dict[str, Any]:
         unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
         if not self.writable:
-            if self.receipt is not None and self.delivery == delivery:
-                return self.receipt
             if self.delivery is None or self.delivery != delivery:
                 return unknown
-            if self.target.workspace_before_release is not None:
+            if self.receipt is not None and self.target.workspace_tree_exited is True:
+                return self.receipt
+            if self.before is None or self.target.workspace_before_release is not None:
                 return self._read_only_receipt(unavailable=True)
             return self._compare_read_only()
         if (self.delivery is None or self.delivery != delivery or self.primary is None or self.before is None
