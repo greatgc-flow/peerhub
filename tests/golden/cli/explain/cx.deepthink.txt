@@ -5,3 +5,4 @@ traits:          medium/high/xhigh: 40/40 defects each; 1.4k / 3.0k / 5.5k outpu
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): high kept for hard review  [packaged]
+context_window:  475,000 tokens  [packaged]

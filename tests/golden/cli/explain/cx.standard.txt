@@ -5,3 +5,4 @@ traits:          failed both arithmetic tasks (0/4); fast (~5s); hard 34/100, re
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/cx-terra-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): low for short triage  [packaged]
+context_window:  unknown  [packaged]

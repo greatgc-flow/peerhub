@@ -34,6 +34,30 @@ def test_every_packaged_profile_has_a_complete_card():
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.get("card_checked", "")), pid
 
 
+def test_profile_context_windows_match_packaged_bindings_and_batch_guide():
+    from peerhub.extensions.adapters.profiles import list_profiles_from_layers, packaged_profile_layer
+
+    packaged = [("packaged", packaged_profile_layer())]
+    cards = {profile["profile"]: profile["card"]["context_window"]
+             for profile in list_profiles_from_layers(packaged)}
+    known = {pid: card["value"] for pid, card in cards.items() if card["value"] != "unknown"}
+    assert known == {"cc.standard": "1,000,000 tokens", "cx.effort": "475,000 tokens", "cx.deepthink": "475,000 tokens"}
+    assert all(card["source"] == "packaged" for card in cards.values())
+
+    guide = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
+    section = guide.split("### Context windows\n", 1)[1].split("\n### ", 1)[0]
+    documented = {pid: window.lower() for peer, profiles, window in
+                  re.findall(r"^\| (\w+) \| (`[^|]+) \| ([^|]+) \|$", section, re.MULTILINE)
+                  for pid in re.findall(rf"`({peer}\.[^`]+)`", profiles)}
+    assert documented == {pid: card["value"] for pid, card in cards.items()}
+
+    # The alias keeps its own card when its target changes. Its old context window must disappear.
+    override = {"profiles": {"cx.effort": {"model": "local-model"}}}
+    effective = {profile["profile"]: profile["card"] for profile in
+                 list_profiles_from_layers([*packaged, ("workspace", override)])}
+    assert effective["cx.deepthink"]["context_window"]["value"] == "unknown"
+
+
 def test_cx_card_lesson_and_doc_state_the_sandbox_git_clone_failure():
     """#547: machine-observing checks (fresh clone, installer drill, hooks) stay UNKNOWN in cx on Windows. The card, the
     lesson and the doc state what was observed and prescribe no seat."""

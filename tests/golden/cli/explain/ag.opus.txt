@@ -6,3 +6,4 @@ evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): medium to reduce token use  [packaged]
 fallback:        ag.deepthink  [packaged]
+context_window:  unknown  [packaged]

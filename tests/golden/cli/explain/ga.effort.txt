@@ -5,3 +5,4 @@ traits:          4 of 4 calls answered; no API benchmark; 32,000 output tokens i
 evidence:        docs/model-profiles/live-check-<DATE>.md; #381  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: Unmeasured. Uses the provider default.  [packaged]
+context_window:  unknown  [packaged]
