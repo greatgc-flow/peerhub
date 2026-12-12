@@ -273,6 +273,28 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     assert tree.snapshot()["partial"]
 
 
+def test_read_only_workspace_reports_git_object_payload(repo: Path) -> None:
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    oid = subprocess.check_output(["git", "hash-object", "-w", "dirty.txt"], cwd=repo, text=True).strip()
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert not result["partial"]
+    assert {"path": f".git/objects/{oid[:2]}/{oid[2:]}", "change": "added"} in result["files"]
+
+
+def test_read_only_workspace_reports_sibling_path_from_subdirectory(repo: Path) -> None:
+    lane = repo / "lane"
+    lane.mkdir()
+    tree = workspace_changes.ReadOnlyWorkspace.discover(lane)
+    assert tree is not None
+    before = tree.snapshot()
+    (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert not result["partial"]
+    assert result["files"] == [{"path": "kept.txt", "change": "modified"}]
+
+
 def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) -> None:
     linked = repo.parent / "linked"
     _git(repo, "worktree", "add", "-qb", "linked", str(linked))

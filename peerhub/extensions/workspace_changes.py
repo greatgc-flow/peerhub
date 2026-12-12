@@ -339,7 +339,6 @@ class ReadOnlyWorkspace:
     """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
 
     paths: tuple[tuple[str, Path], ...]
-    object_dirs: frozenset[Path]
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -349,15 +348,12 @@ class ReadOnlyWorkspace:
         if tree is None or common is None or not ws.is_relative_to(tree.root):
             return None
         common_dir = Path(os.fsdecode(common.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
-        paths = [("", ws)]
-        if not tree.git_dir.is_relative_to(ws):
+        paths = [("", tree.root)]
+        if not tree.git_dir.is_relative_to(tree.root):
             paths.append((".git/", tree.git_dir))
-        if common_dir != tree.git_dir and not common_dir.is_relative_to(ws):
+        if common_dir != tree.git_dir and not common_dir.is_relative_to(tree.root):
             paths.append(("../.git-common/", common_dir))
-        marker = tree.root / ".git"
-        if not marker.is_relative_to(ws) and marker != tree.git_dir:
-            paths.append(("../.git-worktree", marker))
-        return cls(tuple(paths), frozenset({tree.git_dir / "objects", common_dir / "objects"}))
+        return cls(tuple(paths))
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
@@ -382,8 +378,7 @@ class ReadOnlyWorkspace:
                 entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
                 with os.scandir(path) as children:
                     for child in children:
-                        if path not in self.object_dirs or child.name == "info":
-                            visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
+                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
             elif stat.S_ISREG(mode):
                 allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
                 digest = None
