@@ -331,7 +331,8 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
         except OSError:
             skipped = partial = True
         entries[path] = (code, digest, skipped)
-    return {"head": head.decode("ascii", "replace").strip() if head else None, "entries": entries, "partial": partial}
+    return {"head": head.decode("ascii", "replace").strip() if head else None,
+            "entries": entries, "partial": partial, "paths_complete": True}
 
 
 @dataclass(frozen=True)
@@ -362,9 +363,10 @@ class ReadOnlyWorkspace:
         entries: dict[str, Entry] = {}
         budget = 0
         partial = False
+        paths_complete = True
 
         def visit(path: Path, label: str) -> None:
-            nonlocal budget, partial
+            nonlocal budget, partial, paths_complete
             if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
             info = path.lstat()
@@ -374,8 +376,10 @@ class ReadOnlyWorkspace:
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
+                paths_complete = False
             elif is_reparse:
                 partial = True
+                paths_complete = False
             elif stat.S_ISDIR(mode):
                 entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
                 with os.scandir(path) as children:
@@ -403,16 +407,19 @@ class ReadOnlyWorkspace:
                     )
             else:
                 partial = True
+                paths_complete = False
 
         try:
             for label, path in self.paths:
                 if path.resolve(strict=True) != path:
                     partial = True
+                    paths_complete = False
                     continue
                 visit(path, label)
         except (OSError, RuntimeError):
             partial = True
-        return {"head": None, "entries": entries, "partial": partial}
+            paths_complete = False
+        return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:
@@ -440,11 +447,11 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
 
 def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
     old, new = before["entries"], after["entries"]
-    after_partial = bool(after.get("partial"))
+    paths_complete = after.get("paths_complete", not after.get("partial"))
     return {
         path: _change(old.get(path), new.get(path))
         for path in set(old) | set(new)
-        if not (after_partial and path not in new) and _differs(old.get(path), new.get(path))
+        if (paths_complete or path in new) and _differs(old.get(path), new.get(path))
     }
 
 
