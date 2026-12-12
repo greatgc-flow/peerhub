@@ -113,7 +113,7 @@ _OPTION_NAME_CHARS = (*ascii_letters, *"0123456789", "-", "_", "=")
 def _closed_option_denies(command: str, allowed: tuple[str, ...]) -> tuple[str, ...]:
     """Deny every option word after `command` that leaves `allowed` (see _PYTEST_READ_ONLY_OPTIONS)."""
     prefixes = sorted({word[:end] for word in allowed for end in range(1, len(word) + 1)})
-    denies = []
+    denies: list[str] = []
     for prefix in prefixes:
         if prefix in allowed and prefix[-1] in "=:":
             continue

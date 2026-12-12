@@ -208,7 +208,7 @@ _GH_READ_RULE = rf"gh ((issue|pr|run) (view|list)|pr (diff|checks))( +({_GH_ARG}
 _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
                        *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND,
                        *_GH_READ_FORMS, _PYTEST_COMMAND)
-_READ_ONLY_COMMAND_RULES = (
+_COMMON_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
@@ -216,9 +216,12 @@ _READ_ONLY_COMMAND_RULES = (
 )
 _WRITABLE_COMMAND_RULES = (  # writable pytest keeps the open check-argument grammar
     *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS),
-    *_READ_ONLY_COMMAND_RULES,
+    *_COMMON_COMMAND_RULES,
 )
-_READ_ONLY_COMMAND_RULES += (f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)",)
+_READ_ONLY_COMMAND_RULES = (
+    *_COMMON_COMMAND_RULES,
+    f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)",
+)
 _READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                     for rule in _READ_ONLY_COMMAND_RULES)
 _WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
