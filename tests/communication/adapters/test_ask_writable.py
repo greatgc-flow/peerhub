@@ -50,16 +50,19 @@ def test_resume_preserves_writable_mode_per_peer(writable):
         assert ag[ag.index("--mode") + 1] == "plan"
 
 
-def test_ag_without_writable_runs_in_plan_mode(tmp_path):
+def test_ag_without_writable_runs_in_plan_mode(tmp_path, monkeypatch):
     """#512: a read-only ag ask runs in agy's plan mode instead of failing before spawn (#140)."""
     import json
     import sys
 
-    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.adapters import CliRuntimeTarget, ag
     from tests.communication.adapters.conftest import FAKE
+    from tests.communication.helpers import git_worktree
 
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
     launches = tmp_path / "launch.jsonl"
-    runtime = CliRuntimeTarget("ag", tmp_path, command=[sys.executable, FAKE], timeout_s=120,
+    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs an unchanging Git worktree
+    runtime = CliRuntimeTarget("ag", workspace, command=[sys.executable, FAKE], timeout_s=120,
                                env_extra={"FAKE_KIND": "ag", "FAKE_LAUNCH_LOG": str(launches), "FAKE_HELP_STREAM": "0"})
     result = ask(tmp_path / "core.db", "ag", "hello", request_id="r1", runtime=runtime)
     assert result["status"] == "delivered"

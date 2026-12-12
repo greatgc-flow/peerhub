@@ -167,6 +167,7 @@ def test_two_actual_asks_overlap_on_distinct_streams_in_one_workspace(seeded):
 
     class Runtime:
         runtime_kind = "offline"
+        workspace_access = "none"  # scripted replies: no tools, no workspace
         resumable = True
         def fingerprint(self): return "offline-v1"
         def binding(self): return "offline"

@@ -11,6 +11,7 @@ import pytest
 
 from peerhub.extensions.adapters import CliRuntimeTarget
 from tests.communication.adapters.conftest import FAKE
+from tests.communication.helpers import git_worktree
 
 CX_READ_ONLY_ADD_DIR_ERROR = (
     "Codex --add-dir grants writable roots. For read-only cx, remove --add-dir and use --workspace DIR "
@@ -145,8 +146,9 @@ def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsy
     monkeypatch.setattr(ask, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
         kind, workspace, command=[sys.executable, FAKE], timeout_s=120,
         env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}))
+    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs an unchanging Git worktree
     args = ["--db", str(db), "ask", "review-lane", "review this", "-p", "cx.standard", "--class", "review",
-            "--workspace", str(tmp_path), "--json"]
+            "--workspace", str(workspace), "--json"]
     assert main([*args, "--add-dir", str(tmp_path)]) == INVALID_ARGUMENTS_EXIT
     assert json.loads(capsys.readouterr().out)["error"]["message"] == CX_READ_ONLY_ADD_DIR_ERROR
     assert not log.exists()

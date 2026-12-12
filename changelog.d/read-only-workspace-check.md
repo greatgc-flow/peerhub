@@ -1,0 +1,1 @@
+- Reject read-only ag, cc and cx replies when the Git workspace changed or its comparison could not be completed. Read-only ag asks also pass an explicit file-write deny (#996).

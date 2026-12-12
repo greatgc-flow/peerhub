@@ -10,6 +10,7 @@ from peerhub.extensions.bridge_errors import SessionError
 
 class FakeRuntimeTarget:
     runtime_kind = "fake"
+    workspace_access = "none"  # scripted events only, no provider or workspace tools
 
     def __init__(self, fingerprint: str = "F1", resumable: bool = True, binding: str = "model-a/profile-1", *, native: bool = False) -> None:
         self.native = native

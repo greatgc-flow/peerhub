@@ -15,6 +15,7 @@ from peerhub.core.store import CoreStore
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import OaRuntimeTarget, Outcome
 from peerhub.extensions.ask import default_stream
+from tests.communication.helpers import git_worktree
 
 
 def _offline(monkeypatch):
@@ -128,21 +129,24 @@ def test_retained_session_and_settled_replay(monkeypatch, capsys, tmp_path):
 
     def deliver(self, external_session_id, record, catch_up, *, publish_launch=None):
         yield ("started", "offline")
+        self.workspace_tree_exited = True  # the contained provider tree a real delivery waits for has exited
         yield ("terminal", {"response": "ok", "vendor_session": {"id": "offline-native"},
                             **reply_evidence(terminal=True, answer_loss=False)})
 
     db = tmp_path / "core.db"
+    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs a Git worktree
     def argv(prompt, *extra):  # the prompt stays right after the peer (an option before a positional parses differently on 3.11)
-        return ["--db", str(db), "ask", "cx", prompt, "--json", "--profile", "cx.standard", *extra]
+        return ["--db", str(db), "ask", "cx", prompt, "--json", "--profile", "cx.standard", "--workspace", str(workspace),
+                *extra]
 
     first = ("first prompt", "--request-id", "first")
     second = ("second prompt", "--request-id", "second")
-    _offline(monkeypatch)
-    with monkeypatch.context() as dispatch:
+    with monkeypatch.context() as dispatch:  # the real ask inventories the Git workspace; only the previews are offline
         dispatch.setattr(CliRuntimeTarget, "deliver", deliver)
         assert main(argv(*first)) == 0
         handle = json.loads(capsys.readouterr().out)["session"]["handle"]
         assert handle
+    _offline(monkeypatch)
 
     before = _tree_bytes(tmp_path)
 
@@ -203,14 +207,15 @@ def test_uncertain_prior_invocation_blocks_preview(monkeypatch, capsys, tmp_path
         yield ("timeout", 1)
 
     db = tmp_path / "core.db"
-    _offline(monkeypatch)
-    with monkeypatch.context() as dispatch:
+    workspace = ["--workspace", str(git_worktree(tmp_path / "ws"))]  # a read-only ask needs a Git worktree
+    with monkeypatch.context() as dispatch:  # the real ask inventories the Git workspace; only the preview is offline
         dispatch.setattr(CliRuntimeTarget, "deliver", timeout)
-        assert main(["--db", str(db), "ask", "cx", "first", "--json", "--request-id", "first"]) == 1
+        assert main(["--db", str(db), "ask", "cx", "first", "--json", "--request-id", "first", *workspace]) == 1
     assert json.loads(capsys.readouterr().out)["status"] == "uncertain"
     before = db.read_bytes()
+    _offline(monkeypatch)
 
-    next_ask = ["--db", str(db), "ask", "cx", "second", "--json", "--request-id", "second"]
+    next_ask = ["--db", str(db), "ask", "cx", "second", "--json", "--request-id", "second", *workspace]
     assert main([*next_ask, "--dry-run"]) == 1
     preview = capsys.readouterr()
     assert json.loads(preview.out)["processed_status"] == "blocked_uncertain"

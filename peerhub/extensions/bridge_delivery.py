@@ -36,6 +36,7 @@ class BridgeDelivery(BridgeSessions):
     _on_stream_budget: Callable[[], None] | None
     _timeout_policy: dict[str, object] | None
     before_workspace_invocation: Callable[[str, int], None] | None = None
+    check_workspace_terminal: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     @staticmethod
     def check_preview_claim(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str,
@@ -150,7 +151,8 @@ class BridgeDelivery(BridgeSessions):
             stored = self._stored_incomplete(infl)
             if stored:
                 # API peers (#378): the incomplete reply is committed; finish its settlement, never invoke the provider again.
-                detail: dict[str, Any] = {key: stored[key] for key in ("reason", "message", "partial_response", "usage") if key in stored}
+                detail: dict[str, Any] = {key: stored[key] for key in
+                                          ("reason", "message", "partial_response", "usage", "workspace_changes") if key in stored}
                 self._settle_without_response(token, rec, infl["delivery_id"], detail, str(detail["reason"]))
                 return self._incomplete_result(rec, infl["delivery_id"], infl["session_generation"], detail)
             if infl["certainty"] in (STARTED, MAY_HAVE_STARTED):
@@ -413,7 +415,8 @@ class BridgeDelivery(BridgeSessions):
                 elif kind == "output":
                     if not started:
                         break
-                    self._note(token, did, "output", STARTED, chunk=ev[1])
+                    if self.check_workspace_terminal is None:
+                        self._note(token, did, "output", STARTED, chunk=ev[1])
                     self._fire("bridge.after_partial_output")
                 elif kind == "terminal":
                     if started:
@@ -524,6 +527,7 @@ class BridgeDelivery(BridgeSessions):
                 detail["worker_exit"] = refusal_payload["worker_exit"]
             if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
                 detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
+            self._check_workspace_outcome(did, detail)
             self._note(token, did, "refusal_detected", STARTED, **detail)
             self._fire("bridge.after_refusal_evidence")
             return self._settle_refusal(token, rec, did, gen, detail)
@@ -532,9 +536,12 @@ class BridgeDelivery(BridgeSessions):
                       "partial_response": incomplete.get("response")}
             if isinstance(incomplete.get("usage"), dict):
                 detail["usage"] = incomplete["usage"]
+            self._check_workspace_outcome(did, detail)
             self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
             return self._incomplete_result(rec, did, gen, detail)
         if have_terminal:
+            if self.check_workspace_terminal is not None and isinstance(terminal, dict):
+                terminal = self.check_workspace_terminal(did, cast(dict[str, Any], terminal))
             mode = getattr(catch_up, "boundary", {}).get("mode")
             provenance = dict(effective_mode="resumed" if mode == "resumed" else "fresh",
                               fallback_reason=None if mode == "resumed" else self._fresh_info(token.peer_id, token.stream_id, gen).get("reason"),
@@ -555,6 +562,13 @@ class BridgeDelivery(BridgeSessions):
         self._note(token, did, "no_terminal", STARTED, **no_term_detail)
         self._mark_lost(token, "tainted")
         return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=no_term_detail)
+
+    def _check_workspace_outcome(self, did: str, detail: dict[str, Any]) -> None:
+        if self.check_workspace_terminal is not None:
+            checked = self.check_workspace_terminal(did, detail)
+            detail["workspace_changes"] = checked["workspace_changes"]
+            if "partial_response" not in checked:
+                detail.pop("partial_response", None)
 
     def _settle_refusal(self, token: ClaimToken, rec: Record, did: str, gen: int,
                         detail: dict[str, Any]) -> CycleResult:

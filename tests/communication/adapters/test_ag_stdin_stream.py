@@ -1295,6 +1295,43 @@ def _command_denial_events(command: str) -> list[dict]:
     return events
 
 
+@pytest.mark.parametrize(("state", "tool", "error", "reported", "expected"), [
+    ("ERROR", "write_to_file", None, False, []),  # a deny notice in the reply alone never counts (any failure)
+    ("ERROR", "write_to_file", None, True, ["write_file"]),  # agy's own denied_actions still count
+    ("ERROR", "write_file", "configured", False, ["write_file"]),
+    ("ERROR", "write_file", "native", False, ["write_file"]),  # the agy 1.5.x tool-step error text
+    ("ERROR", "edit_file", "native", False, ["edit_file"]),  # edits are checked against the write_file rule
+    ("ERROR", "run_command", "native", False, []),  # a write_file rule never names a command denial
+    ("DONE", "write_to_file", None, False, []),
+    ("ERROR", "view_file", None, False, []),
+    ("ERROR", "write_to_file", "failed to open file", False, []),
+    (None, "write_to_file", None, False, []),
+    (None, "write_to_file", None, True, []),
+])
+def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool, error, reported, expected):
+    notice = "Permission denied for `write_file(denied.txt)`. Matches user-configured deny rule."
+    events = [{"event": "init", "conversation_id": CID}]
+    if state:
+        info = {"name": tool}
+        if error is not None:
+            native = ('permission check failed for write_file "D:\\\\w\\\\denied.txt": '
+                      "Permission denied for write_file(D:\\w\\denied.txt). Matches user-configured deny rule.")
+            info["error"] = {"type": "TOOL_ERROR",
+                             "message": {"configured": notice, "native": native}.get(error, error)}
+        step = _quota_step(1, "tool", state)
+        step["step_update"].update(tool_name=tool, tool_info=info)
+        events.append(step)
+    terminal = _terminal("SUCCESS", duration_seconds=0.1, num_turns=1, usage={"input_tokens": 12},
+                         response="" if error in ("configured", "native") else notice)
+    if reported:
+        terminal["result"]["denied_actions"] = [{"action": "write_file"}]
+    stdout = _nd([*events, terminal]).encode()
+    parsed = terminal_result(stdout)
+    assert parsed["tool_step_denials"] == expected
+    flat, _ = ag.stream_stdout(ProcessResult(1, 0, stdout, b"", False, False, 0.1, stdin_state="complete"), Sanitizer(), 1)
+    assert ag.denied_action_names(flat) == (["write_file"] if reported else expected)
+
+
 @pytest.mark.parametrize(("command", "writable", "reason"), [
     ("gh pr create", True, "outside the writable grant"),
     ("gh issue view 1", True, "user deny rule or unknown"),  # #676: gh read is granted
@@ -1350,6 +1387,7 @@ def _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout: str, stream: bool, *args
 
 def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[str]:
     env = kit.replay_env(stdout)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
     return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",
@@ -1503,10 +1541,16 @@ def test_ag_nonempty_denied_action_receipt(kit, tmp_path, monkeypatch, capsys, s
     assert launch["argv"][launch["argv"].index("--mode") + 1] == "accept-edits"
 
 
+def _read_only_ws(kit) -> None:
+    """Read-only asks fail closed without a verifiable Git worktree for the workspace."""
+    subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
+
+
 @TRANSPORTS
 def test_ag_read_only_implement_stays_in_plan_mode(kit, tmp_path, monkeypatch, capsys, stream):
     events = _denied_events()
     events[-1]["result"].update(response="I can't edit", denied_actions=[])
+    _read_only_ws(kit)
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
     argv += ["--class", "implement", "--json", "--stream", "work"]
     for request, status in (("r1", "delivered"), ("r1", "recovered_terminal"), ("r2", "delivered")):
@@ -1528,6 +1572,7 @@ def test_ag_unknown_denied_action_uses_neutral_guidance(kit, tmp_path, monkeypat
     events[-1]["result"]["denied_actions"] = [
         {"action": "future_tool"}, {"action": "private/path"}, {"action": "another\nline"}, {"action": "x" * 65},
     ]
+    _read_only_ws(kit)
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
     code = main([*argv, "--json", "--class", "implement"])
     result = json.loads(capsys.readouterr().out)

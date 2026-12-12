@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import time
 from contextlib import closing
@@ -25,6 +26,7 @@ from peerhub.core.text import clean_text
 
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
 MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
+MAX_READ_ONLY_ENTRIES = 10_000  # the read-only inventory includes clean paths and directories
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
 SHOWN_FILES = 50  # changed files listed in a result
@@ -330,6 +332,82 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
             skipped = partial = True
         entries[path] = (code, digest, skipped)
     return {"head": head.decode("ascii", "replace").strip() if head else None, "entries": entries, "partial": partial}
+
+
+@dataclass(frozen=True)
+class ReadOnlyWorkspace:
+    """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
+
+    paths: tuple[tuple[str, Path], ...]
+    object_dirs: frozenset[Path]
+
+    @classmethod
+    def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
+        ws = Path(workspace).resolve(strict=True)
+        tree = Worktree.discover(ws)
+        common = _git(ws, "rev-parse", "--path-format=absolute", "--git-common-dir") if tree else None
+        if tree is None or common is None or not ws.is_relative_to(tree.root):
+            return None
+        common_dir = Path(os.fsdecode(common.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
+        paths = [("", ws)]
+        if not tree.git_dir.is_relative_to(ws):
+            paths.append((".git/", tree.git_dir))
+        if common_dir != tree.git_dir and not common_dir.is_relative_to(ws):
+            paths.append(("../.git-common/", common_dir))
+        marker = tree.root / ".git"
+        if not marker.is_relative_to(ws) and marker != tree.git_dir:
+            paths.append(("../.git-worktree", marker))
+        return cls(tuple(paths), frozenset({tree.git_dir / "objects", common_dir / "objects"}))
+
+    def snapshot(self) -> Snapshot:
+        deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+        entries: dict[str, Entry] = {}
+        budget = 0
+        partial = False
+
+        def visit(path: Path, label: str) -> None:
+            nonlocal budget, partial
+            if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
+                raise TimeoutError("read-only workspace snapshot limit")
+            info = path.lstat()
+            entry_path = label or "."
+            mode = info.st_mode
+            is_reparse = bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            if stat.S_ISLNK(mode):
+                entries[entry_path] = ("?", "link:" + os.readlink(path), False)
+                partial = True  # a write through an alias can escape the inventory
+            elif is_reparse:
+                partial = True
+            elif stat.S_ISDIR(mode):
+                entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
+                with os.scandir(path) as children:
+                    for child in children:
+                        if path not in self.object_dirs or child.name == "info":
+                            visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
+            elif stat.S_ISREG(mode):
+                allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
+                digest = None
+                if 0 <= info.st_size <= allowance:
+                    digest, size = _bounded_digest(path, allowance)
+                    budget += size
+                if digest is None:
+                    partial = True
+                entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}", digest is None)
+            else:
+                partial = True
+
+        try:
+            for label, path in self.paths:
+                if path.resolve(strict=True) != path:
+                    partial = True
+                    continue
+                visit(path, label)
+        except (OSError, RuntimeError):
+            partial = True
+        if partial:
+            # A truncated listing cannot distinguish omitted paths from deleted ones.
+            return {"head": None, "entries": {}, "partial": True}
+        return {"head": None, "entries": entries, "partial": False}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:

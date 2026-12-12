@@ -49,7 +49,7 @@ rolled out per peer in separate lanes; until each lands, that peer's section bel
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled; always `--ignore-rules` and `-c web_search="disabled"` | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search="disabled"` | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with the per-ask search, Git display, `gh` read and pytest grant below | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ag` | `--mode plan` with a default-deny tool policy, the per-ask search, Git display, `gh` read and pytest grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -62,8 +62,18 @@ MCP connectors and slash commands in cc asks. It disables apps, plugins, browser
 and tool suggestions in cx asks, and slash-command and skill expansion in ag asks.
 See the [cc](adapters/cc.md), [cx](adapters/cx.md) and [ag](adapters/ag.md) adapter references.
 
-Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
-(#515). Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks
+After a `--writable` ask, read its `workspace_changes` receipt (#515). Read-only workspace asks require a Git worktree,
+a complete bounded snapshot, and a Windows Job Object that disallows child breakaway. Hosts without supported process
+containment refuse these asks. PeerHub captures one baseline per delivery and checks it again after confirming the job
+is empty. The check includes ignored files, configured workspace roots, and Git metadata such as config, hooks and refs.
+It skips Git object payloads. An oversized or incomplete inventory fails closed, as do filesystem links whose write
+targets cannot be established by the inventory. Live reply streaming is disabled while verification is pending.
+
+PeerHub withholds the reply and reports observed changed paths even when another process caused the changes. Changes
+remain on disk for the caller to inspect. The receipt only covers the inventoried paths and can miss writes reverted
+before the final snapshot.
+
+Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks
 can tell it from your session (#514); version, help, transport and quota probes and API peers do not. A peer inherits the environment of the process that runs
 PeerHub, including the CLI's configuration directory, unless an account binding supplies its own (see
 [accounts](accounts.md)).
@@ -249,8 +259,12 @@ globs, but each applies to every Git call of the child, tests included, and drop
 legitimate globs, so the child environment sets neither.
 The rules are matched as text. A token-level test oracle splits every granted command the way POSIX sh, PowerShell and cmd would and denies anything it cannot classify; it checks the rules in CI and does not run when agy does (#789). The grant assumes the caller trusts the workspace's code, filesystem links
 and CLI configuration. ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
-verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors
-the allow rules in that mode is unverified.
+verified in writable mode on agy 1.5.25 on 2026-12-07. The 2026-12-12 probe on agy 1.5.29 observed writes within
+the workspace and to external scratch in plan mode. For read-only asks PeerHub requests default deny, grants read,
+list and search tools plus the command regexes, and retains `write_file(*)` and the user deny rules. Launch requires
+a saved PASS for the current executable and policy version. Run
+`python -m tools.cli_option_probe --live --only ag.read_only_tools` to check and record the result. A missing or failed
+probe blocks read-only ag asks.
 
 Use agy's native executable on Windows. PeerHub's Windows `.cmd` wrapper guard rejects the JSON settings argument
 if only a shell wrapper can be resolved.

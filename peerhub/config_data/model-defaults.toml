@@ -542,4 +542,5 @@ add_dir = "on"
 [launch_options.ag]
 sandbox_read_only = "probe"
 sandbox_writable = "probe"
+read_only_tools = "probe"
 add_dir = "on"

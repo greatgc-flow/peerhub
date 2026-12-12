@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,13 +17,14 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import CC, CX
+from tests.communication.helpers import READ_ONLY_HOST
 
 WORKSPACE = Path(__file__).parent
 PROBE_OPTIONS = {
     "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence", "structured_output",
            "no_write_tools"},
     "cx": {"ephemeral", "bounded_retries", "structured_output"},
-    "ag": {"sandbox_read_only", "sandbox_writable"},
+    "ag": {"sandbox_read_only", "sandbox_writable", "read_only_tools"},
 }
 
 
@@ -162,9 +165,9 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     assert "analytics.enabled=false" in cx.launch_prefix(options=writable)
 
     ag = AgSpec()
-    for writable, expected in ((False, "sandbox_read_only"), (True, "sandbox_writable")):
+    for writable, expected in ((False, {"sandbox_read_only", "read_only_tools"}), (True, {"sandbox_writable"})):
         options = ag.applicable_options(frozenset(PROBE_OPTIONS["ag"]), writable=writable, task_class="review")
-        assert options == {expected}
+        assert options == expected
         for args in (ag.argv(None, None, "p", writable, "old", options=options, add_dirs=("extra",)),
                      ag.stream_argv(None, None, writable, "old", options=options, add_dirs=("extra",))):
             assert args.count("--sandbox") == 1 and args[args.index("--add-dir") + 1] == "extra"
@@ -221,13 +224,17 @@ def test_batch_vote_argv_reaches_the_ask_with_ephemeral_enabled(monkeypatch, cap
     assert target.resumable is False and not db.exists()
 
 
+@READ_ONLY_HOST
 def test_launch_options_are_recorded_and_switchable_in_profile_stats(tmp_path, capsys, monkeypatch):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module
 
     db = tmp_path / "core.db"
     logs = tmp_path / "launch.jsonl"
-    config = tmp_path / ".peerhub" / "config"
+    workspace = tmp_path / "worktree"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q", "--template="], cwd=workspace, check=True, capture_output=True)
+    config = workspace / ".peerhub" / "config"
     config.mkdir(parents=True)
     original = ask_module.CliRuntimeTarget
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: original(
@@ -236,7 +243,7 @@ def test_launch_options_are_recorded_and_switchable_in_profile_stats(tmp_path, c
     monkeypatch.setattr(profiles, "read_launch_probe_results",
                         lambda: {"cc": {"restricted": {"status": "PASS", "evidence": "verified"}}})
     prompt = "Read-only. No tools; answer in chat.\nReview this packet."
-    ask_options = dict(workspace=tmp_path, profile="cc.standard", task_class="review", timeout_s=120)
+    ask_options = dict(workspace=workspace, profile="cc.standard", task_class="review", timeout_s=120)
     first = ask_module.ask(db, "cc", prompt, request_id="first", **ask_options)
     (config / "models.toml").write_text('[launch_options.cc]\nno_chrome = "off"\nrestricted = "off"\n', encoding="utf-8")
     second = ask_module.ask(db, "cc", prompt, request_id="second", **ask_options)
@@ -246,7 +253,7 @@ def test_launch_options_are_recorded_and_switchable_in_profile_stats(tmp_path, c
     assert second["launch_options"] == []
     a, b = [json.loads(line)["argv"] for line in logs.read_text(encoding="utf-8").splitlines()]
     assert {"--no-chrome", "--restricted"} <= set(a) and {"--no-chrome", "--restricted"}.isdisjoint(b)
-    assert main(["--db", str(db), "profile", "stats", "--workspace", str(tmp_path), "--class", "review", "--json"]) == 0
+    assert main(["--db", str(db), "profile", "stats", "--workspace", str(workspace), "--class", "review", "--json"]) == 0
     profile = next(row for row in json.loads(capsys.readouterr().out)["profiles"] if row["profile"] == "cc.standard")
     assert [(row["launch_options"], row["n"], row["replies"]["usable"]) for row in profile["launch_option_cohorts"]] == [
         ([], 1, 1), (["no_chrome", "restricted"], 1, 1),

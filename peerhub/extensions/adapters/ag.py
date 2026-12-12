@@ -7,7 +7,7 @@ import re
 import string
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from subprocess import list2cmdline
@@ -20,8 +20,7 @@ from peerhub.extensions.adapters.python_grant import shadowed_checks, workspace_
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
-# #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
-# edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
+# Plan mode is provider policy. The agy 1.5.29 probe observed file writes in plan mode (#996).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
 # Windows command limits are measured in UTF-16 code units. Leave room for the NUL and cmd.exe wrapper syntax.
@@ -256,7 +255,23 @@ COMMAND_DENIAL_UNKNOWN = "command text unavailable (user deny rule or unknown)"
 _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"
 _PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
+_CONFIGURED_DENIAL = re.compile(
+    r"^[ \t]*Permission denied for `([a-z][a-z0-9_]*)\([^\r\n]*\)`\.\s+"
+    r"Matches user-configured deny rule\.[ \t]*$", re.IGNORECASE | re.MULTILINE,
+)
+# agy 1.5.x tool-step error for a configured deny: the rule name, the quoted target, then the deny notice.
+_CONFIGURED_TOOL_ERROR = re.compile(
+    r'permission check failed for ([a-z][a-z0-9_]*) "[^\r\n]*": '
+    r"Permission denied for \1\([^\r\n]*\)\. Matches user-configured deny rule\.", re.IGNORECASE,
+)
+_TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "replace_file_content": "replace",
+                 "multi_replace_file_content": "replace"}
+# File edits are checked against the write_file permission rule (observed: edit_file denied by `write_file(*)`).
+_PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 _WEB_RULES = ("read_url(*)", "search_web(*)")
+_READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
+READ_ONLY_PROBE = "read_only_tools"
+READ_ONLY_POLICY_VERSION = 4  # 4: merged command rules (shadowed checks); a saved PASS for 3 no longer launches
 # Literal components and portable filenames, including dotfiles and internal spaces.
 _SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
 _SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
@@ -319,7 +334,13 @@ def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (
     agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
     rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
+    permissions: dict[str, object] = {"allow": allow}
     deny = list(_user_deny_rules(_user_settings_path()))
+    if not writable:
+        permissions["default"] = "deny"
+        allow[:0] = _READ_ONLY_TOOLS
+        if "write_file(*)" not in deny:
+            deny.append("write_file(*)")
     if writable and scratch is not None:
         path = scratch.as_posix()
         if not scratch.is_absolute() or not _SCRATCH_ROOT.fullmatch(path):
@@ -328,10 +349,20 @@ def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (
         allow.append(rf"write_file(regex:^{root}(/{_SCRATCH_COMPONENT})+$)")
         # Denies win even when accept-edits or a user grant would allow a write.
         deny.append(rf"write_file(regex:^{root}(\\.*|/.*(\.\.|\\|:).*)$)")
-    permissions = {"allow": allow}
     if deny:
         permissions["deny"] = deny
     return json.dumps({"permissions": permissions}, separators=(",", ":"))
+
+
+def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
+    saved = _mapping(results.get("ag")) or {}
+    row = _mapping(saved.get(READ_ONLY_PROBE)) or {}
+    fingerprint = common.executable_fingerprint(base, env) if base else None
+    evidence = row.get("evidence")
+    if (fingerprint is None or row.get("status") != "PASS" or row.get("binary") != fingerprint
+            or row.get("policy_version") != READ_ONLY_POLICY_VERSION or not isinstance(evidence, str) or not evidence.strip()):
+        raise PrespawnError("Read-only ag requires a saved tool-denial PASS for this agy executable. "
+                            "Run python -m tools.cli_option_probe --live --only ag.read_only_tools.")
 
 
 def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
@@ -446,9 +477,15 @@ class AgSpec(common.ProviderSpec):
         suffix = self.profile_effort(model, None)
         return frozenset({suffix}) if suffix else None
 
+    read_only_launch_probe = True
+
+    def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
+                                 results: Mapping[str, object]) -> None:
+        require_read_only_probe(base, env, results)
+
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
-        return options - {"sandbox_read_only" if writable else "sandbox_writable"}
+        return options - ({"sandbox_read_only", READ_ONLY_PROBE} if writable else {"sandbox_writable"})
 
     def normalize_denied_actions(self, items: list[object]) -> list[str]:
         return sanitize_denied_action_names(items)
@@ -547,7 +584,7 @@ def denied_action_names(stdout: str) -> list[str]:
     """Names of tool actions agy auto-denied in headless mode (`denied_actions`), order-preserving and de-duplicated (#195).
 
     Read only from the top level of an object without `event`: the argv transport's one flat object, or the flat
-    stdout the stream transport builds from its validated terminal's `result.denied_actions` (agy 1.5.9, #371).
+    stdout the stream transport builds from the validated stream (agy 1.5.9, #371).
     No other key is searched, so events and mentions in text never count.
     """
     try:
@@ -568,7 +605,7 @@ def denied_actions_from_result(obj: dict[str, Any] | None) -> list[str]:
     return sanitize_denied_action_names(names)
 
 
-def sanitize_denied_action_names(items: list[object]) -> list[str]:
+def sanitize_denied_action_names(items: Sequence[object]) -> list[str]:
     """Keep bounded identifiers and collapse malformed names before storage or replay."""
     names: dict[str, None] = {}
     for name in items:
@@ -895,6 +932,41 @@ def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: b
     return COMMAND_DENIAL_UNKNOWN
 
 
+def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:
+    """Match permission evidence to a tool that actually ended in ERROR in this conversation.
+
+    The step's own error must be a matching configured deny; otherwise only agy's own `denied_actions` count.
+    Reply text never does: a model can quote a deny notice after any failure (a missing file, for one).
+    """
+    denied: list[str] = []
+    for event in events:
+        update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
+        if update is None or update.get("step_type") != "tool" or update.get("state") != "ERROR":
+            continue
+        tool = _mapping(update.get("tool_info")) or {}
+        tool_info_name = tool.get("name")
+        name = update.get("tool_name") or tool_info_name
+        if not isinstance(name, str):
+            continue
+        action = _TOOL_ACTIONS.get(name, name)
+        if tool_info_name is not None and (not isinstance(tool_info_name, str)
+                                           or _TOOL_ACTIONS.get(tool_info_name, tool_info_name) != action):
+            continue
+        error = _mapping(tool.get("error")) or {}
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            message = message.strip()
+            if _PERMISSION_ERROR.match(message) is None:
+                continue
+            if match := _CONFIGURED_DENIAL.fullmatch(message) or _CONFIGURED_TOOL_ERROR.fullmatch(message):
+                if _TOOL_ACTIONS.get(match[1], match[1]) in {action, _PERMISSION_RULES.get(action)}:
+                    denied.append(action)
+                continue
+        if action in reported:
+            denied.append(action)
+    return sanitize_denied_action_names(denied)
+
+
 def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None, writable: bool = False) -> dict[str, Any]:
     """Observe the terminal event of a captured stream: `complete`, `absent` (no terminal) or `invalid` (decision D).
 
@@ -902,11 +974,11 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     The full validator still runs for telemetry: unless it reports complete, `validation` carries its reason and
     the bounded unknown step type names, and the caller records usage as unknown. For SUCCESS only,
     `result.response` (a string) is returned. A caller supplying a sanitizer can also get the first confirmed
-    command permission error in an empty turn with a terminal command denial.
+    command permission error in an empty turn with a command denial. Tool-step denials also require a matching ERROR.
     """
     observed: dict[str, Any] = {"observation": "invalid", "reason": None, "status": None, "usage": None,
                                 "conversation_id": None, "terminal_line": None, "response": None, "validation": None,
-                                "last_call_input": None}
+                                "last_call_input": None, "denied_actions": [], "tool_step_denials": []}
     try:
         text = stdout.decode("utf-8")
     except UnicodeDecodeError:
@@ -923,13 +995,18 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     checked = parse_ag_stream_json(text)
     answer = _last_answer(checked["steps"]) if checked["complete"] else None
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
+    response = result["response"] if facts["status"] == "SUCCESS" else ""
+    reported = denied_actions_from_result(result)
+    tool_denials = _tool_step_denials(events, reported)
+    denied = list(dict.fromkeys([*reported, *tool_denials]))
     denial = None
     if (denial_sanitizer is not None and facts["status"] == "SUCCESS"
-            and not result["response"].strip() and "command" in denied_actions_from_result(result)):
+            and not response.strip() and "command" in denied):
         denial = _command_denial(events, denial_sanitizer, writable=writable)
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
-            "response": result.get("response") if facts["status"] == "SUCCESS" else None, "validation": validation,
+            "response": response if facts["status"] == "SUCCESS" else None, "validation": validation,
+            "denied_actions": denied, "tool_step_denials": tool_denials,
             "ag_command_denial": denial,
             "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None,
             "last_call_context_window": answer.get("model_context_window") if answer is not None else None}
@@ -1115,7 +1192,7 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":
         raise fail(f"ag stdin write incomplete ({res.stdin_state}, {res.stdin_bytes_written}/{payload_len})" + tail)
-    denied = json.loads(term["terminal_line"])["result"].get("denied_actions")  # the validated terminal event (#371)
+    denied = [{"action": name} for name in term["denied_actions"]]
     flat_stdout = json.dumps({"response": term["response"], "conversation_id": term["conversation_id"], "usage": term["usage"],
                               "denied_actions": denied, "ag_command_denial": term["ag_command_denial"],
                               "last_call_input_tokens": term["last_call_input"],

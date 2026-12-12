@@ -34,7 +34,7 @@ from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
                                                  LaunchDeadlineExpired, SpawnFailure, WorkerStartFailure, check_argv)
-from peerhub.extensions.adapters.profiles import enabled_launch_options
+from peerhub.extensions.adapters.profiles import enabled_launch_options, read_launch_probe_results
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.adapters.structured import verdict_frame, write_schema
 from peerhub.extensions.process_tree import capture_process_identity, process_created
@@ -137,6 +137,7 @@ class CliRuntimeTarget:
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
         self.workspace_activity: Callable[[float], None] | None = None
+        self.workspace_contain_tree = False
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
         self._account = account
@@ -187,6 +188,10 @@ class CliRuntimeTarget:
     def workspace(self) -> str:
         """The child's launch directory."""
         return self._workspace
+
+    @property
+    def workspace_writable(self) -> bool:
+        return self._writable
 
     def bind_account_env(self, snapshot: AccountSnapshot) -> None:
         from peerhub.extensions.accounts import ROOT_VARS, scrub_names
@@ -254,9 +259,11 @@ class CliRuntimeTarget:
         return None if base is None else [*base, *self._spec.launch_prefix(options=self._launch_options)]
 
     def validate_execution_policy(self) -> None:
-        """Reject an ask for extra roots when the adapter launch option is disabled."""
+        """Check mandatory provider policy before a turn can launch."""
         if self.add_dirs and "add_dir" not in self._launch_options:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
+        if not self._writable and self._spec.read_only_launch_probe:  # the env exists only once an account is bound
+            self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:
@@ -630,7 +637,7 @@ class CliRuntimeTarget:
                                   env=peer_env, timeout_s=timeout_s, max_bytes=self._max_bytes,
                                   silence_timeout_s=self._silence_timeout_s,
                                   on_stdout=None if stream else parser.feed,
-                                  on_display=display_callback if self._on_output is not None else None)
+                                  on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:
@@ -638,7 +645,11 @@ class CliRuntimeTarget:
                 try:
                     self.workspace_tree_exited = False
                     self.workspace_root_exited = False
-                    proc.start(suspended=publish_launch is not None or scratch is not None)
+                    suspended = publish_launch is not None or scratch is not None or self.workspace_contain_tree
+                    if self.workspace_contain_tree:
+                        proc.start(suspended=suspended, contain_tree=True)
+                    else:
+                        proc.start(suspended=suspended)
                 except BaseException:
                     proc.cancel_launch()
                     raise
@@ -681,7 +692,7 @@ class CliRuntimeTarget:
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
-            if publish_launch is not None or scratch is not None:
+            if suspended:
                 try:
                     if scratch is not None:
                         scratch.track_worker(proc.job_name)
@@ -713,8 +724,7 @@ class CliRuntimeTarget:
             else:
                 res = proc.wait()
             self.workspace_root_exited = res.returncode is not None
-            if self.workspace_activity is not None:
-                self.workspace_tree_exited = res.tree_exited
+            self.workspace_tree_exited = res.tree_exited
             parser.close()
             finished = True
             if capture is not None:

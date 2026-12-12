@@ -48,6 +48,7 @@ def test_settings_file_argv_and_cleanup(tmp_path: Path, monkeypatch: pytest.Monk
     deny = ["read_file(private.txt)", "command(" + "x" * 33_000 + ")"]
     user_settings.write_text(json.dumps({"permissions": {"allow": ["command(*)"], "deny": deny}}), encoding="ascii")
     monkeypatch.setattr(ag, "_user_settings_path", lambda: user_settings)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
 
     monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision",
                         lambda self: ag_transport.AgTransport(transport, "help", "1.5.27"))
@@ -62,7 +63,7 @@ def test_settings_file_argv_and_cleanup(tmp_path: Path, monkeypatch: pytest.Monk
         assert path.is_absolute() and not path.is_relative_to(workspace) and path != user_settings
         assert path.parent.parent == tmp_path and path.parent.name.startswith("peerhub-ag-")
         permissions = json.loads(path.read_text(encoding="ascii"))["permissions"]
-        assert permissions["deny"] == deny
+        assert permissions["deny"] == [*deny, "write_file(*)"]
         assert ("search_web(*)" in permissions["allow"]) == web
         assert "command(*)" not in permissions["allow"]
         assert all(not arg.startswith('{"permissions":') and deny[0] not in arg for arg in argv)
@@ -87,6 +88,7 @@ def test_settings_cleanup_failure_preserves_finished_ask(monkeypatch: pytest.Mon
         raise PermissionError("settings directory is busy")
 
     monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", failed_cleanup)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
     monkeypatch.setattr(cli_runtime, "BoundedProcess", Tape(AG.encode()))
     target = CliRuntimeTarget("ag", Path(__file__).parent, command=["fake-agy"])
     events = list(target.deliver("session", SimpleNamespace(body="question"), []))

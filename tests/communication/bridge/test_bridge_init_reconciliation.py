@@ -26,6 +26,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.bridge, pytest.mark.sqlite, p
 
 class OfflineRuntime:
     runtime_kind = "offline"
+    workspace_access = "none"  # scripted replies: no tools, no workspace
     resumable = True
 
     def fingerprint(self): return "offline-v1"

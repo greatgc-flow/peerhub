@@ -17,7 +17,7 @@ from peerhub.extensions.ask import ask
 from tests.communication.adapters.test_ag_stdin_stream import REAL_DETECT, Kit, _events, _nd
 from tests.communication.bridge_helpers import bseed, responses, sql
 from tests.communication.fakes import FakeRuntimeTarget
-from peerhub.extensions.adapters import ag_transport
+from peerhub.extensions.adapters import ag, ag_transport
 
 MODEL = "gemini-4-argon-medium"  # the former direct Argon model that agy 1.5.20 no longer lists (retired in 0.30.1)
 # Sanitized refusal shape. Source: the recorded agy refusal in tests/communication/test_provider_refusal.py
@@ -35,6 +35,7 @@ NO_CONVERSATION_STDOUT = '{"event":"error","message":"invalid model selection"}\
 def _real_detection(monkeypatch):
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
 
 
 @pytest.fixture

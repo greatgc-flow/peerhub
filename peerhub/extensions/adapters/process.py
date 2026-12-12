@@ -13,8 +13,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence, cast
 
-from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS,
-                                   NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
+from peerhub._model_config import (CONTAINED_EXIT_CONFIRMATION_SECONDS, NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS,
+                                   NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS, NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
 from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped, kill_process_tree, snapshot_descendants
 
@@ -222,6 +222,7 @@ class BoundedProcess:
         self._launch_gate: int | None = None
         self._launch_status: int | None = None
         self._job: win_job.Job | None = None
+        self._containment_job: win_job.Job | None = None
         self._gated = False
         self._gate_job_handle: int | None = None
         self.job_name: str | None = None
@@ -294,8 +295,10 @@ class BoundedProcess:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 cwd=self._cwd, env=self._env, start_new_session=True, pass_fds=(gate, status))
 
-    def start(self, *, suspended: bool = False) -> "BoundedProcess":
+    def start(self, *, suspended: bool = False, contain_tree: bool = False) -> "BoundedProcess":
         check_argv(self._argv)
+        if contain_tree and (not suspended or sys.platform != "win32"):
+            raise SpawnFailure("read-only process containment is unavailable")
         self._t0 = time.monotonic()
         self._last_output = self._t0
         try:
@@ -324,6 +327,10 @@ class BoundedProcess:
                 self.job_name = f"Local\\PeerHubAsk-{uuid.uuid4().hex}"
                 handle = int(getattr(p, "_handle"))
                 self._job = win_job.Job(handle, name=self.job_name)
+                if contain_tree:
+                    # A separate unnamed job disallows breakaway and kills on close.
+                    # Keep its handle private. The gate receives only the named monitoring job.
+                    self._containment_job = win_job.Job(handle)
                 self._gate_job_handle = self._job.duplicate_into(handle)
             # default bufsize=-1 => the pipes are io.BufferedReader (read1 available)
             out, err = cast(io.BufferedReader, p.stdout), cast(io.BufferedReader, p.stderr)
@@ -421,13 +428,16 @@ class BoundedProcess:
             os.close(status)
 
     def _close_job(self) -> None:
+        if self._containment_job is not None:
+            self._containment_job.close()
+            self._containment_job = None
         if self._job is not None:
             self._job.close()
             self._job = None
 
     def _kill(self, process: subprocess.Popen[bytes]) -> bool:
-        if self._job is not None:
-            return self._job.terminate()
+        if (job := self._containment_job or self._job) is not None:
+            return job.terminate()
         self._kill_descendants = snapshot_descendants(process.pid)
         return kill_process_tree(process)
 
@@ -435,8 +445,8 @@ class BoundedProcess:
         if not signalled or process.poll() is None:
             return False
         try:
-            if self._job is not None:
-                return not self._job.active()
+            if (job := self._containment_job or self._job) is not None:
+                return not job.active()
             observed = self._kill_descendants
             if observed is None:
                 return False
@@ -634,6 +644,17 @@ class BoundedProcess:
                     p.wait(timeout=NATIVE_REAP_SECONDS)
                 except subprocess.TimeoutExpired:
                     pass
+        contained = self._containment_job
+        tree_exited = False
+        if contained is not None:
+            try:
+                if not contained.active() or contained.terminate():
+                    until = time.monotonic() + CONTAINED_EXIT_CONFIRMATION_SECONDS
+                    while contained.active() and time.monotonic() < until:
+                        time.sleep(NATIVE_POLL_SECONDS)
+                    tree_exited = not contained.active()
+            except OSError:
+                pass  # Closing the strict job still kills its members. Exit remains unproven.
         # One deadline bounds pipe draining and stdin completion after reaping and exit verification (#367).
         alive = p.poll() is None
         deadline = time.monotonic() + (0.2 if alive else NATIVE_DRAIN_SECONDS)
@@ -662,12 +683,11 @@ class BoundedProcess:
         stdout_truncated = self._bufs["out"].truncated
         stderr_truncated = self._bufs["err"].truncated
         truncated = stdout_truncated or stderr_truncated
-        tree_exited = False
         with self._activity_lock:
             last_output = self._last_output
         if on_activity is not None and last_output > published:
             on_activity(last_output)
-        if on_activity is not None and p.poll() is not None:
+        if contained is None and on_activity is not None and p.poll() is not None:
             try:
                 if self._job is not None:
                     # Windows can signal the root before job accounting records its exit.

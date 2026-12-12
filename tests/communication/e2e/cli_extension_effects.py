@@ -898,6 +898,8 @@ def _ask_with_options(e, *options):
     def target(kind, workspace, **kw):
         rt = FakeRuntimeTarget()
         rt.binding = lambda: "b"
+        if "--writable" in options:
+            rt.workspace_access = "write"  # stands in for a writable CLI peer, so the ask reports workspace changes
         rt.script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
         return rt
 

@@ -42,6 +42,7 @@ from peerhub.core.store import (
     StorageFullError,
     StorageCorruptError,
 )
+from tests.communication.helpers import git_worktree
 
 pytestmark = [pytest.mark.unit]
 
@@ -56,7 +57,10 @@ def test_ag_read_only_ask_runs_in_plan_mode(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_KIND", "ag")
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: [sys.executable, FAKE])
-    assert main(["--db", str(tmp_path / "core.db"), "ask", "ag", "Reply with exactly: pong", "--json"]) == 0
+    monkeypatch.setattr("peerhub.extensions.adapters.ag.require_read_only_probe", lambda *_: None)  # FAKE is not a probed agy
+    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs a Git worktree
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "ag", "Reply with exactly: pong", "--json",
+                 "--workspace", str(workspace)]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "delivered"
     (call,) = calls(log)
@@ -1024,8 +1028,7 @@ def test_scenario_refusal_and_cached_replay(tmp_path, monkeypatch, capsys):
     from tests.communication.helpers import drain_stdin
 
     db = tmp_path / "core.db"
-    ws = tmp_path / "ws_refusal"
-    ws.mkdir()
+    ws = git_worktree(tmp_path / "ws_refusal")  # a read-only ask needs a Git worktree
     script = tmp_path / "refuse.py"
     script.write_text(drain_stdin(textwrap.dedent("""
         sys.stdout.write('{"type":"error","message":"You\\'ve hit your usage limit. You can continue with a smaller model, or try again at 12:24 PM."}\\n')
@@ -1123,8 +1126,7 @@ def test_scenario_stream_peer_mismatch_and_launch_failed(tmp_path, monkeypatch, 
     assert mismatch["guidance"]["code"] == "ask_stream_peer_mismatch"
 
     # Launch failure (#120) -> ask_launch_failed
-    ws = tmp_path / "ws_launch"
-    ws.mkdir()
+    ws = git_worktree(tmp_path / "ws_launch")  # a read-only ask needs a Git worktree
     bad_target = CliRuntimeTarget("cx", ws, command=["nonexistent-provider-binary-xyz123"])
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: real_ask(*a, **kw, runtime=bad_target))
     assert main(["--db", str(db), "ask", "cx", "hello", "--stream", "launch-fail", "--json"]) == 1

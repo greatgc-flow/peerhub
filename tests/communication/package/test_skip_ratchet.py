@@ -7,7 +7,7 @@ import re
 MARKERS = {"skip", "skipif", "xfail", "flaky"}
 ISSUE = re.compile(r"(?:#\d+|https?://[^\s]+/issues/\d+)")
 PLATFORM = re.compile(r"\b(?:POSIX|Windows)(?:[- ]only)?\b|\brequires (?:Git|ripgrep) on PATH\b", re.IGNORECASE)
-CEILING = 29
+CEILING = 30  # 29 on each side of the agro + scratch merge, one new skip each
 # Existing environment/opt-in skips with no matching issue in local history.
 ALLOWLIST = {
     # NOT FIXED: no matching issue reference in the local changelog or docs.

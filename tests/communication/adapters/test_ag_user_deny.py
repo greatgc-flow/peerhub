@@ -35,14 +35,15 @@ def test_user_deny_is_carried_and_user_allow_is_ignored(settings_path: Path) -> 
 
     for original, payload in zip(baseline, _payloads(), strict=True):
         expected = json.loads(original)
-        expected["permissions"]["deny"] = deny
+        expected["permissions"]["deny"] = [*deny, *expected["permissions"].get("deny", [])]
         assert payload == json.dumps(expected, separators=(",", ":"))
 
 
-def test_absent_settings_adds_no_deny(settings_path: Path) -> None:
+def test_absent_settings_keeps_only_peerhub_denies(settings_path: Path) -> None:
     assert not settings_path.exists()
     absent = _payloads()
-    assert all(json.loads(payload)["permissions"].keys() == {"allow"} for payload in absent)
+    assert json.loads(absent[0])["permissions"]["deny"] == ["write_file(*)"]
+    assert json.loads(absent[1])["permissions"].keys() == {"allow"}
     for settings in ({}, {"permissions": {"allow": ["command(*)"], "deny": []}}):
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
         assert _payloads() == absent
@@ -67,6 +68,7 @@ def test_invalid_settings_refuses_before_launch(
     else:
         settings_path.write_text(content, encoding="utf-8")
     monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
 
     def unexpected_launch(*args: object, **kwargs: object) -> None:
         pytest.fail("agy was launched with invalid user settings")
@@ -113,6 +115,7 @@ def test_settings_path_argv_budget_boundary(
 
 def test_invalid_settings_refuses_stream_before_launch(settings_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings_path.write_text('{"permissions":', encoding="utf-8")
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
     monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision",
                         lambda self: ag_transport.AgTransport("stream", "help", "1.5.27"))
 

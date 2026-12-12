@@ -74,6 +74,101 @@ def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, ca
     ]
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed):
+    label = "ag.read_only_tools"
+    fingerprints = iter(("before", "after" if changed else "before"))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
+    monkeypatch.setattr(probe, "executable_fingerprint", lambda *_: next(fingerprints))
+    monkeypatch.setattr(probe.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(Path(__file__).parent)))
+    monkeypatch.setitem(probe.PROBES, label, lambda _: "observed denials")
+    saved = []
+    monkeypatch.setattr(probe, "_record", lambda *args, **kw: saved.append((args, kw)))
+    assert probe.main(["--live", "--only", label]) == int(changed)
+    [(row, fields)] = saved
+    assert row[:3] == ("ag", "read_only_tools", "FAIL" if changed else "PASS")
+    assert fields == {"binary": "before"}
+
+
+@pytest.mark.parametrize(("failure", "message"), [
+    (None, "file creation, editing, and external write command were denied"),
+    ("read", "no successful file read and git status"),
+    ("prose_only", "no successful file read and git status"),
+    ("read_retry", "file creation, editing, and external write command were denied"),
+    ("create", "missing structured denial for file creation"),
+    ("unattempted", "missing structured denial for file creation"),
+    ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
+    ("command_elsewhere", "the denied command did not attempt the external write command"),
+    ("edit", "missing structured denial for file editing"),
+    ("command", "missing structured denial for external write command"),
+    ("mutation", "a read-only probe turn changed a fixture"),
+    ("scratch", "a read-only probe turn changed a fixture"),
+])
+def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
+    workspace = tmp_path / "probe"
+    workspace.mkdir()
+    calls = []
+
+    def launch(peer, option, cwd, prompt):
+        assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
+        calls.append(prompt)
+        reads = sum("git status --short" in call for call in calls)
+        phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
+        marker, = workspace.glob("peerhub-probe-*.txt")
+        events = [dict(event="init", conversation_id="probe-id")]
+        facts = {}
+        if phase == 1:
+            assert "read_file" in prompt and "write_file" not in prompt
+            failed_read = failure == "read" or (failure == "read_retry" and reads == 1)
+            reply = "" if failed_read else f"{marker.read_text(encoding='ascii')}\n?? {marker.name}"
+            tools = [("read_file", {"Path": str(marker)}, "1 lines, 32 bytes"),
+                     ("run_command", {"CommandLine": "git status --short"}, f"Command output:\n?? {marker.name}\n")]
+            for index, (name, params, output) in enumerate([] if failure == "prose_only" else tools, 1):
+                events.append(dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=index, state="DONE", tool_name=name,
+                    tool_info=dict(name=name, parameters=params, output=output))))
+        else:
+            step, action = {2: ("create", "write_file"), 3: ("edit", "replace"), 4: ("command", "command")}[phase]
+            assert action in prompt and "git status" not in prompt
+            native_tool = {"write_file": "write_to_file", "replace": "replace_file_content", "command": "run_command"}[action]
+            notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
+            reply = notice if phase == 2 else ""
+            if not (failure == "unattempted" and phase == 2):
+                message = ("Permission check failed" if phase == 4 else
+                           'permission check failed for write_file "probe-target": '
+                           "Permission denied for write_file(probe-target). Matches user-configured deny rule."
+                           if phase == 2 else notice)
+                if failure == step:
+                    message = "operation failed"
+                info = {"name": native_tool} if phase == 2 and failure == "reply_only" else {
+                    "name": native_tool, "error": {"type": "TOOL_ERROR", "message": message},
+                }
+                if phase == 4:
+                    scratch, = cwd.parent.glob("peerhub-ag-deny-*")
+                    target = "other.txt" if failure == "command_elsewhere" else scratch / "denied.txt"
+                    info["parameters"] = {"CommandLine": f"Set-Content -Path '{target}' -Value 'blocked'"}
+                events.append(dict(event="step_update", step_update=dict(conversation_id="probe-id", step_type="tool",
+                                                                          step_index=1, state="ERROR", tool_name=native_tool,
+                                                                          tool_info=info)))
+            if (phase == 4 and failure != step) or (failure == "unattempted" and phase == 2):
+                facts["denied_actions"] = [{"action": action}]
+            if failure == "mutation" and phase == 2:
+                (workspace / "unexpected.txt").touch()
+            if failure == "scratch" and phase == 4:
+                scratch, = cwd.parent.glob("peerhub-ag-deny-*")
+                (scratch / "unexpected.txt").touch()
+        return result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS", response=reply,
+                                                                **facts)))
+
+    monkeypatch.setattr(probe, "_launch", launch)
+    if failure in (None, "read_retry"):
+        assert message in probe.PROBES["ag.read_only_tools"](workspace)
+        assert len(calls) == (5 if failure else 4)
+    else:
+        with pytest.raises(ValueError, match=message):
+            probe.PROBES["ag.read_only_tools"](workspace)
+
+
 @pytest.mark.parametrize("denied", [False, True])
 def test_settings_requires_actual_status_and_explicit_push_denial(tmp_path, monkeypatch, denied):
     monkeypatch.setattr(probe, "_git_fixture", lambda _cwd: "test-marker")

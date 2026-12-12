@@ -8,10 +8,12 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from peerhub.extensions import workspace_changes
+from tests.communication.helpers import READ_ONLY_HOST
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 
@@ -125,8 +127,177 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
         assert saved["comparison_complete"] is True and saved["changed_count"] == 1
         assert saved["paths"] == ["edited.txt"] and saved["paths_omitted"] == 0
         assert str(repo) not in raw
-    read_only = ask_mod.ask(db, "cx", "look", workspace=repo, request_id="r1", stream_id="other")
-    assert "workspace_changes" not in read_only  # only writable asks are observed
+
+
+@pytest.mark.parametrize("peer", ["ag", "cc", "cx"])
+@pytest.mark.parametrize("write", [False, True])
+@READ_ONLY_HOST
+def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget, ag
+    from tests.communication.adapters.conftest import FAKE
+
+    env = {"FAKE_KIND": peer}
+    if write:
+        env["FAKE_WRITE"] = str(repo / "new.txt")
+
+    def target(kind, workspace, **options):
+        assert not options.get("writable", False)
+        return CliRuntimeTarget(kind, workspace, command=[sys.executable, FAKE], timeout_s=120, env_extra=env)
+
+    monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    options = dict(workspace=repo, request_id="r1")
+    result = ask_mod.ask(db, peer, "look", **options)
+    evidence = result["workspace_changes"]
+    assert evidence["status"] == "observed"
+    assert evidence["files"] == ([{"path": "new.txt", "change": "added"}] if write else [])
+    assert result["status"] == ("workspace_changed" if write else "delivered")
+    if write:
+        assert result["response"] is None and result["error"]["code"] == "workspace_changed"
+        assert "new.txt" in result["error"]["message"] and (repo / "new.txt").exists()
+
+    (repo / "later.txt").touch()
+    replay = ask_mod.ask(db, peer, "look", **options)
+    assert replay["delivery_id"] == result["delivery_id"]
+    assert replay["status"] == ("workspace_changed" if write else "recovered_terminal")
+    assert replay["workspace_changes"] == evidence and replay["error"] == result["error"]
+
+
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"status": "observed", "count": 0, "partial": False}, None),
+    ({"status": "observed", "count": 0, "head_changed": True}, "workspace_changed"),
+    ({"status": "observed", "count": 1, "partial": True}, "workspace_changed"),
+    ({"status": "observed", "count": 0, "partial": True}, "workspace_check_unavailable"),
+    ({"status": "unavailable", "reason": "interrupted_or_unproven"}, "workspace_check_unavailable"),
+    ({"status": "unavailable", "reason": "outside_git_worktree"}, "workspace_check_unavailable"),
+])
+def test_read_only_terminal_workspace_policy(evidence, reason) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    terminal = {"response": "answer", "partial_response": "fragment", "reply_complete": True}
+    result = _check_read_only_terminal(terminal, evidence)
+    assert result["workspace_changes"] == evidence
+    assert result.get("reason") == reason
+    if reason:
+        assert result["error"]["code"] == reason
+        assert result["response"] is None and result["reply_complete"] is False
+        assert "partial_response" not in result
+    else:
+        assert result["response"] == "answer" and result["reply_complete"] is True
+
+
+def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+
+    old = {"head": None, "entries": {}, "partial": False}
+    new = {"head": None, "entries": {"ignored.txt": ("?", "added", False)}, "partial": False}
+    samples = iter((old, new))
+    tree = SimpleNamespace(snapshot=lambda: next(samples))
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
+    target = SimpleNamespace(workspace=".", add_dirs=(), env={})
+    collector = ask_mod._WorkspaceEvidence(None, None, target, writable=False)
+    collector.begin("delivery", 1)
+    collector.begin("delivery", 2)
+    assert collector.finish("delivery")["status"] == "unavailable"
+    target.workspace_tree_exited = True
+    assert collector.finish("delivery")["files"] == [{"path": "ignored.txt", "change": "added"}]
+
+
+def test_read_only_workspace_refuses_unverifiable_roots(monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    target = SimpleNamespace(workspace=".", add_dirs=(), env={})
+    collector = ask_mod._WorkspaceEvidence(None, None, target, writable=False)
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(PrespawnError, match="process containment"):
+        collector.begin("delivery", 1)
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: None)
+    with pytest.raises(PrespawnError, match="Git worktree"):
+        collector.begin("delivery", 1)
+    assert not target.workspace_contain_tree
+
+
+def test_read_only_workspace_check_withholds_incomplete_reply() -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    evidence = {"status": "unavailable"}
+    bridge = SimpleNamespace(check_workspace_terminal=lambda _, detail: _check_read_only_terminal(detail, evidence))
+    partial = {"reason": "truncated", "partial_response": "provider text"}
+    BridgeDelivery._check_workspace_outcome(bridge, "delivery", partial)
+    assert partial == {"reason": "truncated", "workspace_changes": evidence}
+
+
+@pytest.mark.parametrize("terminated", [True, False])
+def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
+    from peerhub.extensions.adapters.process import BoundedProcess
+
+    active = True
+    calls = []
+
+    def terminate():
+        nonlocal active
+        calls.append("terminate")
+        active = not terminated
+        return terminated
+
+    child = BoundedProcess([sys.executable], stdin=None, cwd=".", env={})
+    monkeypatch.setattr(child, "_proc", SimpleNamespace(poll=lambda: 0, wait=lambda **_: 0, returncode=0,
+                                                       pid=1, stdout=None, stderr=None))
+    monkeypatch.setattr(child, "_containment_job", SimpleNamespace(active=lambda: active, terminate=terminate,
+                                                                  close=lambda: calls.append("close")))
+    child._stdin_done.set()
+    assert child.wait().tree_exited is terminated
+    assert calls == ["terminate", "close"]
+
+
+def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Path, monkeypatch) -> None:
+    (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    (repo / "ignored.txt").write_text("new\n", encoding="utf-8")
+    (repo / ".git" / "hooks" / "pre-commit").write_text("changed\n", encoding="utf-8")
+    _git(repo, "config", "core.hooksPath", ".git/hooks")
+    _git(repo, "branch", "extra")
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} >= {
+        "ignored.txt", ".git/config", ".git/hooks/pre-commit", ".git/refs/heads/extra"}
+    monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 1)
+    assert tree.snapshot()["partial"]
+
+
+def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) -> None:
+    linked = repo.parent / "linked"
+    _git(repo, "worktree", "add", "-qb", "linked", str(linked))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(linked)
+    assert tree is not None
+    before = tree.snapshot()
+    _git(repo, "config", "core.hooksPath", ".git/hooks")
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert not result["partial"]
+    assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
+
+
+def test_read_only_ask_refuses_an_unknown_workspace_runtime(repo: Path) -> None:
+    from peerhub.extensions.ask import ask
+    from peerhub.extensions.runtime_contract import PrespawnError
+    from tests.communication.fakes.runtime import FakeRuntimeTarget
+
+    class UnknownRuntime(FakeRuntimeTarget):
+        runtime_kind = "future-runtime"
+        workspace_access = None
+
+    runtime = UnknownRuntime()
+    with pytest.raises(PrespawnError, match="observable, contained runtime"):
+        ask(repo.parent / "store" / "core.db", "future-peer", "look", workspace=repo, runtime=runtime)
+    assert not runtime.calls
 
 
 def test_writable_ask_still_delivers_when_registration_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

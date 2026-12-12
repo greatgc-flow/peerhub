@@ -65,7 +65,7 @@ def test_ask_and_discover_launch_with_the_switch(tmp_path, monkeypatch, kind):
     if kind in OWN_VAR:  # the owner's own shell says the opposite; the switch is not negotiable
         monkeypatch.setenv(OWN_VAR[kind], "0")
     log = tmp_path / "switch.jsonl"
-    runtime = CliRuntimeTarget(kind, tmp_path, command=[sys.executable, FAKE], timeout_s=120, writable=kind == "ag",
+    runtime = CliRuntimeTarget(kind, tmp_path, command=[sys.executable, FAKE], timeout_s=120, writable=True,  # the workspace holds the logs
                                env_extra={"FAKE_KIND": kind, "FAKE_SWITCH_LOG": str(log)})
     assert runtime.discover()["available"] is True  # --version and --help
     assert ask(tmp_path / "core.db", kind, "question", stream_id="lane-1", request_id="r1", runtime=runtime)["status"] == "delivered"

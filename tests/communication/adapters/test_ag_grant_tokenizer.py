@@ -28,7 +28,7 @@ def oracle_allows(command: str, writable: bool) -> bool:
 def _patterns(writable: bool) -> list[re.Pattern[str]]:
     """The ask's allow rules for a workspace holding the packages in PACKAGES (#676)."""
     rules = json.loads(ag_module._permission_json(writable=writable, web=False, packages=PACKAGES))["permissions"]["allow"]
-    return [re.compile(rule[len("command(regex:"):-1]) for rule in rules]
+    return [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
 
 
 def _regex_allows(command: str, writable: bool) -> bool:
@@ -157,7 +157,8 @@ def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
     def allowed(writable: bool) -> list[str]:
         with ExitStack() as stack:
             path = ag_module.ask_settings_file(stack, tmp_path, (), writable=writable, web=False, note=lambda *a, **k: None)
-            return json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"]
+            rules = json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"]
+            return [rule for rule in rules if rule.startswith("command(regex:")]  # not read-only tool rules
 
     for writable in (False, True):
         rules = [re.compile(rule[len("command(regex:"):-1]) for rule in allowed(writable)]
@@ -171,7 +172,8 @@ def test_python_grant_is_writable_only_and_needs_discovered_packages():
     assert not _regex_allows("python tools/x.py", False) and not _regex_allows("python -m peerhub x", False)
     assert _regex_allows("python tools/x.py", True)
     rules = json.loads(ag_module._permission_json(writable=True, web=False))["permissions"]["allow"]
-    assert not any(re.fullmatch(rule[len("command(regex:"):-1], "python -m peerhub") for rule in rules)
+    assert not any(re.fullmatch(rule[len("command(regex:"):-1], "python -m peerhub") for rule in rules
+                   if rule.startswith("command(regex:"))
 
 
 # #676: the read-only grant has pytest and gh read, the same capability as cc and cx; pyright stays writable-only.

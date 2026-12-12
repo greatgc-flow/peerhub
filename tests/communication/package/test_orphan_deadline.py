@@ -21,6 +21,7 @@ from peerhub.extensions.adapters.api import CaRuntimeTarget
 from peerhub.extensions.adapters.process import BoundedProcess
 from peerhub.extensions.ask import ask, _read_delivery_timeouts  # pyright: ignore[reportPrivateUsage]
 from peerhub.extensions.runtime_contract import RuntimeEvent
+from tests.communication.helpers import git_worktree
 
 JOB_NAME = r"Local\PeerHubAsk-0123456789abcdef0123456789abcdef"
 
@@ -89,7 +90,8 @@ def test_supervised_ask_delivers_provider_reply(tmp_path):
                 "text = sys.stdin.read(); "
                 "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': text}})); "
                 "print(json.dumps({'type': 'turn.completed'}))")
-    runtime = cli_runtime.CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", provider], timeout_s=4)
+    workspace = git_worktree(tmp_path / "workspace")
+    runtime = cli_runtime.CliRuntimeTarget("cx", workspace, command=[sys.executable, "-c", provider], timeout_s=4)
     receipt = ask(tmp_path / "core.db", "cx", "question", stream_id="lane", request_id="one", runtime=runtime)
     assert receipt["status"] == "delivered", (receipt.get("error"), list(runtime.evidence))
     assert "question" in receipt["response"]
@@ -364,10 +366,16 @@ def test_killed_ask_deadline_survives_caller_or_reaper(tmp_path, sweep):
         "import sys\n"
         "from peerhub.extensions.adapters import CliRuntimeTarget\n"
         "from peerhub.extensions.ask import ask\n"
-        f"runtime = CliRuntimeTarget('cx', '.', command=[sys.executable, '-c', {provider!r}, sys.argv[2]], timeout_s=5)\n"
+        # Writable: a contained read-only job dies with its caller. A non-Git workspace keeps the pre-launch snapshot cheap.
+        f"runtime = CliRuntimeTarget('cx', sys.argv[3], command=[sys.executable, '-c', {provider!r}, sys.argv[2]], timeout_s=5,\n"
+        "                           writable=True)\n"
         "ask(sys.argv[1], 'cx', 'question', stream_id='lane', request_id='one', runtime=runtime)\n"
     )
-    child = subprocess.Popen([sys.executable, "-c", program, str(db), str(ready)])
+    # No add-dir grant, so no Windows writable scratch: its access check would run this provider before the ask does.
+    config = tmp_path / ".peerhub" / "config"
+    config.mkdir(parents=True)
+    (config / "models.toml").write_text('[launch_options.cx]\nadd_dir = "off"\n', encoding="utf-8")
+    child = subprocess.Popen([sys.executable, "-c", program, str(db), str(ready), str(tmp_path)])
     launch = None
     wrapper = None
     try:

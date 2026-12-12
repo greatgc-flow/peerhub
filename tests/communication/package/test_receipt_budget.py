@@ -18,7 +18,7 @@ from peerhub.cli.app import build_parser, main
 from peerhub.cli.ask_receipts import emit_receipt
 from peerhub.core.migrations import get_migration_registry
 from peerhub.extensions import ask, bridge_schema
-from peerhub.extensions.adapters import CliRuntimeTarget
+from peerhub.extensions.adapters import CliRuntimeTarget, ag
 from peerhub.extensions.adapters.event_parser import MAX_EVENT_BYTES, IncrementalEventParser
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult
 from peerhub.extensions.adapters.telemetry import parse_provider_usage
@@ -178,6 +178,7 @@ def test_overflow_drops_extra_receipt_fields(monkeypatch, capsysbinary, field):
 def test_fake_worker_terminal_receipt(monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes],
                                       mode: str) -> None:
     monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
     start, wait, parse = BoundedProcess.start, BoundedProcess.wait, IncrementalEventParser.parse
     starts: list[BoundedProcess] = []
     reads: list[ProcessResult] = []

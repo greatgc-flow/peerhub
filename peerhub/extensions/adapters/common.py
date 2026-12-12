@@ -220,6 +220,13 @@ class ProviderSpec:
             return options - {self.nonpersistent_option}
         return options
 
+    # A read-only launch needs a saved live probe of the provider's tool policy (`require_read_only_launch`).
+    read_only_launch_probe: bool = False
+
+    def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
+                                 results: Mapping[str, object]) -> None:
+        """Refuse a read-only launch whose provider policy is unverified (PrespawnError)."""
+
     # #979: the launch option that asks the CLI for a schema-validated vote/review verdict, or None.
     structured_option: str | None = None
 

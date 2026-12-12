@@ -108,7 +108,8 @@ def test_t1_bridge_roundtrip_is_terminal_with_durable_response(tmp_path, mk, kin
 
 
 def test_t1_ask_keeps_internal_provider_telemetry_out_of_public_result(tmp_path, mk):
-    result = ask(tmp_path / "core.db", "b", "Reply with OK", runtime=mk("cc"), workspace=mk.ws)
+    # writable: this pins the public result shape, not read-only behaviour
+    result = ask(tmp_path / "core.db", "b", "Reply with OK", runtime=mk("cc", writable=True), workspace=mk.ws)
     assert result["status"] == "delivered"
     assert "provider_telemetry" not in result
 
@@ -509,8 +510,10 @@ def test_delivery_details_tolerate_execution_metadata_without_env_scrubbed(mk, b
     assert (details["ag_transport"], details["ag_transport_source"], details["ag_cli_version"]) == ("argv", "help", None)
 
 
-def test_ag_without_writable_spawns_in_plan_mode(mk):
+def test_ag_without_writable_spawns_in_plan_mode(mk, monkeypatch):
     """#512: ag without writable=True runs in agy's plan mode instead of failing before spawn (#140)."""
+    from peerhub.extensions.adapters import ag
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
     a = mk("ag", writable=False)
     drain(a.deliver("s", rec("hello"), []))
     (call,) = calls(mk.log)
