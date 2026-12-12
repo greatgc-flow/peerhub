@@ -45,7 +45,9 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     fresh, resumed = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
     root = str(lane.resolve())
     assert fresh[fresh.index("--add-dir") + 1] == root and fresh[-2:] == ["--json", "-"]
-    assert "resume" in resumed and f"sandbox_workspace_write.writable_roots={json.dumps([root])}" in resumed
+    prefix = "sandbox_workspace_write.writable_roots="
+    [resumed_roots] = [json.loads(arg.removeprefix(prefix)) for arg in resumed if arg.startswith(prefix)]
+    assert "resume" in resumed and resumed_roots[0] == root
     with closing(sqlite3.connect(db)) as conn:
         metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt' LIMIT 1").fetchone()[0])
     assert metadata["add_dirs"] == [root]

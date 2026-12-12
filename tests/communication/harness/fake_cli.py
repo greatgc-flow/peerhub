@@ -1,6 +1,7 @@
 """Tiny fake vendor CLI (run as `python fake_cli.py <args>`). Mode via env FAKE_MODE; log via FAKE_LOG; kind via FAKE_KIND.
 Modes: ok nonzero hang huge garbage secret_echo secret_fail vendor_error incomplete error_marked noread replay.
-Probes (--version/--help) log to FAKE_HELP_LOG; every other launch logs to FAKE_LAUNCH_LOG before reading stdin.
+Help and version probes log to FAKE_HELP_LOG. The fake has no Codex sandbox.
+Model turns log to FAKE_LAUNCH_LOG before reading stdin.
 ag stream mode (--input-format in argv): reads stdin to EOF, logs each message to FAKE_LOG, then logs eof_seen.
 replay: reads stdin to EOF, discards it, prints FAKE_REPLAY with FAKE_STDERR_FILE on stderr and exit FAKE_EXIT."""
 import json
@@ -18,6 +19,8 @@ args = args[len(lead):]
 if args[:2] == ["-c", "analytics.enabled=false"]:
     lead += args[:2]
     args = args[2:]
+if kind == "cx" and args[4:6] == ["sandbox", "--"]:
+    sys.exit(2)
 
 
 def append(var, entry):

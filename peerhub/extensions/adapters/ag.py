@@ -257,6 +257,9 @@ _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"
 _PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
 _WEB_RULES = ("read_url(*)", "search_web(*)")
+# Literal components and portable filenames, including dotfiles and internal spaces.
+_SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
+_SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
 _SLUG_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
@@ -311,13 +314,22 @@ def _user_deny_rules(path: Path) -> list[str]:
 
 
 def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (),
-                     shadowed: frozenset[str] = frozenset()) -> str:
+                     shadowed: frozenset[str] = frozenset(), scratch: Path | None = None) -> str:
     """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
     agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
     rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
+    deny = list(_user_deny_rules(_user_settings_path()))
+    if writable and scratch is not None:
+        path = scratch.as_posix()
+        if not scratch.is_absolute() or not _SCRATCH_ROOT.fullmatch(path):
+            raise PrespawnError("agy scratch path cannot be represented as a literal permission root")
+        root = re.escape(path)
+        allow.append(rf"write_file(regex:^{root}(/{_SCRATCH_COMPONENT})+$)")
+        # Denies win even when accept-edits or a user grant would allow a write.
+        deny.append(rf"write_file(regex:^{root}(\\.*|/.*(\.\.|\\|:).*)$)")
     permissions = {"allow": allow}
-    if deny := _user_deny_rules(_user_settings_path()):
+    if deny:
         permissions["deny"] = deny
     return json.dumps({"permissions": permissions}, separators=(",", ":"))
 
@@ -330,12 +342,14 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
-                      writable: bool, web: bool, note: Callable[..., None]) -> Path:
+                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
     content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else (),
-                               shadowed=shadowed_checks(workspace))
+                               shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
+        if scratch is not None:
+            roots.append(scratch)
     except (OSError, RuntimeError) as exc:
         raise PrespawnError("cannot resolve the ask workspace roots for the agy settings file") from exc
     for locate in (tempfile.gettempdir, config_home):

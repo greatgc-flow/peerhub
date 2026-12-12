@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -22,6 +23,7 @@ CX = ('{"type":"thread.started","thread_id":"s1"}\n'
       '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":150,"output_tokens":10}}\n')
 AG = '{"response":"OK","conversation_id":"s1","usage":{"input_tokens":200,"cache_read_tokens":150,"output_tokens":10}}'
 USAGE = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
+SCRATCH = Path(__file__).resolve().parents[4] / "peerhub-ask-test"
 ARGV = {
     "cc": [
         "fake.exe", "-p", "-", "--output-format", "stream-json", "--verbose",
@@ -41,7 +43,8 @@ ARGV = {
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ],
-    "ag": ["fake.exe", "-p", f"TOOLS: {AgSpec().brief_tools_for(writable=True)}\n\nquestion",
+    "ag": ["fake.exe", "-p", f"TOOLS: Writable scratch directory: {SCRATCH}. "
+           f"{AgSpec().brief_tools_for(writable=True)}\n\nquestion",
            "--output-format", "json", "--disable-slash-commands", "--mode", "accept-edits"],
 }
 
@@ -75,12 +78,14 @@ class Tape:
             return ProcessResult(**{"pid": 123, "returncode": 0, "stdout": self.stdout, "stderr": b"", "timed_out": False,
                                     "output_exceeded": False, "duration_s": 0.1, **fields, **self.result})
 
-        return SimpleNamespace(pid=123, start=start, cancel_launch=lambda: self.calls.append("cancel_launch"), wait=wait,
+        return SimpleNamespace(pid=123, job_name="fixture", start=start, release_launch=lambda: None,
+                               cancel_launch=lambda: self.calls.append("cancel_launch"), wait=wait,
                                abort=lambda: self.calls.append("abort"))
 
 
 def deliver(kind, tape, monkeypatch, **runtime_options):
     monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", Mock(return_value=Mock(path=SCRATCH)))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"), **runtime_options)
     return adapter.deliver("session", SimpleNamespace(body="question"), [])
 

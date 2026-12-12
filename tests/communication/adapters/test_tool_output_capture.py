@@ -58,12 +58,12 @@ class CaptureHarness:
             "cx", workspace, command=[sys.executable, "-c", script], timeout_s=30,
             max_bytes=max_bytes, writable=True,
         )
-        start = cli_runtime.BoundedProcess.start
         deliver = self.target.deliver
 
-        def count_start(process, *args, **kwargs):
-            start(process, *args, **kwargs)
-            self.provider_starts += 1
+        class CountedTurn(cli_runtime.BoundedProcess):
+            def start(turn, *, suspended=False):
+                super().start(suspended=suspended)
+                self.provider_starts += 1
 
         def capture_terminal(*args, **kwargs):
             for event in deliver(*args, **kwargs):
@@ -71,7 +71,7 @@ class CaptureHarness:
                     self.terminal = event[1]
                 yield event
 
-        monkeypatch.setattr(cli_runtime.BoundedProcess, "start", count_start)
+        monkeypatch.setattr(cli_runtime, "BoundedProcess", CountedTurn)
         monkeypatch.setattr(self.target, "deliver", capture_terminal)
         monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: self.target)
 
