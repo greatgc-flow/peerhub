@@ -481,6 +481,49 @@ def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) 
     assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
 
 
+def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+    pack = repo / ".git" / "objects" / "pack" / "pack-overcap.pack"
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    pack.write_bytes(b"PACK" + b"\x00" * (32 * 1024))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    snap = tree.snapshot()
+    assert not snap["partial"]
+    assert ".git/objects/pack/pack-overcap.pack" in snap["entries"]
+
+
+def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred_deletions(
+    repo: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    assert not before["partial"]
+    pack = repo / ".git" / "objects" / "pack" / "pack-added.pack"
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    pack.write_bytes(b"PACK" + b"\x00" * (32 * 1024))
+    (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
+    result = workspace_changes.changes(before, tree.snapshot())
+    assert {item["path"]: item["change"] for item in result["files"]} == {
+        ".git/objects/pack/pack-added.pack": "added",
+        "kept.txt": "modified",
+    }
+
+    (repo / "overcap.bin").write_bytes(b"x" * (32 * 1024))
+    partial_after = tree.snapshot()
+    assert partial_after["partial"]
+    partial_after["entries"].pop("edited.txt", None)  # simulate a truncated listing omitting an untouched entry
+    partial_result = workspace_changes.changes(before, partial_after)
+    assert partial_result["partial"]
+    assert {item["path"]: item["change"] for item in partial_result["files"]} == {
+        ".git/objects/pack/pack-added.pack": "added",
+        "kept.txt": "modified",
+        "overcap.bin": "added",
+    }
+
+
 def test_read_only_ask_refuses_an_unknown_workspace_runtime(repo: Path) -> None:
     from peerhub.extensions.ask import ask
     from peerhub.extensions.runtime_contract import PrespawnError

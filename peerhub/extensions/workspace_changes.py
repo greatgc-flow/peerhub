@@ -339,6 +339,7 @@ class ReadOnlyWorkspace:
     """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
 
     paths: tuple[tuple[str, Path], ...]
+    pack_dirs: frozenset[Path] = frozenset()
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -353,7 +354,8 @@ class ReadOnlyWorkspace:
             paths.append((".git/", tree.git_dir))
         if common_dir != tree.git_dir and not common_dir.is_relative_to(tree.root):
             paths.append(("../.git-common/", common_dir))
-        return cls(tuple(paths))
+        pack_dirs = frozenset({tree.git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
+        return cls(tuple(paths), pack_dirs)
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
@@ -380,14 +382,25 @@ class ReadOnlyWorkspace:
                     for child in children:
                         visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
             elif stat.S_ISREG(mode):
-                allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
-                digest = None
-                if 0 <= info.st_size <= allowance:
-                    digest, size = _bounded_digest(path, allowance)
-                    budget += size
-                if digest is None:
-                    partial = True
-                entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}", digest is None)
+                if path.parent in self.pack_dirs:
+                    entries[entry_path] = (
+                        "?",
+                        f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
+                        False,
+                    )
+                else:
+                    allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
+                    digest = None
+                    if 0 <= info.st_size <= allowance:
+                        digest, size = _bounded_digest(path, allowance)
+                        budget += size
+                    if digest is None:
+                        partial = True
+                    entries[entry_path] = (
+                        "?",
+                        f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}",
+                        digest is None,
+                    )
             else:
                 partial = True
 
@@ -399,10 +412,7 @@ class ReadOnlyWorkspace:
                 visit(path, label)
         except (OSError, RuntimeError):
             partial = True
-        if partial:
-            # A truncated listing cannot distinguish omitted paths from deleted ones.
-            return {"head": None, "entries": {}, "partial": True}
-        return {"head": None, "entries": entries, "partial": False}
+        return {"head": None, "entries": entries, "partial": partial}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:
@@ -430,8 +440,12 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
 
 def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
     old, new = before["entries"], after["entries"]
-    return {path: _change(old.get(path), new.get(path))
-            for path in set(old) | set(new) if _differs(old.get(path), new.get(path))}
+    after_partial = bool(after.get("partial"))
+    return {
+        path: _change(old.get(path), new.get(path))
+        for path in set(old) | set(new)
+        if not (after_partial and path not in new) and _differs(old.get(path), new.get(path))
+    }
 
 
 def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:
