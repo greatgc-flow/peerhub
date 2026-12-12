@@ -46,7 +46,7 @@ See [tool permissions and web access](../permissions.md#web-access).
 
 ### Execpolicy rules
 
-Asks (`exec` and `exec resume`) and `tools/model_ping.py` pass `--ignore-rules`, so
+Asks (`exec` and `exec resume`), `tools/model_ping.py` and `tools/cli_option_probe.py` pass `--ignore-rules`, so
 user and project execpolicy `.rules` files never load: a Codex `allow` rule would
 run its command outside the sandbox without asking (#978). The fixed operations
 (quota, account, model catalog, update checks and the Windows scratch probe) do
@@ -55,13 +55,21 @@ Instruction discovery (`diag instructions`) only starts an ephemeral app-server
 thread and never starts a turn, so rules cannot act there either.
 
 Because `--ignore-rules` also drops `forbidden` and `prompt` rules, PeerHub scans
-before every ask: `$CODEX_HOME/rules/*.rules` (else `~/.codex/rules`) and
-`.codex/rules/*.rules` in the workspace and each parent folder. A rule with any
-decision other than `allow` refuses the ask before launch, naming the file. An
-unreadable, non-UTF-8 or over-1 MiB rules file also refuses. Remove those rules,
-or set `PEERHUB_CX_KEEP_RULES=1` to launch without `--ignore-rules`; then all your
-rules apply, allow rules included, and the receipt carries
-`execpolicy_rules: {"status": "kept", "reason": "PEERHUB_CX_KEEP_RULES=1"}`.
+before every one of those launches: `$CODEX_HOME/rules/*.rules` (else
+`~/.codex/rules`; a relative `CODEX_HOME` resolves against the ask workspace, as
+the child sees it) and `.codex/rules/*.rules` in the workspace and each parent
+folder. A file passes only when every `decision` in it is the plain literal
+`decision="allow"` (or `'allow'`); a rule with no `decision` is an allow. Any
+other value, a computed, parenthesised or concatenated value, a positional
+decision, `*`/`**` unpacking, an aliased `prefix_rule`, `load()`, or content that
+does not parse refuses the launch and names the file. A rules folder that exists
+but cannot be listed, and an unreadable, non-UTF-8 or over-1 MiB rules file, also
+refuse; only a missing folder counts as no rules. Remove those rules, or set
+`PEERHUB_CX_KEEP_RULES=1` to launch without `--ignore-rules`; then all your rules
+apply, allow rules included, and the ask result carries
+`execpolicy_rules: {"status": "kept", "reason": "PEERHUB_CX_KEEP_RULES=1"}`
+(the receipt row shows `"execpolicy_rules": "kept"`). The opt-out is for single
+asks only: a chain refuses it at binding and at delivery.
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and

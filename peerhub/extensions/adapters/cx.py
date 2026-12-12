@@ -17,7 +17,9 @@ from typing import Any, cast
 from uuid import uuid4
 
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
-from peerhub.extensions.adapters.cx_rules import KEEP_RULES_ENV, KEEP_RULES_OPTION, check_rules, keep_rules
+from peerhub.extensions.adapters.cx_rules import (
+    KEEP_RULES_CHAIN_REFUSAL, KEEP_RULES_ENV, KEEP_RULES_OPTION, execpolicy_guard, keep_rules,
+)
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.win_job import Job, open_ask_job
@@ -334,15 +336,20 @@ class CxSpec(ProviderSpec):
             reason = "allocation_failed" if scratch is None else "restricted_token_access"
             return roots, None, reason, allocation
 
-    def execpolicy_options(self, workspace: str, env: Mapping[str, str]) -> tuple[frozenset[str], dict[str, str]]:
+    def execpolicy_options(self, workspace: str, env: Mapping[str, str], *,
+                           chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
         """Per-ask options and receipt evidence for rule handling (#978).
 
-        Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule.
+        Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule, or when the keep-rules
+        opt-out is set for a chain (keep-rules is single-ask only, so a chain's preflight and delivered argv match).
         """
-        if keep_rules(env):
+        if execpolicy_guard(Path(workspace), env, chain=chain):
             return frozenset({KEEP_RULES_OPTION}), {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
-        check_rules(Path(workspace), env)
         return frozenset(), {}
+
+    def chain_execpolicy_refusal(self, env: Mapping[str, str]) -> str | None:
+        """Why a chain cannot be bound under this environment's rule handling, if it cannot (#978)."""
+        return KEEP_RULES_CHAIN_REFUSAL if keep_rules(env) else None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),

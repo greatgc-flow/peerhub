@@ -205,6 +205,14 @@ def _fake_instruction_app_server(request: pytest.FixtureRequest, monkeypatch: py
 
 
 @pytest.fixture(autouse=True)
+def _no_host_codex_rules(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's Codex execpolicy rules out of the cx pre-launch guard."""
+    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
+        return
+    monkeypatch.setenv("CODEX_HOME", str(Path(tempfile.gettempdir()) / "peerhub-tests-no-codex-home"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_env_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PEERHUB_DB", raising=False)
 
