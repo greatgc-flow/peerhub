@@ -86,8 +86,14 @@ def test_ag_card_has_no_toolless_override():
         assert "shell commands" not in " ".join(card["avoid_for"].casefold().split()), name
 
 
-def test_cx_brief_literal():
-    assert assemble_brief(ROLE, TASK, CxSpec.brief_tools).split("\n\n")[1] == CX_TOOLS
+@pytest.mark.parametrize("writable", [False, True])
+def test_cx_brief_literal(writable: bool) -> None:
+    expected = CX_TOOLS
+    if not writable:
+        expected += (" Codex --add-dir grants writable roots. For read-only cx, remove --add-dir and use --workspace DIR "
+                     "with all review inputs in that workspace. For multiple roots, use a read-only cc or ag ask.")
+    tools = CxSpec().brief_tools_for(writable=writable)
+    assert assemble_brief(ROLE, TASK, tools).split("\n\n")[1] == expected
 
 
 def test_cx_card_has_no_toolless_override():

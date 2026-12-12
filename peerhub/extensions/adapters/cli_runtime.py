@@ -94,8 +94,8 @@ class CliRuntimeTarget:
         options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
                                                 task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
-        if roots and self._spec.add_dir_needs_write and not writable:
-            raise ValueError(f"--add-dir needs a writable {kind} ask")
+        if roots and not writable and self._spec.read_only_add_dir_error:
+            raise ValueError(self._spec.read_only_add_dir_error)
         self._launch_options = options if roots else options - {"add_dir"}
         self._allow_add_dir = "add_dir" in options
         missing = [d for d in roots if not Path(d).is_dir()]
@@ -892,6 +892,9 @@ class CliRuntimeTarget:
                 detail = json.loads(stdout_text).get("ag_command_denial") if stream else None
                 payload["ag_command_denial"] = detail or ag.COMMAND_DENIAL_UNKNOWN
         elif is_cc:
+            model = answer_parser.cc_answering_model()
+            if model is not None and san.clean(model) == model:
+                payload["answering_model"] = model
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
             # The incrementally parsed final result survives stdout truncation (the retained window may have evicted it).
             cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(parser.cc_results[-1] if parser.cc_results else None)]

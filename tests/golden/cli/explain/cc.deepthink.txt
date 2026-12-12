@@ -5,3 +5,4 @@ traits:          patch review: medium cost 20% less; stage 1 medium/high: 93.0/9
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): 18/18 at 1.52k vs 1.85k output  [packaged]
+context_window:  unknown  [packaged]

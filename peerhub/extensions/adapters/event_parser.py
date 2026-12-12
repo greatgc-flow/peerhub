@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 from collections import deque
 from typing import Any, cast
@@ -16,6 +17,11 @@ MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
 MAX_RETIRED_REPLY_ITEMS = 65_536  # settled item ids kept only as 8-byte digests (#667)
 MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
+_CC_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
+
+
+def _cc_model_id(value: object) -> str | None:
+    return value if isinstance(value, str) and _CC_MODEL_ID.fullmatch(value) else None
 
 
 class IncrementalEventParser:
@@ -48,6 +54,8 @@ class IncrementalEventParser:
         self._cc_observed_session_id: str | None = None
         self._cc_session_id_conflict = False
         self._cc_oversized_unresolved = False
+        self._cc_init_model: str | None = None
+        self._cc_assistant_model: str | None = None
 
         # cx state (bounded)
         self.cx_candidate_thread_id: str | None = None
@@ -219,6 +227,7 @@ class IncrementalEventParser:
         elif self.kind == "cc":
             # A gap after an earlier result makes it stale; only a later intact result resolves it (#325).
             self._cc_oversized_unresolved = True
+            self._cc_assistant_model = self._cc_init_model = None
         self.pending.clear()
 
     def _try_parse_ag(self) -> None:
@@ -399,6 +408,12 @@ class IncrementalEventParser:
             if event.get("tool_use_result"):
                 self.has_tool_calls = True
             message = event.get("message")
+            if event_type == "system" and event.get("subtype") == "init":
+                self._cc_init_model = _cc_model_id(event.get("model"))
+            if event_type == "assistant" and isinstance(message, dict) and not event.get("error"):
+                model = _cc_model_id(cast("dict[str, Any]", message).get("model"))
+                if model is not None:
+                    self._cc_assistant_model = model
             if event.get("type") in ("assistant", "user") and not isinstance(message, dict):
                 self.refusal_evidence_incomplete = True
             if isinstance(message, dict):
@@ -673,6 +688,22 @@ class IncrementalEventParser:
         if self.kind == "cc":
             return self._cc_oversized_unresolved
         return self.oversized_count > self._classified_oversized  # a tool record carries no session or usage field
+
+    def cc_answering_model(self) -> str | None:
+        if (not self.has_success or not self.cc_results or self.parser_failed or self.turn_attribution_lost
+                or self._cc_session_id_conflict or self._cc_oversized_unresolved):
+            return None
+        result = self.cc_results[-1]
+        model = self._cc_assistant_model or _cc_model_id(result.get("model"))
+        if model is not None:
+            return model
+        # Turn-local usage takes precedence over the cumulative result map on resume.
+        for key in ("model_usage_since_last_result", "modelUsage"):
+            usage: object = result.get(key)
+            if isinstance(usage, dict) and usage:
+                models = cast("dict[str, object]", usage)
+                return _cc_model_id(next(iter(models))) if len(models) == 1 else None
+        return self._cc_init_model
 
     def parse_usage(self) -> dict[str, int] | None:
         if self.parser_failed or self._oversized_blocks_metadata() or self.turn_attribution_lost:

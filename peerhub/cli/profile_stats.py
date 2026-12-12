@@ -91,6 +91,8 @@ def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping
     cache = metric_cell(metrics.get("cache_read_pct"), "%")
     pool = metric_cell(metrics.get("pool_delta_pp"), "pp")
     receipt = f"{ask_id or '-'} - {profile} - {wall} - tokens {tokens_in}/{tokens_out}/{cache} - {pool}"
+    if answering_model := metrics.get("answering_model"):
+        receipt += f" - answering_model={answering_model}"
     return f"{receipt} | mark if unusable: {outcome_command(ask_id, db=db)}" if ask_id else receipt
 
 

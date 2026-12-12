@@ -12,6 +12,7 @@ from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
+from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL
 from peerhub.extensions.quota_windows import pool_family
 
 PLAN_DO = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
@@ -153,7 +154,8 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
             "binding_ref": f"{row['pool_ref'].rpartition(':')[0]}:{plan['binding']}",
             "own_blocked": own_action in {"blocked", "rest"},
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
-               if plan.get("quota_reason") else {})}
+               if plan.get("quota_reason") else {}),
+            **({"probe_reason": plan["probe_reason"]} if plan.get("probe_reason") else {})}
 
 
 def _alert_action(alert: Mapping[str, Any]) -> str:
@@ -268,8 +270,8 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
                 None if reset is None else format_duration(reset), pool["resets_at"], pool["action"]]
 
     shown = pools[:SUMMARY_POOLS_CAP]
-    evidence = {pool["ref"]: {"quota_reason": pool["quota_reason"], "last_observation": pool["last_observation"]}
-                for pool in shown if "quota_reason" in pool}
+    evidence = {pool["ref"]: {key: pool[key] for key in ("quota_reason", "last_observation", "probe_reason") if key in pool}
+                for pool in shown if "quota_reason" in pool or "probe_reason" in pool}
     summary = {"v": "2.0", "at": _utc(decision["read_at"]),
             "run": [decision["running"]["used"], decision["running"]["cap"]],
             "peers": {row["peer"]: [row["used"], row["cap"]] for row in decision["peers"]},
@@ -361,10 +363,13 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
 
 def _pool_evidence_text(pool: Mapping[str, Any]) -> str:
     reason = pool.get("quota_reason")
-    if not reason:
-        return ""
+    probe_reason = pool.get("probe_reason")
     last = pool.get("last_observation")
-    detail = f"  {reason.replace('_', ' ')}"
+    detail = f"  {reason.replace('_', ' ')}" if reason else ""
+    if probe_reason == QUOTA_PROBE_LOAD_DELAY:
+        detail += f"  probe {QUOTA_PROBE_LOAD_LABEL}"
+    elif probe_reason:
+        detail += f" ({probe_reason})" if detail else f"  {probe_reason}"
     if last is not None:
         detail += f" (last {format_left_percent(last['left_pct'] / 100)} aged {format_duration(last['age_seconds'])}"
         reset = last["resets_at"]

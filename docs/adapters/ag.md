@@ -10,7 +10,7 @@
 - Artifact references: not supported
 - Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
 - [Named launch options](cli-options.md#named-options) list the approved ag switches and their verification requirements.
-- Structured verdicts (#979): not used. The captured agy 1.5.28 surface advertises no `--json-schema`, so ag votes and reviews keep the text frame.
+- Structured verdicts (#979): `agy --help` for agy 1.5.29 lists `--json-schema` with an inline JSON schema or a schema file path. In stream-json mode the flag applies only to the final result. PeerHub uses the text verdict frame for ag votes and reviews. Schema enforcement and the response shape remain unverified.
 - Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
 
 Create invocations are equivalent to:
