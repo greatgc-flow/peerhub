@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -36,6 +38,7 @@ VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
 # #838: no pin here covers diff drivers, textconv or clean filters without their names. attr.tree or GIT_ATTR_SOURCE
 # at the empty tree, or GIT_LITERAL_PATHSPECS, would reach every Git call of the child, tests included, and drop
 # tracked eol and LFS attributes and pathspec globs, so those residuals are documented in docs/permissions.md.
+# Read-only asks pin each configured filter driver off by name (#1025, `read_only_check_env`).
 # Environment config outranks repository config. The pairs follow any parent GIT_CONFIG_* entries, so later ones win;
 # a stray GIT_CONFIG_PARAMETERS, which Git reads after them, is cleared.
 _GIT_PINNED_CONFIG = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"),
@@ -54,6 +57,39 @@ def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
         env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
     return env
+
+
+_FILTER_KEYS = re.compile(r"^filter\.(.+)\.(clean|smudge|process)$", re.IGNORECASE)
+
+
+def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """#1025: names of the Git filter drivers configured for `workspace` (none when Git is absent); None on failure."""
+    try:
+        done = subprocess.run(["git", "config", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
+                              env=dict(env), capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return ()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode not in (0, 1):  # 1: no key matched
+        return None
+    lines = done.stdout.decode("utf-8", "surrogateescape").splitlines()
+    return tuple(dict.fromkeys(match.group(1) for line in lines if (match := _FILTER_KEYS.match(line.strip()))))
+
+
+def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...]) -> dict[str, str]:
+    """#1025: read-only pytest writes no cache, bytecode or temp files in the checkout, and Git display runs no
+    configured clean, smudge or process filter. Pairs follow the env's GIT_CONFIG_* pairs (`git_display_env`)."""
+    count = env.get("GIT_CONFIG_COUNT", "0")
+    start = int(count) if count.isdigit() else 0
+    pins = [(f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process")]
+    pins.extend((f"filter.{name}.required", "false") for name in drivers)
+    out = {"PYTEST_ADDOPTS": f"-p no:cacheprovider {shlex.quote('--basetemp=' + basetemp)}",
+           "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": str(start + len(pins))}
+    for offset, (key, value) in enumerate(pins):
+        out[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        out[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    return out
 
 
 VERSION_CACHE_MAX_AGE_SECONDS = 900.0
@@ -191,6 +227,7 @@ class ProviderSpec:
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     read_only_add_dir_error: str | None = None
     supports_web = False
+    contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         return self.brief_tools
@@ -290,7 +327,8 @@ class ProviderSpec:
 
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
-                                    *, resumed: bool, settings: Mapping[str, Any] | None = None) -> InstructionCapture | None:
+                                    *, resumed: bool, settings: Mapping[str, Any] | None = None,
+                                    writable: bool = False) -> InstructionCapture | None:
         """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
         return None
 

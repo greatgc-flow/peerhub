@@ -20,15 +20,21 @@ _DISCOVERY_OPTIONS = frozenset({"setting_sources", "restricted", "disable_claude
 _MAX_EVENTS = 256
 
 
+def _sources(options: frozenset[str], writable: bool) -> str:
+    """#1034: the `--setting-sources` the launch passes (cc.argv): writable asks load user settings only."""
+    return "user" if writable else "project,local" if "setting_sources" in options else "default"
+
+
 def _scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
-           add_dirs: tuple[str, ...], resumed: bool) -> tuple[Path, tuple[Path, ...]] | None:
+           add_dirs: tuple[str, ...], resumed: bool, writable: bool) -> tuple[Path, tuple[Path, ...]] | None:
     identity = executable_fingerprint(base, env)
     if identity is None:
         return None
     cwd = cache.normalized(cwd)
     home, root = cache.user_home(env), cache.worktree_root(cwd)
     config = cache.normalized(Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude"))
-    settings = [sorted(options & _DISCOVERY_OPTIONS), add_dirs, "resume" if resumed else "fresh"]
+    settings = [sorted(options & _DISCOVERY_OPTIONS), add_dirs, "resume" if resumed else "fresh",
+                _sources(options, writable)]
     location = cache.cache_path("cc", identity, cwd, root, home, config, env, settings, discovery_prefixes=("CLAUDE_",))
     watched = [config / name for name in ("CLAUDE.md", "settings.json", "settings.local.json", ".credentials.json")]
     watched.extend((home / ".claude.json", home / ".claude" / "CLAUDE.md"))
@@ -103,9 +109,9 @@ class Capture:
 
 
 def _hook_scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
-                add_dirs: tuple[str, ...], resumed: bool) -> tuple[Path, tuple[Path, ...], str] | None:
+                add_dirs: tuple[str, ...], resumed: bool, writable: bool) -> tuple[Path, tuple[Path, ...], str] | None:
     try:
-        scope = _scope(base, cwd, env, options, add_dirs, resumed)
+        scope = _scope(base, cwd, env, options, add_dirs, resumed, writable)
         if scope is None:
             return None
         location, watched = scope
@@ -117,10 +123,10 @@ def _hook_scope(base: list[str], cwd: Path, env: Mapping[str, str], options: fro
 
 def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
                     add_dirs: tuple[str, ...], *, resumed: bool, clock: Callable[[], float] = time.time,
-                    settings: Mapping[str, object] | None = None) -> Capture | None:
+                    settings: Mapping[str, object] | None = None, writable: bool = False) -> Capture | None:
     """Write one ask's `--settings` file: `settings` (the launch permissions) plus the hook when its scope is known.
     None when neither applies or the file cannot be written."""
-    hook = _hook_scope(base, cwd, env, options, add_dirs, resumed)
+    hook = _hook_scope(base, cwd, env, options, add_dirs, resumed, writable)
     if hook is None and settings is None:
         return None
     directory = None
@@ -144,7 +150,7 @@ def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options:
 
 def read_capture(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
                  *, clock: Callable[[], float] = time.time) -> tuple[float | None, object, str | None]:
-    scope = _scope(base, cwd, env, options, (), False)
+    scope = _scope(base, cwd, env, options, (), False, False)  # diagnostics report what a read-only ask loads
     if scope is None:
         return None, None, "could not identify Claude CLI version"
     location, watched = scope

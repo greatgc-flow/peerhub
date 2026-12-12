@@ -84,6 +84,8 @@ def test_settings_cleanup_failure_preserves_finished_ask(monkeypatch: pytest.Mon
 
     def failed_cleanup(directory: tempfile.TemporaryDirectory[str]) -> None:
         cleanup(directory)
+        if not Path(directory.name).name.startswith("peerhub-ag-"):
+            return  # #1025: the read-only pytest basetemp is a separate allocation
         allocations.append(Path(directory.name).name)
         raise PermissionError("settings directory is busy")
 

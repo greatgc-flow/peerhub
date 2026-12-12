@@ -229,6 +229,7 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 class CcSpec(ProviderSpec):
     supports_web = True
+    contains_read_only_checks = True
     brief_tools = ("Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
                    "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
                    f"git log {_GIT_PATCH_GUARD} ARGS, guard first. Grep and Glob may skip directory junctions (#854): "
@@ -274,8 +275,9 @@ class CcSpec(ProviderSpec):
 
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
-                                    *, resumed: bool, settings: Mapping[str, Any] | None = None) -> InstructionCapture | None:
-        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings)
+                                    *, resumed: bool, settings: Mapping[str, Any] | None = None,
+                                    writable: bool = False) -> InstructionCapture | None:
+        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings, writable=writable)
 
     def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
                         roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
