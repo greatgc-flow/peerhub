@@ -61,7 +61,7 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
         "cx.standard": ("gpt-6-luna", "low"),
         "cx.effort": ("gpt-6.2-sol", "medium"),
         "cx.deepthink": ("gpt-6.2-sol", "high"),
-        "cx.astra": ("gpt-6.2-astra", "medium"),
+        "cx.astra": ("gpt-6.3-astra", "medium"),
     }
     profiles = {row["profile"]: row for row in list_profiles(workspace, include_meta=True)
                 if row["profile"].partition(".")[0] in PEERS}
