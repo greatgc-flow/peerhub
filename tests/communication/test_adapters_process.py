@@ -54,6 +54,7 @@ def test_worker_start_failure_kills_and_reaps_child(monkeypatch, fail_at):
     child = SimpleNamespace(pid=4242, poll=lambda: 1 if calls.wait.called else None, wait=calls.wait,
                             stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO())
     calls.kill_tree.return_value = True
+    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda *_: ())
     monkeypatch.setattr(process.subprocess, "Popen", lambda *args, **kwargs: child)
     monkeypatch.setattr(process, "kill_process_tree", calls.kill_tree)
     monkeypatch.setattr(process, "snapshot_descendants", lambda _: {})
@@ -83,6 +84,7 @@ def test_popen_failure_stays_prespawn(monkeypatch):
     def popen(*args, **kwargs):
         raise FileNotFoundError("fake executable missing")
 
+    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda *_: ())
     monkeypatch.setattr(process.subprocess, "Popen", popen)
     target = CliRuntimeTarget("cc", ".", command=["fake-cc"])
     with pytest.raises(PrespawnError, match="fake executable missing"):
@@ -132,6 +134,7 @@ def test_stdin_must_be_complete_before_zero_exit_can_deliver(monkeypatch, kind, 
     first_write_size = 4
     child = SimpleNamespace(pid=4242, poll=lambda: 0, wait=lambda **kwargs: 0, returncode=0,
                             stdin=io.BytesIO(), stdout=io.BytesIO(stdout), stderr=io.BytesIO())
+    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda *_: ())
     monkeypatch.setattr(process.subprocess, "Popen", lambda *args, **kwargs: child)
     monkeypatch.setattr(cli_runtime, "process_created", lambda pid: None)
     writes: list[bytes] = []
@@ -452,6 +455,7 @@ def test_failed_kill_with_blocked_pipes_is_bounded_and_never_closes_a_blocked_pi
         return False
 
     release, violations = threading.Event(), []
+    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda *_: ())
     monkeypatch.setattr(process.subprocess, "Popen", lambda *a, **k: _StuckPopen(returncode, release, violations))
     monkeypatch.setattr(process, "kill_process_tree", failed_kill)
     simulated_drain_s = 0.0

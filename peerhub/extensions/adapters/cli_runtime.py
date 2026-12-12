@@ -141,6 +141,7 @@ class CliRuntimeTarget:
         self.workspace_after_exit: Callable[[], bool] | None = None
         self.workspace_probe_scope: Callable[[], AbstractContextManager[None]] | None = None
         self.workspace_contain_tree = False
+        self.read_only_workspace_paths: tuple[Path, ...] = ()
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
         self._account = account
@@ -418,6 +419,20 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
+        """#1025: a per-ask pytest basetemp outside the checkout and the configured Git filters pinned off."""
+        drivers = common.git_filter_drivers(self._workspace, env)
+        if drivers is None:
+            raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
+        parent = Path(tempfile.gettempdir()).resolve()
+        paths = self.read_only_workspace_paths or tuple(Path(root).resolve() for root in (self._workspace, *self.add_dirs))
+        if any(parent.is_relative_to(path) for path in paths):
+            raise PrespawnError("the system temp directory is inside a monitored workspace path; read-only pytest needs one outside")
+        basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-",
+                                                                        dir=parent,
+                                                                        ignore_cleanup_errors=True))
+        return common.read_only_check_env(env, basetemp, drivers)
+
     def _probe_workspace(self, base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str,
                          timeout_s: float, max_bytes: int) -> ProcessResult:
         scope = self.workspace_probe_scope
@@ -621,6 +636,8 @@ class CliRuntimeTarget:
                 else:
                     display.mark_truncated()
 
+            if not self._writable and self._spec.contains_read_only_checks:
+                peer_env.update(self._read_only_check_env(invocation, peer_env))
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
             try:
                 settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
@@ -634,7 +651,7 @@ class CliRuntimeTarget:
                     raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
             capture =self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
-                                                             settings=settings)
+                                                             settings=settings, writable=self._writable)
             if capture is None and settings is not None:
                 raise PrespawnError(f"cannot write the {self.runtime_kind} launch settings file")
             if capture is not None:

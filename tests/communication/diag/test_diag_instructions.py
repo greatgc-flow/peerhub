@@ -265,7 +265,8 @@ def test_cc_normal_delivery_attaches_hook_and_binds_it_to_terminal_session(monke
     invocations = []
     args = ["--settings", str(ROOT / "fixture-settings.json")]
 
-    def capture(*_args, resumed, settings):
+    def capture(*_args, resumed, settings, writable):
+        assert writable is False  # #1034: the capture keys on the read-only setting sources
         attempts.append(resumed)
         # #786/#676: the Bash gate hook, the only grant, shares the hook file; there is no allow rule.
         assert settings is not None and settings["hooks"]["PreToolUse"] and settings["permissions"]["allow"] == []
@@ -344,6 +345,42 @@ def test_cc_ask_hook_preserves_launch_arguments_and_separates_resume(monkeypatch
     stamps[CLAUDE] = (1, 1)
     assert hooks.read_capture(["fake-claude"], CWD, env, opts, clock=lambda: 101)[2] == "rule or discovery settings changed"
     assert cleaned == [True, True]
+
+
+def test_cc_writable_capture_does_not_answer_read_only_diagnostics(monkeypatch):
+    """#1034: a writable ask loads user settings only, so its evidence is keyed apart from the read-only sources."""
+    from peerhub.extensions.adapters import cc_instructions as hooks
+    from peerhub.extensions import instruction_evidence as cache
+
+    class FakeDirectory:
+        name = str(CWD / "in-memory-spool")
+
+        def cleanup(self):
+            pass
+
+    stored = {}
+    monkeypatch.setattr(hooks.tempfile, "TemporaryDirectory", FakeDirectory)
+    monkeypatch.setattr(Path, "write_text", lambda self, data, **kw: None)
+    monkeypatch.setattr(cache, "_write", lambda path, data: stored.__setitem__(path, data))
+    monkeypatch.setattr(cache, "_read", lambda path: stored.get(path))
+    monkeypatch.setattr(cache, "_stamp", lambda path: None)
+    monkeypatch.setattr(cache, "worktree_root", lambda cwd: ROOT)
+    monkeypatch.setattr(cache, "user_home", lambda env: HOME)
+    monkeypatch.setattr(hooks, "executable_fingerprint", lambda base, env: base[0])
+    event = {"file_path": str(CLAUDE), "memory_type": "User", "load_reason": "session_start", "session_id": "s"}
+    monkeypatch.setattr(hooks, "_events", lambda folder: [event])
+    env = {"CLAUDE_CONFIG_DIR": str(HOME / ".claude")}
+    opts = frozenset({"setting_sources"})
+
+    capture = hooks.prepare_capture(["fake-claude"], CWD, env, opts, (), resumed=False, writable=True,
+                                    clock=lambda: 100)
+    assert capture is not None
+    capture.finish("s")
+    assert hooks.read_capture(["fake-claude"], CWD, env, opts, clock=lambda: 101)[2] == "no matching capture"
+    capture = hooks.prepare_capture(["fake-claude"], CWD, env, opts, (), resumed=False, clock=lambda: 100)
+    assert capture is not None
+    capture.finish("s")
+    assert hooks.read_capture(["fake-claude"], CWD, env, opts, clock=lambda: 101)[2] is None
 
 
 def test_ag_only_lists_documented_candidates_with_levels_and_rescans(monkeypatch):

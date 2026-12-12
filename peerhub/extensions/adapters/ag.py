@@ -173,7 +173,8 @@ _GIT_ARGS = (
 # PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.
 # #832: diff and show run diff.external, diff drivers and textconv programs from config unless told not to, and an
 # empty diff.external pin breaks diff, so those two take the guard flags first. Status, log and ls-files with the
-# granted flags print no patch. Clean filters still run when a worktree file is hashed.
+# granted flags print no patch. Clean filters run when a worktree file is hashed, except in read-only asks (#1025:
+# common.read_only_check_env pins every configured driver off).
 _GIT_COMMANDS = ("status", "log", "ls-files")
 _GIT_PATCH_COMMANDS = ("diff", "show")
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
@@ -426,6 +427,7 @@ class AgSpec(common.ProviderSpec):
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
     catalog_args = ("models",)
+    contains_read_only_checks = True
     optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
     launch_env = {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "1",  # R-cli-no-self-update

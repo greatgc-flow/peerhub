@@ -442,6 +442,74 @@ def test_peer_process_is_marked_with_its_peer_and_stream(tmp_path, monkeypatch, 
         {"PEERHUB_PEER": kind, "PEERHUB_STREAM": "lane-1"}]
 
 
+def _deliver_env(monkeypatch, workspace: Path, *, writable: bool) -> dict[str, str]:
+    """The environment a cc delivery hands its process (process and hook capture faked)."""
+    from types import SimpleNamespace
+
+    from peerhub.extensions.adapters import cli_runtime
+    from peerhub.extensions.adapters.process import ProcessResult
+
+    envs: list[dict[str, str]] = []
+
+    def process(argv, **kwargs):
+        envs.append(dict(kwargs["env"]))
+        stdout = b'{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"fixture"}\n'
+        kwargs["on_stdout"](stdout)
+        result = ProcessResult(123, 0, stdout, b"", False, False, 0.1, stdin_state="complete")
+        return SimpleNamespace(pid=123, start=lambda **kw: None, cancel_launch=lambda: None, wait=lambda: result,
+                               job_name=None, abort=lambda: None)
+
+    monkeypatch.setattr(cli_runtime.cc, "prepare_capture", lambda *a, **kw: SimpleNamespace(args=[], finish=print))
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    monkeypatch.setattr(cli_runtime, "capture_process_identity", lambda pid: None)
+    monkeypatch.setattr(cli_runtime, "process_created", lambda pid: None)
+    adapter = cli_runtime.CliRuntimeTarget("cc", workspace, command=["fake-claude"], writable=writable)
+    adapter._allow_add_dir = False  # no per-ask scratch job to track
+    assert list(adapter.deliver("fresh", SimpleNamespace(body="question"), []))[-1][1]["response"] == "OK"
+    return envs[0]
+
+
+def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypatch):
+    """#1025: a read-only ask runs granted pytest without cache, bytecode or a basetemp in the checkout, and granted
+    Git display with every configured filter driver pinned off. Writable asks keep their environment."""
+    import shlex
+
+    from peerhub.extensions.adapters import common
+
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ("lfs", "My.Crypt"))
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--basetemp=inside")
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+
+    def pairs(env: dict[str, str]) -> list[tuple[str, str]]:
+        return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+
+    writable = _deliver_env(monkeypatch, tmp_path, writable=True)
+    assert writable["PYTEST_ADDOPTS"] == "--basetemp=inside" and "PYTHONDONTWRITEBYTECODE" not in writable
+    assert not any(key.startswith("filter.") for key, _ in pairs(writable))
+
+    workspace = Path(__file__).parent
+    env = _deliver_env(monkeypatch, workspace, writable=False)
+    options = shlex.split(env["PYTEST_ADDOPTS"])
+    assert options[:2] == ["-p", "no:cacheprovider"] and len(options) == 3 and options[2].startswith("--basetemp=")
+    basetemp = Path(options[2].removeprefix("--basetemp="))
+    assert basetemp.is_absolute() and not basetemp.resolve().is_relative_to(workspace.resolve().parents[2])
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert pairs(env)[-8:] == [*((f"filter.{name}.{key}", "") for name in ("lfs", "My.Crypt")
+                                 for key in ("clean", "smudge", "process")),
+                               ("filter.lfs.required", "false"), ("filter.My.Crypt.required", "false")]
+    assert pairs(env)[:-8] == pairs(writable)
+
+
+def test_read_only_ask_refuses_when_git_filters_cannot_be_listed(monkeypatch):
+    """#1025: fail closed rather than launch a read-only ask whose Git display could run a clean filter."""
+    from peerhub.extensions.adapters import common
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: None)
+    with pytest.raises(PrespawnError, match="Git filter drivers"):
+        _deliver_env(monkeypatch, Path(__file__).parent, writable=False)
+
+
 def test_probes_never_inherit_the_callers_peer_markers(tmp_path, monkeypatch):
     # #514: only a delivery sets the markers; version and help probes run without them.
     from peerhub.extensions.adapters import CliRuntimeTarget
