@@ -293,6 +293,9 @@ def _cx_handshake(proc: subprocess.Popen[str], cwd: Path) -> tuple[Path, ...]:
             return cast(dict[str, object], result)
         raise _RpcError("app-server output limit exceeded")
 
+    # #978: discovery only creates an ephemeral thread to read instructionSources. It never sends turn/start or a
+    # command request, so no model turn runs and execpolicy `.rules` (which gate command execution) cannot act here;
+    # app-server rejects `--ignore-rules`, and it is not needed. A test pins this request set.
     send("initialize", id=1, params={"clientInfo": {"name": "peerhub", "version": "1"}})
     receive("initialize", 1)
     send("initialized")

@@ -9,7 +9,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
 from pathlib import Path
@@ -17,6 +17,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
+from peerhub.extensions.adapters.cx_rules import KEEP_RULES_ENV, KEEP_RULES_OPTION, check_rules, keep_rules
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.win_job import Job, open_ask_job
@@ -333,6 +334,16 @@ class CxSpec(ProviderSpec):
             reason = "allocation_failed" if scratch is None else "restricted_token_access"
             return roots, None, reason, allocation
 
+    def execpolicy_options(self, workspace: str, env: Mapping[str, str]) -> tuple[frozenset[str], dict[str, str]]:
+        """Per-ask options and receipt evidence for rule handling (#978).
+
+        Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule.
+        """
+        if keep_rules(env):
+            return frozenset({KEEP_RULES_OPTION}), {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
+        check_rules(Path(workspace), env)
+        return frozenset(), {}
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
@@ -342,8 +353,10 @@ class CxSpec(ProviderSpec):
             a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
         else:
             a = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
-        # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them.
-        a.append("--ignore-rules")
+        # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them unless
+        # the owner opted out (execpolicy_options refuses the ask when ignoring them would drop a deny rule).
+        if KEEP_RULES_OPTION not in options:
+            a.append("--ignore-rules")
         if model:
             a += ["-m", model]
         if effort:

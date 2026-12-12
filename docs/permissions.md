@@ -119,10 +119,14 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   For pytest scratch in the unelevated Windows sandbox, follow the
   [cx scratch workflow](adapters/cx.md#windows-sandbox-workflow).
-- **Execpolicy rules:** every cx launch, fresh or resumed, passes `--ignore-rules`, so user and project
-  `.rules` files (such as `~/.codex/rules/default.rules`) never load. A Codex `allow` rule would otherwise run the
-  matching command outside the sandbox without asking (#978). A cx lane cannot rely on a rule to permit pytest or
-  any other command; it gets only what the sandbox allows.
+- **Execpolicy rules:** cx asks (`exec` and `exec resume`) and `model_ping` pass `--ignore-rules`, so user and
+  project `.rules` files (such as `~/.codex/rules/default.rules`) never load. A Codex `allow` rule would otherwise
+  run the matching command outside the sandbox without asking (#978). A cx lane cannot rely on a rule to permit
+  pytest or any other command; it gets only what the sandbox allows. Quota, account, catalog, update and Windows
+  scratch launches are fixed operations where the model chooses no commands, so they keep default rule loading.
+  Instruction discovery starts an app-server thread but never a turn, so no rule can act there. A `forbidden` or
+  `prompt` rule refuses the ask unless `PEERHUB_CX_KEEP_RULES=1`; see
+  [cx execpolicy rules](adapters/cx.md#execpolicy-rules).
 - **Check:** `codex --version`, then `codex debug models` to confirm the CLI reads this `CODEX_HOME`.
 
 ## ag (agy)

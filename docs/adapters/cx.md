@@ -42,10 +42,26 @@ for refresh commands and vendor limitations.
 `-c sandbox_mode="workspace-write"` (or `"read-only"` when not writable) because
 resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
-Fresh and resumed launches pass `--ignore-rules` so user and project execpolicy
-`.rules` files never load; an `allow` rule would run its command outside that
-sandbox without asking (#978).
 See [tool permissions and web access](../permissions.md#web-access).
+
+### Execpolicy rules
+
+Asks (`exec` and `exec resume`) and `tools/model_ping.py` pass `--ignore-rules`, so
+user and project execpolicy `.rules` files never load: a Codex `allow` rule would
+run its command outside the sandbox without asking (#978). The fixed operations
+(quota, account, model catalog, update checks and the Windows scratch probe) do
+not get the flag: the model chooses no commands there, so no rule can act.
+Instruction discovery (`diag instructions`) only starts an ephemeral app-server
+thread and never starts a turn, so rules cannot act there either.
+
+Because `--ignore-rules` also drops `forbidden` and `prompt` rules, PeerHub scans
+before every ask: `$CODEX_HOME/rules/*.rules` (else `~/.codex/rules`) and
+`.codex/rules/*.rules` in the workspace and each parent folder. A rule with any
+decision other than `allow` refuses the ask before launch, naming the file. An
+unreadable, non-UTF-8 or over-1 MiB rules file also refuses. Remove those rules,
+or set `PEERHUB_CX_KEEP_RULES=1` to launch without `--ignore-rules`; then all your
+rules apply, allow rules included, and the receipt carries
+`execpolicy_rules: {"status": "kept", "reason": "PEERHUB_CX_KEEP_RULES=1"}`.
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and
