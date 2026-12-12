@@ -4,7 +4,7 @@ Meaning:       A model, effort, fallback or installed CLI version disagrees with
 Why:           The effective binding or the packaged observed version disagrees with the check's
                evidence.
 Exit Code:     1
-Avoid:         Keep the observed version and card evidence tied to a real check.
+Avoid:         Changing the observed version or card evidence without a fresh check.
 Recovery Steps:
   1. Command: peerhub profile check --json
      Purpose: Read the failing profile and evidence

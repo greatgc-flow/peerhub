@@ -50,6 +50,7 @@ def test_check_matches_committed_snapshot(capsys):
 
 
 @pytest.mark.parametrize(("command", "required"), [
+    ("account", "{bind,list,show}"),
     ("batch", "{run}"),
     ("run", "{submit,inbox,await,ack,work}"),
     ("followup", "{enqueue,list,show,revise,cancel,import}"),

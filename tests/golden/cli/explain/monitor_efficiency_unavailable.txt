@@ -1,11 +1,11 @@
 Guidance Code: monitor_efficiency_unavailable
 Meaning:       The actor reference could not be resolved in the current monitor sample.
-Why:           The selected store, command arguments or persisted state did not satisfy the
-               operation's requirements.
+Why:           The reference may be invalid or stale, or the selected snapshot may lack actor
+               evidence.
 Exit Code:     1
-Avoid:         Do not blindly replay provider work whose execution may already have begun.
+Avoid:         Reusing a reference from a different store or an older snapshot.
 Recovery Steps:
   1. Command: peerhub monitor --snapshot --expand
-     Purpose: Inspect the reported state and correct the command or store selection
-     Prereqs: Use the intended store and inspect uncertain effects before retrying.
-Documentation: docs/config-hierarchy.md
+     Purpose: Copy the actor reference from the expanded snapshot for monitor inspect-efficiency
+     Prereqs: Use the same store for the snapshot and the inspection.
+Documentation: docs/monitor.md
