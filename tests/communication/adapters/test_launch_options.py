@@ -136,7 +136,7 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     vote = cc.applicable_options(cc_enabled, writable=False, task_class="vote")
     assert vote == cc_enabled - {"setting_sources"}
     review = cc.applicable_options(cc_enabled, writable=False, task_class="review")
-    assert review == cc_enabled - {"restricted", "no_session_persistence"}
+    assert review == cc_enabled - {"restricted", "no_session_persistence", "setting_sources"}
     assert cc.applicable_options(cc_enabled, writable=False, task_class="review", file_only=True) == vote - {"no_session_persistence"}
     writable_review = cc.applicable_options(cc_enabled, writable=True, task_class="review", file_only=True)
     assert writable_review == review - {"no_write_tools"}
@@ -150,7 +150,7 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     start = review_args.index("--disallowedTools") + 1
     assert review_args[start:start + 4] == ["Write", "Edit", "NotebookEdit", "--model"]
     assert cc_args.count("--add-dir") == 2 and "--setting-sources" not in cc_args
-    assert "project,local" in cc.argv(None, None, "p", options=review)
+    assert review_args[review_args.index("--setting-sources") + 1] == "user"
     inherited = {"claude_code_disable_claude_mds": "1"}
     assert launch_environment(cc, inherited, model_turn=True, options=vote)["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert launch_environment(cc, inherited, model_turn=True).keys().isdisjoint(inherited)

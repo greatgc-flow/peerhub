@@ -291,12 +291,13 @@ class CcSpec(ProviderSpec):
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
+        # Project and local settings can grant permissions independently of the per-ask settings.
+        options -= {"setting_sources"}
         if writable:
             options -= {"no_write_tools"}
         if writable or not (task_class == "vote" or (task_class == "review" and file_only)):
             return options - {"restricted"}
-        # Restricted mode ignores project/local settings, so record only the switch that takes effect.
-        return options - {"setting_sources"} if "restricted" in options else options
+        return options
 
     def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
         # The 2026-12-01 live check records flag acceptance on these models. The CLI does
@@ -319,11 +320,12 @@ class CcSpec(ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
-        # #676: a writable peer can edit the workspace's .claude/settings*.json (allow rules apply there without
-        # folder trust), so writable asks load user settings only; the per-ask --settings file still applies.
+        # Restricted mode already excludes project/local settings. The standalone settings probe explicitly
+        # requests project/local sources; other turns load user settings alongside the per-ask --settings.
         turn = self.model_turn_args(options - {"setting_sources"} if writable else options)
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *turn,
-             *(["--setting-sources", "user"] if writable else [])]
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose",
+             *(["--setting-sources", "user"] if writable or not options & {"setting_sources", "restricted"} else []),
+             *turn]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:

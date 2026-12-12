@@ -8,6 +8,7 @@ import pytest
 
 from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
 from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.cx_rules import KEEP_RULES_ENV
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
@@ -27,7 +28,7 @@ SCRATCH = Path(__file__).resolve().parents[4] / "peerhub-ask-test"
 ARGV = {
     "cc": [
         "fake.exe", "-p", "-", "--output-format", "stream-json", "--verbose",
-        "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
+        "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
         "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
         "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
         "The working directory is already the workspace. Use one plain command per call, "
@@ -92,6 +93,22 @@ def deliver(kind, tape, monkeypatch, **runtime_options):
 
 def run(kind, tape, monkeypatch, **options):
     return list(deliver(kind, tape, monkeypatch, **options))
+
+
+def test_cc_read_only_ignores_project_and_local_settings(monkeypatch):
+    monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda *args: frozenset({"setting_sources"}))
+    tape = Tape(CC.encode())
+    run("cc", tape, monkeypatch)
+    (argv, _), = tape.launches
+    assert argv.count("--setting-sources") == 1
+    assert argv[argv.index("--setting-sources") + 1] == "user"
+
+
+def test_cx_read_only_refuses_keep_rules(monkeypatch):
+    tape = Tape(CX.encode())
+    with pytest.raises(PrespawnError, match=f"{KEEP_RULES_ENV}=1 requires a writable cx ask"):
+        run("cx", tape, monkeypatch, env_extra={KEEP_RULES_ENV: "1"})
+    assert tape.launches == []
 
 
 @pytest.mark.parametrize("version", ["2.1.294", "1.0.0", None])

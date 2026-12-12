@@ -32,10 +32,10 @@ def _layout(tmp_path: Path, *, user: str | None = None, project: str | None = No
     return workspace, {"CODEX_HOME": str(home)}
 
 
-def _deliver(monkeypatch, workspace: Path, env: dict[str, str]):
+def _deliver(monkeypatch, workspace: Path, env: dict[str, str], *, writable: bool = False):
     tape = Tape(CX.encode())
     monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
-    target = CliRuntimeTarget("cx", workspace, command=["fake.exe"], env_extra=env)
+    target = CliRuntimeTarget("cx", workspace, command=["fake.exe"], env_extra=env, writable=writable)
     events = list(target.deliver("session", type("R", (), {"body": "question"})(), []))
     return tape.launches[0][0] if tape.launches else None, events, target
 
@@ -84,7 +84,7 @@ def test_unreadable_rules_file_refuses(tmp_path, monkeypatch):
 
 def test_env_opt_out_launches_without_ignore_rules_and_says_so(tmp_path, monkeypatch):
     workspace, env = _layout(tmp_path, user=FORBID)
-    argv, events, target = _deliver(monkeypatch, workspace, {**env, KEEP_RULES_ENV: "1"})
+    argv, events, target = _deliver(monkeypatch, workspace, {**env, KEEP_RULES_ENV: "1"}, writable=True)
     assert argv is not None and "--ignore-rules" not in argv
     assert events[-1][1]["execpolicy_rules"] == {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
     assert [note["status"] for note in target.evidence if note["event"] == "execpolicy_rules"] == ["kept"]

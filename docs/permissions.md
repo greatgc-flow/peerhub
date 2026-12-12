@@ -101,8 +101,8 @@ command with the token classifier shared with ag's oracle (`grant_classifier`, #
 quotes, `$ % ~ { }` or backslash, no rg/grep/findstr, relative arguments only) and prints an explicit `allow` for a
 granted command; anything else, a malformed event or a gate failure exits 2 (deny). The hook sets `onFailure: block`
 (a timeout, failed start or malformed output blocks the call), the file pins `disableAllHooks: false` (it outranks
-project and local settings), and writable asks pass `--setting-sources user` so the workspace's editable
-`.claude/settings*.json` are not loaded. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
+project and local settings), and both modes pass `--setting-sources user` unless restricted mode already excludes
+project and local settings. PeerHub refuses to launch the gate on Claude Code older than 2.1.295 or of
 unknown version. The gate also governs Claude Code's built-in read-only Bash approvals, and the deny rules stay as a
 backstop. The hook runs a snapshot of the gate and its two stdlib-only imports (`gate_snapshot`), taken when PeerHub
 loads and written outside the workspace, under `python -I -S`, so checkout edits cannot change its decisions. If the
