@@ -366,11 +366,15 @@ def test_killed_ask_deadline_survives_caller_or_reaper(tmp_path, sweep):
         "import sys\n"
         "from peerhub.extensions.adapters import CliRuntimeTarget\n"
         "from peerhub.extensions.ask import ask\n"
-        # Writable skips the read-only Git gate; a non-Git workspace keeps the pre-launch snapshot cheap.
+        # Writable: a contained read-only job dies with its caller. A non-Git workspace keeps the pre-launch snapshot cheap.
         f"runtime = CliRuntimeTarget('cx', sys.argv[3], command=[sys.executable, '-c', {provider!r}, sys.argv[2]], timeout_s=5,\n"
         "                           writable=True)\n"
         "ask(sys.argv[1], 'cx', 'question', stream_id='lane', request_id='one', runtime=runtime)\n"
     )
+    # No add-dir grant, so no Windows writable scratch: its access check would run this provider before the ask does.
+    config = tmp_path / ".peerhub" / "config"
+    config.mkdir(parents=True)
+    (config / "models.toml").write_text('[launch_options.cx]\nadd_dir = "off"\n', encoding="utf-8")
     child = subprocess.Popen([sys.executable, "-c", program, str(db), str(ready), str(tmp_path)])
     launch = None
     wrapper = None

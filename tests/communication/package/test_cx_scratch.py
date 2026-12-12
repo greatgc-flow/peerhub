@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from peerhub.extensions.adapters import ag, ask_scratch, cli_runtime, cx
+from peerhub.extensions.adapters import ag, ask_scratch, cli_runtime, cx, gate_snapshot
 from peerhub.extensions.adapters.cli_runtime import PEER_ENV
 from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
@@ -42,6 +42,8 @@ def windows_scratch_launch(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Mock,
         st_dev=1, st_ino=2, st_ctime_ns=3,
     )))
     monkeypatch.setattr(ask_scratch, "_checkout_roots", Mock(return_value={_CHECKOUT}))
+    gate_snapshot.gate_script()  # write the cc gate snapshot before Path.mkdir is mocked (order-independent)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # "provider" is not a probed agy
     mkdir = Mock()
     monkeypatch.setattr(Path, "mkdir", lambda path: mkdir(path))
     verify = Mock(return_value=True)
