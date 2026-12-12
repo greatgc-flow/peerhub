@@ -24,13 +24,13 @@ from contextlib import closing
 import pytest
 
 from peerhub.core.store import CoreStore
-from peerhub.extensions.adapters import CliRuntimeTarget
+from peerhub.extensions.adapters import CliRuntimeTarget, ag
 from peerhub.extensions.ask import ask
 from peerhub.extensions.diag import ReadonlyDiag
 from tests.communication.bridge_helpers import bseed, offset_row, responses, sql
 from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
 from tests.communication.harness.bridge import BridgeHarness
-from tests.communication.helpers import STDIN_DRAIN, drain_stdin, req
+from tests.communication.helpers import STDIN_DRAIN, drain_stdin, git_worktree, req
 
 PY = sys.executable
 
@@ -83,10 +83,10 @@ def test_cc_five_hour_limit_preserves_hour_only_reset_raw(tmp_path, bridge_h):
 # 2. Test 6: Pre-tool quota/auth/limit refusal records NOT_EXECUTED
 # =====================================================================
 
-def test_quota_refusal_read_only_ag_exit_3_stays_uncertain(tmp_path, bridge_h):
+def test_quota_refusal_read_only_ag_exit_3_stays_uncertain(tmp_path, bridge_h, monkeypatch):
     """#512: a read-only ag ask spawns in plan mode; plan mode is a provider policy, so a started ask stays uncertain."""
-    ws = tmp_path / "ws_ag_quota"
-    ws.mkdir()
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    ws = git_worktree(tmp_path / "ws_ag_quota")
     script = textwrap.dedent(f"""
         import sys
         sys.stderr.write({AG_QUOTA_EXIT_3_OUTPUT!r})
@@ -369,8 +369,7 @@ def test_quota_refusal_variants_auth_failure_agy_login(tmp_path, bridge_h):
 def test_ask_integration_surfaces_reason_and_reset(tmp_path):
     """ask() returns status not_executed with task_outcome, reason, reset_time, and records activity observation."""
     db = tmp_path / "peerhub.db"
-    ws = tmp_path / "ws_ask"
-    ws.mkdir()
+    ws = git_worktree(tmp_path / "ws_ask")
     script = textwrap.dedent(f"""
         import sys, json
         sys.stdout.write(json.dumps({{"type": "error", "message": {AG_QUOTA_EXIT_3_OUTPUT!r}}}) + "\\n")
@@ -407,8 +406,7 @@ def test_ask_integration_surfaces_reason_and_reset(tmp_path):
 def test_cli_ask_formatting_text_and_json(tmp_path, capsys):
     """CLI prints structured NOT_EXECUTED message in text mode and JSON in --json mode."""
     db = tmp_path / "cli_peerhub.db"
-    ws = tmp_path / "ws_cli"
-    ws.mkdir()
+    ws = git_worktree(tmp_path / "ws_cli")
 
     # Pre-register peer with fake command pointing to refusal script
     script = tmp_path / "refuse_cx.py"
@@ -613,13 +611,14 @@ def test_refusal_offset_conflict_keeps_unacked_started_and_recovers(tmp_path):
 
 def test_repeated_request_returns_committed_refusal_without_processing_other_work(tmp_path):
     db = tmp_path / "ask.db"
-    target = _output_target(tmp_path, "cx", CX_USAGE_LIMIT_JSONL)
+    ws = git_worktree(tmp_path / "ws")
+    target = _output_target(ws, "cx", CX_USAGE_LIMIT_JSONL)
     first = ask(db, "cx", "task", stream_id="s", request_id="r1", runtime=target)
     store = CoreStore(db)
     pending = store.append_record(stream_id="s", author_peer_id="user", kind="prompt", body="other task",
                                   targets=["cx"], idempotency_key="other", created_at="2026-10-13T00:00:00Z")
     # Reusing the identical runtime binding must not spawn it again.
-    (tmp_path / "provider.py").write_text("raise AssertionError('must not run')\n", encoding="utf-8", newline="\n")
+    (ws / "provider.py").write_text("raise AssertionError('must not run')\n", encoding="utf-8", newline="\n")
     second = ask(db, "cx", "task", stream_id="s", request_id="r1", runtime=target)
     for key in ("status", "certainty", "delivery_id", "record_id", "reason", "reset_time", "task_outcome", "session_generation"):
         assert second[key] == first[key]

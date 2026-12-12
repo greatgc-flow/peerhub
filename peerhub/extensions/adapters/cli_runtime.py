@@ -253,8 +253,8 @@ class CliRuntimeTarget:
         """Check mandatory provider policy before a turn can launch."""
         if self.add_dirs and "add_dir" not in self._launch_options:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
-        if self.runtime_kind == "ag" and not self._writable:
-            ag.require_read_only_probe(self._base(), self._env, read_launch_probe_results())
+        if not self._writable and self._spec.read_only_launch_probe:  # the env exists only once an account is bound
+            self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:

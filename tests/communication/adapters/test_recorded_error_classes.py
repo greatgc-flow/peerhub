@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.extensions import batch
-from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag_transport, common
+from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag, ag_transport, common
 from peerhub.extensions.adapters.common import classify_refusal_text
 from peerhub.extensions.adapters.process import decode_stderr
 from peerhub.extensions.ask import ask
@@ -24,7 +24,7 @@ from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_
 from tests.communication.test_provider_refusal import AG_QUOTA_EXIT_3_OUTPUT as Q_STDERR
 from tests.communication.bridge_helpers import bseed
 from tests.communication.harness.bridge import BridgeHarness
-from tests.communication.helpers import STDIN_DRAIN
+from tests.communication.helpers import STDIN_DRAIN, git_worktree
 
 PY = sys.executable
 
@@ -33,6 +33,7 @@ PY = sys.executable
 def _real_detection(monkeypatch):
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # replayed fakes are not a probed agy
 
 
 def _jsonl(*events: dict) -> str:
@@ -161,7 +162,7 @@ def test_cx_content_filter_with_activity_or_incomplete_stdout_stays_uncertain(fo
 
 
 def test_cx_content_filter_refusal_settles_with_a_batch_cause(tmp_path):
-    workspace = tmp_path / "p"
+    workspace = git_worktree(tmp_path / "p")  # a read-only ask needs a Git worktree
     provider = _cli(workspace, "cx", CX_FILTER_STDOUT, CX_FILTER_STDERR)
     result = ask(tmp_path / "core.db", "cx", "question", workspace=workspace, runtime=provider)
     assert (result["status"], result["reason"], result["error"]["message"]) == (

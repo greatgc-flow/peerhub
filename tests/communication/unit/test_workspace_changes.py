@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.extensions import workspace_changes
+from tests.communication.helpers import READ_ONLY_HOST
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 
@@ -130,7 +131,7 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
 
 @pytest.mark.parametrize("peer", ["ag", "cc", "cx"])
 @pytest.mark.parametrize("write", [False, True])
-@pytest.mark.skipif(sys.platform != "win32", reason="read-only native containment requires a Windows job")
+@READ_ONLY_HOST
 def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monkeypatch, peer: str, write: bool) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import CliRuntimeTarget, ag

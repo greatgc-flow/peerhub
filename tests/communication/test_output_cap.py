@@ -34,7 +34,7 @@ from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, r
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 from tests.communication.bridge_helpers import bseed, records, responses
 from tests.communication.harness.bridge import BridgeHarness
-from tests.communication.helpers import drain_stdin
+from tests.communication.helpers import drain_stdin, git_worktree
 
 PY = sys.executable
 
@@ -761,7 +761,7 @@ def test_progress_only_cannot_complete_ask_or_batch(tmp_path, monkeypatch, capsy
 
     events = '\n'.join(['{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}',
                         '{"type":"turn.completed"}'])
-    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", drain_stdin(f"print({events!r})")],
+    runtime = CliRuntimeTarget("cx", git_worktree(tmp_path / "workspace"), command=[PY, "-c", drain_stdin(f"print({events!r})")],
                                timeout_s=15, max_bytes=max_bytes)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
     assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "review", "--json"]) == 1
@@ -831,7 +831,9 @@ def test_incomplete_reply_locator_and_fresh_prompt_omit_oversized_answer(tmp_pat
     script = ("import sys; from pathlib import Path; "
               "Path('sent-prompt.txt').write_bytes(sys.stdin.buffer.read()); "
               "sys.stdout.buffer.write(Path('events.jsonl').read_bytes())")
-    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", script], timeout_s=15, max_bytes=2 * MAX_EVENT_BYTES)
+    # The fake CLI writes its prompt into the workspace, so it needs a writable ask.
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", script], timeout_s=15, max_bytes=2 * MAX_EVENT_BYTES,
+                               writable=True)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
     db = ["--db", str(tmp_path / "core.db")]
     assert main([*db, "ask", "cx", "review", "--stream", "s", "--request-id", "first", "--json"]) == 1
@@ -1387,8 +1389,7 @@ def test_cli_app_ask_prints_final_answer_when_display_thread_slow(tmp_path, monk
     from peerhub import cli
     from peerhub.extensions import ask as ask_mod
 
-    ws = tmp_path / "ws_cli_slow_disp"
-    ws.mkdir()
+    ws = git_worktree(tmp_path / "ws_cli_slow_disp")
     script = textwrap.dedent("""
         import sys, json, time
         sys.stdout.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "WORKING"}}) + "\\n")

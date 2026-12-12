@@ -12,6 +12,7 @@ import pytest
 from peerhub.cli.app import main
 from peerhub.extensions import batch
 from peerhub.core.peer_kinds import TASK_CLASSES
+from tests.communication.helpers import git_worktree
 
 
 def _fake_cx(monkeypatch):
@@ -34,7 +35,8 @@ def test_class_is_recorded_and_unknown_class_fails_before_spawn(tmp_path: Path, 
     assert TASK_CLASSES == ("vote", "review", "lookup", "plan", "implement", "other")
     ask_mod = _fake_cx(monkeypatch)
     db = tmp_path / "store" / "core.db"
-    result = ask_mod.ask(db, "cx", "look", workspace=tmp_path, task_class="review", request_id="c1", stream_id="s1")
+    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs a Git worktree
+    result = ask_mod.ask(db, "cx", "look", workspace=workspace, task_class="review", request_id="c1", stream_id="s1")
     assert result["status"] == "delivered"
     assert _prompt_metadata(db)[0]["task_class"] == "review"
     with pytest.raises(ValueError, match="task class"):

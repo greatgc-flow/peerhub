@@ -431,6 +431,12 @@ class AgSpec(common.ProviderSpec):
         suffix = self.profile_effort(model, None)
         return frozenset({suffix}) if suffix else None
 
+    read_only_launch_probe = True
+
+    def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
+                                 results: Mapping[str, object]) -> None:
+        require_read_only_probe(base, env, results)
+
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
         return options - ({"sandbox_read_only", READ_ONLY_PROBE} if writable else {"sandbox_writable"})

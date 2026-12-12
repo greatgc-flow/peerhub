@@ -24,6 +24,7 @@ from peerhub.extensions.runtime_contract import PrespawnError
 from peerhub.extensions.bridge_claims import ClaimStore
 from peerhub.extensions.quota_capture import refresh_quota
 from tests.communication.fakes import FakeRuntimeTarget
+from tests.communication.helpers import git_worktree
 from tests.communication.test_accounts_registry import link_dir
 
 PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_")
@@ -76,7 +77,7 @@ else:
 def env(tmp_path, monkeypatch):
     home, workspace = tmp_path / "home", tmp_path / "workspace"
     home.mkdir()
-    workspace.mkdir()
+    git_worktree(workspace)  # a read-only ask needs a Git worktree
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))

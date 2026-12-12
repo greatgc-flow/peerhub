@@ -202,12 +202,14 @@ def ask_entry(tmp_path, monkeypatch):
 
     def run(*, use_override=True, env_extra=None):
         def ask_with_runtime(*args, **kwargs):
-            override = CliRuntimeTarget("cc", tmp_path, command=["unused"], env_extra=(
+            override = CliRuntimeTarget("cc", tmp_path, command=["unused"], writable=True, env_extra=(
                 {"CLAUDE_CONFIG_DIR": override_root.name} if env_extra is None else env_extra))
             return real_ask(*args, runtime=override, **kwargs)
 
         monkeypatch.setattr(ask, "ask", ask_with_runtime if use_override else real_ask)
-        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json"])
+        # Writable: `deliver` is mocked, so no contained process can prove a read-only ask left the workspace alone.
+        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json",
+                     *(() if use_override else ("--writable",))])
 
     return db, override_root, run, starts
 

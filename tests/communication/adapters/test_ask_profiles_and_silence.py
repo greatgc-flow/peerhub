@@ -73,7 +73,8 @@ def test_custom_cli_default_profile_and_registered_peer(tmp_path, monkeypatch):
     real_runtime = CliRuntimeTarget
     monkeypatch.setattr(module, "CliRuntimeTarget", lambda kind, workspace, **kw:
                         real_runtime(kind, workspace, command=[sys.executable, FAKE], env_extra={"FAKE_KIND": kind}, **kw))
-    result = ask(db, "reviewer", "question", workspace=tmp_path, profile="cx.custom")
+    # writable: not about read-only, and the workspace holds the store
+    result = ask(db, "reviewer", "question", workspace=tmp_path, profile="cx.custom", writable=True)
     assert result["certainty"] == "TERMINAL"
 
 
@@ -128,11 +129,13 @@ def test_profile_idempotency_uses_resolved_model_and_effort(tmp_path, monkeypatc
 
     monkeypatch.setattr(module, "CliRuntimeTarget", factory)
     db = tmp_path / "core.db"
-    first = ask(db, "cx", "question", profile="cx.standard", workspace=tmp_path, request_id="one")
+    # writable: not about read-only, and the workspace holds the store
+    first = ask(db, "cx", "question", profile="cx.standard", workspace=tmp_path, request_id="one", writable=True)
     assert first["certainty"] == "TERMINAL"
-    assert ask(db, "cx", "question", profile="cx.standard", workspace=tmp_path, request_id="one")["status"] == "recovered_terminal"
+    assert ask(db, "cx", "question", profile="cx.standard", workspace=tmp_path, request_id="one",
+               writable=True)["status"] == "recovered_terminal"
     with pytest.raises(IdempotencyConflictError):
-        ask(db, "cx", "question", profile="cx.standard", model="other", workspace=tmp_path, request_id="one")
+        ask(db, "cx", "question", profile="cx.standard", model="other", workspace=tmp_path, request_id="one", writable=True)
     assert len(calls(log)) == 1
 
 
@@ -162,8 +165,9 @@ def test_wall_deadline_still_bounds_chatty_process(tmp_path):
 
 def test_silence_timeout_is_uncertain_and_cannot_replay(tmp_path):
     log = tmp_path / "calls.jsonl"
-    runtime = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, FAKE], timeout_s=20, silence_timeout_s=1.5,
-                               env_extra={"FAKE_KIND": "cx", "FAKE_MODE": "hang", "FAKE_LOG": str(log)})
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, FAKE], timeout_s=20, silence_timeout_s=5,
+                               env_extra={"FAKE_KIND": "cx", "FAKE_MODE": "hang", "FAKE_LOG": str(log)},
+                               writable=True)  # not about read-only; the workspace holds the store
     db = tmp_path / "core.db"
     first = ask(db, "cx", "question", request_id="one", runtime=runtime)
     assert first["status"] == "uncertain" and first["certainty"] == "STARTED"

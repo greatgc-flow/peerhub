@@ -13,8 +13,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence, cast
 
-from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS,
-                                   NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
+from peerhub._model_config import (CONTAINED_EXIT_CONFIRMATION_SECONDS, NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS,
+                                   NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS, NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
 from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped, kill_process_tree, snapshot_descendants
 
@@ -649,7 +649,7 @@ class BoundedProcess:
         if contained is not None:
             try:
                 if not contained.active() or contained.terminate():
-                    until = time.monotonic() + NATIVE_EXIT_CONFIRMATION_SECONDS
+                    until = time.monotonic() + CONTAINED_EXIT_CONFIRMATION_SECONDS
                     while contained.active() and time.monotonic() < until:
                         time.sleep(NATIVE_POLL_SECONDS)
                     tree_exited = not contained.active()

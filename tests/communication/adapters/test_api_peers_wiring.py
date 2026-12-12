@@ -145,7 +145,8 @@ def test_the_shared_default_stream_stays_for_the_cli_peers(tmp_path):
     from peerhub.extensions.ask import ask
     from tests.communication.adapters.conftest import FAKE
 
-    runtime = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, FAKE], env_extra={"FAKE_KIND": "cx"}, timeout_s=120)
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, FAKE], env_extra={"FAKE_KIND": "cx"}, timeout_s=120,
+                               writable=True)  # not about read-only; the workspace holds the store
     result = ask(tmp_path / "core.db", "cx", "question", request_id="r1", runtime=runtime)
     assert (result["status"], result["stream_id"]) == ("delivered", "peer:cx:chat")  # only a stateless peer gets a stream per ask
 
@@ -433,7 +434,8 @@ def test_peer_process_is_marked_with_its_peer_and_stream(tmp_path, monkeypatch, 
     monkeypatch.setenv("PEERHUB_PEER", "inherited")  # a nested ask never passes its own marker through
     log = tmp_path / "env.jsonl"
     runtime = CliRuntimeTarget(kind, tmp_path, command=[sys.executable, FAKE],
-                               env_extra={"FAKE_KIND": kind, "FAKE_ENV_LOG": str(log)}, timeout_s=120)
+                               env_extra={"FAKE_KIND": kind, "FAKE_ENV_LOG": str(log)}, timeout_s=120,
+                               writable=True)  # not about read-only; the workspace holds the logs
     result = ask(tmp_path / "core.db", kind, "question", stream_id="lane-1", request_id="r1", runtime=runtime)
     assert result["status"] == "delivered"
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [

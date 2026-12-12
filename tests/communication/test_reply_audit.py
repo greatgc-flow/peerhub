@@ -199,9 +199,11 @@ def test_batch_tree_confirmation_requires_verified_descendants(monkeypatch, sign
 
 
 @pytest.mark.parametrize("padding", ["head", "inside"])
-def test_capped_ag_recovers_one_valid_object_with_denials(tmp_path, padding):
+def test_capped_ag_recovers_one_valid_object_with_denials(tmp_path, monkeypatch, padding):
     import sys
-    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.adapters import CliRuntimeTarget, ag
+
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
 
     answer = {"response": ANSWER, "denied_actions": [{"action": "run_command"}], "conversation_id": "known"}
     raw = (" " * 500 if padding == "head" else "") + json.dumps({"padding": "x" * 500, **answer})

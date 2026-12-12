@@ -25,6 +25,7 @@ from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import (
     CC_BASE_DENY, CC_BASH_PREFIXES, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
 )
+from tests.communication.helpers import READ_ONLY_HOST
 
 WORKSPACE = Path(__file__).parent
 
@@ -308,7 +309,7 @@ def test_queued_web_prompt_needs_its_original_grant():
         list(target.deliver(target.create_session(), record, []))
 
 
-@pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None, reason="requires Windows job containment and Git")
+@READ_ONLY_HOST
 def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
     db = tmp_path / "core.db"
     log = tmp_path / "launch.jsonl"

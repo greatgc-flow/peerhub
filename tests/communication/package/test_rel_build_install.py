@@ -105,6 +105,7 @@ def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
         import peerhub.extensions.session_receipts
         class Runtime:
             runtime_kind = 'custom'
+            workspace_access = 'none'  # scripted replies: no tools, no workspace
             resumable = True
             def fingerprint(self): return 'fake-v1'
             def binding(self): return 'binding'

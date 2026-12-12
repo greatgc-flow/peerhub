@@ -79,7 +79,7 @@ def test_workspace_collector_checks_the_factory_result(ledger, monkeypatch: pyte
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *args, **kwargs: runtime)
     target = ask_module.build_ask_target("cx", Path.cwd(), writable=True)
 
-    collector = _WorkspaceEvidence.attach(bridge, token, target)
+    collector = _WorkspaceEvidence.attach(bridge, token, target, writable=True)
 
     if cli:
         assert collector is not None
@@ -157,8 +157,8 @@ def test_overlapping_ask_collectors_skip_the_second_baseline_and_drop_both_compa
     root = str(writer_registry.root)
     first_target = SimpleNamespace(workspace=root, env={}, add_dirs=[])
     second_target = SimpleNamespace(workspace=root, env={}, add_dirs=[])
-    first = _WorkspaceEvidence(bridge, token, first_target)
-    second = _WorkspaceEvidence(bridge, ClaimToken(token.workspace_generation, 2, "ask", "cx", "foreign"), second_target)
+    first = _WorkspaceEvidence(bridge, token, first_target, writable=True)
+    second = _WorkspaceEvidence(bridge, ClaimToken(token.workspace_generation, 2, "ask", "cx", "foreign"), second_target, writable=True)
     snapshots: list[str] = []
 
     def snapshot(path: str) -> workspace_changes.Snapshot:
@@ -216,7 +216,7 @@ def test_registration_failure_disables_the_collector(ledger, monkeypatch: pytest
 
     monkeypatch.setattr(workspace_changes.Worktree, "_connect", unavailable)
     target = SimpleNamespace(workspace=str(root), env={}, add_dirs=[])
-    collector = _WorkspaceEvidence(bridge, token, target)
+    collector = _WorkspaceEvidence(bridge, token, target, writable=True)
     collector.begin("d", 2)
     assert target.workspace_activity is None and collector.before is None
     assert collector.finish("d")["reason"] == "interrupted_or_unproven"
@@ -240,7 +240,7 @@ def test_retained_comparison_requires_exit_and_preserves_paths(ledger, monkeypat
         return {"head": "a" * 40, "entries": entries, "partial": False}
 
     monkeypatch.setattr(workspace_changes, "snapshot", snapshot)
-    collector = _WorkspaceEvidence(bridge, token, target)
+    collector = _WorkspaceEvidence(bridge, token, target, writable=True)
     collector.begin("d", 2)
     terminal = _settle(conn)
     target.workspace_tree_exited = tree_exited

@@ -17,6 +17,7 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import CC, CX
+from tests.communication.helpers import READ_ONLY_HOST
 
 WORKSPACE = Path(__file__).parent
 PROBE_OPTIONS = {
@@ -223,7 +224,7 @@ def test_batch_vote_argv_reaches_the_ask_with_ephemeral_enabled(monkeypatch, cap
     assert target.resumable is False and not db.exists()
 
 
-@pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None, reason="requires Windows job containment and Git")
+@READ_ONLY_HOST
 def test_launch_options_are_recorded_and_switchable_in_profile_stats(tmp_path, capsys, monkeypatch):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module
