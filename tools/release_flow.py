@@ -32,7 +32,7 @@ from packaging.version import InvalidVersion, Version
 from peerhub.cli import update
 from peerhub.core.shell import format_shell_command
 from tools.ci_platform import version_changed
-from tools import release_ci, release_classify, release_receipt
+from tools import prerelease_check, release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
 from tools.release_evidence import (
@@ -422,6 +422,7 @@ class ReleaseFlow:
         self.host_python: Path | None = None
         self.g3_capture: Path | None = None
         self.g3_allowed_signers: Path | None = None
+        self.checklist: Path | None = None
         self.repo: str
         self.head: str
 
@@ -2197,8 +2198,9 @@ class ReleaseFlow:
             raise
         if not authorized:
             print(f"Hosted dry run {state.dry_run_id} passed. To publish:\n"
-                  f"python -m tools.release_flow run --version {self.version} --publish")
+                  f"python -m tools.release_flow run --version {self.version} --publish --checklist FILE")
             return
+        require_checklist(self.checklist, self.version)
         self.check_g3_capture(state, attempt)
         try:
             self.checked(self.api_request(f"repos/{self.repo}/releases/{release_id}", "--method", "PATCH",
@@ -2259,6 +2261,17 @@ class ReleaseFlow:
         self.publish(state, authorized=authorized)
 
 
+def require_checklist(path: Path | None, version: str) -> None:
+    """Refuse the flip until the signed pre-release review for this version is supplied."""
+    resume = (f"Run python -m tools.prerelease_check --version {version} --out FILE, tick every judgment box, "
+              f"then rerun python -m tools.release_flow run --version {version} --publish --checklist FILE")
+    if path is None:
+        raise FlowError(f"publishing needs --checklist. {resume}")
+    errors = prerelease_check.signoff_errors(path.read_text(encoding="utf-8"), version)
+    if errors:
+        raise FlowError(f"checklist {path} is not signed off: {'; '.join(errors)}. {resume}")
+
+
 def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | None = None,
          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2284,6 +2297,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
             help="verify an optional G3 capture using the external PEERHUB_G3_ALLOWED_SIGNERS file "
                  "(OpenSSH allowed signers, principal peerhub-g3)",
         )
+        release_command.add_argument("--checklist", type=Path, metavar="FILE",
+                                     help="signed pre-release review report (python -m tools.prerelease_check); "
+                                          "required to publish")
     commands.add_parser("freeze", parents=[common])
     timing = commands.add_parser("timing", parents=[common])
     timing.add_argument("--pypi-at", required=True, type=datetime.fromisoformat, help="observed PyPI publication timestamp")
@@ -2321,6 +2337,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
             else:
                 flow.host_python = args.host_python
                 flow.g3_capture = args.g3_capture
+                flow.checklist = args.checklist
                 if signers := os.environ.get("PEERHUB_G3_ALLOWED_SIGNERS"):
                     flow.g3_allowed_signers = Path(signers)
                 flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),

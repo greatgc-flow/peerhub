@@ -13,7 +13,8 @@ release PR, waits for it to merge and advances the local checkout. It then
 waits up to 30 minutes for a pending exact-SHA main CI run, checks the CLI
 snapshot (`python -m tools.cli_snapshot --check`), creates or reuses the draft,
 stages the receipt, and waits for the hosted dry run. After it passes, rerun
-with `--publish` to publish by release ID and wait for the PyPI workflow,
+with `--publish --checklist FILE` (the signed
+[pre-release review](#pre-release-review-checklist)) to publish by release ID and wait for the PyPI workflow,
 including verification of the shipped artifacts. You can supply `--publish`
 on the first run.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
@@ -69,6 +70,56 @@ command. It reuses the verified publication, rechecks the version and leases,
 and reruns the pinned pip install if the upgrade is still needed.
 
 Use the [current handoff](../NOW.md) when closing the release.
+
+## Pre-release review checklist
+
+Before every release, review the cut from the three angles below. The report
+tool is read-only: it calls provider CLIs with `--help` and `--version` only,
+runs no model prompt and spends no quota. The lead signs off every judgment
+item. A finding from (a) or (b) that changes safety also needs one independent
+peer review before the lead ticks its box.
+
+1. **Write the report.** Run
+   `python -m tools.prerelease_check --version X.Y.Z --out .peerhub/work/prerelease-X.Y.Z.md`
+   (add `--since vA.B.C` when the latest tag is not the last cut). Pass: exit 0
+   and the report lists sections 1 to 6.
+2. **Provider versions.** Read report section 1. Pass: each of cc, cx and ag is
+   `match`; a `drift` or failure row is explained in item 6.
+3. **Provider CLI surface.** Read report section 2, which runs
+   `python -m tools.cli_surface status` and `python -m tools.cli_surface check`
+   against `docs/adapters/cli-surface/{cc,cx,ag}.json` (help-only scans) and
+   lists the USED-BY impacts. Pass: both are `unchanged`, or every USED-BY
+   impact is fixed or filed and `python -m tools.cli_surface update` refreshes
+   the baseline in the same PR.
+4. **PeerHub CLI surface.** Read report section 3 (help and explain output
+   since the tag, from `tools/cli_snapshot`) and section 4 (pending
+   `changelog.d` fragments). Also run `python -m tools.cli_snapshot --check`.
+   Pass: snapshot check exits 0 and each changed output has a fragment.
+5. **Launch options.** Read report section 5. Pass: every recorded probe is
+   `PASS`, or none is recorded and no launch option changed since the tag.
+   Live reprobing (`python -m tools.cli_option_probe --live`) spends quota and
+   stays an explicit lead decision.
+6. **Judgment items** (lead; plus one independent peer for a safety-changing
+   (a) or (b) finding). Tick each section 6 box as `- [x]`:
+   - (a) capability guidance: check `peerhub diag`, `peerhub diag --plan`,
+     `peerhub diag readiness`, `peerhub profile show PROFILE`, lane briefs and
+     TOOLS lines, `docs/adapters/*.md` and the
+     [Choosing profiles](batch.md#choosing-profiles-and-concurrency-manual) section. Pass: they guide users to web,
+     writable, effort levels, top tier, structured output, subagents, long
+     context and the newest models for each peer.
+   - (b) provider changes: read the upstream changelogs for `claude`, `codex`
+     and `agy` since the last cut. Pass: each changed, removed or deprecated
+     flag or default the adapters use, and each new model, has an action or
+     "none" (for example codex `sandbox -c` deprecation in 0.177.x, the
+     `web_search` default, the Claude Code mv rule in 2.1.340 and model
+     fallback in 2.1.345).
+   - (c) PeerHub CLI: pass when every changed help, usage, explain and guide
+     output matches a changelog fragment and nothing unusual remains unfiled.
+7. **Publish with the signed report.** Run
+   `python -m tools.release_flow run --version X.Y.Z --publish --checklist .peerhub/work/prerelease-X.Y.Z.md`.
+   The flow refuses the flip unless the report states `Version: X.Y.Z` and
+   every judgment box is ticked; it prints the resume command. Pass: the flow
+   continues to publication.
 
 ## Lanes and waivers
 
