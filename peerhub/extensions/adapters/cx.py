@@ -184,13 +184,13 @@ class CxSpec(ProviderSpec):
             return roots, None, reason, allocation
 
     def execpolicy_options(self, workspace: str, env: Mapping[str, str], *,
-                           chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
+                           writable: bool = True, chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
         """Per-ask options and receipt evidence for rule handling (#978).
 
         Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule, or when the keep-rules
-        opt-out is set for a chain (keep-rules is single-ask only, so a chain's preflight and delivered argv match).
+        opt-out is set for a read-only ask or a chain.
         """
-        if execpolicy_guard(Path(workspace), env, chain=chain):
+        if execpolicy_guard(Path(workspace), env, writable=writable, chain=chain):
             return frozenset({KEEP_RULES_OPTION}), {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
         return frozenset(), {}
 

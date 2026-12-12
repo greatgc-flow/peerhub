@@ -597,8 +597,6 @@ REGISTRY["store_missing"] = GuidanceEntry(
 for _code, _exit, _meaning, _argv in (
     ("invalid_arguments", INVALID_ARGUMENTS_EXIT, "The command arguments were rejected.", ["peerhub", "guide"]),
     ("ask_not_found", 1, "The ask ID does not exist in the selected store.", ["peerhub", "monitor", "--snapshot"]),
-    ("monitor_efficiency_unavailable", 1, "The actor reference could not be resolved in the current monitor sample.",
-     ["peerhub", "monitor", "--snapshot", "--expand"]),
     ("profile_config_error", 1, "The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry.", ["peerhub", "profile", "list"]),
     ("peer_not_found", 1, "The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter).", ["peerhub", "peer", "list"]),
     ("stream_not_found", 1, "The selected stream does not exist in this store.", ["peerhub", "stream", "list"]),
@@ -616,8 +614,23 @@ for _code, _exit, _meaning, _argv in (
         why="The selected store, command arguments or persisted state did not satisfy the operation's requirements.",
         recover=[{"argv": _argv, "purpose": "Inspect the reported state and correct the command or store selection", "prereqs": "Use the intended store and inspect uncertain effects before retrying."}],
         avoid="Do not blindly replay provider work whose execution may already have begun.",
-        docs="docs/config-hierarchy.md", exits=[{"code": value, "context": _meaning} for value in ((4, 5) if _code == "diag_unavailable" else (_exit,))],
+        docs="docs/config-hierarchy.md", exits=[
+            {"code": 4, "context": "A storage or read fault prevented a complete diagnostic result."},
+            {"code": 5, "context": "The requested store is unavailable."},
+        ] if _code == "diag_unavailable" else [{"code": _exit, "context": _meaning}],
     )
+
+REGISTRY["monitor_efficiency_unavailable"] = GuidanceEntry(
+    code="monitor_efficiency_unavailable",
+    meaning="The actor reference could not be resolved in the current monitor sample.",
+    why="The reference may be invalid or stale, or the selected snapshot may lack actor evidence.",
+    recover=[{"argv": ["peerhub", "monitor", "--snapshot", "--expand"],
+              "purpose": "Copy the actor reference from the expanded snapshot for monitor inspect-efficiency",
+              "prereqs": "Use the same store for the snapshot and the inspection."}],
+    avoid="Reusing a reference from a different store or an older snapshot.",
+    docs="docs/monitor.md",
+    exits=[{"code": 1, "context": "The actor reference could not be resolved in the current monitor sample."}],
+)
 
 REGISTRY["review_sha_unverified"] = GuidanceEntry(
     code="review_sha_unverified",
@@ -648,7 +661,7 @@ REGISTRY["profile_check_failed"] = GuidanceEntry(
     why="The effective binding or the packaged observed version disagrees with the check's evidence.",
     recover=[{"argv": ["peerhub", "profile", "check", "--json"], "purpose": "Read the failing profile and evidence",
               "prereqs": "Run from the workspace whose profile configuration you want to check."}],
-    avoid="Keep the observed version and card evidence tied to a real check.",
+    avoid="Changing the observed version or card evidence without a fresh check.",
     docs="docs/model-profiles/README.md#profile-change-checklist",
     exits=[{"code": 1, "context": "At least one confirmed finding."}],
 )

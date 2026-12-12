@@ -87,7 +87,9 @@ def test_explain_ag_leads_with_recipe_and_records_open_observation(capsys):
     out = capsys.readouterr().out
     assert out.splitlines()[0].startswith("ag-recipe:")
     recipe = next(lesson for lesson in load_lessons() if lesson["id"] == "ag-recipe")
-    for needle in ('--query-file and say "no tools"', "trusted project root", "--writable for pytest, pyright and every writing turn",
+    for needle in ('--query-file and say "no tools"', "trusted project root",
+                   "Plan mode permits pytest with the read-only options in docs/permissions.md",
+                   "--writable for pyright and writing turns",
                    "resume the turn once under the same grant", "denied_partial with workspace_changes",
                    "confirmed read-only denial", "new stream and request ID", "peerhub explain writes-and-uncertain",
                    "docs/adapters/ag.md"):

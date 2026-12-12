@@ -493,6 +493,7 @@ class CliRuntimeTarget:
         if execpolicy_options is not None:
             try:
                 extra, rules_evidence = execpolicy_options(self._workspace, peer_env,
+                                                           writable=self._writable,
                                                            chain=self._chain_workspace is not None)
             except ValueError as e:
                 raise PrespawnError(self._san.clean(str(e))) from e  # untruncated: it names the file and the opt-out
