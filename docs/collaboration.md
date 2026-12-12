@@ -72,6 +72,9 @@ A follow-up keeps its stream only at the stage's tier: a mechanical edit (wordin
 goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
 context (owner, 2026-12-02). Session reuse never justifies a higher tier.
 
+On cx the `deepthink` tier is `--profile cx.effort --effort high`; the `cx.deepthink` alias still resolves to the same
+binding but prints a deprecation line, so briefs name the explicit form.
+
 Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
 top-tier seat within that stage.
 

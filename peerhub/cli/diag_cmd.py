@@ -259,8 +259,12 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
         refs, verified = profile_pool_mapping(profile["fields"], registry)
         pools = [ref.rsplit(":", 1)[-1] for ref in refs]
         if catalog is not None:
+            from peerhub.extensions.adapters.api import API_TARGETS
+
             tier = cast(dict[str, Any], profile["fields"].get("top_tier") or {}).get("value")
-            catalog.append({**profile, "mapped_pools": pools, "mapping": "verified" if verified else "unverified",
+            # #994: API peers (ca, oa, ga) have no quota pool, so a pool mapping does not apply to them.
+            mapping = "n/a" if name.partition(".")[0] in API_TARGETS and not pools else "verified" if verified else "unverified"
+            catalog.append({**profile, "mapped_pools": pools, "mapping": mapping,
                             "tier": "top" if tier is True else "standard"})
         pools_of_profile[name] = pools
         for pool in pools:

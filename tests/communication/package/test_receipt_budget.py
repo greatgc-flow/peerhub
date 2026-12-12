@@ -135,10 +135,10 @@ def test_overflow_preserves_objection_scope_and_recovery(capsysbinary):
 
 def test_pre_store_cause_keeps_action_without_checkout_paths(capsysbinary):
     result = dict(status="error", cause="tool_denied", reason="oversized " * 1000,
-                  next_action="copy_cc_rules", rules_source="source path", rules_target="worker path",
+                  next_action="check_quota", rules_source="source path", rules_target="worker path",
                   record_id=PROMPT, requested_record_id=PROMPT, prompt_stored=False)
     row, = json.loads(_render(capsysbinary, result, 2))["rows"]
-    assert row["reason"] == "tool_denied" and row["next_action"] == "copy_cc_rules"
+    assert row["reason"] == "tool_denied" and row["next_action"] == "check_quota"
     assert row["evidence_ref"] is None
     assert "rules_source" not in row and "rules_target" not in row
 

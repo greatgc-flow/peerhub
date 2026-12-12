@@ -30,6 +30,7 @@ def test_every_headless_launch_carries_the_foreground_rule(writable):
     assert "foreground" in cc.HEADLESS_NOTE and "run_in_background" in cc.HEADLESS_NOTE
     # 2026-12-02: ~100 recorded denials were commands that began with `cd "<workspace>"` (a compound command is denied).
     assert "already the workspace" in cc.HEADLESS_NOTE and "`cd`" in cc.HEADLESS_NOTE
+    assert "No approval is possible" in cc.HEADLESS_NOTE and "report what was denied" in cc.HEADLESS_NOTE  # #676
     assert not set('&|<>^%"\r\n\0!') & set(cc.HEADLESS_NOTE)  # a .cmd wrapper rejects these (process.check_argv)
 
 
