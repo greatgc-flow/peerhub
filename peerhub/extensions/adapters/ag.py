@@ -272,7 +272,7 @@ _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 _WEB_RULES = ("read_url(*)", "search_web(*)")
 _READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
 READ_ONLY_PROBE = "read_only_tools"
-READ_ONLY_POLICY_VERSION = 8  # #1043: out-of-grant refusals count only with a verified toolPermission=request-review.
+READ_ONLY_POLICY_VERSION = 9  # #1043: verified request-review init before the prompt; isolated-home control turn.
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043).
 READ_ONLY_TOOL_PERMISSION = "request-review"
