@@ -260,9 +260,67 @@ def _git_operand(arg: str) -> bool:
 _GIT_GREP_FLAG = re.compile(r"-[nilwvcEFIhHLqz]+|-[ABCm][0-9]+|--(count|name-only|files-with-matches|ignore-case|"
                             r"line-number|word-regexp|invert-match|heading|break|cached|fixed-strings|extended-regexp|"
                             r"max-depth=[0-9]+)|--")
-_GH_READ = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("pr", "diff"), ("pr", "checks"),
-            ("run", "view"), ("run", "list")}
-_GH_ARG = re.compile(r"-[A-Za-vx-z]|--(?!web\b)[a-z][a-z-]*(=[A-Za-z0-9_.,/#:@-]*)?|[A-Za-z0-9_.,/#:@=][A-Za-z0-9_.,/#:@=-]*")
+_GH_FORMS = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("pr", "diff"), ("pr", "checks"),
+             ("run", "view"), ("run", "list")}
+_GH_SWITCHES = {"-c", "--comments", "--log", "--log-failed", "--name-only", "--patch", "--required", "--no-color"}
+_GH_VALUES = {"--repo": r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", "-R": None,
+              "--state": r"open|closed|merged|all", "-s": None, "--limit": r"[0-9]+", "-L": None,
+              "--json": r"[A-Za-z]+(,[A-Za-z]+)*"}
+_GH_ALIAS = {"-R": "--repo", "-s": "--state", "-L": "--limit"}
+
+
+def _gh_allowed(args: list[str]) -> bool:
+    """#676: a read form, then numbers, switches from a closed list and value flags with checked values.
+
+    Anything that opens a browser (`--web`), follows a run (`--watch`), runs a template or jq program, or calls the API
+    is outside the list, as is every write form.
+    """
+    if tuple(args[:2]) not in _GH_FORMS:
+        return False
+    rest, i = args[2:], 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in _GH_SWITCHES or re.fullmatch(r"[0-9]+", arg):
+            pass
+        elif arg in _GH_VALUES:
+            i += 1
+            rule = _GH_VALUES[_GH_ALIAS.get(arg, arg)]
+            if i >= len(rest) or rule is None or re.fullmatch(rule, rest[i]) is None:
+                return False
+        else:
+            return False
+        i += 1
+    return True
+
+
+_PYTEST_SWITCHES = {"-q", "-v", "-x", "-s", "--version", "--collect-only"}
+_PYTEST_ATTACHED = re.compile(r"--maxfail=[0-9]+|--tb=(auto|long|short|line|native|no)")
+_PYTEST_VALUES = {"-k": r"[A-Za-z0-9_]+", "-m": r"[A-Za-z0-9_]+", "-p": r"no:[A-Za-z0-9_]+"}
+_PYTEST_TARGET = re.compile(r"([^:\[]*)((::[A-Za-z0-9_]+)*)(\[[A-Za-z0-9_.-]*\])?")
+
+
+def _pytest_read_only_allowed(args: list[str]) -> bool:
+    """#676 review: closed read-only pytest options. No -p MODULE, -c, --rootdir, --confcutdir, -o, @argfile or
+    writing option; a target is a workspace-relative `/` path that names no device, with node names and one id."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in _PYTEST_SWITCHES or _PYTEST_ATTACHED.fullmatch(arg):
+            pass
+        elif arg in _PYTEST_VALUES:
+            i += 1
+            if i >= len(args) or re.fullmatch(_PYTEST_VALUES[arg], args[i]) is None:
+                return False
+        elif not (target := _PYTEST_TARGET.fullmatch(arg)):
+            return False
+        else:
+            path = target.group(1)
+            segments = [segment for segment in path.split("/") if segment]
+            if (path[:1] in ("", "/", "-") or not all(_PATH_SEGMENT.fullmatch(segment) for segment in segments)
+                    or names_device(path, "/")):
+                return False
+        i += 1
+    return True
 
 
 _GIT_LOG_PATCH = re.compile(r"-[pwRu]+|--patch|-U[0-9]+|--unified=[0-9]+|--diff-merges=[a-z0-9-]+")
@@ -329,12 +387,19 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
     if writable and words[:2] == ["git", "mv"]:
         operands = [arg for arg in words[2:] if arg not in ("-f", "-k", "-n", "-v", "--")]
         return len(operands) >= 2 and all(":" not in arg and _git_operand(arg) and arg not in _GIT_FLAGS for arg in operands)
+    if words[:2] == ["gh", "--version"]:
+        return len(words) == 2
     if words[:1] == ["gh"]:
-        return (words == ["gh", "--version"] or (tuple(words[1:3]) in _GH_READ
-                                                 and all(_GH_ARG.fullmatch(arg) for arg in words[3:])))
-    if words[:1] == ["python"] and len(words) > 2 and words[1] == "-m" and words[2] in ("pytest", "pyright"):
-        return ((writable or (read_only_checks and _read_only_check_args(words[3:])))
+        return _gh_allowed(words[1:])
+    # #676: pytest is granted in both modes, with a closed option set when read-only (common to cc and ag); Pyright
+    # when writable, and for cc read-only asks without its file-writing options.
+    if words[:3] == ["python", "-m", "pytest"] and not writable:
+        return _pytest_read_only_allowed(words[3:])
+    if words[:3] == ["python", "-m", "pyright"] and not writable:
+        return (read_only_checks and _read_only_check_args(words[3:])
                 and all(_check_argument(word, windows) for word in words[3:]))
+    if words[:1] == ["python"] and len(words) > 2 and words[1] == "-m" and words[2] in ("pytest", "pyright"):
+        return all(_check_argument(word, windows) for word in words[3:])
     if writable and words[:1] == ["python"] and len(words) > 1:
         # #676: `python -m <workspace package>[.sub]*` and `python <relative script>.py`, never `-c` or another module.
         if words[1] == "-m":
@@ -440,7 +505,7 @@ def command_words(command: str, *, bash_only: bool = False) -> list[str] | None:
 def allows(command: str, *, writable: bool, packages: Collection[str] = (), read_only_checks: bool = False,
            bash_only: bool = False) -> bool:
     """True when every runner reading of `command` is a granted command. `packages` are the workspace packages a
-    writable ask may run with `python -m`; `read_only_checks` grants pytest and Pyright to read-only asks (cc).
+    writable ask may run with `python -m`; `read_only_checks` also grants Pyright to read-only asks (cc).
 
     `bash_only` is the cc profile. cc's Bash tool always runs a POSIX shell, so the command is read only as POSIX sh,
     with the Windows device checks still on (Git Bash on Windows opens devices too), and cc's stricter shell rules

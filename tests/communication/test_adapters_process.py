@@ -27,7 +27,7 @@ import pytest
 
 pytestmark = pytest.mark.platform_sensitive
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, process
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, process
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
 from peerhub.extensions.process_tree import kill_process_tree
@@ -127,6 +127,9 @@ def test_broken_launch_gate_does_not_prove_exec_was_rejected(monkeypatch):
 ])
 @pytest.mark.parametrize("state", ["complete", "short", "broken"])
 def test_stdin_must_be_complete_before_zero_exit_can_deliver(monkeypatch, kind, stdout, state):
+    tools = SPECS[kind].brief_tools_for(writable=False)
+    expected_stdin = f"TOOLS: {tools}\n\ntest prompt".encode("utf-8")
+    first_write_size = 4
     child = SimpleNamespace(pid=4242, poll=lambda: 0, wait=lambda **kwargs: 0, returncode=0,
                             stdin=io.BytesIO(), stdout=io.BytesIO(stdout), stderr=io.BytesIO())
     monkeypatch.setattr(process.subprocess, "Popen", lambda *args, **kwargs: child)
@@ -136,7 +139,7 @@ def test_stdin_must_be_complete_before_zero_exit_can_deliver(monkeypatch, kind, 
     def write_some(pipe, view):
         writes.append(bytes(view))
         if len(writes) == 1:
-            return 4
+            return first_write_size
         if state == "broken":
             raise BrokenPipeError
         return len(view) if state == "complete" else 0
@@ -150,10 +153,10 @@ def test_stdin_must_be_complete_before_zero_exit_can_deliver(monkeypatch, kind, 
         assert terminal[0] == "terminal"
         assert terminal[1]["response"] == "OK"
     else:
-        with pytest.raises(RuntimeTargetError, match=rf"stdin write incomplete \({state}, 4/11\)") as failure:
+        with pytest.raises(RuntimeTargetError, match=rf"stdin write incomplete \({state}, {first_write_size}/{len(expected_stdin)}\)") as failure:
             next(events)
         assert not isinstance(failure.value, PrespawnError)
-    assert writes == [b"test prompt", b" prompt"]
+    assert writes == [expected_stdin, expected_stdin[first_write_size:]]
 
 
 def test_normal_exit_termination_confirmed_is_none(tmp_path):

@@ -18,7 +18,7 @@ _CORE_ROW_FIELDS = frozenset({
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_ACTIONS = ("copy_cc_rules", "check_quota", "resume_report_only", "fresh_stream_for_independent_work", "fetch", "inspect_output")
+_ACTIONS = ("check_quota", "resume_report_only", "fresh_stream_for_independent_work", "fetch", "inspect_output")
 _ACTION_FOR_REASON = {
     "quota_blocked": "check_quota",
     "quota_exhausted": "check_quota",

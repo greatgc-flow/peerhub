@@ -391,26 +391,22 @@ def test_compact_hold_has_action(blocked_ask, monkeypatch, capsys):
     provider.assert_not_called()
 
 
-def test_compact_rules_fact_and_denial_recipe(monkeypatch, capsys):
+def test_compact_local_settings_fact_and_denial(monkeypatch, capsys):
     args = ["--db", str(Path(__file__)), "ask", "worker", "fixture"]
-    result = _result(cc_allow_rules="absent")
+    result = _result(cc_local_settings="absent")
     monkeypatch.setattr(ask, "ask", lambda *a, **kw: result.copy())
     assert app.main([*args, "--quiet"]) == 0
-    assert "cc_allow_rules=absent" in capsys.readouterr().out
+    assert "cc_local_settings=absent" in capsys.readouterr().out
 
-    result.update(status="denied_empty", next_action="copy_cc_rules", rules_source="main rules", rules_target="worker rules")
+    result.update(status="denied_empty")
     assert app.main([*args, "--quiet"]) == 1
     out = capsys.readouterr().out
-    assert "class=tool_denied" in out and "copy_cc_rules" in out
-    assert "main rules" in out and "worker rules" in out
+    assert "class=tool_denied" in out and "copy_cc_rules" not in out
 
-    result.pop("next_action")
-    result.pop("rules_source")
-    result.pop("rules_target")
-    result["cc_allow_rules"] = "unchecked"
+    result["cc_local_settings"] = "unchecked"
     assert app.main([*args, "--quiet"]) == 1
     out = capsys.readouterr().out
-    assert "cc_allow_rules=unchecked" in out and "copy_cc_rules" not in out
+    assert "cc_local_settings=unchecked" in out and "copy_cc_rules" not in out
 
 
 @pytest.mark.parametrize("result", [{"status": "unexpected"}, {}, {"status": ["preview"]}])
