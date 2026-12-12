@@ -53,7 +53,7 @@ _MAINTAINER_TOOLS = {b"tools/model_ping.py", b"tools/profile_evidence.py", b"too
 _CLI_PROFILES = {"ag", "cc", "cx"}
 _PROFILE_KEYS = {*BINDING_KEYS, *CARD_KEYS, "alias_of", "effort_override", "pools", "pools_source", "checked", "source"}
 _SEAT_KEYS = {"suggest", "measurement", "top_tier", "fallback"}
-_DATA_KEYS = {"defaults_revision", "observed_at", "observed_versions", "exact_model_pools", "profiles", "retired_profiles"}
+_DATA_KEYS = {"defaults_revision", "observed_at", "observed_versions", "exact_model_pools", "profiles", "retired_profiles", "unmapped_pools"}
 _PIN = re.compile(r"`(tests/[^:`]+\.py)::([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)`")
 _RAW_ENTRY = re.compile(rb":([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) [ADMT]")
 

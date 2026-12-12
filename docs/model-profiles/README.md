@@ -32,6 +32,11 @@ For a deletion, remove the profile table and add its qualified ID to `retired_pr
 - Run `python -m pytest -q -n 2 tests/communication/adapters tests/communication/package/test_profile_checklist.py`.
   This checks cards and binding evidence, one top-tier seat per CLI family, pool IDs and fallbacks,
   retired IDs, suggested-seat diversity and rendered guidance. Review any fallback warning from `profile check`.
+- Composition review: each CLI family keeps the standard / effort / deepthink ladder plus exactly one `top_tier`, no two
+  profiles of a family share model, effort and pools, and each `use_for` is distinct. The test checks this.
+- Pool coverage: every quota pool PeerHub knows (agy `AGY_QUOTA_FAMILIES`, claude `_CC_CONFIGURED_POOLS`, codex
+  `CODEX_QUOTA_POOLS`) is mapped by a packaged profile or listed with a reason in `[unmapped_pools]` (now `A-7D`).
+  Adding a pool to a probe fails the test until one of the two is done.
 - Run `python tools/command_inventory.py --check` for the generated command index. If the guidance reference changes,
   regenerate it with `python -c "from pathlib import Path; from peerhub.cli.explain_cmd import render_guidance_reference; Path('docs/guidance-reference.md').write_text(render_guidance_reference(), encoding='utf-8', newline='\n')"`.
 - Use `git diff -- CHANGELOG.md` to review the Unreleased entry for the profile change and any pending probes.

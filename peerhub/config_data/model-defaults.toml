@@ -11,6 +11,11 @@ defaults_revision = "2026-12-12.1"
 observed_at = "2026-12-12"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
+# Quota pools PeerHub knows (agy, claude and codex probes) that no packaged profile maps, with the reason.
+# tests/communication/package/test_profile_checklist.py fails for any other known pool without a packaged profile.
+[unmapped_pools]
+"A-7D" = "Argon weekly window; no packaged Argon profile (retired)"
+
 [observed_versions]
 # The 2026-12-12 live-check note records the agy 1.5.29, claude 2.1.346 and Codex 0.177.3 binding probes.
 ag = "1.5.29"
