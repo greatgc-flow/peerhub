@@ -70,8 +70,9 @@ refuse; only a missing folder counts as no rules. Remove those rules, or set
 `PEERHUB_CX_KEEP_RULES=1` to launch without `--ignore-rules`; then all your rules
 apply, allow rules included, and the ask result carries
 `execpolicy_rules: {"status": "kept", "reason": "PEERHUB_CX_KEEP_RULES=1"}`
-(the receipt row shows `"execpolicy_rules": "kept"`). The opt-out is for single
-asks only: a chain refuses it at binding and at delivery.
+(the receipt row shows `"execpolicy_rules": "kept"`). The ask opt-out requires a
+single writable ask. Read-only asks refuse it before launch, and chains refuse
+it at binding and at delivery.
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and

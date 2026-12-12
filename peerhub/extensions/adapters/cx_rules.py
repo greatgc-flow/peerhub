@@ -5,7 +5,7 @@ also drops `forbidden` and `prompt` rules, so a deny the owner wrote would silen
 scans the rule files Codex would load. A file counts as allow-only when every `decision` in it is provably the literal
 `"allow"`; anything else (another value, a computed or parenthesised value, a construct the scanner cannot classify)
 refuses the launch and names the file. The owner may opt out with `PEERHUB_CX_KEEP_RULES=1`, which launches without
-`--ignore-rules` (rules, including allow rules, then apply). The opt-out is single-ask only: chains refuse it.
+`--ignore-rules` (rules, including allow rules, then apply). The ask opt-out requires a single writable ask.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ _UNSAFE_CALLS = frozenset({"load", "getattr", "eval", "exec"})
 
 
 class RulesRefusal(ValueError):
-    """A rule file PeerHub cannot honour under `--ignore-rules`; the message names the file."""
+    """PeerHub cannot honour a rule file or the keep-rules opt-out for this launch."""
 
 
 def keep_rules(env: Mapping[str, str]) -> bool:
@@ -130,18 +130,21 @@ def check_rules(workspace: Path, env: Mapping[str, str]) -> None:
                 raise RulesRefusal(
                     f"Codex rules file {path} has {'; '.join(blocking)}. PeerHub launches cx with --ignore-rules "
                     f"for sandbox safety (an allow rule runs outside the sandbox), which would drop any rule that is "
-                    f"not a literal allow. Remove those rules, or set {KEEP_RULES_ENV}=1 to launch a single ask "
+                    f"not a literal allow. Remove those rules, or set {KEEP_RULES_ENV}=1 to launch a single writable ask "
                     f"with all your rules applied, allow rules included.")
 
 
-def execpolicy_guard(workspace: Path, env: Mapping[str, str], *, chain: bool = False) -> bool:
+def execpolicy_guard(workspace: Path, env: Mapping[str, str], *, writable: bool = True, chain: bool = False) -> bool:
     """Run the pre-launch check; True means keep rules (launch without `--ignore-rules`).
 
-    Raises RulesRefusal when ignoring rules would drop a non-allow rule, or when keep-rules is asked for a chain.
+    Raises RulesRefusal when ignoring rules would drop a non-allow rule, or when keep-rules is set for a
+    read-only ask or a chain. Standalone tools omit the ask-specific `writable` argument.
     """
     if keep_rules(env):
         if chain:
             raise RulesRefusal(KEEP_RULES_CHAIN_REFUSAL)
+        if not writable:
+            raise RulesRefusal(f"{KEEP_RULES_ENV}=1 requires a writable cx ask. Unset it for a read-only ask.")
         return True
     check_rules(workspace, env)
     return False
