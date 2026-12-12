@@ -32,9 +32,9 @@ POOLS = [("cx", "X-7D", .624, WEEK, 3 * DAY), ("cx", "X-5H", .81, 5 * HOUR, 2 * 
          ("ag", "3P-7D", 0.0, WEEK, 5 * DAY), ("ag", "3P-5H", .5, 5 * HOUR, HOUR)]
 NA_POOLS = [("cx", "X-1D"), ("ag", "G-1D")]
 PROFILES = {"cx.default": ["X-5H", "X-7D"], "cx.fast": ["X-5H", "X-7D"], "cx.astra": ["X-5H", "X-7D"],
-            "ag.default": ["G-5H", "G-7D"], "ag.hydrogen": ["G-5H", "G-7D"], "ag.third": ["3P-5H", "3P-7D"],
+            "ag.default": ["G-5H", "G-7D"], "ag.neon": ["G-5H", "G-7D"], "ag.third": ["3P-5H", "3P-7D"],
             "cc.standard": ["C-5H", "C-7D"], "cc.fable": ["F-5H", "F-7D", "C-7D"]}
-TOP_TIER = {"cx.astra", "ag.hydrogen", "cc.fable"}  # the packaged top_tier profiles
+TOP_TIER = {"cx.astra", "ag.neon", "cc.fable"}  # the packaged top_tier profiles (#994: Neon High is the ag top)
 ALERTS = [{"code": "a1", "kind": "failed", "subject": "cx.default review", "age_s": 60.0, "severity": "high",
            "id": "a1:ask-1", "ask": "ask-1"},
           {"code": "a3", "kind": "pool_out", "subject": "3P-7D", "age_s": None, "severity": "high", "id": "a3:3P-7D"},

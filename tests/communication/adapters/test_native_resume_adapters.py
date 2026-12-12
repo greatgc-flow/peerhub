@@ -127,13 +127,28 @@ CC_QUOTE_DENY = [
     "Bash(*=/*)", "Bash(*=..)", "Bash(*=.. *)", "Bash(*=../*)",
     *(f"Bash(python *{separator}{letter}:**)" for separator in (" ", "=") for letter in ascii_letters),
 ]
+def _cc_pytest_closed_denies() -> list[str]:
+    """#676 review: read-only pytest is closed to the option set common with ag. Every word that is one character
+    past a prefix of an allowed option and no longer a prefix of one is denied; an option value cut short too."""
+    allowed = ("-q", "-v", "-x", "-s", "-k", "-m", "-p no:", "--version", "--collect-only", "--maxfail=", "--tb=")
+    printable = [chr(c) for c in range(0x21, 0x7f) if chr(c) not in "{}~$%`\"'\\*"]
+    names = [*ascii_letters, *"0123456789", "-", "_", "="]
+    denies = []
+    for prefix in sorted({word[:end] for word in allowed for end in range(1, len(word) + 1)}):
+        if prefix in ("-p no:", "--maxfail=", "--tb="):
+            continue
+        for char in names if prefix.startswith("--") else printable:
+            if not any(word.startswith(prefix + char) for word in allowed):
+                denies.append(f"Bash(python -m pytest* {prefix}{char}*)")
+        if prefix in ("-p n", "-p no"):
+            denies += [f"Bash(python -m pytest* {prefix})", f"Bash(python -m pytest* {prefix} *)"]
+    return [*denies, "Bash(python -m pytest* -p  *)", "Bash(python -m pytest*\t*)", "Bash(python -m pytest* @*)",
+            *(f"Bash(python -m pytest*{char}*)" for char in "\"'\\$`")]
+
+
 # #786: report and config options that write files, denied for read-only asks only.
 CC_READ_ONLY_DENY = [
-    *(f"Bash(python -m pytest *{option}*)" for option in (
-        "--junitxml", "--junit-xml", "--result-log", "--resultlog", "--basetemp", "--rootdir",
-        "--override-ini", "--html", "--log-file", "--json-report", "--cov", "--debug", "--cache-clear",
-        "cache_dir", "addopts", "log_file",
-    )),
+    *_cc_pytest_closed_denies(),
     "Bash(python * -o*)",
     *(f"Bash(python * -{first}{second}*)" for first in "hlqsvVxo" for second in "hlqsvVxo"),
     "Bash(python -m pyright *--outputjson*)", "Bash(python -m pyright *--createstub*)",
@@ -347,8 +362,8 @@ def test_cc_settings_file_pins_the_grant_and_denies(writable, tmp_path, monkeypa
     assert settings is not None
     deny = settings["permissions"]["deny"]
     assert {"Bash(*%*)", 'Bash(*"*)', "Bash(*\\*)", "Bash(gh * -cw*)"} <= set(deny)
-    read_only = {"Bash(python -m pytest *--rootdir*)", "Bash(python -m pytest *--resultlog*)",
-                 "Bash(python -m pytest *--cov*)", "Bash(python -m pytest *log_file*)", "Bash(python * -qo*)"}
+    read_only = {"Bash(python -m pytest* --r*)", "Bash(python -m pytest* --cov*)", "Bash(python -m pytest* -c*)",
+                 "Bash(python -m pytest* -p x*)", "Bash(python -m pytest* -o*)", "Bash(python * -qo*)"}
     assert read_only.isdisjoint(deny) if writable else read_only <= set(deny)
     # Without a hook scope the per-ask file carries the settings alone and is removed with the ask.
     monkeypatch.setattr(cc_instructions.tempfile, "tempdir", str(tmp_path))
@@ -369,7 +384,9 @@ def test_cc_brief_names_command_grant_classes() -> None:
              "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
              "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
              "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
-    assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
+    assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [
+        grant + " Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
+        "--version, --collect-only and relative test paths."]
     assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [
         grant + " Workspace edits allowed. Move or rename tracked files with git mv and workspace-relative paths; "
         "Bash mv is denied."]
@@ -470,7 +487,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
-    prompt = f"TOOLS: {spec.brief_tools_for(writable=True)}\n\nquestion" if kind == "ag" else "question"
+    prompt = f"TOOLS: {spec.brief_tools_for(writable=(kind == 'ag'))}\n\nquestion"  # #676: every peer sees its grant
 
     def launched(index=-1):
         argv = invocations[index][0]
@@ -490,7 +507,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert resumed == expected
     assert launched() == [*prefix, *spec.argv(
         None, None, prompt, writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
-    assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
+    assert invocations[-1][1]["stdin"] == (None if kind == "ag" else prompt.encode())
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
     assert launched() == launched(0)

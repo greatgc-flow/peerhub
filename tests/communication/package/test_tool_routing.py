@@ -18,7 +18,8 @@ ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
 AG_READ_COMMANDS = (
     "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, "
-    "git show --no-ext-diff --no-textconv, gh --version"
+    "git show --no-ext-diff --no-textconv, gh --version, gh issue view, gh issue list, gh pr view, gh pr list, "
+    "gh pr diff, gh pr checks, gh run view, gh run list, python -m pytest"
 )
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
@@ -33,7 +34,8 @@ CX_TOOLS = (
     "Use git status and the named python -m pytest node within the workspace. "
     "Run python -m pyright only when granted. "
     "On Windows, pipe no native-command output in PowerShell; run the command alone, via cmd /c, or redirect it to a file. "
-    "Use web tools when the ask grants them. Report any unavailable operation."
+    "Use web tools when the ask grants them. Report any unavailable operation. "
+    "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
 )
 
 
@@ -49,13 +51,14 @@ def test_writable_brief_requires_lf(spec: CxSpec | AgSpec | CcSpec) -> None:
 
 @pytest.mark.parametrize(("writable", "mode", "commands"), [
     (False, "read-only", AG_READ_COMMANDS),
-    (True, "writable", "python -m pytest, python -m pyright, " + AG_READ_COMMANDS),
+    (True, "writable", "python -m pyright, " + AG_READ_COMMANDS),
 ])
 def test_ag_brief_literal(writable, mode, commands):
     tools = AgSpec().brief_tools_for(writable=writable)
     line = f"TOOLS: Shell commands granted for this {mode} ask: {commands}. {AG_RULES}"
     if not writable:
-        line += " Read-only asks get no scratch grant."
+        line += (" Read-only asks get no scratch grant. Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, "
+                 "-p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and relative test paths.")
     line += ("\nWrite git diff --no-ext-diff --no-textconv ARGS and git show --no-ext-diff --no-textconv ARGS, guard first. "
              "No * or ? in git arguments. End every rg with the path . and give no other path: "
              "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "

@@ -30,7 +30,7 @@ agy also keeps its own CLI logs under `~/.gemini/antigravity-cli/log/`. Each pro
 available via `peerhub explain ag.<profile>`.
 
 Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
-`ag.deepthink` for deep read-only review. `ag.neon` and `ag.hydrogen` are available for hard review.
+`ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review; `ag.hydrogen` is a regular Hydrogen High seat.
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
 and [quota pools](#quota-pools) for accounting.
 

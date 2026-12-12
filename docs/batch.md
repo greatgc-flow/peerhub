@@ -206,8 +206,8 @@ inspect the saved evidence and use the exact reply locator in the original store
 
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
-`<peer>.<top>` (`cx.astra`, `ag.hydrogen`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
-`ag.effort` (Hydrogen Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` offers Neon High for hard read-only review. When two Gemini seats vote, use one Hydrogen seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
+`<peer>.<top>` (`cx.astra`, `ag.neon`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
+`ag.effort` (Hydrogen Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` is the opt-in top seat (Neon High) for hard read-only review. When two Gemini seats vote, use one Hydrogen seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
 
 ### Suggested seats
 

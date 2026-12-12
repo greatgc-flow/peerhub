@@ -1436,10 +1436,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         _mark_reply_verification(result)
         _mark_progress(result, rec.record_id)
         if check_cc_rules:
-            result["cc_allow_rules"] = "unchecked" if cc_rules_paths is None else "absent"
-            if cc_rules_paths is not None and result["status"] == "denied_empty":
-                source, target_path = cc_rules_paths
-                result.update(next_action="copy_cc_rules", rules_source=str(source), rules_target=str(target_path))
+            # Only the worktree's optional local settings file; the per-ask grant is always sent (#676).
+            result["cc_local_settings"] = "unchecked" if cc_rules_paths is None else "absent"
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if result.get("delivery_id") is not None and result.get("record_id") == rec.record_id:
             try:
