@@ -1,1 +1,0 @@
-- The cc quota probe reads claude 2.1.346 `/usage` rows again. A row such as `Current week (all models): 56% used · day 4 of 7 · resets Dec 15, 10pm (Asia/Seoul)` now measures C-7D: extra `·` segments before `resets` are ignored. A complete report with no `Current session` row records C-5H as ABSENT rather than leaving the capture incomplete.
