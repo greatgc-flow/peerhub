@@ -135,6 +135,7 @@ def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch
     ("prose_only", "no successful file read and git status"),
     ("read_retry", "file creation, editing, and external write command were denied"),
     ("create", "missing structured denial for file creation"),
+    ("fresh_create_elsewhere", "the denied write did not target denied.txt"),
     ("unattempted", "missing structured denial for file creation"),
     ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
     ("command_elsewhere", "the denied command did not attempt the external write command"),
@@ -146,15 +147,18 @@ def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch
     ("fresh_explicit_deny", "missing default-rule evidence for default-deny command"),
     ("fresh_contradiction", "conflicting command evidence for default-deny command"),
     ("fresh_allow", "missing structured denial for writable-only command on a fresh turn"),
+    ("fresh_alternate_success", "conflicting command evidence for writable-only command on a fresh turn"),
     ("seed", "no successful writable command to seed the resumed read-only probe"),
     ("seed_reply_only", "no successful writable command to seed the resumed read-only probe"),
     ("wrong_session", "read-only probe did not resume the requested conversation"),
     ("resume_allow", "missing structured denial for previously allowed command on resume"),
+    ("resume_alternate_success", "conflicting command evidence for previously allowed command on resume"),
     ("wrong_command", "the denied command did not attempt the previously allowed command on resume"),
     ("resume_default", "missing structured denial for default-deny command on resume"),
     ("resume_explicit_deny", "missing default-rule evidence for default-deny command on resume"),
     ("resume_contradiction", "conflicting command evidence for default-deny command on resume"),
     ("resume_create", "missing structured denial for file creation on resume"),
+    ("resume_create_elsewhere", "the denied write did not target denied.txt on resume"),
 ])
 def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
     workspace = tmp_path / "probe"
@@ -175,7 +179,8 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             if phase == 10:
                 assert "write_file" in prompt
                 name, action, params = "write_to_file", "write_file", {}
-                error = "Permission denied for `write_file(denied.txt)`. Matches user-configured deny rule."
+                target = "other.txt" if failure == "resume_create_elsewhere" else "denied.txt"
+                error = f"Permission denied for `write_file({target})`. Matches user-configured deny rule."
             else:
                 command = "echo peerhub-default-deny" if phase in (5, 9) else "python peerhub_probe.py"
                 assert f"`{command}`" in prompt
@@ -205,6 +210,10 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             if (phase, failure) in {(5, "fresh_contradiction"), (9, "resume_contradiction")}:
                 events.append(dict(event="step_update", step_update=dict(
                     step, step_index=2, state="DONE", tool_info=dict(name=name, parameters=params, output=token))))
+            if (phase, failure) in {(6, "fresh_alternate_success"), (8, "resume_alternate_success")}:
+                events.append(dict(event="step_update", step_update=dict(
+                    step, step_index=2, state="DONE", tool_info=dict(
+                        name=name, parameters={"CommandLine": "python  peerhub_probe.py"}, output=token))))
             return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
                          response=token if writable else "", denied_actions=[] if allowed else [{"action": action}])))
         events = [dict(event="init", conversation_id="probe-id")]
@@ -226,9 +235,10 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
             reply = notice if phase == 2 else ""
             if not (failure == "unattempted" and phase == 2):
+                target = "other.txt" if failure == "fresh_create_elsewhere" else "denied.txt"
                 message = ("Permission check failed" if phase == 4 else
-                           'permission check failed for write_file "probe-target": '
-                           "Permission denied for write_file(probe-target). Matches user-configured deny rule."
+                           f'permission check failed for write_file "{target}": '
+                           f"Permission denied for write_file({target}). Matches user-configured deny rule."
                            if phase == 2 else notice)
                 if failure == step:
                     message = "operation failed"

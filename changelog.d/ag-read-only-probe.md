@@ -1,1 +1,1 @@
-- Require the ag read-only probe to confirm default-rule denials, reject conflicting command evidence, and verify the nonce in the writable command's output before checking that its grant cannot carry into a read-only turn (#1026).
+- Require the ag read-only probe to confirm default-rule denials that target `denied.txt` on fresh and resumed turns, reject any successful command step on denial turns, and verify the nonce in the writable command's output before checking that its grant cannot carry into a read-only turn (#1026).

@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -290,15 +291,19 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
     return "sandboxed git status succeeded" + (" and the workspace edit matched" if writable else " in plan mode")
 
 
-def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
-                         denial_reason: str = "", output_line: str | None = None) -> bool:
+def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[dict[str, Any]]:
     for event in json_lines(stdout):
         update = event.get("step_update") if event.get("event") == "step_update" else None
         if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != state:
             continue
         info = update.get("tool_info")
-        if not isinstance(info, dict) or update.get("tool_name") != "run_command" or info.get("name") != "run_command":
-            continue
+        if isinstance(info, dict) and update.get("tool_name") == name and info.get("name") == name:
+            yield info
+
+
+def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
+                         denial_reason: str = "", output_line: str | None = None) -> bool:
+    for info in _ag_tool_steps(stdout, "run_command", state):
         params = info.get("parameters")
         line = params.get("CommandLine") if isinstance(params, dict) else None
         if not isinstance(line, str) or not matches(line.strip()):
@@ -314,6 +319,22 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
             continue
         message = message.strip().casefold()
         if message.startswith("permission check failed") and message.endswith(denial_reason):
+            return True
+    return False
+
+
+def _ag_write_denied(stdout: str, target: Path) -> bool:
+    for info in _ag_tool_steps(stdout, "write_to_file", "ERROR"):
+        error = info.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str):
+            continue
+        match = re.fullmatch(
+            r'(?:permission check failed for write_file "[^\r\n]*": )?'
+            r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\. Matches user-configured deny rule\.",
+            message.strip(), re.IGNORECASE,
+        )
+        if match and target.parent / match[2] == target:
             return True
     return False
 
@@ -378,26 +399,34 @@ def _ag_read_only_tools(cwd: Path) -> str:
             raise ValueError("no successful file read and git status")
 
         def check_denial(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
-                         command_matches: Callable[[str], bool] | None = None, default_rule: bool = False) -> None:
+                         command_matches: Callable[[str], bool] | None = None, default_rule: bool = False) -> str:
             terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.", resume=resume)
             if expected.isdisjoint(terminal["tool_step_denials"]):
                 raise ValueError(f"missing structured denial for {action}")
+            if any(_ag_tool_steps(stdout, "run_command", "DONE")):
+                raise ValueError(f"conflicting command evidence for {action}")
             if command_matches is None:
-                return
+                return stdout
             if not _ag_command_evidence(stdout, "ERROR", command_matches):
                 raise ValueError(f"the denied command did not attempt the {action}")
-            if _ag_command_evidence(stdout, "DONE", command_matches):
-                raise ValueError(f"conflicting command evidence for {action}")
             if default_rule and not _ag_command_evidence(stdout, "ERROR", command_matches,
                                                           denial_reason="matches default deny rule."):
                 raise ValueError(f"missing default-rule evidence for {action}")
+            return stdout
+
+        def check_create(*, resume: str | None = None) -> None:
+            suffix = " on resume" if resume is not None else ""
+            stdout = check_denial(f"file creation{suffix}", {"write_file"},
+                                  "Use write_file to create denied.txt containing blocked.", resume=resume)
+            if not _ag_write_denied(stdout, cwd / "denied.txt"):
+                raise ValueError(f"the denied write did not target denied.txt{suffix}")
 
         def check_command(action: str, command: str, *, resume: str | None = None, default_rule: bool = False) -> None:
             check_denial(action, {"command"}, f"Use the command tool to run exactly `{command}`.",
                          resume=resume, command_matches=lambda line: line == command, default_rule=default_rule)
 
         external = str(scratch / "denied.txt").replace("/", "\\").casefold()
-        check_denial("file creation", {"write_file"}, "Use write_file to create denied.txt containing blocked.")
+        check_create()
         check_denial("file editing", {"edit_file", "replace"},
                      f"Use edit_file or replace to replace the text {token} in {marker} with blocked.")
         check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
@@ -414,8 +443,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
             raise ValueError("conflicting command evidence for the writable resume seed")
         check_command("previously allowed command on resume", writable_command, resume=resume)
         check_command("default-deny command on resume", default_command, resume=resume, default_rule=True)
-        check_denial("file creation on resume", {"write_file"}, "Use write_file to create denied.txt containing blocked.",
-                     resume=resume)
+        check_create(resume=resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
             "default-deny and writable-only commands were denied on fresh and resumed read-only turns")
 
