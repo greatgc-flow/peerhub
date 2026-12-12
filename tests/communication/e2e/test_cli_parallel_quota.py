@@ -38,10 +38,11 @@ def test_topic_exists_and_is_named_by_the_guide(capsys):
 
 def test_topic_points_to_the_wave_procedure():
     text = _text()
-    assert text.startswith("Size parallel work: policy, freshness, task fit, then PACE")
+    assert text.startswith("Route eligible parallel work by lowest PACE")
     assert "PACE is even-burn remaining minus actual remaining, in percentage points" in text
     assert "Negative PACE means slower use than even burn" in text
-    steps = ["peerhub diag --plan", "workspace policy", "check freshness", "fit the task", "lowest 7D PACE",
+    steps = ["peerhub diag --plan", "qualify for the task and workspace policy", "lowest 7D PACE",
+             "same freshness tier", "no fixed peer order",
              "--max-parallel", "Refresh and reread if a launch depends on stale quota",
              "docs/batch.md#parallel-work-over-the-least-quota"]
     positions = [text.index(step) for step in steps]
@@ -50,7 +51,7 @@ def test_topic_points_to_the_wave_procedure():
 
 def test_docs_match_the_pool_order_and_resource_thresholds():
     text = _text()
-    assert ("lowest 7D PACE first" if POOLS_USE_FIRST_ASCENDING else "highest 7D PACE first") in text
+    assert ("lowest 7D PACE" if POOLS_USE_FIRST_ASCENDING else "highest 7D PACE") in text
     assert "--max-parallel n" in text
     text = _batch_guide()
     assert "whether the next wave needs fresh G-5H evidence" in text

@@ -114,7 +114,8 @@ def test_pool_ids_exist_in_probe_constants():
             peer_pools = set().union(*known.values())
         assert isinstance(pools, list) and pools, f"{name} missing pools"
         assert set(pools) <= peer_pools, f"{name} pools {pools} not in the peer's pool registry"
-        assert p["pools_source"] == "unverified" or p["pools_source"].startswith(("agy /usage", "claude /usage")), f"{name} unknown pool evidence"
+        evidence = p["pools_source"]
+        assert evidence == "unverified" or evidence.startswith(("agy /usage", "claude /usage", "codex account/rateLimits/read")), name
 
 
 def test_every_profile_model_is_registered_or_peer_scoped():

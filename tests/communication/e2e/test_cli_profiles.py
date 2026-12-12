@@ -86,7 +86,9 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         card = profiles[name]
         model = card["model"]
         assert card["selection_mode"] == "pinned"
-        assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
+        assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"]
+        assert card["pools_source"] == exact[model]["pools_source"]
+        assert card["pools_source"].startswith("agy /usage")
         # The 2026-12-12 PONG on agy 1.5.29 renews the 2026-12-10 one; the 2026-12-06 quota-pending re-check stays cited.
         assert card["checked"] == "2026-12-12" and "PONG 2026-12-12 (agy 1.5.29)" in card["traits"]
         assert {catalog_path, probe_path, pending_path, current_path} <= set(card["evidence"])
@@ -95,7 +97,7 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
                    for row in pending_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.29 | `{model}` | `{model}` | PONG |") for row in current_rows)
         assert f"`{model.rpartition('-')[0]}`" in note
-    assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
+    assert profiles["ag.sonnet"]["use_for"] == "read-only reviews and votes on the 3P pool"
     assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]
     assert "hard read-only review on the 3P pool" in profiles["ag.opus"]["use_for"]
     assert not profiles["ag.opus"].get("top_tier") and "routine work" in profiles["ag.opus"]["avoid_for"]

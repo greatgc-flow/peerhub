@@ -14,7 +14,7 @@ The owner is the human who sets policy. The lead AI dispatches work and peer AIs
 ## The loop
 
 1. **Set.** The owner writes policy into config. Durable owner decisions become requirement rows. Changing an owner row requires owner approval.
-2. **Decide.** Use `diag --plan` as described in [session setup](collaboration.md#before-the-first-ask). It shows excluded peers, collapses stale and gated pools, then shows eligible pools with each profile's card line (use for and avoid). With `--class C`, a profile shows `usable% (N)` only when `N` reaches the named minimum sample. Choose by policy, then freshness, then task fit, then PACE among comparable candidates.
+2. **Decide.** Use `diag --plan` as described in [session setup](collaboration.md#before-the-first-ask). It shows excluded peers, collapses stale and gated pools, then shows eligible pools with each profile's card line (use for and avoid). With `--class C`, a profile shows `usable% (N)` only when `N` reaches the named minimum sample. Route eligible profiles by lowest PACE within the same freshness tier, with no fixed peer order.
 3. **Use.** Every ask records its class with `--class` and produces a receipt automatically. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. At the time you discard the reply, run `peerhub outcome <id> <rejected|retried>`. Otherwise usable replies count until marked, so usable% is an upper bound on usefulness and cannot establish correctness. See [reporting](#reporting-issues-and-experiences) for what to include.
 4. **Report.** Follow the [reporting procedure](#reporting-issues-and-experiences).
    At triage, whoever confirms an ask-related defect traces it to its receipt

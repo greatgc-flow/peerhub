@@ -1,5 +1,5 @@
 Profile: ag.sonnet (claude-sonnet-5-5-medium / provider default)
-use_for:         review and vote seat on the 3P pool when cc's pool is low  [packaged]
+use_for:         read-only reviews and votes on the 3P pool  [packaged]
 avoid_for:       the same batch as a cc seat on Sonnet or operations outside the qualified grant  [packaged]
 traits:          PONG <DATE> (agy <VERSION>); 3 reviews at high pre-medium, 100% OK; no write sandbox (#140)  [packaged]
 evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]

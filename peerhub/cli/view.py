@@ -123,7 +123,7 @@ PLAN_EARLY_TAG = "!early"
 
 def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> str:
     left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode)
-    pace = format_pool_pace(health["pace_pt"], unicode=unicode)
+    pace = format_pool_pace(cast(float | None, row["routing_pace_pt"]), unicode=unicode)
     exh, reset = health["exhaust_in_seconds"], health["reset_in_seconds"]
     exh_text, _, reset_text = format_exhaust_reset(health, unicode=unicode).partition("/")
     budget = plan_budget(health["left_pct"], reset)

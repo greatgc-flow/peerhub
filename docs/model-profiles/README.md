@@ -163,24 +163,24 @@ Defaults revision `2026-12-12.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D (unverified) | - | - | - |
+| ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D | - | - | - |
 | ag.effort | gemini-4-hydrogen-medium | medium | G-5H, G-7D (unverified) | - | - | - |
 | ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | - |
-| ag.neon | gemini-4-neon-high | high | G-5H, G-7D (unverified) | - | - | Yes |
-| ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.deepthink | - |
-| ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.effort | - |
+| ag.neon | gemini-4-neon-high | high | G-5H, G-7D | - | - | Yes |
+| ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.deepthink | - |
+| ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.effort | - |
 | ag.standard | gemini-4-hydrogen-low | low | G-5H, G-7D (unverified) | - | - | - |
 | ca.deepthink | claude-opus-5-5 | default | - | - | - | - |
 | ca.effort | claude-sonnet-5-5 | default | - | - | - | - |
 | ca.standard | claude-haiku-5-5 | default | - | - | - | - |
-| cc.deepthink | claude-opus-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
-| cc.effort | claude-sonnet-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
+| cc.deepthink | claude-opus-5-5 | medium | C-5H, C-7D | - | - | - |
+| cc.effort | claude-sonnet-5-5 | medium | C-5H, C-7D | - | - | - |
 | cc.fable | claude-fable-5-2 | medium | F-7D, C-5H, C-7D | - | - | Yes |
-| cc.standard | claude-haiku-5-5 | low | C-5H, C-7D (unverified) | - | - | - |
-| cx.astra | gpt-6.3-astra | medium | X-7D (unverified) | - | - | Yes |
-| cx.deepthink | gpt-6.2-sol | high | X-7D (unverified) | cx.effort | - | - |
-| cx.effort | gpt-6.2-sol | medium | X-7D (unverified) | - | - | - |
-| cx.standard | gpt-6-luna | low | X-7D (unverified) | - | - | - |
+| cc.standard | claude-haiku-5-5 | low | C-5H, C-7D | - | - | - |
+| cx.astra | gpt-6.3-astra | medium | X-7D | - | - | Yes |
+| cx.deepthink | gpt-6.2-sol | high | X-7D | cx.effort | - | - |
+| cx.effort | gpt-6.2-sol | medium | X-7D | - | - | - |
+| cx.standard | gpt-6-luna | low | X-7D | - | - | - |
 | ga.effort | gemini-3.6-flash | default | - | - | - | - |
 | ga.standard | gemini-3.5-flash-lite | default | - | - | - | - |
 | oa.deepthink | gpt-6-astra | default | - | - | - | - |

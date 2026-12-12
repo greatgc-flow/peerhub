@@ -87,7 +87,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--cx-account", metavar="PEER", help="Use this account-bound Codex peer for instruction files")
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
-                                  "PACE(pp) is JSON pace_pt. The target to reset (%%/h) appears only in JSON as target_pct_per_hour.")
+                                  "PACE(pp) is JSON routing_pace_pt and follows the weekly parent for child pools. "
+                                  "The target to reset (%%/h) appears only in JSON as target_pct_per_hour.")
     diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
                              help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
                                   "one monitor group, or print only the decision summary (VIEW summary)")
