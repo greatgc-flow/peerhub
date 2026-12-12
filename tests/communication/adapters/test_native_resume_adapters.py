@@ -143,7 +143,9 @@ CC_READ_ONLY_DENY = [
 def cc_settings(*, writable: bool) -> dict:
     """The golden per-ask cc settings file content."""
     deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *([] if writable else CC_READ_ONLY_DENY)]
-    return {"permissions": {"allow": CC_ALLOW, "deny": deny}}
+    # #980: headless mv needs an allow rule, so writable asks get a git mv grant under the same path denies.
+    allow = [*CC_ALLOW, "Bash(git mv:*)"] if writable else CC_ALLOW
+    return {"permissions": {"allow": allow, "deny": deny}}
 
 
 @pytest.mark.parametrize("writable", [False, True])
@@ -214,6 +216,21 @@ def test_cc_denies_shell_helper_flags(command):
 ])
 def test_cc_denies_link_following_reads(command):
     assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("command", ["git mv a.py b.py", "git mv -k src/a.py pkg/a.py", "git mv old new/"])
+def test_cc_writable_grant_allows_workspace_git_mv(command):
+    """#980: writable asks move tracked files with workspace-relative git mv; read-only asks cannot."""
+    assert _cc_grant_allows(command, writable=True)
+    assert not _cc_grant_allows(command, writable=False)
+
+
+@pytest.mark.parametrize("command", [
+    "mv a b", "git mv a ../b", "git mv ../a b", "git mv a /tmp/b", "git mv a C:/b", "git mv a sub/../../b",
+    r"git mv a ..\b", "git mv a ~/b", "git mv a $HOME/b", 'git mv a "../b"', "git mv a ..",
+])
+def test_cc_writable_grant_denies_nonlocal_moves(command):
     assert not _cc_grant_allows(command, writable=True)
 
 
@@ -353,7 +370,9 @@ def test_cc_brief_names_command_grant_classes() -> None:
              "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
              "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
     assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
-    assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [grant + " Workspace edits allowed."]
+    assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [
+        grant + " Workspace edits allowed. Move or rename tracked files with git mv and workspace-relative paths; "
+        "Bash mv is denied."]
     assert common.launch_environment(spec, {"RIPGREP_CONFIG_PATH": "rg.conf"}, model_turn=True)["RIPGREP_CONFIG_PATH"] == ""
 
 

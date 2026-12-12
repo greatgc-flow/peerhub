@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,14 @@ class Installed:
 
     def script(self, name: str) -> str:
         return str(pkg_env.venv_script(self.venv, name))
+
+
+@pytest.fixture(autouse=True)
+def signed_prerelease_checklist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Release-flow fakes reach the flip; only the checklist pins in test_release_flow.py exercise the real gate."""
+    flow = sys.modules.get("tools.release_flow")
+    if flow is not None:
+        monkeypatch.setattr(flow, "require_checklist", lambda _path, _version: None)
 
 
 @pytest.fixture(scope="session")

@@ -39,6 +39,9 @@ _BASH_COMMANDS = (
     "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
     "gh run view", "gh run list",
 )
+# #980: since Claude Code 2.1.340 a headless `mv` needs an allow rule. Writable asks move tracked files with
+# `git mv`, which refuses paths outside the repository; the path-argument denies below still apply to it.
+_BASH_WRITABLE_COMMANDS = ("git mv",)
 _GH_DENIED_PREFIXES = (
     "gh actions-cache", "gh alias", "gh api", "gh attestation", "gh auth", "gh browse", "gh cache",
     "gh codespace", "gh completion", "gh config", "gh extension", "gh gist", "gh gpg-key",
@@ -111,7 +114,8 @@ def permission_settings(*, writable: bool) -> dict[str, Any]:
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
-    return {"permissions": {"allow": [f"Bash({command}:*)" for command in _BASH_COMMANDS], "deny": deny}}
+    commands = (*_BASH_COMMANDS, *_BASH_WRITABLE_COMMANDS) if writable else _BASH_COMMANDS
+    return {"permissions": {"allow": [f"Bash({command}:*)" for command in commands], "deny": deny}}
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -151,6 +155,9 @@ class CcSpec(ProviderSpec):
         "setting_sources": ("--setting-sources", "project,local"),
         "restricted": ("--restricted",),
         nonpersistent_option: ("--no-session-persistence",),
+        # #981: read-only asks also drop the file-writing tools (defense in depth behind the permission mode).
+        # Removed tools are never offered, so they add no denied_actions. Keep this variadic flag last.
+        "no_write_tools": ("--disallowedTools", "Write", "Edit", "NotebookEdit"),
     }
     option_turn_env = {"disable_claude_mds": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}}
     ping_option_names = frozenset({"no_chrome"})
@@ -163,7 +170,10 @@ class CcSpec(ProviderSpec):
         return {**static, **git_display_env(env)}
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
-        return f"{self.brief_tools} Workspace edits allowed." if writable else self.brief_tools
+        if not writable:
+            return self.brief_tools
+        return (f"{self.brief_tools} Workspace edits allowed. Move or rename tracked files with git mv and "
+                "workspace-relative paths; Bash mv is denied.")
 
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
@@ -176,6 +186,8 @@ class CcSpec(ProviderSpec):
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
+        if writable:
+            options -= {"no_write_tools"}
         if writable or not (task_class == "vote" or (task_class == "review" and file_only)):
             return options - {"restricted"}
         # Restricted mode ignores project/local settings, so record only the switch that takes effect.

@@ -27,6 +27,7 @@ See [effective model profile settings](../config-hierarchy.md#model-profiles), t
 `cx.astra` is an opt-in top profile on X-5H/X-7D. The
 [November benchmark](../benchmarks/profiles-2026-11-08.md) scored `gpt-6-astra`
 45/45 at high and ultra, and `gpt-6.1-sol` 45/45 at xhigh. One [`gpt-6.2-astra` ultra PONG probe](../model-profiles/live-check-2026-12-01.md) timed out.
+Since 2026-12-12 it uses `gpt-6.3-astra`, the Codex 0.177.3 default, which [answered PONG at medium](../model-profiles/live-check-2026-12-12.md) and is not benchmarked.
 Plans may omit a window (see lesson `plan-windows`).
 
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for the `cx.effort` and

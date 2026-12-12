@@ -2,7 +2,7 @@ Profile: ag.sonnet (claude-sonnet-5-5-medium / provider default)
 use_for:         review and vote seat on the 3P pool when cc's pool is low  [packaged]
 avoid_for:       the same batch as a cc seat on Sonnet or operations outside the qualified grant  [packaged]
 traits:          PONG <DATE> (agy <VERSION>); Sonnet high via agy: 3 reviews, 100% OK; no write sandbox (#140)  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: owner decision <DATE> (qualitative): medium for 3P reviews and votes  [packaged]
 fallback:        ag.standard  [packaged]

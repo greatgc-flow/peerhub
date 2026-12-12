@@ -20,6 +20,7 @@ that matters for peer asks.
 | `cc.restricted` | probe | Eligible read-only asks use `--restricted` (rule below). | cx `-s read-only` and ag `--mode plan` are already used for read-only asks. Neither is a shell-tool removal flag. |
 | `cc.disable_claude_mds` | probe | Model turns set `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`. Lane briefs supply the role instructions. | cx and ag have no equivalent instruction-file switch in the inventory. |
 | `cc.no_session_persistence`, `cx.ephemeral` | probe | Votes use `--no-session-persistence` or `--ephemeral`, respectively. They start fresh and provide no native resume handle. | ag has no equivalent. |
+| `cc.no_write_tools` | probe | Read-only asks pass `--disallowedTools Write Edit NotebookEdit` behind the permission policy (#981). Removed tools are never offered, so they add no `denied_actions`. | cx `-s read-only` and ag `--mode plan` already confine read-only asks. |
 | `cx.bounded_retries` | probe | Asks use `--disable unbounded_connection_retries`. | cc's `CLAUDE_CODE_MAX_RETRIES` is a binary-only general retry cap, with no verified reconnect equivalent. ag has no equivalent. |
 | `cc.structured_output`, `cx.structured_output` | probe | `vote` and `review` asks request a schema-validated verdict: cc `--json-schema <schema>`, cx `exec --output-schema FILE` (rule below). | ag 1.5.28 advertises no schema flag in the captured surface; agy 1.5.29 is unchecked. `codex review` is not used. |
 | `ag.sandbox_read_only`, `ag.sandbox_writable` | probe | ag uses `--sandbox` with plan or accept-edits mode, independently verified. | cx already uses its OS sandbox. cc uses permission policy and has no equivalent terminal-sandbox flag in the inventory. |
@@ -72,7 +73,7 @@ repeatable, to verify or rerun one option. The Antigravity read-only probe runs 
 The disposable ag workspaces must be trusted under the specified parent, with the provider's normal, narrow
 permission for `git status --short`. Both ag checks require observed terminal work, and the writable check also
 requires an exact edit in the fixture. These checks measure compatibility with each launch mode.
-The Claude scope probe uses a local, nonexistent remote and dry-run push, the restricted probe checks the
+The Claude scope probe uses a local, nonexistent remote and dry-run push, the restricted and write-tool probes check the
 init tool inventory, and the instruction-file probe checks a disposable marker. The vote checks look for the
 emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
