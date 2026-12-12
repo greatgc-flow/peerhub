@@ -75,13 +75,13 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `legacy_import_claimed` | 0 | An imported legacy follow-up holds: the old store had already claimed it. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unproven` | 0 | An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Do not edit imported rows; owner reconciliation keeps the original auditable. |
-| `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Copy the actor reference from the expanded snapshot for monitor inspect-efficiency) | Reusing a reference from a different store or an older snapshot. |
 | `peer_changes` | 0 | Queued follow-ups for this peer wait behind an earlier entry queued for another peer. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not cancel the other peer's entry to jump the queue; run the drain again. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unrelated` | 0 | A queued follow-up holds: its anchor is not an ancestor of the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
-| `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Keep the observed version and card evidence tied to a real check. |
+| `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Changing the observed version or card evidence without a fresh check. |
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `prompt_appended_unreserved` | 0 | A claimed follow-up batch holds: its prompt was stored but no invocation was reserved. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `prompt_too_large` | 0 | A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Split the text into smaller follow-ups; do not raise the limit locally. |
@@ -348,8 +348,8 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 #### `diag_unavailable`
 
 - **Exit Codes** (context-dependent):
-  - `4`: Diagnostic evidence is unavailable or incomplete.
-  - `5`: Diagnostic evidence is unavailable or incomplete.
+  - `4`: A storage or read fault prevented a complete diagnostic result.
+  - `5`: The requested store is unavailable.
 - **Meaning**: Diagnostic evidence is unavailable or incomplete.
 - **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
 - **Safe Recovery Actions**:
@@ -476,11 +476,11 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 1
 - **Meaning**: The actor reference could not be resolved in the current monitor sample.
-- **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+- **Why**: The reference may be invalid or stale, or the selected snapshot may lack actor evidence.
 - **Safe Recovery Actions**:
-  1. `peerhub monitor --snapshot --expand`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
-- **Avoid**: Do not blindly replay provider work whose execution may already have begun.
-- **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+  1. `peerhub monitor --snapshot --expand`: Copy the actor reference from the expanded snapshot for monitor inspect-efficiency (Prerequisites: Use the same store for the snapshot and the inspection.)
+- **Avoid**: Reusing a reference from a different store or an older snapshot.
+- **Documentation**: [docs/monitor.md](monitor.md)
 
 #### `peer_changes`
 
@@ -543,7 +543,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The effective binding or the packaged observed version disagrees with the check's evidence.
 - **Safe Recovery Actions**:
   1. `peerhub profile check --json`: Read the failing profile and evidence (Prerequisites: Run from the workspace whose profile configuration you want to check.)
-- **Avoid**: Keep the observed version and card evidence tied to a real check.
+- **Avoid**: Changing the observed version or card evidence without a fresh check.
 - **Documentation**: [docs/model-profiles/README.md#profile-change-checklist](model-profiles/README.md#profile-change-checklist)
 
 #### `profile_config_error`
