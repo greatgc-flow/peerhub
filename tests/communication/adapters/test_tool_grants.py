@@ -90,8 +90,10 @@ def test_ag_writable_command_grant():
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
     test_commands = ("python -m pytest --version", "python -m pyright peerhub",
-                     'python -m pytest "tests/x.py::test_a[b-c]" -q')
-    for writable, mode, rule_count in ((True, "accept-edits", 4), (False, "plan", 3)):
+                     'python -m pytest "tests/x.py::test_a[b-c]" -q',
+                     # #676: relative scripts (workspace packages need a discovered workspace, see the tokenizer tests)
+                     "python tools/probe.py", "python probe.py -q", "python tests/helpers/run_it.py arg")
+    for writable, mode, rule_count in ((True, "accept-edits", 5), (False, "plan", 3)):
         for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
             assert argv[argv.index("--mode") + 1] == mode
             patterns = _ag_command_patterns(argv)

@@ -534,7 +534,7 @@ class CliRuntimeTarget:
                     display.mark_truncated()
 
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
-            settings = self._spec.launch_settings(writable=self._writable)
+            settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace)
             capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
                                                              settings=settings)

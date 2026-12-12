@@ -1,0 +1,1 @@
+- Writable cc and ag asks may run `python -m <top-level workspace package>[.sub]*` and `python <relative path>.py`, packages discovered from the workspace root at launch. `python -c`, other modules, absolute or `..` paths, device names, chaining and redirection stay denied, and read-only grants are unchanged (#676).

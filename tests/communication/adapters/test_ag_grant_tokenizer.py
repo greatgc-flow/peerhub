@@ -9,11 +9,13 @@ parameter quirks) denies, and the interpretations must agree on the number of ar
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 
 import pytest
 
+from peerhub.extensions.adapters import ag as ag_module
 from peerhub.extensions.adapters.ag import AgSpec
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
@@ -272,8 +274,37 @@ def _classify(words: list[str], writable: bool, windows: bool) -> bool:
     # #832: diff and show run configured diff programs unless the guard flags come first.
     if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
         return all(_git_operand(arg) for arg in words[4:])
-    return (writable and words[:3] in (["python", "-m", "pytest"], ["python", "-m", "pyright"])
-            and all(_check_argument(word, windows) for word in words[3:]))
+    if writable and words[:1] == ["python"] and len(words) > 1:
+        # #676: `python -m <workspace package>[.sub]*` and `python <relative script>.py`, never `-c` or another module.
+        if words[1] == "-m":
+            target = words[2] if len(words) > 2 else ""
+            names = target.split(".")
+            if target in ("pytest", "pyright"):
+                return all(_check_argument(word, windows) for word in words[3:])
+            known = (names[0] in PACKAGES and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)
+                     and not any(_DEVICE.fullmatch(name) for name in names[1:]))
+            return known and all(_script_argument(word, windows) for word in words[3:])
+        if _script_path(words[1]):
+            return all(_script_argument(word, windows) for word in words[2:])
+    return False
+
+
+def _script_argument(word: str, windows: bool) -> bool:
+    """Script and module arguments: the check rules, and every path part relative (no root, drive, `..` or `:`)."""
+    value = word.partition("=")[2] if word.startswith("--") else word
+    return (_check_argument(word, windows) and ":" not in word and "\\" not in word
+            and (word.startswith("-") and not word.startswith("--") or not value.startswith("/"))
+            and ".." not in value.split("/"))
+
+
+PACKAGES = ("peerhub", "tools")
+
+
+def _script_path(arg: str) -> bool:
+    segments = arg.split("/")
+    return (arg.endswith(".py") and arg[:1] not in ("-", "/", "~", "@", "\\") and ":" not in arg and "\\" not in arg
+            and all(segment and segment != ".." and re.fullmatch(r"[A-Za-z0-9_.+-]+", segment) for segment in segments)
+            and not _names_device(arg, "/\\:="))
 
 
 def _check_argument(word: str, windows: bool) -> bool:
@@ -310,9 +341,14 @@ def oracle_allows(command: str, writable: bool) -> bool:
     return all(_classify(words, writable, windows=index > 0) for index, words in enumerate(readings))
 
 
+def _patterns(writable: bool) -> list[re.Pattern[str]]:
+    """The ask's allow rules for a workspace holding the packages in PACKAGES (#676)."""
+    rules = json.loads(ag_module._permission_json(writable=writable, web=False, packages=PACKAGES))["permissions"]["allow"]
+    return [re.compile(rule[len("command(regex:"):-1]) for rule in rules]
+
+
 def _regex_allows(command: str, writable: bool) -> bool:
-    patterns = _ag_command_patterns(AgSpec().argv(None, None, "x", writable=writable))
-    return any(pattern.fullmatch(command) for pattern in patterns)
+    return any(pattern.fullmatch(command) for pattern in _patterns(writable))
 
 
 GRANTED = (
@@ -375,6 +411,19 @@ GRANTED_WRITABLE = (
     "python -m pytest -c pytest.ini", "python -m pytest -qc x.ini", "python -m pytest tests/x.py::CON",
     "python -m pytest -rsxX", "python -m pytest -W error::DeprecationWarning", "python -m pytest /x/y.py",
     "python -m pytest --",
+    # #676: workspace packages and relative scripts
+    "python -m peerhub profile check", "python -m peerhub", "python -m peerhub.extensions.ask --x", "python -m tools.probe -q",
+    "python tools/probe.py", "python x.py -q", "python tests/helpers/run_it.py arg", "python ./x.py", "python pkg/console.py",
+)
+DENIED_PYTHON = (
+    "python -m os", "python -m peerhubx", "python -m peerhub.", "python -m peerhub..x", "python -m json.tool", "python -m pip install x",
+    "python -c pass", "python -c x.py", "python -c", "python -m peerhub.con.x", "python -m tools.nul",
+    "python ../x.py", "python /x.py", "python C:/x.py", "python C:x.py", r"python ..\x.py", r"python tools\x.py",
+    "python ~/x.py", "python @x.py", "python -x.py", "python --x.py", "python x.py; calc", "python x.py && calc",
+    "python x.py | calc", "python x.py > out", "python x.py $(calc)", "python x.py `calc`", "python x.py %X%",
+    "python x.py ../y", "python x.py /etc/passwd", 'python "x.py"', "python 'x.py'", "python x.py \"a\"",
+    "python con.py", "python NUL.py", "python tools/aux.py", "python COM1.txt.py", "python lpt\u00b2.py", "python x.txt",
+    "python x.py -cCON", "python //./pipe/x.py", "python x.py\nwhoami", "python a/../x.py", "python . x.py",
 )
 
 
@@ -389,6 +438,21 @@ def test_granted_check_commands_pass_the_tokenizer_oracle(command):
     assert _regex_allows(command, True) and oracle_allows(command, True), command
 
 
+@pytest.mark.parametrize("command", DENIED_PYTHON)
+def test_python_grant_denials_hold_in_both_modes(command):
+    for writable in (False, True):
+        assert not _regex_allows(command, writable), command
+        # The oracle sees through quotes (`"x.py"` is the word x.py), so only the regex must deny quoted words.
+        assert '"' in command or "'" in command or not oracle_allows(command, writable), command
+
+
+def test_python_grant_is_writable_only_and_needs_discovered_packages():
+    assert not _regex_allows("python tools/x.py", False) and not _regex_allows("python -m peerhub x", False)
+    assert _regex_allows("python tools/x.py", True)
+    rules = json.loads(ag_module._permission_json(writable=True, web=False))["permissions"]["allow"]
+    assert not any(re.fullmatch(rule[len("command(regex:"):-1], "python -m peerhub") for rule in rules)
+
+
 @pytest.mark.parametrize("command", DENIED)
 def test_bypass_corpus_is_outside_the_grant(command):
     assert not _regex_allows(command, False) and not oracle_allows(command, False), command
@@ -400,6 +464,8 @@ def test_check_command_bypasses_are_outside_the_writable_grant(command):
 
 
 _HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -m pytest",
+          "python tools/x.py", "python x.py", "python -m peerhub", "python -m peerhub.cli", "python -m tools.x", "python",
+          "python -m", "python -c", "python ../x.py", "python -m os",
           "git diff --no-ext-diff --no-textconv", "git show --no-ext-diff --no-textconv")
 _FRAGMENTS = (
     "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",
@@ -417,7 +483,7 @@ _FOCUSED = ("-e", "-g", "--include", '"', '""', "-", ".", ":", "a", " ", "\\", "
 def test_every_regex_grant_passes_the_tokenizer_oracle(writable, fragments, length):
     """Differential fuzz: the regex must never grant a command the token-level oracle denies."""
     rng = random.Random(789)
-    patterns = _ag_command_patterns(AgSpec().argv(None, None, "x", writable=writable))
+    patterns = _patterns(writable)
     escapes = []
     for _ in range(50_000):
         words = ["".join(rng.choices(fragments, k=rng.randint(1, length))) for _ in range(rng.randint(0, 5))]

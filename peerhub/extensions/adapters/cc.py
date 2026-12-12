@@ -9,6 +9,7 @@ from peerhub.extensions.adapters.cc_instructions import prepare_capture
 from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.python_grant import DEVICE_NAMES, case_variants, workspace_packages
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
 from peerhub.extensions.adapters.telemetry import cc_main_event
 
@@ -108,14 +109,52 @@ _BASH_READ_ONLY_DENIES = (
 )
 
 
-def permission_settings(*, writable: bool) -> dict[str, Any]:
+# #676: writable asks run `python -m <workspace package>` and `python <relative script>.py`. A glob cannot say "does
+# not start with a dash", so the script rules enumerate the first character of the path (never `-`, `/`, `~` or a
+# backslash), which keeps `python -m <other module>` and `python -c` out; deny rules then close every other option
+# letter and glued `-m<module>`. Quotes, absolute paths, `..` and drive prefixes are already in _BASH_DENIES.
+_SCRIPT_FIRST = ascii_letters + "0123456789_."
+_PYTHON_OPTION_LETTERS = tuple(letter for letter in ascii_letters + "0123456789" if letter != "m")
+_MODULE_CHARS = ascii_letters + "0123456789_."
+_DEVICE_PATTERNS = tuple(
+    f"python {prefix}{variant}{tail}"
+    for name in DEVICE_NAMES for variant in case_variants(name)
+    for prefix in ("", "*/") for tail in (".*", " *")  # bare `python con` matches no allow rule (needs `.py`)
+)
+_BASH_PYTHON_WRITABLE_DENIES = (
+    "python --*", "python -",
+    # Claude splits compound commands itself; these keep a script's line a single plain command regardless.
+    *(f"python *{char}*" for char in ("|", ";", "&", "<", ">", "\n", "\r", "(", ")")),
+    *(f"python -{letter}*" for letter in _PYTHON_OPTION_LETTERS),
+    *(f"python -m{char}*" for char in _MODULE_CHARS),
+    # A drive-relative script path (`python C:x.py`) has only one space, which the ` C:**` denies above need two for.
+    # `**`, not `*`: a terminal `:*` is the legacy prefix form and would read as the command `python C`.
+    *(f"python {letter}:**" for letter in ascii_letters),
+    *_DEVICE_PATTERNS,
+)
+
+
+def _python_writable_allows(packages: tuple[str, ...]) -> list[str]:
+    allow = [rule for char in _SCRIPT_FIRST for rule in (f"Bash(python {char}*.py)", f"Bash(python {char}*.py *)")]
+    for package in packages:
+        allow += [f"Bash(python -m {package}:*)", f"Bash(python -m {package}.*)"]
+    return allow
+
+
+def permission_settings(*, writable: bool, packages: tuple[str, ...] = ()) -> dict[str, Any]:
     """The per-ask Bash grant and its denies as Claude Code settings. #786: they travel in a `--settings` file
-    because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit."""
+    because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
+    `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks."""
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
+    else:
+        deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_WRITABLE_DENIES]
     commands = (*_BASH_COMMANDS, *_BASH_WRITABLE_COMMANDS) if writable else _BASH_COMMANDS
-    return {"permissions": {"allow": [f"Bash({command}:*)" for command in commands], "deny": deny}}
+    allow = [f"Bash({command}:*)" for command in commands]
+    if writable:
+        allow += _python_writable_allows(packages)
+    return {"permissions": {"allow": allow, "deny": deny}}
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -180,8 +219,8 @@ class CcSpec(ProviderSpec):
                                     *, resumed: bool, settings: Mapping[str, Any] | None = None) -> InstructionCapture | None:
         return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings)
 
-    def launch_settings(self, *, writable: bool) -> dict[str, Any] | None:
-        return permission_settings(writable=writable)
+    def launch_settings(self, *, writable: bool, workspace: str | Path | None = None) -> dict[str, Any] | None:
+        return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else ())
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:

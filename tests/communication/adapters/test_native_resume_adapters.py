@@ -16,6 +16,7 @@ from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.cc import HEADLESS_NOTE, CcSpec
 from peerhub.extensions.adapters.cx import CxSpec
+from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
@@ -140,11 +141,37 @@ CC_READ_ONLY_DENY = [
 ]
 
 
-def cc_settings(*, writable: bool) -> dict:
+_CC_SCRIPT_FIRST = ascii_letters + "0123456789_."
+_CC_DEVICES = ("con", "prn", "aux", "nul", *(f"{stem}{n}" for stem in ("com", "lpt") for n in "123456789"))
+
+
+def _case_spellings(name: str) -> list[str]:
+    spellings = [""]
+    for char in name:
+        spellings = [s + c for s in spellings for c in dict.fromkeys((char.lower(), char.upper()))]
+    return spellings
+
+
+# #676: writable asks run their own relative scripts and workspace packages; no other python option or module.
+CC_PYTHON_ALLOW = [rule for c in _CC_SCRIPT_FIRST for rule in (f"Bash(python {c}*.py)", f"Bash(python {c}*.py *)")]
+CC_PYTHON_DENY = [
+    "Bash(python --*)", "Bash(python -)",
+    *(f"Bash(python *{c}*)" for c in ("|", ";", "&", "<", ">", "\n", "\r", "(", ")")),
+    *(f"Bash(python -{c}*)" for c in ascii_letters + "0123456789" if c != "m"),
+    *(f"Bash(python -m{c}*)" for c in ascii_letters + "0123456789_."),
+    *(f"Bash(python {c}:**)" for c in ascii_letters),  # not `:*`, Claude's legacy prefix form (`python C`)
+    *(f"Bash(python {prefix}{s}{tail})" for name in _CC_DEVICES for s in _case_spellings(name)
+      for prefix in ("", "*/") for tail in (".*", " *")),
+]
+
+
+def cc_settings(*, writable: bool, packages: tuple[str, ...] = ()) -> dict:
     """The golden per-ask cc settings file content."""
-    deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *([] if writable else CC_READ_ONLY_DENY)]
+    deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *(CC_PYTHON_DENY if writable else CC_READ_ONLY_DENY)]
     # #980: headless mv needs an allow rule, so writable asks get a git mv grant under the same path denies.
-    allow = [*CC_ALLOW, "Bash(git mv:*)"] if writable else CC_ALLOW
+    allow = [*CC_ALLOW, "Bash(git mv:*)", *CC_PYTHON_ALLOW] if writable else CC_ALLOW
+    if writable:
+        allow += [rule for package in packages for rule in (f"Bash(python -m {package}:*)", f"Bash(python -m {package}.*)")]
     return {"permissions": {"allow": allow, "deny": deny}}
 
 
@@ -166,8 +193,8 @@ def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     assert spec.launch_settings(writable=writable) == cc_settings(writable=writable)
 
 
-def _cc_grant_allows(command: str, *, writable: bool) -> bool:
-    settings = CcSpec().launch_settings(writable=writable)
+def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
+    settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
     assert settings is not None
     permissions = settings["permissions"]
     allow_rules, deny_rules = permissions["allow"], permissions["deny"]
@@ -232,6 +259,50 @@ def test_cc_writable_grant_allows_workspace_git_mv(command):
 ])
 def test_cc_writable_grant_denies_nonlocal_moves(command):
     assert not _cc_grant_allows(command, writable=True)
+
+
+def _python_workspace(tmp_path):
+    for name in ("peerhub", "tools", "json", "pytest", "con", "_hidden"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").write_text("")
+    (tmp_path / "docs").mkdir()  # no __init__.py: not a package
+    (tmp_path / "not-ident").mkdir()
+    (tmp_path / "not-ident" / "__init__.py").write_text("")
+    return tmp_path
+
+
+def test_cc_discovers_workspace_packages_only_for_writable_asks(tmp_path):
+    workspace = _python_workspace(tmp_path)
+    assert workspace_packages(workspace) == ("peerhub", "tools")
+    assert CcSpec().launch_settings(writable=True, workspace=workspace) == cc_settings(
+        writable=True, packages=("peerhub", "tools"))
+    assert CcSpec().launch_settings(writable=False, workspace=workspace) == cc_settings(writable=False)
+
+
+@pytest.mark.parametrize("command", [
+    "python -m peerhub profile check", "python -m peerhub", "python -m peerhub.extensions.ask --x", "python -m tools.probe",
+    "python tools/probe.py", "python probe.py -q", "python ./probe.py", "python tests/helpers/run_it.py arg",
+])
+def test_cc_writable_python_grant_allows_workspace_packages_and_relative_scripts(command, tmp_path):
+    workspace = _python_workspace(tmp_path)
+    assert _cc_grant_allows(command, writable=True, workspace=workspace)
+    assert not _cc_grant_allows(command, writable=False, workspace=workspace)
+
+
+@pytest.mark.parametrize("command", [
+    "python -m os", "python -m json.tool", "python -m pip install x", "python -m peerhubx", "python -mos", "python -mpeerhub",
+    "python -m docs", "python -m con", "python -c pass", "python -c x.py", "python -i x.py", "python -W error x.py",
+    "python --version", "python -", "python -u x.py", "python -X dev x.py",
+    "python ../x.py", "python /x.py", "python C:/x.py", "python C:x.py", r"python ..\x.py", r"python tools\x.py",
+    "python ~/x.py", "python $HOME/x.py", 'python "x.py"', "python 'x.py'", "python x.py ../y", "python x.py /etc/passwd",
+    "python x.py; echo x.py", "python x.py && echo x.py", "python x.py | cat x.py", "python x.py > out.py", "python x.py < in.py",
+    "python x.py\nwhoami x.py", "python con.py", "python NUL.py", "python Nul.txt.py", "python tools/aux.py", "python COM1.py",
+    "python x/lpt9.py arg", "python lpt9", "python a/../x.py",
+])
+def test_cc_writable_python_grant_denials(command, tmp_path):
+    workspace = _python_workspace(tmp_path)
+    for writable in (False, True):
+        assert not _cc_grant_allows(command, writable=writable, workspace=workspace), command
 
 
 def test_cc_child_env_pins_git_display_settings():

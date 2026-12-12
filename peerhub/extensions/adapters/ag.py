@@ -16,6 +16,7 @@ from typing import Any, NamedTuple, cast
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
+from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
@@ -186,11 +187,32 @@ _READ_ONLY_COMMAND_RULES = (
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
 )
-_WRITABLE_COMMAND_RULES = (
-    # Both checks use the same argument pattern.
-    f"command(regex:^python -m ({'|'.join(command.rpartition(' ')[2] for command in _CHECK_COMMANDS)}){_COMMAND_ARGS}$)",
-    *_READ_ONLY_COMMAND_RULES,
-)
+# #676: a writable ask also runs its own scripts (`python tools/x.py`, a relative path of safe runs, never absolute,
+# `..` or a device name) and `python -m <workspace package>[.sub]*`, under the same argument grammar. No `python -c`.
+# Script and module arguments are stricter than pytest's: bare words only (no quotes), and relative paths with no
+# leading `/`, drive, `..` or device name (`_relative_path`). Short options follow pytest's cluster rule, so `-c` and
+# `-p` only end a cluster; long options take `=` and a relative word.
+_SCRIPT_ARG = (f"-[abd-oq-zABD-OQ-Z0-9_]*[a-zA-Z0-9_]?|--[a-zA-Z][a-zA-Z0-9-]*(={_relative_path()})?|{_relative_path()}")
+_SCRIPT_ARGS = rf"( +({_SCRIPT_ARG}))* *"
+_PYTHON_SCRIPT_RULE = f"command(regex:^python (\\./)?({_SAFE_RUN}/)*{_SAFE_RUN}\\.py{_SCRIPT_ARGS}$)"
+
+
+def _python_module_rule(packages: tuple[str, ...]) -> str:
+    names = "|".join(re.escape(package) for package in packages)
+    return f"command(regex:^python -m ({names})(\\.{_SAFE_RUN})*{_SCRIPT_ARGS}$)"
+
+
+def _writable_command_rules(packages: tuple[str, ...] = ()) -> tuple[str, ...]:
+    return (
+        # Both checks use the same argument pattern.
+        f"command(regex:^python -m ({'|'.join(command.rpartition(' ')[2] for command in _CHECK_COMMANDS)}){_COMMAND_ARGS}$)",
+        _PYTHON_SCRIPT_RULE,
+        *((_python_module_rule(packages),) if packages else ()),
+        *_READ_ONLY_COMMAND_RULES,
+    )
+
+
+_WRITABLE_COMMAND_RULES = _writable_command_rules()
 _READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                     for rule in _READ_ONLY_COMMAND_RULES)
 _WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
@@ -253,8 +275,8 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def _permission_json(*, writable: bool, web: bool) -> str:
-    allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = ()) -> str:
+    allow = [*(_writable_command_rules(packages) if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
     permissions = {"allow": allow}
     if deny := _user_deny_rules(_user_settings_path()):
         permissions["deny"] = deny
@@ -271,7 +293,7 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None]) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web)
+    content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else ())
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
     except (OSError, RuntimeError) as exc:

@@ -50,6 +50,9 @@ agy 1.5.25.
 ## cc (Claude Code)
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
+Writable asks add `python -m <workspace package>` and `python <relative path>.py` (the rules list the first
+character of the path, never `-`, so `python -c` and other modules stay out; further denies cover `python -<letter>`,
+`-m<module>`, `| ; & < >`, and device names in any case).
 The grant covers `python -m pytest`, `python -m pyright`,
 `git status|ls-files|grep`, `git diff|log|show --no-ext-diff --no-textconv`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
@@ -86,6 +89,11 @@ Keep inherited permissions narrow because they can independently allow commands.
 
 Read-only cc asks may execute repository tests. The owner recorded an exception on
 2026-12-08 for writable ag and cc asks to edit and run pytest without an OS sandbox.
+The exception extends (#676) to `python -m <top-level workspace package>[.sub]*` and `python <relative path>.py` in writable
+cc and ag asks: a writable peer can already edit `conftest.py` and run pytest, so this adds no capability. Packages are the
+workspace root's directories with an `__init__.py` (identifier names, no link, no stdlib or device name), read when the ask
+launches. There is still no `python -c`, no other module and no absolute, `..`, drive or device path; the network, push and
+outside-write limits stay policy, not enforcement. Read-only asks are unchanged.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,
@@ -146,7 +154,8 @@ and `pol` are denied too. Git revision expressions such as `main..CON` are not c
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -m pytest` and `python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
+`python -m pytest` and `python -m pyright`, plus `python -m <workspace package>[.sub]*` and `python <relative>.py`
+(#676; the path is a run of letters, digits and `_` per segment, never a device name, and the same argument grammar follows). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
