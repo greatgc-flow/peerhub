@@ -1273,11 +1273,14 @@ def _command_denial_events(command: str) -> list[dict]:
 
 
 @pytest.mark.parametrize(("command", "writable", "reason"), [
-    ("gh issue view 1", True, "outside the writable grant"),
+    ("gh pr create", True, "outside the writable grant"),
+    ("gh issue view 1", True, "user deny rule or unknown"),  # #676: gh read is granted
+    ("gh issue view 1", False, "user deny rule or unknown"),
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
-    ("python -m pytest --version", False, "outside the read-only grant"),
+    ("python -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
+    ("python -m pyright", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
@@ -1332,13 +1335,13 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
 
 @TRANSPORTS
 def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tmp_path, monkeypatch, capsys, stream):
-    stdout = _stdout(_command_denial_events("gh issue view 1"), stream)
+    stdout = _stdout(_command_denial_events("gh pr create"), stream)
     code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream)
     replay_code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream, "--request-id", out["request_id"])
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, stdout, stream)
     assert main([*argv, "--writable", "--receipt-only", "--request-id", out["request_id"]]) == 1
     receipt = json.loads(capsys.readouterr().out)["rows"][0]
-    detail = ("gh issue view 1 (outside the writable grant)" if stream
+    detail = ("gh pr create (outside the writable grant)" if stream
               else "command text unavailable (user deny rule or unknown)")
     assert receipt["ag_command_denial"] == detail
     assert kit.launches == 1

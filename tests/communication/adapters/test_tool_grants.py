@@ -89,17 +89,27 @@ def test_ag_writable_command_grant():
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
-    test_commands = ("python -m pytest --version", "python -m pyright peerhub",
-                     'python -m pytest "tests/x.py::test_a[b-c]" -q')
-    for writable, mode, rule_count in ((True, "accept-edits", 4), (False, "plan", 3)):
+    # #676: pytest and gh read are granted in both modes; pyright only when writable.
+    commands += ("python -m pytest --version", 'python -m pytest "tests/x.py::test_a[b-c]" -q',
+                 "python -m pytest -q -p no:cacheprovider tests/x.py",
+                 "gh issue view 676", "gh issue list --state open --limit 5", "gh pr view 12 --comments",
+                 "gh pr list -R owner/repo", "gh pr diff 12 --name-only", "gh pr checks 12", "gh run view 99 --log-failed",
+                 "gh run list --json status", 'gh pr view 12 --json "title,state"')
+    writable_only = ("python -m pyright peerhub",)
+    for writable, mode, rule_count in ((True, "accept-edits", 6), (False, "plan", 5)):
         for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
             assert argv[argv.index("--mode") + 1] == mode
             patterns = _ag_command_patterns(argv)
             assert len(patterns) == rule_count
-            _assert_ag_command_grant(argv, commands + (test_commands if writable else ()))
-            denied = ("gh pr create", "gh --version; x", "gh api", "gh --version extra")
+            _assert_ag_command_grant(argv, commands + (writable_only if writable else ()))
+            denied = ("gh pr create", "gh --version; x", "gh api", "gh --version extra", "gh pr view 1 --web",
+                      "gh pr checks 1 --watch", "gh pr merge 1", "gh issue comment 1", "gh run download 1",
+                      "gh run rerun 1", "gh api repos/o/r", "gh pr view 1 --jq .x", "gh issue list --repo ../x",
+                      "gh pr view 1; x", "gh pr view $(x)", "gh pr view 1 | cat", "gh pr view 1 > out",
+                      'gh pr view 1 --json "a;b"', "gh pr view 1 --json a,b", "gh issue diff 1", "gh run diff 1",
+                      "gh pr checkout 1", "python -c pass", "python -m pytest; calc", "python -m pip install x")
             if not writable:
-                denied += test_commands
+                denied += writable_only
             assert all(not pattern.fullmatch(command) for pattern in patterns for command in denied)
 
 
@@ -197,7 +207,7 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                     "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y", 'rg -F "--pre text" file',
                     'rg --"files" -g x --pre=y', 'rg --files -g "x y"',
                     'rg --files -g "!V!"',
-                    "git diff \"--output=out\"", "gh pr view", "curl --version",
+                    "git diff \"--output=out\"", "gh pr", "curl --version",
                     # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
                     'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
                     'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc',
