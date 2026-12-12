@@ -96,22 +96,13 @@ evaluates the parts of a compound Bash command separately.
 Inspect `denied_actions` for the rejected command (redacted to 120 characters). Match the intended command in
 your settings, such as `Bash(peerhub --version)`. Check the exact form the peer attempted before changing a rule.
 
-For additional local rules, `cc_allow_rules=absent` means the worker's
-local rules file was missing at launch preflight. `unchecked` covers existing
-files and cases where PeerHub could not determine whether the file was missing.
-A `denied_empty` result with `next_action=copy_cc_rules` gives the primary
-checkout's file as `rules_source` and the worker's file as `rules_target`.
-Inspect the primary checkout's rules and approve them for the worker's grant.
-Set `$mainRoot` and `$laneRoot` to those checkout roots and confirm the destination
-is absent before running these PowerShell commands:
-
-```powershell
-New-Item -ItemType Directory -Force (Join-Path $laneRoot .claude)
-Copy-Item -LiteralPath (Join-Path $mainRoot .claude/settings.local.json) -Destination (Join-Path $laneRoot .claude/settings.local.json) -ErrorAction Stop
-```
-
-Leave existing lane-local settings under operator control. After copying the
-approved file, resume the stream with a new ask.
+`cc_local_settings=absent` means only that the worker's optional
+`.claude/settings.local.json` was missing at launch preflight; it does not mean the
+per-ask grant was missing, because PeerHub always sends that grant. `unchecked` covers
+existing files and cases where PeerHub could not determine whether the file was missing.
+A `denied_empty` result no longer carries a copy recipe (the former `copy_cc_rules`
+action and `rules_source`/`rules_target` fields were removed, #676): widen the grant or
+rephrase the ask instead. Leave lane-local settings under operator control.
 
 Prefix rules do not match a command that starts with an environment assignment
 (`PYTHONPATH=src python -m pytest ...`), and a PowerShell `$env:` edit is refused.

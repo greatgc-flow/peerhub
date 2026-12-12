@@ -376,8 +376,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         if args.expect_paths and breach.get("status") == "observed" and type(count) is int and count > 0:
             detail += f" breach={count}"
         status = failure if failure == "response_output_failed" else result.get("status") or "error"
-        if (rules := result.get("cc_allow_rules")) is not None:
-            detail += f" cc_allow_rules={value(rules)}"
+        if (rules := result.get("cc_local_settings")) is not None:
+            detail += f" cc_local_settings={value(rules)}"
         if (denial := result.get("ag_command_denial")) is not None:
             detail += f" ag_command_denial={value(denial)}"
         if timing is not None:
@@ -396,7 +396,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "ms": elapsed_ms,
               "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
-              "denied": ",".join(result.get("denied_actions") or []) or None, "cc_allow_rules": result.get("cc_allow_rules"),
+              "denied": ",".join(result.get("denied_actions") or []) or None, "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
               "next": hint, "model": model}
@@ -806,9 +806,6 @@ def run_ask(args: argparse.Namespace) -> int:
         stream = result.get("stream_id") or args.stream_id
         if isinstance(stream, str):
             action_hint = incomplete_hint(args.peer, stream)
-    if (facts["class"] == "tool_denied" and result.get("next_action") == "copy_cc_rules"
-            and isinstance(source := result.get("rules_source"), str) and isinstance(target := result.get("rules_target"), str)):
-        action_hint = f"copy_cc_rules | Copy {source!r} to {target!r}, then retry manually"
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
 

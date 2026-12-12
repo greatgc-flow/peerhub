@@ -1088,14 +1088,16 @@ def test_cc_cx_stdin_bytes_argv_and_metadata_are_unchanged(kit, monkeypatch, kin
     meta = target.execution_metadata()
     assert list(meta) == ["launch_options"]  # no ag transport keys for cc/cx
     assert _drain(target, prompt)[-1][1]["response"] == "OK"
-    assert bytes(written) == prompt.encode("utf-8")
+    # #676: cc and cx prompts now lead with the read-only TOOLS line; the body bytes follow unchanged.
+    delivered = f"TOOLS: {SPECS[kind].brief_tools_for(writable=False)}\n\n" + prompt
+    assert bytes(written) == delivered.encode("utf-8")
     (launch,) = _lines(kit.launch_log)
     argv = launch["argv"]
     if kind == "cc":
         assert argv[0] == "--settings"
         assert Path(argv[1]).name == "settings.json"
         argv = argv[2:]
-    assert argv == SPECS[kind].argv(None, None, prompt, False, None, options=set(meta["launch_options"]))
+    assert argv == SPECS[kind].argv(None, None, delivered, False, None, options=set(meta["launch_options"]))
     assert kit.probes == []
 
 

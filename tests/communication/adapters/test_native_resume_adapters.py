@@ -487,7 +487,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
-    prompt = f"TOOLS: {spec.brief_tools_for(writable=True)}\n\nquestion" if kind == "ag" else "question"
+    prompt = f"TOOLS: {spec.brief_tools_for(writable=(kind == 'ag'))}\n\nquestion"  # #676: every peer sees its grant
 
     def launched(index=-1):
         argv = invocations[index][0]
@@ -507,7 +507,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert resumed == expected
     assert launched() == [*prefix, *spec.argv(
         None, None, prompt, writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
-    assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
+    assert invocations[-1][1]["stdin"] == (None if kind == "ag" else prompt.encode())
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
     assert launched() == launched(0)
