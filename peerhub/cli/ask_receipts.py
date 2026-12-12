@@ -14,7 +14,7 @@ _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
-    "worker_exit", "receipt_truncated",
+    "worker_exit", "receipt_truncated", "execpolicy_rules",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -62,6 +62,9 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         }
         if reason_action == "inspect_output" and row.get("reason") in (None, "uncertain"):
             row["reason"] = reason
+    rules = result.get("execpolicy_rules")
+    if isinstance(rules, dict) and isinstance(status := cast(dict[str, object], rules).get("status"), str):
+        row["execpolicy_rules"] = status  # #978: "kept" means the ask ran with the owner's Codex rules applied
     denial = result.get("ag_command_denial")
     if row["status"] == "denied_empty" and isinstance(denial, str):
         row["ag_command_denial"] = denial

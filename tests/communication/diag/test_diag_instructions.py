@@ -136,6 +136,17 @@ def test_cx_handshake_and_wire_failures(monkeypatch, reply, state, reason):
     assert server.release.is_set()
 
 
+def test_cx_discovery_never_starts_a_turn_or_command(monkeypatch):
+    # #978: execpolicy rules gate command execution inside a turn; discovery must never reach one.
+    server = FakeAppServer({"result": {"instructionSources": [str(AGENTS)]}})
+    monkeypatch.setattr(diag, "_spawn_cx", lambda *args: server)
+    monkeypatch.setattr(diag, "_finish_cx", lambda proc: proc.release.set())
+    assert diag.collect_cx(["fake-codex"], CWD, {"CODEX_HOME": str(HOME)}, clock=lambda: 100).confidence == "exact"
+    methods = [request["method"] for request in server.requests]
+    assert methods == ["initialize", "initialized", "thread/start"]
+    assert not any(method.startswith(("turn/", "command/")) or "exec" in method.lower() for method in methods)
+
+
 def test_cx_preserves_wire_order_and_timeout_releases_transport(monkeypatch):
     paths = [HOME / ".codex" / "AGENTS.md", AGENTS, CWD / "AGENTS.md"]
     server = FakeAppServer({"result": {"instructionSources": list(map(str, paths))}})

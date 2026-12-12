@@ -380,8 +380,10 @@ def test_cc_brief_names_command_grant_classes() -> None:
 @pytest.mark.parametrize("model,effort", [(None, None), ("m-test", "high")])
 def test_cx_fresh_and_resume_argv(writable, model, effort):
     spec = CxSpec()
-    common = ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
+    common = ["--ignore-rules"]  # #978: user/project execpolicy rules never load
+    common += ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
     common += [
+        "-c", 'web_search="disabled"',  # #978: no web grant -> no search tool (Codex default is "cached")
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ]
@@ -391,6 +393,10 @@ def test_cx_fresh_and_resume_argv(writable, model, effort):
     sandbox = "workspace-write" if writable else "read-only"
     assert resumed == ["exec", "resume", "opaque.A_1:-", "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"'] + common
     assert "-s" not in resumed and "latest" not in resumed and "--last" not in resumed
+    for granted in (spec.argv(model, effort, "q", writable, web=True),
+                    spec.argv(model, effort, "q", writable, "opaque.A_1:-", web=True)):
+        assert "--ignore-rules" in granted
+        assert 'web_search="live"' in granted and 'web_search="disabled"' not in granted
 
 
 @pytest.mark.parametrize("writable", [False, True])

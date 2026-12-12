@@ -17,6 +17,7 @@ from peerhub.core.text import one_line_cause, strip_terminal_controls
 from peerhub.extensions.adapters.common import (
     classify_refusal_text, executable_fingerprint, launch_environment, run_version_probe,
 )
+from peerhub.extensions.adapters.cx_rules import RulesRefusal, ignore_rules_args
 from peerhub.extensions.adapters.process import run_bounded
 from peerhub.extensions.adapters.profiles import enabled_launch_options, list_profiles
 from peerhub.extensions.adapters.registry import SPECS
@@ -157,7 +158,12 @@ def _codex_selection(thread: str) -> tuple[str | None, str | None]:
 
 
 def ping_cx(model: str, effort: str | None, cwd: Path, command: list[str], options: frozenset[str]) -> Observation:
-    argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only"]
+    try:  # #978: same guard as cx asks; refuses before launch when ignoring rules would drop a non-allow rule
+        rules = ignore_rules_args(cwd, os.environ)
+    except RulesRefusal as exc:
+        return Observation(cause=str(exc))
+    argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only", *rules,
+            "-c", 'web_search="disabled"']  # #978: no web tool
     if effort:
         argv += ["-c", f"model_reasoning_effort={effort}"]
     proc, timed_out = _turn("cx", command, [*argv, PROMPT], cwd, options)

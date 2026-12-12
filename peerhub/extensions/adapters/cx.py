@@ -9,7 +9,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
 from pathlib import Path
@@ -17,6 +17,9 @@ from typing import Any, cast
 from uuid import uuid4
 
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
+from peerhub.extensions.adapters.cx_rules import (
+    KEEP_RULES_CHAIN_REFUSAL, KEEP_RULES_ENV, KEEP_RULES_OPTION, execpolicy_guard, keep_rules,
+)
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
@@ -334,6 +337,21 @@ class CxSpec(ProviderSpec):
             reason = "allocation_failed" if scratch is None else "restricted_token_access"
             return roots, None, reason, allocation
 
+    def execpolicy_options(self, workspace: str, env: Mapping[str, str], *,
+                           chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
+        """Per-ask options and receipt evidence for rule handling (#978).
+
+        Raises RulesRefusal (a ValueError) when `--ignore-rules` would drop a non-allow rule, or when the keep-rules
+        opt-out is set for a chain (keep-rules is single-ask only, so a chain's preflight and delivered argv match).
+        """
+        if execpolicy_guard(Path(workspace), env, chain=chain):
+            return frozenset({KEEP_RULES_OPTION}), {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
+        return frozenset(), {}
+
+    def chain_execpolicy_refusal(self, env: Mapping[str, str]) -> str | None:
+        """Why a chain cannot be bound under this environment's rule handling, if it cannot (#978)."""
+        return KEEP_RULES_CHAIN_REFUSAL if keep_rules(env) else None
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
@@ -343,6 +361,10 @@ class CxSpec(ProviderSpec):
             a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
         else:
             a = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
+        # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them unless
+        # the owner opted out (execpolicy_options refuses the ask when ignoring them would drop a deny rule).
+        if KEEP_RULES_OPTION not in options:
+            a.append("--ignore-rules")
         if model:
             a += ["-m", model]
         if effort:
@@ -353,8 +375,8 @@ class CxSpec(ProviderSpec):
             else:
                 for directory in add_dirs:
                     a += ["--add-dir", directory]
-        if web:
-            a += ["-c", 'web_search="live"']
+        # Codex defaults web_search to "cached"; without a web grant the search tool must be off (#978).
+        a += ["-c", 'web_search="live"' if web else 'web_search="disabled"']
         return [*a, *self.model_turn_args(options), "--json", "-"]
 
     def enforces_read_only(self, argv: list[str]) -> bool:

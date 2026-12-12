@@ -326,7 +326,13 @@ class CliRuntimeTarget:
         if (self._writable or self.add_dirs or not self._spec.chain_launch_args or self._spec.workspace_access == "none"
                 or self._spec.read_only_isolation != "os_sandbox" or not self._spec.enforces_read_only(argv)):
             raise PrespawnError("chain requires an OS-enforced read-only invocation without extra roots")
-        flags = (*self._spec.launch_prefix(options=self._launch_options), *self._spec.chain_launch_args, *argv)
+        # #978: a per-ask rule opt-out would make delivered argv differ from this frozen binding; refuse it here.
+        chain_refusal = getattr(self._spec, "chain_execpolicy_refusal", None)
+        if chain_refusal is not None:
+            env = self._child_env if self._child_env is not None else {**self._parent_env, **self._env_extra}
+            if reason := chain_refusal(env):
+                raise PrespawnError(reason)
+        flags =(*self._spec.launch_prefix(options=self._launch_options), *self._spec.chain_launch_args, *argv)
         return (self.runtime_kind, str(Path(self._workspace).resolve(strict=True)), self._profile, self.binding(),
                 self.fingerprint(), hashlib.sha256(json.dumps(flags).encode("ascii")).hexdigest())
 
@@ -439,6 +445,19 @@ class CliRuntimeTarget:
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
+        # #978: a spec may refuse before launch (ValueError) or add per-turn options, with receipt evidence.
+        turn_options = self._launch_options
+        rules_evidence: dict[str, str] = {}
+        execpolicy_options = getattr(self._spec, "execpolicy_options", None)
+        if execpolicy_options is not None:
+            try:
+                extra, rules_evidence = execpolicy_options(self._workspace, peer_env,
+                                                           chain=self._chain_workspace is not None)
+            except ValueError as e:
+                raise PrespawnError(self._san.clean(str(e))) from e  # untruncated: it names the file and the opt-out
+            turn_options = turn_options | extra
+            if rules_evidence:
+                self._note("execpolicy_rules", **rules_evidence)
         invocation = ExitStack()
         capture = None
         proc: BoundedProcess | None = None
@@ -476,7 +495,7 @@ class CliRuntimeTarget:
                 stdin_payload = ag.encode_user_line(prompt) if stream else None
             else:
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
-                                                options=self._launch_options, add_dirs=roots, web=web)]
+                                                options=turn_options, add_dirs=roots, web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
                 if structured:
                     argv, structured = self._attach_schema(invocation, base, argv)
@@ -775,6 +794,8 @@ class CliRuntimeTarget:
         }
         if scratch_evidence:
             payload["test_scratch"] = scratch_evidence
+        if rules_evidence:
+            payload["execpolicy_rules"] = rules_evidence
         if self._account is not None:
             payload["env_scrubbed"] = list(self.env_scrubbed)
         if not cleaned_response.strip():

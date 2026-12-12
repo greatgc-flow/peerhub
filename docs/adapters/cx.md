@@ -46,12 +46,40 @@ resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
 See [tool permissions and web access](../permissions.md#web-access).
 
+### Execpolicy rules
+
+Asks (`exec` and `exec resume`), `tools/model_ping.py` and `tools/cli_option_probe.py` pass `--ignore-rules`, so
+user and project execpolicy `.rules` files never load: a Codex `allow` rule would
+run its command outside the sandbox without asking (#978). The fixed operations
+(quota, account, model catalog, update checks and the Windows scratch probe) do
+not get the flag: the model chooses no commands there, so no rule can act.
+Instruction discovery (`diag instructions`) only starts an ephemeral app-server
+thread and never starts a turn, so rules cannot act there either.
+
+Because `--ignore-rules` also drops `forbidden` and `prompt` rules, PeerHub scans
+before every one of those launches: `$CODEX_HOME/rules/*.rules` (else
+`~/.codex/rules`; a relative `CODEX_HOME` resolves against the ask workspace, as
+the child sees it) and `.codex/rules/*.rules` in the workspace and each parent
+folder. A file passes only when every `decision` in it is the plain literal
+`decision="allow"` (or `'allow'`); a rule with no `decision` is an allow. Any
+other value, a computed, parenthesised or concatenated value, a positional
+decision, `*`/`**` unpacking, an aliased `prefix_rule`, `load()`, or content that
+does not parse refuses the launch and names the file. A rules folder that exists
+but cannot be listed, and an unreadable, non-UTF-8 or over-1 MiB rules file, also
+refuse; only a missing folder counts as no rules. Remove those rules, or set
+`PEERHUB_CX_KEEP_RULES=1` to launch without `--ignore-rules`; then all your rules
+apply, allow rules included, and the ask result carries
+`execpolicy_rules: {"status": "kept", "reason": "PEERHUB_CX_KEEP_RULES=1"}`
+(the receipt row shows `"execpolicy_rules": "kept"`). The opt-out is for single
+asks only: a chain refuses it at binding and at delivery.
+
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and
 for the chain approval policy (`approval_policy`). `--ask-for-approval` appears
 in root help, outside the `exec` and `exec resume` option lists. Those execution
-commands use `-c` for reasoning effort (`model_reasoning_effort`), live web
-search (`web_search`), and the workspace network override
+commands use `-c` for reasoning effort (`model_reasoning_effort`), web search
+(`web_search="live"` with a web grant, else `web_search="disabled"`, since Codex
+defaults to `cached`), and the workspace network override
 (`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
 mode and additional writable roots (`sandbox_workspace_write.writable_roots`).
 

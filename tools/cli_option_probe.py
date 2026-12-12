@@ -18,6 +18,7 @@ from filelock import FileLock
 
 from peerhub.extensions.adapters import ag, cc
 from peerhub.extensions.adapters.common import json_lines, launch_environment
+from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.process import ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import launch_option_states, launch_probe_path, read_launch_probe_results
 from peerhub.extensions.adapters.registry import SPECS, resolve_binary
@@ -38,6 +39,8 @@ def _launch(peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = 
     inherited = frozenset(name for name, state in launch_option_states(peer, Path.cwd()).items()
                           if state == "on" and f"{peer}.{name}" not in PROBES)
     options = spec.applicable_options(inherited, writable=writable, task_class=None) | {option}
+    if isinstance(spec, CxSpec):  # #978: same execpolicy guard as cx asks (RulesRefusal is a ValueError -> FAIL)
+        options |= spec.execpolicy_options(str(cwd), os.environ if env is None else env)[0]
     turn = spec.argv(None, None, prompt, writable, options=options)
     if schema is not None:
         turn = spec.structured_turn(turn, schema)
