@@ -265,13 +265,17 @@ def _workspace_delivery():
     return bridge
 
 
-def test_workspace_change_supersedes_provider_refusal() -> None:
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}, "workspace_changed"),
+    ({"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN, "partial": True},
+     "workspace_check_unavailable"),
+], ids=["changed", "partial"])
+def test_workspace_change_supersedes_provider_refusal(evidence, reason) -> None:
     from peerhub.extensions.ask import _check_read_only_terminal
     from peerhub.extensions.bridge_delivery import BridgeDelivery
 
     bridge = _workspace_delivery()
     bridge.before_workspace_invocation = None
-    evidence = {"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}
     bridge.check_workspace_terminal = lambda _, detail: _check_read_only_terminal(detail, evidence)
     runtime = SimpleNamespace(runtime_kind="cx", deliver=lambda *_: iter((
         ("started", "exec"), ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
@@ -281,61 +285,70 @@ def test_workspace_change_supersedes_provider_refusal() -> None:
         BridgeDelivery._run_runtime(bridge, SimpleNamespace(peer_id="cx", stream_id="stream"), runtime,
                                     SimpleNamespace(record_id="record"), "delivery", "session", 1, [], None, cleanup)
     payload = bridge._finalize.call_args.args[2]
-    assert payload["reason"] == payload["error"]["code"] == "workspace_changed"
+    assert payload["reason"] == payload["error"]["code"] == reason
+    assert payload["workspace_changes"] == evidence
     assert payload["response"] is None
     assert not {"task_outcome", "refusal_reason", "message", "reset_time", "resets_at"} & payload.keys()
     bridge._settle_refusal.assert_not_called()
 
 
-@pytest.mark.parametrize("peer_writes_store", [False, True])
-def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, peer_writes_store) -> None:
+@pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation"])
+def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mutation) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import CliRuntimeTarget
     from peerhub.extensions.bridge_delivery import BridgeDelivery
 
     bridge = _workspace_delivery()
     db = ".peerhub/core.db"
+    tracked = ".peerhub/tracked.txt"
     bridge.caller = {}
     bridge.claims.db_path = str(Path.cwd() / db)
-    store_contents = "before delivery"
-
-    def update_store(value):
-        nonlocal store_contents
-        store_contents = value
+    contents = {db: "before delivery", tracked: "tracked content"}
 
     tree = workspace_changes.ReadOnlyWorkspace((("", Path.cwd()),), frozenset())
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", lambda _: {
-        "head": None, "entries": {db: ("?", store_contents, False)}, "partial": False,
+        "head": None, "entries": {path: ("?", value, False) for path, value in contents.items()}, "partial": False,
     })
-    bridge._note.side_effect = lambda *_args, **_kw: update_store("launch recorded")
-    bridge._transition_in.side_effect = lambda *_args, **_kw: update_store("start recorded")
-    runtime = CliRuntimeTarget("cx", Path.cwd(), command=["must-not-run"])
+    bridge._note.side_effect = lambda *_args, **_kw: contents.update({db + "-wal": "launch recorded"})
+    bridge._transition_in.side_effect = lambda *_args, **_kw: contents.update({db: "start recorded", db + "-shm": "index"})
+    kind = "ag" if mutation == "continuation" else "cc"
+    runtime = CliRuntimeTarget(kind, Path.cwd(), command=["must-not-run"])
 
     def supervised(_session, _record, _catch_up, publish):
+        if mutation == "version-probe":
+            # A cold CC --version probe runs before the suspended turn publishes its launch.
+            contents[tracked] = "edited by version probe"
         publish({})
         yield ("started", "exec")
         before_release = getattr(runtime, "workspace_before_release", None)
         if before_release is not None:
             before_release()
-        if peer_writes_store:
-            update_store("edited by the peer")
+        if mutation == "store":
+            contents[db] = "edited by the peer"
         runtime.workspace_tree_exited = True
         after_exit = getattr(runtime, "workspace_after_exit", None)
         if after_exit is not None:
             after_exit()
+        if mutation == "continuation":
+            assert before_release is not None and after_exit is not None
+            before_release()
+            contents[db] = "edited by the continued turn"
+            after_exit()
         yield ("terminal", {"response": "answer"})
 
     monkeypatch.setattr(runtime, "deliver_supervised", supervised)
-    token = SimpleNamespace(peer_id="cx", stream_id="stream")
+    token = SimpleNamespace(peer_id=kind, stream_id="stream")
     ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
     with ExitStack() as cleanup:
         BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
                                     "delivery", "session", 1, [], None, cleanup)
     payload = bridge._finalize.call_args.args[2]
-    assert payload["workspace_changes"]["count"] == int(peer_writes_store)
-    assert payload["response"] == (None if peer_writes_store else "answer")
+    changed = {"none": [], "store": [db], "version-probe": [tracked], "continuation": [db]}[mutation]
+    assert payload["workspace_changes"]["count"] == len(changed)
+    assert payload["workspace_changes"]["files"] == [{"path": path, "change": "modified"} for path in changed]
+    assert payload["response"] == (None if changed else "answer")
 
 
 @pytest.mark.parametrize("terminated", [True, False])

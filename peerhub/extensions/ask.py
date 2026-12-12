@@ -773,6 +773,7 @@ class _WorkspaceEvidence:
         self.delivery: str | None = None
         self.scope: dict[str, Any] = {}
         self.read_only_trees: list[workspace_changes.ReadOnlyWorkspace] = []
+        self.bridge_store_entries: set[str] = set()
         self.receipt: dict[str, Any] | None = None
 
     def _note(self, kind: str, **detail: Any) -> None:
@@ -800,7 +801,15 @@ class _WorkspaceEvidence:
                     self.read_only_trees.append(tree)
                 self.before = self._read_only_snapshot()
                 store = Path(self.bridge.claims.db_path).resolve()
-                if any(store.is_relative_to(path) for tree in self.read_only_trees for _, path in tree.paths):
+                owned_paths = (store, store.with_name(store.name + "-wal"), store.with_name(store.name + "-shm"))
+                self.bridge_store_entries = {
+                    prefix + label + owned.relative_to(root).as_posix()
+                    for prefix, tree in self._read_only_roots()
+                    for label, root in tree.paths
+                    for owned in owned_paths
+                    if owned.is_relative_to(root)
+                }
+                if self.bridge_store_entries:
                     # Bridge writes launch and start receipts before release, then settles after the exit snapshot.
                     self.target.workspace_before_release = self.before_release
                     self.target.workspace_after_exit = self.after_exit
@@ -854,13 +863,16 @@ class _WorkspaceEvidence:
         except (OSError, sqlite3.Error, StaleClaimError, InvocationMarkerError):
             pass  # Dropping a progress sample under contention keeps execution and silence timing independent.
 
+    def _read_only_roots(self) -> Iterable[tuple[str, workspace_changes.ReadOnlyWorkspace]]:
+        for index, tree in enumerate(self.read_only_trees):
+            yield (f"../add-dir-{index}/" if index else ""), tree
+
     def _read_only_snapshot(self) -> workspace_changes.Snapshot:
         entries: dict[str, workspace_changes.Entry] = {}
-        for index, tree in enumerate(self.read_only_trees):
+        for prefix, tree in self._read_only_roots():
             current = tree.snapshot()
             if current["partial"]:
                 return current
-            prefix = f"../add-dir-{index}/" if index else ""
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
         return {"head": None, "entries": entries, "partial": False}
 
@@ -895,13 +907,23 @@ class _WorkspaceEvidence:
             return unknown
 
     def before_release(self) -> None:
-        self.receipt = None
-        self.before = self._read_only_snapshot()
-        if self.before["partial"]:
+        release = self._read_only_snapshot()
+        if self.before is None or release["partial"]:
             raise RuntimeTargetError("The read-only workspace baseline could not be verified before provider release.")
 
+        def without_bridge_store(snapshot: workspace_changes.Snapshot) -> workspace_changes.Snapshot:
+            return {**snapshot, "entries": {path: entry for path, entry in snapshot["entries"].items()
+                                            if path not in self.bridge_store_entries}}
+
+        # Only the Bridge's SQLite files can change between the two baselines. Keep any other change
+        # as evidence, even if the subsequent provider turn leaves every file alone.
+        receipt = self._read_only_changes(without_bridge_store(self.before), without_bridge_store(release))
+        self.receipt = receipt if receipt["count"] or receipt["head_changed"] else None
+        self.before = release
+
     def after_exit(self) -> bool:
-        self.receipt = self._compare_read_only()
+        if self.receipt is None:
+            self.receipt = self._compare_read_only()
         return self.receipt["status"] == "observed" and self.receipt["count"] == 0
 
     def _compare_read_only(self) -> dict[str, Any]:
@@ -912,11 +934,12 @@ class _WorkspaceEvidence:
             after = self._read_only_snapshot()
             if after["partial"]:
                 return dict(unknown, partial=True)
-            receipt = workspace_changes.changes(self.before, after)
+            return self._read_only_changes(self.before, after)
         except (OSError, RuntimeError):
             return unknown
-        if receipt["status"] != "observed":
-            return unknown
+
+    def _read_only_changes(self, before: workspace_changes.Snapshot, after: workspace_changes.Snapshot) -> dict[str, Any]:
+        receipt = workspace_changes.changes(before, after)
         for file in receipt["files"]:
             file["path"] = clean_text(self.redact(file["path"]))[:workspace_changes.EVIDENCE_PATH_CHARS]
         receipt["summary"] = workspace_changes.summary(receipt)

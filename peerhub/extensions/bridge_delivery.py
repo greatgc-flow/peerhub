@@ -528,7 +528,7 @@ class BridgeDelivery(BridgeSessions):
             if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
                 detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
             checked = self._check_workspace_outcome(did, detail)
-            if checked is None or checked.get("reason") != "workspace_changed":
+            if checked is None or checked.get("reason") not in ("workspace_changed", "workspace_check_unavailable"):
                 self._note(token, did, "refusal_detected", STARTED, **detail)
                 self._fire("bridge.after_refusal_evidence")
                 return self._settle_refusal(token, rec, did, gen, detail)
