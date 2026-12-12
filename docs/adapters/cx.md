@@ -42,14 +42,18 @@ for refresh commands and vendor limitations.
 `-c sandbox_mode="workspace-write"` (or `"read-only"` when not writable) because
 resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
+Fresh and resumed launches pass `--ignore-rules` so user and project execpolicy
+`.rules` files never load; an `allow` rule would run its command outside that
+sandbox without asking (#978).
 See [tool permissions and web access](../permissions.md#web-access).
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`), and
 for the chain approval policy (`approval_policy`). `--ask-for-approval` appears
 in root help, outside the `exec` and `exec resume` option lists. Those execution
-commands use `-c` for reasoning effort (`model_reasoning_effort`), live web
-search (`web_search`), and the workspace network override
+commands use `-c` for reasoning effort (`model_reasoning_effort`), web search
+(`web_search="live"` with a web grant, else `web_search="disabled"`, since Codex
+defaults to `cached`), and the workspace network override
 (`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
 mode and additional writable roots (`sandbox_workspace_write.writable_roots`).
 

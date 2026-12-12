@@ -1,0 +1,2 @@
+- cx asks now pass `--ignore-rules` on fresh and resumed launches, so user and project Codex execpolicy `.rules` files no longer load; an `allow` rule could otherwise run a matching command outside the sandbox (#978). A cx lane that relied on a user rule (for example to run pytest) now gets only what the sandbox permits.
+- cx asks without a web grant now pass `-c web_search="disabled"`, matching the documented web-off default; Codex otherwise kept cached search (#978).

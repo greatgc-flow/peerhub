@@ -12,7 +12,7 @@ records later measurements.
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
+| `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled; always `--ignore-rules` and `-c web_search="disabled"` | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search="disabled"` | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
 | `ag` | `--mode plan` with the per-ask search and Git display grant below | `--mode accept-edits` with search, Git display and Python checks | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
@@ -35,7 +35,8 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 ## Web access
 
 Use `peerhub ask cx "Find current sources for this claim" --web` or set `"web": true` on a [batch task](batch.md).
-The grant defaults to off and applies only to the requested turn. Ask JSON, receipts and prompt metadata record
+The grant defaults to off and applies only to the requested turn. Without it, cx turns pass
+`-c web_search="disabled"`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
 the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
 network restrictions in place. Each web turn starts with a `WEB:` line: the grant covers the CLI's web search
 and page-reading tools only, not shell downloads such as `curl`, and the peer reports search, page open and file
@@ -118,6 +119,10 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   For pytest scratch in the unelevated Windows sandbox, follow the
   [cx scratch workflow](adapters/cx.md#windows-sandbox-workflow).
+- **Execpolicy rules:** every cx launch, fresh or resumed, passes `--ignore-rules`, so user and project
+  `.rules` files (such as `~/.codex/rules/default.rules`) never load. A Codex `allow` rule would otherwise run the
+  matching command outside the sandbox without asking (#978). A cx lane cannot rely on a rule to permit pytest or
+  any other command; it gets only what the sandbox allows.
 - **Check:** `codex --version`, then `codex debug models` to confirm the CLI reads this `CODEX_HOME`.
 
 ## ag (agy)

@@ -342,6 +342,8 @@ class CxSpec(ProviderSpec):
             a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", f'sandbox_mode="{sandbox}"']
         else:
             a = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
+        # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them.
+        a.append("--ignore-rules")
         if model:
             a += ["-m", model]
         if effort:
@@ -352,8 +354,8 @@ class CxSpec(ProviderSpec):
             else:
                 for directory in add_dirs:
                     a += ["--add-dir", directory]
-        if web:
-            a += ["-c", 'web_search="live"']
+        # Codex defaults web_search to "cached"; without a web grant the search tool must be off (#978).
+        a += ["-c", 'web_search="live"' if web else 'web_search="disabled"']
         return [*a, *self.model_turn_args(options), "--json", "-"]
 
     def enforces_read_only(self, argv: list[str]) -> bool:

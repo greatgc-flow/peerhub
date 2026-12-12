@@ -157,7 +157,8 @@ def _codex_selection(thread: str) -> tuple[str | None, str | None]:
 
 
 def ping_cx(model: str, effort: str | None, cwd: Path, command: list[str], options: frozenset[str]) -> Observation:
-    argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only"]
+    argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only", "--ignore-rules",
+            "-c", 'web_search="disabled"']  # #978: no user execpolicy rules, no web tool
     if effort:
         argv += ["-c", f"model_reasoning_effort={effort}"]
     proc, timed_out = _turn("cx", command, [*argv, PROMPT], cwd, options)
