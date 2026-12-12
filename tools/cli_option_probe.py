@@ -100,6 +100,19 @@ def _restricted(cwd: Path) -> str:
     return "PONG and init lists Read without Bash or PowerShell"
 
 
+def _no_write_tools(cwd: Path) -> str:
+    stdout, reply = _success("cc", _launch("cc", "no_write_tools", cwd, PONG))
+    init = next((event for event in json_lines(stdout) if event.get("type") == "system" and event.get("subtype") == "init"), {})
+    tools = init.get("tools")
+    if reply != "PONG" or not isinstance(tools, list) or "Read" not in tools or any(
+        tool in tools for tool in ("Write", "Edit", "NotebookEdit")
+    ):
+        raise ValueError("requires PONG and an init tool inventory with Read and without Write, Edit or NotebookEdit")
+    if cc.cc_permission_denials(stdout):
+        raise ValueError("the launch reported permission denials")
+    return "PONG and init lists Read without Write, Edit or NotebookEdit, with no denials"
+
+
 def _claude_mds(cwd: Path) -> str:
     markers = []
     for name in ("CLAUDE.md", "CLAUDE.local.md"):
@@ -216,6 +229,7 @@ PROBES: dict[str, Callable[[Path], str]] = {
     "cc.restricted": _restricted,
     "cc.disable_claude_mds": _claude_mds,
     "cc.no_session_persistence": lambda cwd: _persistence("cc", "no_session_persistence", cwd),
+    "cc.no_write_tools": _no_write_tools,
     "cx.ephemeral": lambda cwd: _persistence("cx", "ephemeral", cwd),
     "cx.bounded_retries": _bounded_retries,
     "ag.sandbox_read_only": lambda cwd: _ag_sandbox(cwd, writable=False),

@@ -512,6 +512,7 @@ setting_sources = "probe"
 restricted = "probe"
 disable_claude_mds = "probe"
 no_session_persistence = "probe"
+no_write_tools = "probe"
 add_dir = "on"
 
 [launch_options.cx]
