@@ -58,6 +58,7 @@ def test_ag_read_only_ask_runs_in_plan_mode(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: [sys.executable, FAKE])
     monkeypatch.setattr("peerhub.extensions.adapters.ag.require_read_only_probe", lambda *_: None)  # FAKE is not a probed agy
+    monkeypatch.setattr("peerhub.extensions.adapters.ag.require_read_only_stream", lambda *_: None)  # argv FAKE
     workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs a Git worktree
     assert main(["--db", str(tmp_path / "core.db"), "ask", "ag", "Reply with exactly: pong", "--json",
                  "--workspace", str(workspace)]) == 0

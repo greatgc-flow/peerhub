@@ -2,8 +2,12 @@
 Modes: ok nonzero hang huge garbage secret_echo secret_fail vendor_error incomplete error_marked noread replay.
 Help and version probes log to FAKE_HELP_LOG. The fake has no Codex sandbox.
 Model turns log to FAKE_LAUNCH_LOG before reading stdin.
-ag stream mode (--input-format in argv): reads stdin to EOF, logs each message to FAKE_LOG, then logs eof_seen.
-replay: reads stdin to EOF, discards it, prints FAKE_REPLAY with FAKE_STDERR_FILE on stderr and exit FAKE_EXIT."""
+ag stream mode (--input-format in argv): like agy 1.5.29, prints init (permission_mode FAKE_AG_PERMISSION_MODE, default
+request-review; `none` omits it) before reading stdin, then reads stdin to EOF, logs each message to FAKE_LOG, then logs
+eof_seen. Without a message (a withheld prompt) it exits 0 after init.
+replay: reads stdin to EOF, discards it, prints FAKE_REPLAY with FAKE_STDERR_FILE on stderr and exit FAKE_EXIT. On the
+stream transport the replay's first line is printed before stdin is read, as agy prints init first; an empty stream
+replay exits without reading stdin."""
 import json
 import os
 import sys
@@ -55,9 +59,14 @@ if mode == "noread":
     print("ready", flush=True)  # after the launch log, so a test can wait for it before killing
     time.sleep(600)
 if mode == "replay":
-    sys.stdin.buffer.read()
     with open(os.environ["FAKE_REPLAY"], "rb") as replay:
-        sys.stdout.buffer.write(replay.read())
+        recorded = replay.read()
+    head, newline, rest = recorded.partition(b"\n") if stream else (b"", b"", recorded)
+    sys.stdout.buffer.write(head + newline)
+    sys.stdout.flush()
+    if newline or not stream:  # a stream replay with no stdout stands for an agy that exits before init
+        sys.stdin.buffer.read()
+    sys.stdout.buffer.write(rest)
     sys.stdout.flush()
     stderr_file = os.environ.get("FAKE_STDERR_FILE")
     if stderr_file:
@@ -65,13 +74,19 @@ if mode == "replay":
             sys.stderr.buffer.write(err.read())
         sys.stderr.flush()
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+if stream and kind == "ag":
+    permission_mode = os.environ.get("FAKE_AG_PERMISSION_MODE", "request-review")
+    print(json.dumps({"event": "init", "conversation_id": "c1",
+                      "init": {} if permission_mode == "none" else {"permission_mode": permission_mode}}), flush=True)
 if stream:
     raw = sys.stdin.buffer.read()
     messages = [json.loads(line) for line in raw.decode("utf-8").split("\n") if line.strip()]
     for message in messages:
         append("FAKE_LOG", {"argv": args, "message": message, "raw_newlines": raw.count(b"\n"), "raw_ascii": raw.isascii()})
     append("FAKE_LOG", {"eof_seen": True})
-    prompt = messages[0]["message"]["content"] if messages else ""
+    if not messages:
+        sys.exit(0)
+    prompt = messages[0]["message"]["content"]
 else:
     prompt = sys.stdin.read() if kind in ("cc", "cx") else args[args.index("-p") + 1]
     log = os.environ.get("FAKE_LOG")
@@ -94,8 +109,7 @@ def emit(text):
             print(json.dumps({"type": "turn.failed", "error": {"message": "partial"}}))
         elif mode != "incomplete":
             print(json.dumps({"type": "turn.completed", "usage": {}}))
-    elif stream:  # ag stream-json: init, then one terminal result (incomplete: no result)
-        print(json.dumps({"event": "init", "conversation_id": "c1"}))
+    elif stream:  # ag stream-json: init (printed above), then one terminal result (incomplete: no result)
         if mode != "incomplete":
             status = "ERROR" if mode == "error_marked" else "SUCCESS"
             print(json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": status, "response": text,

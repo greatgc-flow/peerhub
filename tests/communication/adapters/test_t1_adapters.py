@@ -514,10 +514,22 @@ def test_ag_without_writable_spawns_in_plan_mode(mk, monkeypatch):
     """#512: ag without writable=True runs in agy's plan mode instead of failing before spawn (#140)."""
     from peerhub.extensions.adapters import ag
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     a = mk("ag", writable=False)
     drain(a.deliver("s", rec("hello"), []))
     (call,) = calls(mk.log)
     assert call["argv"][call["argv"].index("--mode") + 1] == "plan"
+
+
+def test_ag_read_only_argv_transport_refuses_before_spawn(mk, monkeypatch):
+    """#1043: argv output cannot show the resolved toolPermission, so a read-only ask never spawns on it."""
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.runtime_contract import PrespawnError
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    a = mk("ag", writable=False)
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission"):
+        drain(a.deliver("s", rec("hello"), []))
+    assert not mk.log.exists() or not calls(mk.log)
 
 
 def test_cx_tool_only_turn_and_narration_segregation():

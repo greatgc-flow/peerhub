@@ -1311,7 +1311,7 @@ def _command_denial_events(command: str) -> list[dict]:
 ])
 def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool, error, reported, expected):
     notice = "Permission denied for `write_file(denied.txt)`. Matches user-configured deny rule."
-    events = [{"event": "init", "conversation_id": CID}]
+    events = [{"event": "init", "conversation_id": CID, "init": {"permission_mode": "request-review"}}]
     if state:
         info = {"name": tool}
         if error is not None:
@@ -1389,6 +1389,7 @@ def _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout: str, stream: bool, *args
 def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[str]:
     env = kit.replay_env(stdout)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
     return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",
@@ -1687,3 +1688,19 @@ def test_ag_argv_with_a_max_prompt_fits_the_windows_command_line(writable):
     argv = AgSpec.turn_argv(None, None, "x" * 28_000, writable, None, options=frozenset(), add_dirs=(), web=False,
                             base=["agy.exe"], settings_path=Path("ask state") / "settings.json")
     assert len(subprocess.list2cmdline(argv)) < 32_767 - 256
+
+
+@pytest.mark.parametrize("mode", ["always-proceed", "none", "request-review"])
+def test_read_only_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, mode):
+    """#1043: agy prints init before it reads stdin, so a read-only prompt waits for the pinned mode; a wrong or
+    missing mode means the prompt (and any tool call it could cause) is never sent."""
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    target = kit.target(writable=False, env={"FAKE_AG_PERMISSION_MODE": mode})
+    if mode == "request-review":
+        _drain(target, "hello")
+        assert [line["message"]["message"]["content"] for line in _lines(kit.msgs) if "message" in line][-1].endswith("hello")
+        return
+    shown = "missing" if mode == "none" else mode
+    with pytest.raises(RuntimeTargetError, match=rf"not verified \({shown}, expected request-review\); prompt not sent"):
+        _drain(target, "hello")
+    assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)

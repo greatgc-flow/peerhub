@@ -272,7 +272,11 @@ _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 _WEB_RULES = ("read_url(*)", "search_web(*)")
 _READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
 READ_ONLY_PROBE = "read_only_tools"
-READ_ONLY_POLICY_VERSION = 7  # Reject conflicting denial targets and command successes identified by either name.
+READ_ONLY_POLICY_VERSION = 9  # #1043: verified request-review init before the prompt; isolated-home control turn.
+# agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
+# and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043).
+READ_ONLY_TOOL_PERMISSION = "request-review"
+_TOOL_PERMISSIONS = frozenset({"always-proceed", "request-review", "strict", "proceed-in-sandbox"})
 # Literal components and portable filenames, including dotfiles and internal spaces.
 _SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
 _SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
@@ -352,7 +356,49 @@ def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (
         deny.append(rf"write_file(regex:^{root}(\\.*|/.*(\.\.|\\|:).*)$)")
     if deny:
         permissions["deny"] = deny
-    return json.dumps({"permissions": permissions}, separators=(",", ":"))
+    settings: dict[str, object] = {"permissions": permissions}
+    if not writable:
+        settings["toolPermission"] = READ_ONLY_TOOL_PERMISSION  # overrides a user value (#1043)
+    return json.dumps(settings, separators=(",", ":"))
+
+
+_DUPLICATE_INIT = "<duplicate init>"
+
+
+def tool_permission(events: list[dict[str, Any]]) -> str | None:
+    """The toolPermission agy resolved for this turn, from its own `init.permission_mode` (#1043).
+
+    Exactly one `init`, the first event, may state it: a second `init` could contradict the first."""
+    if sum(event.get("event") == "init" for event in events) > 1:
+        return _DUPLICATE_INIT
+    init = _mapping(events[0].get("init")) if events and events[0].get("event") == "init" else None
+    value = init.get("permission_mode") if init is not None else None
+    return value if isinstance(value, str) else None
+
+
+def stream_tool_permission(stdout: bytes) -> str | None:
+    """`tool_permission` of a captured stream; a stream that does not split into events states none."""
+    reason, events = _split_events(stdout.decode("utf-8", "replace"))
+    return None if reason is not None else tool_permission(events)
+
+
+def read_only_permission_error(value: str | None) -> str | None:
+    """Why a read-only turn's resolved toolPermission is not the pinned one, or None when verified."""
+    if value == READ_ONLY_TOOL_PERMISSION:
+        return None
+    shown = ("missing" if value is None else "duplicate init" if value == _DUPLICATE_INIT
+             else value if value in _TOOL_PERMISSIONS else "unknown")
+    return f"ag read-only toolPermission not verified ({shown}, expected {READ_ONLY_TOOL_PERMISSION}); reply withheld"
+
+
+def init_allows_prompt(line: bytes) -> bool:
+    """The stdin gate of a read-only stream turn: agy prints `init` before it reads the prompt (agy 1.5.29, fresh
+    and resumed, #1043), so the prompt is sent only after that line shows the pinned toolPermission."""
+    try:
+        event: object = json.loads(line.decode("utf-8"), object_pairs_hook=unique_json_object)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and tool_permission([cast(dict[str, Any], event)]) == READ_ONLY_TOOL_PERMISSION
 
 
 def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
@@ -364,6 +410,13 @@ def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], resu
             or row.get("policy_version") != READ_ONLY_POLICY_VERSION or not isinstance(evidence, str) or not evidence.strip()):
         raise PrespawnError("Read-only ag requires a saved tool-denial PASS for this agy executable. "
                             "Run python -m tools.cli_option_probe --live --only ag.read_only_tools.")
+
+
+def require_read_only_stream(stream: bool) -> None:
+    """Only the stream's `init` event shows the resolved toolPermission, so read-only asks refuse argv (#1043)."""
+    if not stream:
+        raise PrespawnError(f"Read-only ag needs the stream-json transport to verify toolPermission="
+                            f"{READ_ONLY_TOOL_PERMISSION}. Unset PEERHUB_AG_TRANSPORT or update agy.")
 
 
 def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
@@ -980,7 +1033,8 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     """
     observed: dict[str, Any] = {"observation": "invalid", "reason": None, "status": None, "usage": None,
                                 "conversation_id": None, "terminal_line": None, "response": None, "validation": None,
-                                "last_call_input": None, "denied_actions": [], "tool_step_denials": []}
+                                "last_call_input": None, "denied_actions": [], "tool_step_denials": [],
+                                "tool_permission": None}
     try:
         text = stdout.decode("utf-8")
     except UnicodeDecodeError:
@@ -1009,7 +1063,7 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
             "response": response if facts["status"] == "SUCCESS" else None, "validation": validation,
             "denied_actions": denied, "tool_step_denials": tool_denials,
-            "ag_command_denial": denial,
+            "ag_command_denial": denial, "tool_permission": tool_permission(events),
             "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None,
             "last_call_context_window": answer.get("model_context_window") if answer is not None else None}
 
@@ -1174,6 +1228,11 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
 
     if res.stdout_truncated:
         raise fail("ag stream incomplete (stdout_truncated)" + tail)
+    # A withheld prompt never reached agy. A nonzero exit before any init keeps the exit diagnosis below
+    # (an absent terminal always fails); otherwise the unverified mode is the cause.
+    if res.stdin_state == "withheld" and (rc == 0 or stream_tool_permission(res.stdout) is not None):
+        error = read_only_permission_error(stream_tool_permission(res.stdout)) or "ag read-only init was not verified"
+        raise fail(error.replace("reply withheld", "prompt not sent") + tail)
     term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
     if term["observation"] == "invalid":
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
@@ -1190,6 +1249,8 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
         terminal = json.loads(term["terminal_line"])
         errors = {key: value for key, value in terminal["result"].items() if key != "response"}  # never the reply text
         raise fail(f"ag stream result {status}{_cause_part(json.dumps(errors) + ' ' + flat)}" + tail)
+    if not writable and (permission_error := read_only_permission_error(term["tool_permission"])):
+        raise fail(permission_error + tail)
     if rc != 0:
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":

@@ -94,7 +94,7 @@ def test_ag_read_only_denies_file_writes(monkeypatch, session):
             assert permissions.get("default") == (None if writable else "deny")
 
 
-@pytest.mark.parametrize("change", [{}, {"status": "FAIL"}, {"binary": "other"}, {"policy_version": 0}])
+@pytest.mark.parametrize("change", [{}, {"status": "FAIL"}, {"binary": "other"}, {"policy_version": 0}, {"policy_version": 8}])
 def test_ag_read_only_probe_must_match_executable_and_policy(monkeypatch, change):
     monkeypatch.setattr(ag.common, "executable_fingerprint", lambda *_: "current")
     saved = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": ag.READ_ONLY_POLICY_VERSION}
@@ -222,6 +222,8 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
 def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
     assert argv.count("--settings") == 1
     permissions = json.loads(argv[argv.index("--settings") + 1])
+    read_only = argv[argv.index("--mode") + 1] == "plan"
+    assert permissions.pop("toolPermission", None) == ("request-review" if read_only else None)  # #1043
     assert list(permissions) == ["permissions"]
     assert permissions["permissions"].keys() <= {"allow", "deny", "default"}
     prefix = "command(regex:"

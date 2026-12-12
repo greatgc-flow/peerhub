@@ -155,6 +155,7 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
 
     monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     db = (repo / ".peerhub" if store_in_checkout else repo.parent / "store") / "core.db"
     options = dict(workspace=repo, request_id="r1")
     result = ask_mod.ask(db, peer, "look", **options)

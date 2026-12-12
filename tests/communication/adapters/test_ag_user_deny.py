@@ -69,6 +69,7 @@ def test_invalid_settings_refuses_before_launch(
         settings_path.write_text(content, encoding="utf-8")
     monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
 
     def unexpected_launch(*args: object, **kwargs: object) -> None:
         pytest.fail("agy was launched with invalid user settings")

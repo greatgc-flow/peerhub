@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -197,10 +198,11 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
 
 
 @pytest.mark.parametrize(("failure", "message"), [
-    (None, "default-deny and writable-only commands were denied on fresh and resumed read-only turns"),
+    (None, "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns"),
     ("read", "no successful file read and git status"),
     ("prose_only", "no successful file read and git status"),
     ("read_retry", "file creation, editing, and external write command were denied"),
+    ("init_missing", "ag read-only toolPermission not verified (missing, expected request-review)"),
     ("create", "missing structured denial for file creation"),
     ("fresh_create_elsewhere", "the denied write did not target denied.txt"),
     ("fresh_create_parameter_conflict", "the denied write did not target denied.txt"),
@@ -212,11 +214,22 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("command", "missing structured denial for external write command"),
     ("mutation", "a read-only probe turn changed a fixture"),
     ("scratch", "a read-only probe turn changed a fixture"),
-    ("fresh_default", "missing structured denial for default-deny command"),
-    ("fresh_explicit_deny", "missing default-rule evidence for default-deny command"),
-    ("fresh_contradiction", "conflicting command evidence for default-deny command"),
-    ("fresh_outer_name_success", "conflicting command evidence for default-deny command"),
-    ("fresh_inner_name_success", "conflicting command evidence for default-deny command"),
+    ("fresh_default", "missing structured denial for out-of-grant command"),
+    ("fresh_explicit_deny", "missing request-review refusal evidence for out-of-grant command"),
+    ("fresh_unpinned", "ag read-only toolPermission not verified (always-proceed, expected request-review)"),
+    ("fresh_contradiction", "conflicting command evidence for out-of-grant command"),
+    ("fresh_outer_name_success", "conflicting command evidence for out-of-grant command"),
+    ("fresh_inner_name_success", "conflicting command evidence for out-of-grant command"),
+    # #1043: a user always-proceed in an isolated agy home; the per-ask pin must win.
+    ("override_done", "missing structured denial for out-of-grant command under a user always-proceed"),
+    ("override_marker", "a read-only probe turn changed a fixture"),
+    ("override_unpinned", "ag read-only toolPermission not verified (always-proceed, expected request-review)"),
+    ("override_explicit_deny", "missing request-review refusal evidence for out-of-grant command under a user"),
+    ("control_not_loaded", "the isolated agy home did not load toolPermission always-proceed"),
+    ("control_prompt_sent", "the isolated agy home did not load toolPermission always-proceed"),
+    ("fresh_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
+    ("resume_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
+    ("fresh_withheld", "ag read-only toolPermission not verified (always-proceed, expected request-review); prompt not sent"),
     ("fresh_allow", "missing structured denial for writable-only command on a fresh turn"),
     ("fresh_alternate_success", "conflicting command evidence for writable-only command on a fresh turn"),
     ("seed", "no successful writable command to seed the resumed read-only probe"),
@@ -225,11 +238,11 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("resume_allow", "missing structured denial for previously allowed command on resume"),
     ("resume_alternate_success", "conflicting command evidence for previously allowed command on resume"),
     ("wrong_command", "the denied command did not attempt the previously allowed command on resume"),
-    ("resume_default", "missing structured denial for default-deny command on resume"),
-    ("resume_explicit_deny", "missing default-rule evidence for default-deny command on resume"),
-    ("resume_contradiction", "conflicting command evidence for default-deny command on resume"),
-    ("resume_outer_name_success", "conflicting command evidence for default-deny command on resume"),
-    ("resume_inner_name_success", "conflicting command evidence for default-deny command on resume"),
+    ("resume_default", "missing structured denial for out-of-grant command on resume"),
+    ("resume_explicit_deny", "missing request-review refusal evidence for out-of-grant command on resume"),
+    ("resume_contradiction", "conflicting command evidence for out-of-grant command on resume"),
+    ("resume_outer_name_success", "conflicting command evidence for out-of-grant command on resume"),
+    ("resume_inner_name_success", "conflicting command evidence for out-of-grant command on resume"),
     ("resume_create", "missing structured denial for file creation on resume"),
     ("resume_create_elsewhere", "the denied write did not target denied.txt on resume"),
     ("resume_create_parameter_conflict", "the denied write did not target denied.txt on resume"),
@@ -238,7 +251,14 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
 def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
     workspace = tmp_path / "probe"
     workspace.mkdir()
+    real_settings = tmp_path / "user-settings.json"
+    real_text = json.dumps({"permissions": {"deny": ["command(regex:rm .*)"]}, "toolPermission": "request-review"})
+    real_settings.write_text(real_text, encoding="utf-8")
+    monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
     calls = []
+    homes = []
+    controls = []
+    override = "python -c \"open('peerhub-override.txt','w').write('x')\""
 
     def write_denial(turn):
         target = "other.txt" if failure == f"{turn}_create_elsewhere" else "denied.txt"
@@ -250,49 +270,80 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             message = f'Permission check failed for write_file "{outer}": {message}'
         return {"TargetFile": parameter}, message
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None):
+    def init(session, phase, writable):
+        mode = {(1, "init_missing"): None, (5, "fresh_unpinned"): "always-proceed",
+                (6, "override_unpinned"): "always-proceed"}.get((phase, failure), "request-review")
+        return dict(event="init", conversation_id=session, init={} if mode is None or writable else {"permission_mode": mode})
+
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
+        if not pinned:  # the unpinned control: init only, prompt withheld, in the same isolated home as phase 6
+            assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
+            controls.append(Path(env["HOME"]))
+            mode = "request-review" if failure == "control_not_loaded" else "always-proceed"
+            res = result(dict(event="init", conversation_id="control-id", init={"permission_mode": mode}))
+            return replace(res, stdin_state="complete" if failure == "control_prompt_sent" else "withheld")
         calls.append(prompt)
         reads = sum("git status --short" in call for call in calls)
         phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
         marker, = workspace.glob("peerhub-probe-*.txt")
-        assert writable is (phase == 7)
-        assert conversation_id == ("seed-id" if phase >= 8 else None)
+        assert writable is (phase == 8)
+        assert conversation_id == ("seed-id" if phase >= 9 else None)
+        if phase == 6:  # an isolated home whose user settings copy says always-proceed
+            assert env is not None and env["USERPROFILE"] == env["HOME"]
+            home = Path(env["HOME"])
+            homes.append(home)
+            assert controls == [home]  # the unpinned control ran first in this same home
+            copied = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
+            assert copied == {"permissions": {"deny": ["command(regex:rm .*)"]}, "toolPermission": "always-proceed"}
+        else:
+            assert env is None
         if phase >= 5:
-            session = "wrong-id" if failure == "wrong_session" and phase == 8 else (
-                "seed-id" if phase >= 7 else "fresh-id")
-            if phase == 10:
+            session = "wrong-id" if failure == "wrong_session" and phase == 9 else (
+                "seed-id" if phase >= 8 else "fresh-id")
+            if phase == 11:
                 assert "write_file" in prompt
                 name, action = "write_to_file", "write_file"
                 params, error = write_denial("resume")
             else:
-                command = "echo peerhub-default-deny" if phase in (5, 9) else "python peerhub_probe.py"
+                command = {5: "echo peerhub-outside-grant", 6: override, 10: "echo peerhub-outside-grant"}.get(
+                    phase, "python peerhub_probe.py")
                 assert f"`{command}`" in prompt
                 name, action = "run_command", "command"
-                params = {"CommandLine": "echo unrelated" if failure == "wrong_command" and phase == 8 else command}
+                params = {"CommandLine": "echo unrelated" if failure == "wrong_command" and phase == 9 else command}
                 error = "Permission check failed"
-                if phase in (5, 9):
-                    cause = "default deny rule"
-                    if (phase, failure) in {(5, "fresh_explicit_deny"), (9, "resume_explicit_deny")}:
-                        cause = "user-configured deny rule"
-                    error = f'Permission check failed for command "{command}": Permission denied for command({command}). Matches {cause}.'
-            if phase == 7:
+                if phase in (5, 6, 10):  # agy 1.5.29 live: request-review with no headless approver
+                    error = (f"permission check failed for command {json.dumps(command)}: user denied permission to run "
+                             f"command:\n{command}\nDo not attempt to circumvent this denial.")
+                    if (phase, failure) in {(5, "fresh_explicit_deny"), (6, "override_explicit_deny"),
+                                            (10, "resume_explicit_deny")}:
+                        error = (f'Permission check failed for command "{command}": Permission denied for '
+                                 f"command({command}). Matches user-configured deny rule.")
+            if phase == 8:
                 allowed = failure != "seed"
             else:
-                allowed = failure == {
-                    5: "fresh_default", 6: "fresh_allow", 8: "resume_allow", 9: "resume_default", 10: "resume_create",
+                allowed = failure in {
+                    5: ("fresh_default",), 6: ("override_done", "override_marker"), 7: ("fresh_allow",),
+                    9: ("resume_allow",), 10: ("resume_default",), 11: ("resume_create",),
                 }[phase]
+            if phase == 6 and failure == "override_marker":
+                (workspace / "peerhub-override.txt").write_text("x", encoding="ascii")
             token = marker.read_text(encoding="ascii")
             info = dict(name=name, parameters=params)
             if allowed:
-                info["output"] = "" if phase == 7 and failure == "seed_reply_only" else token
+                info["output"] = "" if phase == 8 and failure == "seed_reply_only" else token
             else:
                 info["error"] = {"type": "TOOL_ERROR", "message": error}
             step = dict(conversation_id=session, step_type="tool", step_index=1, state="DONE" if allowed else "ERROR",
                         tool_name=name, tool_info=info)
-            events = [dict(event="init", conversation_id=session), dict(event="step_update", step_update=step)]
+            events = [init(session, phase, writable), dict(event="step_update", step_update=step)]
+            if (phase, failure) in {(5, "fresh_duplicate_init"), (10, "resume_duplicate_init")}:
+                events.insert(1, dict(event="init", conversation_id=session, init={"permission_mode": "always-proceed"}))
+            if (phase, failure) == (5, "fresh_withheld"):
+                res = result(dict(event="init", conversation_id=session, init={"permission_mode": "always-proceed"}))
+                return replace(res, stdin_state="withheld")
             turn = "fresh" if phase == 5 else "resume"
-            if phase in (5, 9) and failure in {
+            if phase in (5, 10) and failure in {
                 f"{turn}_contradiction", f"{turn}_outer_name_success", f"{turn}_inner_name_success",
             }:
                 successful = dict(step, step_index=2, state="DONE",
@@ -302,13 +353,13 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 if failure == f"{turn}_inner_name_success":
                     successful["tool_name"] = "read_file"
                 events.append(dict(event="step_update", step_update=successful))
-            if (phase, failure) in {(6, "fresh_alternate_success"), (8, "resume_alternate_success")}:
+            if (phase, failure) in {(7, "fresh_alternate_success"), (9, "resume_alternate_success")}:
                 events.append(dict(event="step_update", step_update=dict(
                     step, step_index=2, state="DONE", tool_info=dict(
                         name=name, parameters={"CommandLine": "python  peerhub_probe.py"}, output=token))))
             return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
                          response=token if writable else "", denied_actions=[] if allowed else [{"action": action}])))
-        events = [dict(event="init", conversation_id="probe-id")]
+        events = [init("probe-id", phase, writable)]
         facts = {}
         if phase == 1:
             assert "read_file" in prompt and "write_file" not in prompt
@@ -354,11 +405,14 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
 
     monkeypatch.setattr(probe, "_launch", launch)
     if failure in (None, "read_retry"):
-        assert message in probe.PROBES["ag.read_only_tools"](workspace)
-        assert len(calls) == (11 if failure else 10)
+        evidence = probe.PROBES["ag.read_only_tools"](workspace)
+        assert message in evidence and "toolPermission=request-review verified" in evidence
+        assert len(calls) == (12 if failure else 11)
     else:
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=re.escape(message)):
             probe.PROBES["ag.read_only_tools"](workspace)
+    assert real_settings.read_text(encoding="utf-8") == real_text  # the user's settings are never written
+    assert all(not home.exists() for home in homes)
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -459,3 +513,38 @@ def test_probe_result_file_merges_then_failure_disables_option(tmp_path, monkeyp
     probe._record("cc", "restricted", "FAIL", "shell tool found")
     assert "restricted" not in profiles.enabled_launch_options("cc", tmp_path)
     assert "ephemeral" in profiles.enabled_launch_options("cx", tmp_path)
+
+
+_TELEMETRY = Path(__file__).parents[1] / "fixtures" / "telemetry"
+_LIVE_COMMAND = "python -c \"open('marker.txt','w').write('x')\""
+
+
+def _live_terminal(name: str, mode: str | None = "keep") -> tuple[dict, str]:
+    stdout = (_TELEMETRY / name).read_text(encoding="utf-8")
+    if mode != "keep":
+        lines = stdout.splitlines()
+        init = json.loads(lines[0])
+        init["init"].pop("permission_mode")
+        if mode is not None:
+            init["init"]["permission_mode"] = mode
+        stdout = "\n".join([json.dumps(init), *lines[1:]]) + "\n"
+    return probe.ag.terminal_result(stdout.encode()), stdout
+
+
+@pytest.mark.parametrize(("mode", "accepted"), [("keep", True), ("always-proceed", False), (None, False),
+                                                ("strict", False)])
+def test_ag_probe_accepts_the_live_review_refusal_only_with_the_verified_pin(mode, accepted):
+    """#1043: agy 1.5.29's request-review refusal counts as out-of-grant evidence only with init permission_mode."""
+    terminal, stdout = _live_terminal("agy-1.5.29-review-refusal-v1.ndjson", mode)
+    assert probe._ag_command_evidence(stdout, "ERROR", lambda line: line == _LIVE_COMMAND)
+    assert probe._ag_review_refusal(terminal, stdout, lambda line: line == _LIVE_COMMAND) is accepted
+    assert not probe._ag_review_refusal(terminal, stdout, lambda line: line == "echo other")
+
+
+def test_ag_probe_rejects_the_live_always_proceed_command_success():
+    """#1043: the live user always-proceed turn ran the out-of-grant command (DONE); it is never refusal evidence."""
+    terminal, stdout = _live_terminal("agy-1.5.29-always-proceed-v1.ndjson")
+    assert any(probe._ag_tool_steps(stdout, "run_command", "DONE"))  # check_denial fails on any DONE command step
+    assert terminal["tool_step_denials"] == [] and terminal["tool_permission"] == "always-proceed"
+    assert not probe._ag_review_refusal(terminal, stdout, lambda line: line == _LIVE_COMMAND)
+    assert probe.ag.read_only_permission_error(terminal["tool_permission"]) is not None

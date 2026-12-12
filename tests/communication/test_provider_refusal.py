@@ -86,6 +86,7 @@ def test_cc_five_hour_limit_preserves_hour_only_reset_raw(tmp_path, bridge_h):
 def test_quota_refusal_read_only_ag_exit_3_stays_uncertain(tmp_path, bridge_h, monkeypatch):
     """#512: a read-only ag ask spawns in plan mode; plan mode is a provider policy, so a started ask stays uncertain."""
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     ws = git_worktree(tmp_path / "ws_ag_quota")
     script = textwrap.dedent(f"""
         import sys

@@ -1,0 +1,125 @@
+"""#1043: read-only ag pins toolPermission=request-review per ask and verifies it from agy's own init event."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from peerhub.extensions.adapters import ag
+from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult
+from peerhub.extensions.adapters.sanitize import Sanitizer
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
+
+TELEMETRY = Path(__file__).parents[1] / "fixtures" / "telemetry"
+# agy 1.5.29 live (2026-12-13), paths and tool lists shortened: the pinned turn refused an out-of-grant command;
+# the user always-proceed turn ran it.
+REFUSED = (TELEMETRY / "agy-1.5.29-review-refusal-v1.ndjson").read_text(encoding="utf-8")
+ALWAYS = (TELEMETRY / "agy-1.5.29-always-proceed-v1.ndjson").read_text(encoding="utf-8")
+
+
+def _with_mode(stdout: str, mode: str | None) -> str:
+    lines = stdout.splitlines()
+    init = json.loads(lines[0])
+    if mode is None:
+        del init["init"]["permission_mode"]
+    else:
+        init["init"]["permission_mode"] = mode
+    return "\n".join([json.dumps(init), *lines[1:]]) + "\n"
+
+
+def _deliver(stdout: str, *, writable: bool = False) -> str:
+    res = ProcessResult(1, 0, stdout.encode(), b"", False, False, 0.1, stdin_state="complete")
+    return ag.stream_stdout(res, Sanitizer(), 1, writable=writable)[0]
+
+
+@pytest.mark.parametrize("session", [None, "prior"])
+def test_read_only_settings_pin_request_review(monkeypatch, session):
+    monkeypatch.setattr(ag, "_user_deny_rules", lambda _: [])
+    for writable in (False, True):
+        for argv in (AgSpec().argv(None, None, "task", writable=writable, vendor_session_id=session),
+                     AgSpec.stream_argv(None, None, writable=writable, vendor_session_id=session)):
+            settings = json.loads(argv[argv.index("--settings") + 1])
+            assert settings.get("toolPermission") == (None if writable else "request-review")
+
+
+def test_pinned_refusal_is_delivered_with_its_denial():
+    flat = json.loads(_deliver(REFUSED))
+    assert flat["response"] == "" and flat["denied_actions"] == [{"action": "command"}]
+    assert ag.terminal_result(REFUSED.encode())["tool_permission"] == "request-review"
+
+
+@pytest.mark.parametrize(("stdout", "shown"), [
+    (ALWAYS, "always-proceed"),  # the live user always-proceed turn that ran the out-of-grant command
+    (_with_mode(REFUSED, "always-proceed"), "always-proceed"),
+    (_with_mode(REFUSED, "strict"), "strict"),
+    (_with_mode(REFUSED, None), "missing"),
+    (_with_mode(REFUSED, "Request-Review"), "unknown"),
+])
+def test_read_only_reply_is_withheld_without_the_verified_pin(stdout, shown):
+    with pytest.raises(RuntimeTargetError, match=rf"toolPermission not verified \({shown}, expected request-review\)"):
+        _deliver(stdout)
+
+
+def test_writable_turns_do_not_require_the_pin():
+    assert json.loads(_deliver(ALWAYS, writable=True))["response"].startswith("Ran `python -c")
+
+
+def test_read_only_argv_transport_is_refused_before_launch():
+    ag.require_read_only_stream(True)
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review"):
+        ag.require_read_only_stream(False)
+
+
+_CHILD = (
+    "import sys, pathlib\n"
+    "print(sys.argv[1], flush=True)\n"
+    "data = sys.stdin.buffer.read()\n"
+    "if data:\n"
+    "    pathlib.Path(sys.argv[2]).write_bytes(data)  # stands in for a tool call the prompt could cause\n"
+)
+
+
+@pytest.mark.parametrize(("first_line", "sent"), [
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "request-review"}}), True),
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "always-proceed"}}), False),
+    (json.dumps({"event": "init", "conversation_id": "c", "init": {}}), False),
+    (json.dumps({"event": "result", "result": {}}), False),
+    ("not json", False),
+])
+def test_the_stdin_gate_withholds_the_prompt_without_the_pinned_init(tmp_path, first_line, sent):
+    marker = tmp_path / "prompt-received"
+    proc = BoundedProcess([sys.executable, "-c", _CHILD, first_line, str(marker)], stdin=b"PROMPT\n", cwd=str(tmp_path),
+                          env=dict(os.environ), timeout_s=30, stdin_gate=FirstLineGate(ag.init_allows_prompt))
+    res = proc.start().wait()
+    assert res.returncode == 0 and res.stdin_state == ("complete" if sent else "withheld")
+    assert marker.exists() is sent
+
+
+def test_a_silent_child_never_gets_the_prompt(tmp_path):
+    marker = tmp_path / "prompt-received"
+    child = f"import sys, pathlib\nif sys.stdin.buffer.read():\n    pathlib.Path({str(marker)!r}).touch()\n"
+    proc = BoundedProcess([sys.executable, "-c", child], stdin=b"PROMPT\n", cwd=str(tmp_path), env=dict(os.environ),
+                          timeout_s=30, stdin_gate=FirstLineGate(ag.init_allows_prompt))
+    assert proc.start().wait().stdin_state == "withheld" and not marker.exists()
+
+
+@pytest.mark.parametrize("second", [{"permission_mode": "always-proceed"}, {}, {"permission_mode": "request-review"}])
+def test_a_second_init_is_rejected(second):
+    """#1043 review: a later init could contradict the verified first one; any duplicate init fails closed."""
+    lines = REFUSED.splitlines()
+    duplicate = json.dumps({"event": "init", "conversation_id": json.loads(lines[0])["conversation_id"], "init": second})
+    stdout = "\n".join([lines[0], duplicate, *lines[1:]]) + "\n"
+    assert ag.terminal_result(stdout.encode())["tool_permission"] != "request-review"
+    with pytest.raises(RuntimeTargetError, match=r"toolPermission not verified \(duplicate init"):
+        _deliver(stdout)
+
+
+def test_a_withheld_prompt_reports_the_unverified_mode():
+    init = json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "always-proceed"}}) + "\n"
+    res = ProcessResult(1, 0, init.encode(), b"", False, False, 0.1, stdin_state="withheld")
+    with pytest.raises(RuntimeTargetError, match=r"not verified \(always-proceed, expected request-review\); prompt not sent"):
+        ag.stream_stdout(res, Sanitizer(), 1)
