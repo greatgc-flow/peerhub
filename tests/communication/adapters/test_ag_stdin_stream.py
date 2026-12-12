@@ -16,9 +16,9 @@ import pytest
 
 from peerhub.cli.app import main
 from peerhub.core import load_limits
-from peerhub.cli.ask_cmd import _provider_limit
+from peerhub.cli.ask_cmd import _outcome_facts, _provider_limit
 from peerhub.extensions import ask as ask_module
-from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, Sanitizer, ag, ag_transport, common, process
+from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, Sanitizer, ag, ag_transport, cli_runtime, common, process
 from peerhub.extensions.adapters.ag import AgSpec, encode_user_line, parse_ag_stream_json, terminal_quota, terminal_result
 from peerhub.extensions.adapters.common import EXCERPT_CHARS
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult
@@ -1331,7 +1331,11 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
 
 
 @TRANSPORTS
-def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tmp_path, monkeypatch, capsys, stream):
+def test_ag_empty_after_denial_continuation_reports_partial(kit, tmp_path, monkeypatch, capsys, stream):
+    subprocess.run(["git", "init", "-q"], cwd=kit.ws, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=PeerHub", "-c", "user.email=test@example.invalid",
+                    "commit", "--allow-empty", "-qm", "base"], cwd=kit.ws, check=True, capture_output=True)
+    monkeypatch.setenv("FAKE_WRITE", str(kit.ws / "work.txt"))
     stdout = _stdout(_command_denial_events("gh issue view 1"), stream)
     code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream)
     replay_code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream, "--request-id", out["request_id"])
@@ -1341,14 +1345,16 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
     detail = ("gh issue view 1 (outside the writable grant)" if stream
               else "command text unavailable (user deny rule or unknown)")
     assert receipt["ag_command_denial"] == detail
-    assert kit.launches == 1
+    assert kit.launches == 2
     assert replay["delivery_id"] == out["delivery_id"]
+    assert out["workspace_changes"]["files"] == [{"path": "work.txt", "change": "added"}]
+    assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
     for exit_code, result in ((code, out), (replay_code, replay)):
-        assert (result["status"], result["certainty"], exit_code) == ("denied_empty", "TERMINAL", 1)
+        assert (result["status"], result["class"], result["certainty"], exit_code) == ("denied_partial", "denied_partial", "TERMINAL", 1)
         assert (result["response"], result["denied_actions"]) == ("", ["command"])
         assert (result["empty_response"], result["task_effects"]) == (True, "unverified")
         assert result["ag_transport"] == ("stream" if stream else "argv")
-        assert result["error"]["code"] == "denied_empty"
+        assert result["error"]["code"] == "denied_partial"
         assert result["ag_command_denial"] == detail and detail in result["error"]["message"]
         guidance = result["guidance"]
         assert guidance["code"] == "ask_denied_empty"
@@ -1364,18 +1370,59 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
             assert "only if the brief grants WRITE" in message
 
 
-def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage(kit):
+def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage():
     checked = parse_ag_stream_json(DENIED)
     assert (checked["complete"], checked["reason"]) == (True, None)
     assert [step["step_index"] for step in checked["steps"]] == [0, 1, 2]
     observed = terminal_result(DENIED.encode())
     assert (observed["observation"], observed["status"], observed["response"]) == ("complete", "SUCCESS", "")
     assert observed["validation"] is None
-    kind, payload = _drain(kit.replay(DENIED), "run the probe")[-1]
-    assert kind == "terminal" and payload["response"] == "" and payload["denied_actions"] == ["command"]
-    assert payload["usage"] == {"input_tokens": 9044, "cached_input_tokens": 0, "output_tokens": 49}
-    assert payload["provider_telemetry"]["coverage"]["state"] == "MEASURED"
-    assert "ag_stream_validation" not in payload
+    assert observed["usage"]["input_tokens"] == 9044
+
+
+@TRANSPORTS
+@pytest.mark.parametrize("answer", ["", "continued answer"])
+def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, stream, answer):
+    denied = _command_denial_events("gh issue view 1")
+    continued = _denied_events()
+    continued[-1]["result"].update(response=answer, denied_actions=[{"action": "read_file"}])
+    outputs = iter([_stdout(denied, stream), _stdout(continued, stream)])
+    launches = []
+    deadline = time.monotonic() + 20
+    monkeypatch.setattr(ag, "ask_settings_file", lambda *args, **kwargs: Path("settings.json"))
+    transport = ag_transport.AgTransport("stream" if stream else "argv", "help", None)
+    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", lambda self: transport)
+
+    def worker(argv, *, stdin, on_stdout, timeout_s, **kwargs):
+        stdout = next(outputs).encode()
+        prompt = json.loads(stdin)["message"]["content"] if stdin else argv[argv.index("-p") + 1]
+        launches.append((argv, prompt, timeout_s))
+        if on_stdout is not None:
+            on_stdout(stdout)
+        result = ProcessResult(123, 0, stdout, b"", False, False, 0.1,
+                               stdin_state="complete" if stdin else "none", stdin_bytes_written=len(stdin or b""))
+        return SimpleNamespace(pid=123, deadline=deadline, start=lambda **kwargs: None,
+                               cancel_launch=lambda: None, wait=lambda: result)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", worker)
+    target = CliRuntimeTarget("ag", Path(__file__).parent, command=["fake.exe"], timeout_s=20, writable=True)
+    events = _drain(target, "original task")
+    assert [event[0] for event in events] == ["started", "started", "terminal"]
+    (initial, _, _), (resumed, prompt, remaining) = launches
+    assert "--conversation" not in initial
+    assert resumed[resumed.index("--conversation") + 1] == denied[-1]["result"]["conversation_id"]
+    for flag in ("--mode", "--settings"):
+        assert resumed[resumed.index(flag) + 1] == initial[initial.index(flag) + 1]
+    assert 0 < remaining < 20
+    assert "Approval is unavailable" in prompt and "python -m pytest" in prompt and "git status" in prompt
+    assert ("gh issue view 1" if stream else ag.COMMAND_DENIAL_UNKNOWN) in prompt
+    payload = events[-1][1]
+    assert (payload["response"], payload["denied_actions"]) == (answer, ["command", "read_file"])
+    receipt = {**payload, "status": "delivered", "certainty": "TERMINAL"}
+    ask_module._mark_empty_denial(receipt, "ag", "ag")
+    assert _outcome_facts(receipt, None) == {"class": "ok" if answer else "denied_partial"}
+    if not answer:
+        assert receipt["workspace_changes"] == {"status": "unavailable"}
 
 
 @pytest.mark.parametrize("output", ["json", "text"])
@@ -1429,7 +1476,7 @@ def test_ag_unknown_denied_action_uses_neutral_guidance(kit, tmp_path, monkeypat
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
     code = main([*argv, "--json", "--class", "implement"])
     result = json.loads(capsys.readouterr().out)
-    assert (code, result["status"], result["denied_actions"]) == (1, "denied_empty", ["future_tool", "<other>"])
+    assert (code, result["status"], result["denied_actions"]) == (1, "denied_partial", ["future_tool", "<other>"])
     assert _stored_denied_actions(tmp_path, result) == ["future_tool", "<other>"]
     purpose = result["guidance"]["recover"][0]["purpose"]
     assert "Denied tool actions: future_tool, <other>" in purpose
@@ -1446,15 +1493,21 @@ def _stored_denied_actions(tmp_path, result: dict) -> list[str]:
 
 
 def test_ag_replay_sanitizes_legacy_denied_names(kit, tmp_path, monkeypatch, capsys):
-    stdout = _stdout(_denied_events(), False)
+    events = _denied_events()
+    session_id = events[-1]["result"].pop("conversation_id")
+    # A legacy terminal result without a confirmed session can be seeded in one launch.
     legacy_names = ["command", "read_file", "private/path", "private detail", "x" * 41]
     with monkeypatch.context() as legacy:
         legacy.setattr(ag, "denied_action_names", lambda _: legacy_names)
-        code, first = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False)
+        code, first = _ask_ag(kit, tmp_path, monkeypatch, capsys, _stdout(events, False), False)
     assert code == 1
+    assert kit.launches == 1
     assert _stored_denied_actions(tmp_path, first) == legacy_names
-    code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False, "--request-id", first["request_id"])
-    assert (code, replay["status"], replay["denied_actions"]) == (1, "denied_empty", ["command", "read_file", "<other>"])
+    events[-1]["result"]["conversation_id"] = session_id
+    code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, _stdout(events, False), False,
+                           "--request-id", first["request_id"])
+    assert (code, replay["status"], replay["denied_actions"]) == (1, "denied_partial", ["command", "read_file", "<other>"])
+    assert replay["delivery_id"] == first["delivery_id"]
     assert "command, read_file, <other>" in replay["error"]["message"]
     assert "A file read was denied" in replay["guidance"]["summary"]
     assert all(raw not in json.dumps(replay) for raw in ("private/path", "private detail", "x" * 41))

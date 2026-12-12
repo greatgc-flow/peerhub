@@ -304,12 +304,14 @@ def check_windows_argv(argv: list[str]) -> None:
 class AgSpec(common.ProviderSpec):
     supports_web = True
     include_tools_in_prompt = True
+    continues_after_empty_denial = True
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
         "No pipes, chaining, redirection, cd, cat, or ls. "
         "Search with rg without a path argument. Use -g GLOB to narrow the search. "
         "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
-        "A denied command ends the ask."
+        "A denied command can end the turn. Approval is unavailable. If the conversation continues, "
+        "skip the denied action and report what you completed."
     )
     can_resume = True
     reports_last_call_context = True
@@ -453,6 +455,16 @@ class AgSpec(common.ProviderSpec):
         return common.usage_fields(cast("dict[str, Any]", result).get("usage"),
                                    {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_tokens",
                                     "output_tokens": "output_tokens"})
+
+
+def denial_follow_up(payload: dict[str, Any], granted: str | None) -> str:
+    denied = json.dumps(payload["denied_actions"], ensure_ascii=True)
+    command = payload.get("ag_command_denial")
+    detail = f"\nDenied command evidence: {json.dumps(command, ensure_ascii=True)}." if command else ""
+    return (f"The previous turn ended without a reply after these tool denials: {denied}.{detail}\n"
+            "Continue the original task using the tools granted below. Approval is unavailable. "
+            "Skip the denied actions and report the answer you can provide, including any work already completed.\n\n"
+            f"TOOLS:\n{granted or ''}")
 
 
 def denied_action_names(stdout: str) -> list[str]:

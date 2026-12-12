@@ -121,8 +121,10 @@ In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
 `denied_actions` and in one text receipt line, including on replay. A non-empty
 reply stays delivered with exit 0. A refusal written as reply text also counts
-as delivered. An empty reply with denials is `denied_empty` with exit 1, which
-batch reports as `UNVERIFIED`. Tool names are deduplicated in first-seen order.
+as delivered. After a denial and an empty reply, PeerHub resumes the confirmed
+conversation once within the ask deadline. The follow-up includes the denial
+and the granted tools. An empty result reports `denied_partial` with exit 1,
+which batch reports as `UNVERIFIED`. Tool names are deduplicated in first-seen order.
 Malformed names appear as `<other>`. For a command denial, check
 `workspace_changes` and `scope_breach` because edits may already have landed.
 See the [shipped worker receipt record](../history/design/ag-workers-0.30.4.md)
@@ -144,7 +146,7 @@ cannot carry `--expect-paths`. See the [collaboration playbook](../collaboration
 for the lead and CI boundary.
 
 The 2026-11-27 probe reported that ag's file reader worked in a Git worktree under an agy `trustedWorkspaces` root.
-Worktree file reads on agy 1.5.27 remain unverified. agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. After an empty or `denied_empty` reply from a confirmed read-only denial, use a new stream and request ID and inline the content. For writable asks or uncertain execution, follow `peerhub explain writes-and-uncertain` first. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
+Worktree file reads on agy 1.5.27 remain unverified. agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. After an empty or `denied_partial` reply from a confirmed read-only denial, use a new stream and request ID and inline the content. For writable asks or uncertain execution, follow `peerhub explain writes-and-uncertain` first. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
 
 For an empty reply, check these causes before changing permissions:
 

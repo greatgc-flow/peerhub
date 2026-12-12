@@ -407,8 +407,8 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
             return "UNCERTAIN", f"certainty_{result.get('certainty')}"
         response = result.get("response")
         return ("COMPLETED", None) if isinstance(response, str) and response.strip() else ("UNVERIFIED", "empty_response")
-    if status == "denied_empty":
-        return "UNVERIFIED", "denied_empty"
+    if status in ("denied_empty", "denied_partial"):
+        return "UNVERIFIED", status
     if result.get("certainty") == "NOT_STARTED":
         return "FAILED", "cancelled_before_invoke" if status == "cancelled" else "not_started"
     if status == _NOT_EXECUTED or result.get("task_outcome") == "NOT_EXECUTED":
@@ -845,7 +845,7 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
         if lifecycle_failure and status in ("delivered", "recovered_terminal", "COMPLETED"):
             status = "uncertain"
         if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started", "cancelled",
-                          "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
+                          "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty", "denied_partial",
                           "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
             status = "error"
         stream, response_id, position = (result.get(key) for key in ("stream_id", "response_record_id", "response_position"))

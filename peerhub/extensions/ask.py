@@ -231,7 +231,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     if delivery["certainty"] == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
         result["empty_response"] = True
         result["task_effects"] = "unverified"
-    _mark_denied_empty(result, peer_id, kind)
+    _mark_empty_denial(result, peer_id, kind)
     result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
     if phase_usage := read_phase_usage(conn, delivery["delivery_id"]):
         result["phase_usage"] = phase_usage
@@ -279,23 +279,30 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer, "web": web}
 
 
-def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
+def _mark_empty_denial(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
     """An empty terminal reply with denied tool actions is not a usable answer (#300).
 
     Certainty stays TERMINAL: the turn ended. Only the public status changes, so callers cannot mistake it
     for a delivered answer. Idempotent.
     """
     denied = result.get("denied_actions")
-    if isinstance(denied, list) and kind is not None and (spec := SPECS.get(kind)) is not None:
+    spec = SPECS.get(kind) if kind is not None else None
+    if isinstance(denied, list) and spec is not None:
         denied = result["denied_actions"] = spec.normalize_denied_actions(cast(list[object], denied))
     if (result.get("status") in ("delivered", "recovered_terminal") and result.get("certainty") == "TERMINAL"
-            and result.get("empty_response") is True and isinstance(denied, list) and denied):
+            and isinstance(response := result.get("response"), str) and not response.strip()
+            and isinstance(denied, list) and denied):
         names = ", ".join(str(n) for n in cast(list[Any], denied))
         if isinstance(detail := result.get("ag_command_denial"), str):
             names += f" [{detail}]"
-        result["status"] = "denied_empty"
+        if spec is not None and spec.continues_after_empty_denial:
+            result["status"] = "denied_partial"
+        else:
+            result["status"] = "denied_empty"
         if not isinstance(result.get("error"), dict):
-            result["error"] = dict(code="denied_empty", message=f"{peer_id or result.get('peer_id') or 'provider'} denied tool action(s): {names}; response empty (headless cannot prompt).")
+            result["error"] = dict(code=result["status"], message=f"{peer_id or result.get('peer_id') or 'provider'} denied tool action(s): {names}; response empty (headless cannot prompt).")
+    if result.get("status") == "denied_partial":
+        result.setdefault("workspace_changes", {"status": "unavailable"})
 
 
 def _missing_cc_rules(workspace: str | Path) -> tuple[Path, Path] | None:
@@ -1393,7 +1400,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with read_snapshot(db) as conn:
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
-                    result.update(_read_delivery_result(conn, delivered, peer_id, kind))
+                    restored = _read_delivery_result(conn, delivered, peer_id, kind)
+                    if "workspace_changes" in result:
+                        restored.pop("workspace_changes", None)
+                    result.update(restored)
                     if cycle_status == "delivered" and result.get("status") == "recovered_terminal" and delivered["certainty"] == "TERMINAL":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
@@ -1422,7 +1432,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result.get("certainty") == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
             result["empty_response"] = True
             result["task_effects"] = "unverified"
-        _mark_denied_empty(result, peer_id, kind)
+        _mark_empty_denial(result, peer_id, kind)
         _mark_reply_verification(result)
         _mark_progress(result, rec.record_id)
         if check_cc_rules:

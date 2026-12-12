@@ -152,6 +152,7 @@ class ProviderSpec:
     silence_mode: Literal["pipe_activity"] = "pipe_activity"
     brief_tools: str | None = None
     include_tools_in_prompt: bool = False
+    continues_after_empty_denial = False
     needs_rules_preflight: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
@@ -261,6 +262,10 @@ class ProviderSpec:
     def retry_notice(self, message: str) -> str | None:
         """The provider's own text inside a retry notice (an error event that says the run goes on and may still
         complete), else None. Such a notice is neither a failure nor a completed run."""
+        return None
+
+    def tool_denial(self, item: Mapping[str, Any]) -> str | None:
+        """Return a denial from a completed tool item when the provider identifies one."""
         return None
 
     def stop_cause(self, text: str) -> str | None:
