@@ -150,7 +150,7 @@ def test_adapter_flags_follow_ask_scope_and_transport():
     start = review_args.index("--disallowedTools") + 1
     assert review_args[start:start + 4] == ["Write", "Edit", "NotebookEdit", "--model"]
     assert cc_args.count("--add-dir") == 2 and "--setting-sources" not in cc_args
-    assert review_args[review_args.index("--setting-sources") + 1] == "user"
+    assert "--setting-sources=" in review_args
     inherited = {"claude_code_disable_claude_mds": "1"}
     assert launch_environment(cc, inherited, model_turn=True, options=vote)["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert launch_environment(cc, inherited, model_turn=True).keys().isdisjoint(inherited)

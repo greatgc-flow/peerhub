@@ -184,7 +184,8 @@ def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
-    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--setting-sources", "user",
+    setting_sources = ["--setting-sources", "user"] if writable else ["--setting-sources="]
+    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", *setting_sources,
               "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
     fresh = spec.argv("m-test", "high", "question", writable)

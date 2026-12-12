@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from peerhub.extensions.adapters import cli_runtime
+from peerhub.extensions.adapters import cli_runtime, cx, cx_rules
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.cx_rules import (
@@ -82,9 +82,20 @@ def test_unreadable_rules_file_refuses(tmp_path, monkeypatch):
         check_rules(workspace, env)
 
 
-def test_env_opt_out_launches_without_ignore_rules_and_says_so(tmp_path, monkeypatch):
-    workspace, env = _layout(tmp_path, user=FORBID)
-    argv, events, target = _deliver(monkeypatch, workspace, {**env, KEEP_RULES_ENV: "1"}, writable=True)
+def test_env_opt_out_launches_without_ignore_rules_and_says_so(monkeypatch):
+    def forbidden_rules(*args):
+        raise RulesRefusal("default.rules has forbidden rules")
+
+    def unexpected_scratch(*args, **kwargs):
+        pytest.fail("the keep-rules test must not allocate real scratch")
+
+    monkeypatch.setattr(cx_rules, "check_rules", forbidden_rules)
+    monkeypatch.setattr(cx, "allocate_ask_scratch", unexpected_scratch)
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", unexpected_scratch)
+    monkeypatch.setattr(CxSpec, "prepare_test_scratch",
+                        lambda self, stack, *, roots, **kwargs: (roots, None, "grant_disabled", None))
+    workspace = Path(__file__).parent
+    argv, events, target = _deliver(monkeypatch, workspace, {KEEP_RULES_ENV: "1"}, writable=True)
     assert argv is not None and "--ignore-rules" not in argv
     assert events[-1][1]["execpolicy_rules"] == {"status": "kept", "reason": f"{KEEP_RULES_ENV}=1"}
     assert [note["status"] for note in target.evidence if note["event"] == "execpolicy_rules"] == ["kept"]

@@ -291,7 +291,7 @@ class CcSpec(ProviderSpec):
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
-        # Project and local settings can grant permissions independently of the per-ask settings.
+        # The project/local source option is exclusive to the standalone probe.
         options -= {"setting_sources"}
         if writable:
             options -= {"no_write_tools"}
@@ -320,12 +320,15 @@ class CcSpec(ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
-        # Restricted mode already excludes project/local settings. The standalone settings probe explicitly
-        # requests project/local sources; other turns load user settings alongside the per-ask --settings.
+        # Restricted mode already excludes user/project/local settings. The standalone settings probe explicitly
+        # requests project/local sources. Other read-only turns load only the per-ask settings and managed policy.
         turn = self.model_turn_args(options - {"setting_sources"} if writable else options)
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose",
-             *(["--setting-sources", "user"] if writable or not options & {"setting_sources", "restricted"} else []),
-             *turn]
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose"]
+        if writable:
+            a += ["--setting-sources", "user"]
+        elif not options & {"setting_sources", "restricted"}:
+            a.append("--setting-sources=")  # Keep the empty value in the same argv entry.
+        a += turn
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:

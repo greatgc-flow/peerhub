@@ -28,7 +28,7 @@ SCRATCH = Path(__file__).resolve().parents[4] / "peerhub-ask-test"
 ARGV = {
     "cc": [
         "fake.exe", "-p", "-", "--output-format", "stream-json", "--verbose",
-        "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
+        "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
         "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
         "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
         "The working directory is already the workspace. Use one plain command per call, "
@@ -95,13 +95,20 @@ def run(kind, tape, monkeypatch, **options):
     return list(deliver(kind, tape, monkeypatch, **options))
 
 
-def test_cc_read_only_ignores_project_and_local_settings(monkeypatch):
+def test_cc_read_only_excludes_user_write_grant(monkeypatch):
     monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda *args: frozenset({"setting_sources"}))
     tape = Tape(CC.encode())
     run("cc", tape, monkeypatch)
     (argv, _), = tape.launches
-    assert argv.count("--setting-sources") == 1
-    assert argv[argv.index("--setting-sources") + 1] == "user"
+    (_, settings), = tape.settings
+    assert settings == cc_settings(writable=False, workspace=Path(__file__).parent)
+    (source_arg,) = [arg for arg in argv if arg.split("=", 1)[0] == "--setting-sources"]
+    _, separator, sources = source_arg.partition("=")
+    if not separator:
+        sources = argv[argv.index(source_arg) + 1]
+    grants_by_source = {"user": ["Write"], "project": ["Write"], "local": ["Write"]}
+    assert not [grant for source in sources.split(",") for grant in grants_by_source.get(source, [])]
+    assert sources == ""
 
 
 def test_cx_read_only_refuses_keep_rules(monkeypatch):
