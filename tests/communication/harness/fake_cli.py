@@ -95,7 +95,7 @@ def emit(text):
         elif mode != "incomplete":
             print(json.dumps({"type": "turn.completed", "usage": {}}))
     elif stream:  # ag stream-json: init, then one terminal result (incomplete: no result)
-        print(json.dumps({"event": "init", "conversation_id": "c1"}))
+        print(json.dumps({"event": "init", "conversation_id": "c1", "init": {"permission_mode": "request-review"}}))
         if mode != "incomplete":
             status = "ERROR" if mode == "error_marked" else "SUCCESS"
             print(json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": status, "response": text,

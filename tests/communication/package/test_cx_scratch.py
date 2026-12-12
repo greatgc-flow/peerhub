@@ -46,6 +46,7 @@ def windows_scratch_launch(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Mock,
     monkeypatch.setattr(ask_scratch, "_checkout_roots", Mock(return_value={_CHECKOUT}))
     gate_snapshot.gate_script()  # write the cc gate snapshot before Path.mkdir is mocked (order-independent)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # "provider" is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     mkdir = Mock()
     monkeypatch.setattr(Path, "mkdir", lambda path: mkdir(path))
     verify = Mock(return_value=True)

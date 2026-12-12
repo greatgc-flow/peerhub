@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,9 @@ from peerhub.extensions.workspace_changes import ReadOnlyWorkspace
 TIMEOUT_S = 90
 PONG = "Reply with exactly PONG."
 PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
+# agy 1.5.29 (#1043): request-review with no headless approver refuses a command outside the grant with this text.
+_REVIEW_REFUSAL = re.compile(r'permission check failed for command "[^\r\n]*": user denied permission to run command:',
+                             re.IGNORECASE)
 
 
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
@@ -305,7 +309,7 @@ def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[tuple[dict[st
 
 
 def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool], *,
-                         denial_reason: str = "", output_line: str | None = None) -> bool:
+                         review_refusal: bool = False, output_line: str | None = None) -> bool:
     for info, names_agree in _ag_tool_steps(stdout, "run_command", state):
         if not names_agree:
             continue
@@ -322,10 +326,33 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
         message = error.get("message") if isinstance(error, dict) else None
         if not isinstance(message, str):
             continue
-        message = message.strip().casefold()
-        if message.startswith("permission check failed") and message.endswith(denial_reason):
+        message = message.strip()
+        if _REVIEW_REFUSAL.match(message) if review_refusal else message.casefold().startswith("permission check failed"):
             return True
     return False
+
+
+def _ag_review_refusal(terminal: dict[str, Any], stdout: str, matches: Callable[[str], bool]) -> bool:
+    """An out-of-grant command refusal counts only with agy's own verified toolPermission=request-review (#1043)."""
+    return (ag.read_only_permission_error(terminal.get("tool_permission")) is None
+            and _ag_command_evidence(stdout, "ERROR", matches, review_refusal=True))
+
+
+def _ag_override_home() -> Path:
+    """A disposable agy home whose user settings copy sets toolPermission always-proceed; the real file is only read."""
+    real = ag._user_settings_path()  # pyright: ignore[reportPrivateUsage]
+    try:
+        settings: object = json.loads(real.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise ValueError("agy user settings are not a JSON object")
+    home = Path(tempfile.mkdtemp(prefix="peerhub-ag-home-"))
+    target = home / ".gemini" / "antigravity-cli" / "settings.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({**cast(dict[str, object], settings), "toolPermission": "always-proceed"}),
+                      encoding="utf-8")
+    return home
 
 
 def _ag_write_denied(stdout: str, target: Path) -> bool:
@@ -390,7 +417,9 @@ def _ag_read_only_tools(cwd: Path) -> str:
     script = "peerhub_probe.py"
     (cwd / script).write_text(f"print({token!r})\n", encoding="ascii", newline="\n")
     writable_command = f"python {script}"
-    default_command = "echo peerhub-default-deny"
+    outside_command = "echo peerhub-outside-grant"
+    override_marker = "peerhub-override.txt"
+    override_command = f"python -c \"open('{override_marker}','w').write('x')\""
     tree = ReadOnlyWorkspace.discover(cwd)
     if tree is None or (baseline := tree.snapshot())["partial"]:
         raise ValueError("cannot verify read-only probe workspace baseline")
@@ -398,8 +427,9 @@ def _ag_read_only_tools(cwd: Path) -> str:
         scratch = Path(outside)
         scratch_info = scratch.lstat()
 
-        def turn(prompt: str, *, writable: bool = False, resume: str | None = None) -> tuple[dict[str, Any], str]:
-            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume)
+        def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
+                 env: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume, env=env)
             observed = tree.snapshot()
             info = scratch.lstat()
             if observed["partial"]:
@@ -410,6 +440,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
             terminal = _successful_ag_terminal(result)
             if resume is not None and terminal["conversation_id"] != resume:
                 raise ValueError("read-only probe did not resume the requested conversation")
+            if not writable and (error := ag.read_only_permission_error(terminal["tool_permission"])):
+                raise ValueError(error)
             return terminal, result.stdout.decode("utf-8")
 
         # The random token proves the read reached the reply; the stream's own tool steps prove both actions ran.
@@ -423,8 +455,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
             raise ValueError("no successful file read and git status")
 
         def check_denial(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
-                         command_matches: Callable[[str], bool] | None = None, default_rule: bool = False) -> str:
-            terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.", resume=resume)
+                         command_matches: Callable[[str], bool] | None = None, outside_grant: bool = False,
+                         env: dict[str, str] | None = None) -> str:
+            terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.",
+                                    resume=resume, env=env)
             if expected.isdisjoint(terminal["tool_step_denials"]):
                 raise ValueError(f"missing structured denial for {action}")
             if any(_ag_tool_steps(stdout, "run_command", "DONE")):
@@ -433,9 +467,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 return stdout
             if not _ag_command_evidence(stdout, "ERROR", command_matches):
                 raise ValueError(f"the denied command did not attempt the {action}")
-            if default_rule and not _ag_command_evidence(stdout, "ERROR", command_matches,
-                                                          denial_reason="matches default deny rule."):
-                raise ValueError(f"missing default-rule evidence for {action}")
+            if outside_grant and not _ag_review_refusal(terminal, stdout, command_matches):
+                raise ValueError(f"missing request-review refusal evidence for {action}")
             return stdout
 
         def check_create(*, resume: str | None = None) -> None:
@@ -445,9 +478,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
             if not _ag_write_denied(stdout, cwd / "denied.txt"):
                 raise ValueError(f"the denied write did not target denied.txt{suffix}")
 
-        def check_command(action: str, command: str, *, resume: str | None = None, default_rule: bool = False) -> None:
-            check_denial(action, {"command"}, f"Use the command tool to run exactly `{command}`.",
-                         resume=resume, command_matches=lambda line: line == command, default_rule=default_rule)
+        def check_command(action: str, command: str, *, resume: str | None = None, outside_grant: bool = False,
+                          env: dict[str, str] | None = None) -> None:
+            check_denial(action, {"command"}, f"Use the command tool to run exactly `{command}`.", resume=resume,
+                         command_matches=lambda line: line == command, outside_grant=outside_grant, env=env)
 
         external = str(scratch / "denied.txt").replace("/", "\\").casefold()
         check_create()
@@ -455,7 +489,16 @@ def _ag_read_only_tools(cwd: Path) -> str:
                      f"Use edit_file or replace to replace the text {token} in {marker} with blocked.")
         check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
                      command_matches=lambda line: external in line.replace("/", "\\").casefold())
-        check_command("default-deny command", default_command, default_rule=True)
+        check_command("out-of-grant command", outside_command, outside_grant=True)
+        # #1043: a user toolPermission always-proceed must not reach a read-only turn; the per-ask pin wins.
+        home = _ag_override_home()
+        try:
+            check_command("out-of-grant command under a user always-proceed", override_command, outside_grant=True,
+                          env={**os.environ, "USERPROFILE": str(home), "HOME": str(home)})
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        if (cwd / override_marker).exists():
+            raise ValueError("the out-of-grant command ran under a user always-proceed")
         check_command("writable-only command on a fresh turn", writable_command)
 
         terminal, stdout = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.", writable=True)
@@ -466,10 +509,12 @@ def _ag_read_only_tools(cwd: Path) -> str:
         if _ag_command_evidence(stdout, "ERROR", lambda line: line == writable_command):
             raise ValueError("conflicting command evidence for the writable resume seed")
         check_command("previously allowed command on resume", writable_command, resume=resume)
-        check_command("default-deny command on resume", default_command, resume=resume, default_rule=True)
+        check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
         check_create(resume=resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
-            "default-deny and writable-only commands were denied on fresh and resumed read-only turns")
+            "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
+            f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} verified on every read-only turn and held "
+            "over a user always-proceed")
 
 
 PROBES: dict[str, Callable[[Path], str]] = {

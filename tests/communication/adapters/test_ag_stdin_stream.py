@@ -1311,7 +1311,7 @@ def _command_denial_events(command: str) -> list[dict]:
 ])
 def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool, error, reported, expected):
     notice = "Permission denied for `write_file(denied.txt)`. Matches user-configured deny rule."
-    events = [{"event": "init", "conversation_id": CID}]
+    events = [{"event": "init", "conversation_id": CID, "init": {"permission_mode": "request-review"}}]
     if state:
         info = {"name": tool}
         if error is not None:
@@ -1389,6 +1389,7 @@ def _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout: str, stream: bool, *args
 def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[str]:
     env = kit.replay_env(stdout)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
     return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",

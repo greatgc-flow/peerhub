@@ -60,6 +60,7 @@ def test_ag_without_writable_runs_in_plan_mode(tmp_path, monkeypatch):
     from tests.communication.helpers import git_worktree
 
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     launches = tmp_path / "launch.jsonl"
     workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs an unchanging Git worktree
     runtime = CliRuntimeTarget("ag", workspace, command=[sys.executable, FAKE], timeout_s=120,

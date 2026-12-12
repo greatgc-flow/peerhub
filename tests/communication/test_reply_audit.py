@@ -204,6 +204,7 @@ def test_capped_ag_recovers_one_valid_object_with_denials(tmp_path, monkeypatch,
     from peerhub.extensions.adapters import CliRuntimeTarget, ag
 
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
 
     answer = {"response": ANSWER, "denied_actions": [{"action": "run_command"}], "conversation_id": "known"}
     raw = (" " * 500 if padding == "head" else "") + json.dumps({"padding": "x" * 500, **answer})

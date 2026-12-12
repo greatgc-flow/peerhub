@@ -179,6 +179,7 @@ def test_fake_worker_terminal_receipt(monkeypatch: pytest.MonkeyPatch, capsysbin
                                       mode: str) -> None:
     monkeypatch.setenv("PEERHUB_AG_TRANSPORT", "argv")
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     start, wait, parse = BoundedProcess.start, BoundedProcess.wait, IncrementalEventParser.parse
     starts: list[BoundedProcess] = []
     reads: list[ProcessResult] = []

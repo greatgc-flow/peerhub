@@ -34,6 +34,7 @@ def _real_detection(monkeypatch):
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # replayed fakes are not a probed agy
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
 
 
 def _jsonl(*events: dict) -> str:

@@ -3,7 +3,7 @@
 ## Current contract
 
 - Executable: `agy.exe` ([observed version](../../peerhub/config_data/model-defaults.toml))
-- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, it is passed with `-p`
+- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, it is passed with `-p` (writable asks only; read-only asks refuse argv, #1043)
 - Output: stream-json events on the stdin transport (the terminal `result.response` is the canonical text); flat JSON (`response`) on the argv transport
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
@@ -40,7 +40,7 @@ pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Re
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
 mappings remain explicit; configured availability is not measured availability.
 
-A read-only `ag` ask runs in agy's plan mode with a default-deny tool policy and requires a saved live probe PASS for
+A read-only `ag` ask runs in agy's plan mode with a restricted tool policy and requires a saved live probe PASS for
 the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
@@ -113,6 +113,16 @@ unchanged from `~/.gemini/antigravity-cli/settings.json` into the per-ask settin
 alongside its own allow rules. An unreadable or invalid settings file,
 including a malformed deny list, causes PeerHub to refuse the ask before launch.
 An absent file leaves the ask with no extra deny rules.
+
+agy 1.5.29 ignores `permissions.default: "deny"` (PeerHub still sends it; it is harmless). Commands outside the
+grant are refused only because `toolPermission` `request-review` has no headless approver:
+`permission check failed for command "X": user denied permission to run command: ...`. A user-level
+`toolPermission: always-proceed` in `~/.gemini/antigravity-cli/settings.json` lets such commands run, even in plan
+mode, and `strict` refuses granted commands too. Read-only per-ask settings therefore pin top-level
+`"toolPermission": "request-review"`, which overrides the user value. Each read-only turn must show
+`permission_mode` `request-review` in agy's `init` event, or PeerHub withholds the reply and fails the ask. Only the
+stream transport carries that event, so read-only asks refuse the argv transport before launch. Writable asks keep
+the user's value. [Live checks in issue #1043](https://github.com/greatgc-flow/peerhub/issues/1043)
 PeerHub passes `--settings` a file in a private `peerhub-ag-*` directory outside all workspace roots, trying the system temp directory first and the PeerHub config home second. A cleanup failure records the directory name.
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
