@@ -8,10 +8,6 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-### Fixed
-
-- The cc quota probe reads claude 2.1.346 `/usage` rows again. A row such as `Current week (all models): 56% used · day 4 of 7 · resets Dec 15, 10pm (Asia/Seoul)` now measures C-7D: extra `·` segments before `resets` are ignored. A complete report with no `Current session` row records C-5H as ABSENT rather than leaving the capture incomplete.
-
 ## [0.41.0] - 2026-12-12
 
 - `peerhub monitor abandon` explains when to retry after lease expiry, checks descendants of recorded non-job provider processes, and accepts confirmed termination when the invocation recorded no provider process (#964).
