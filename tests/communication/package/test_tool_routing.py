@@ -55,7 +55,7 @@ def test_ag_brief_literal(writable, mode, commands):
     tools = AgSpec().brief_tools_for(writable=writable)
     line = f"TOOLS: Shell commands granted for this {mode} ask: {commands}. {AG_RULES}"
     if not writable:
-        line += (" Read-only asks get no scratch grant. Read-only pytest takes only -q, -v, -x, -s, -k EXPR, -m EXPR, "
+        line += (" Read-only asks get no scratch grant. Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, "
                  "-p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and relative test paths.")
     line += ("\nWrite git diff --no-ext-diff --no-textconv ARGS and git show --no-ext-diff --no-textconv ARGS, guard first. "
              "No * or ? in git arguments. End every rg with the path . and give no other path: "

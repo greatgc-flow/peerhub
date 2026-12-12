@@ -17,7 +17,7 @@ Each peer is told its tools and that no approval exists; a denial never discards
 | Read, search, list files | yes | yes |
 | Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`) | yes | yes |
 | `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes | yes |
-| `python -m pytest` | yes, closed options (below) | yes |
+| `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
 | Workspace edits | no | yes |
 | Per-ask scratch directory | no | yes |
 | Run workspace code (`python -m <workspace package>`, `python <relative script>`) | no | yes |
@@ -25,7 +25,8 @@ Each peer is told its tools and that no approval exists; a denial never discards
 | `--web` research tools | only with `--web` | refused |
 
 Read-only pytest takes the same closed option set in cc and ag: `-q`, `-v`, `-x`, `-s` (each a separate word),
-`-k EXPR`, `-m EXPR`, `-p no:NAME`, `--maxfail=N`, `--tb=STYLE`, `--version`, `--collect-only` and
+`-k WORD`, `-m WORD` (one bare word of letters, digits and `_`: no quoted expressions such as `-k "not slow"`),
+`-p no:NAME`, `--maxfail=N`, `--tb=STYLE`, `--version`, `--collect-only` and
 workspace-relative test paths or node IDs. Everything else is out, including `-p MODULE` (imports a plugin), `-c`,
 `--rootdir`, `--confcutdir`, `-o`/`--override-ini` (`pythonpath`, `addopts`), `@argfile` and the options that write
 files (`--basetemp`, which wipes its target, `--junitxml`, `--log-file`, `cache_dir`). Writable asks keep the wider
@@ -124,6 +125,9 @@ Read-only cc and ag asks may execute repository tests (#676). The owner recorded
 A read-only ask closes pytest to the common option set (see the capability policy) with deny globs: a Claude
 rule has only `*`, so at each prefix of an allowed option every next character that leaves the set is denied
 (printable ASCII for short options and values, option-name characters after `--`), as are tabs and `@argfile`.
+Bash quoting and escaping can rebuild an option from pieces the tree never sees (`"-p" x`, `-q"o"`), so a
+read-only pytest command with any `"`, `'`, backslash, `$` or backtick is denied outright; `-k` and `-m` therefore
+take bare-word expressions only.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,

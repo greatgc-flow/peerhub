@@ -286,7 +286,7 @@ def _classify(words: list[str], writable: bool, windows: bool) -> bool:
 
 _PYTEST_SWITCHES = {"-q", "-v", "-x", "-s", "--version", "--collect-only"}
 _PYTEST_ATTACHED = re.compile(r"--maxfail=[0-9]+|--tb=(auto|long|short|line|native|no)")
-_PYTEST_VALUES = {"-k": r"[A-Za-z0-9_ ()]+", "-m": r"[A-Za-z0-9_ ()]+", "-p": r"no:[A-Za-z0-9_]+"}
+_PYTEST_VALUES = {"-k": r"[A-Za-z0-9_]+", "-m": r"[A-Za-z0-9_]+", "-p": r"no:[A-Za-z0-9_]+"}
 _PYTEST_TARGET = re.compile(r"([^:\[]*)((::[A-Za-z0-9_]+)*)(\[[A-Za-z0-9_.-]*\])?")
 
 
@@ -462,16 +462,15 @@ def test_granted_check_commands_pass_the_tokenizer_oracle(command):
 
 # #676: the read-only grant has pytest and gh read, the same capability as cc and cx; pyright stays writable-only.
 GRANTED_READ_ONLY_CHECKS = (
-    "python -m pytest", "python -m pytest -q -p no:cacheprovider tests/x.py", 'python -m pytest -k "not slow" -q',
+    "python -m pytest", "python -m pytest -q -p no:cacheprovider tests/x.py", "python -m pytest -k slow -q",
     'python -m pytest "tests/x.py::test_a[b-c]"', "python -m pytest console.py",
     "gh issue view 676", "gh issue list", "gh issue list --state all --limit 20", "gh pr view 12 --comments",
     "gh pr list -R owner/repo -s open", "gh pr diff 12", "gh pr diff 12 --name-only --patch", "gh pr checks 12 --required",
     "gh run view 99 --log", "gh run view 99 --log-failed", "gh run list -L 5 --json status",
     'gh pr view 12 --json "title,state"', "gh --version", 'gh pr view 12 --json "title"',
     "python -m pytest --version", "python -m pytest --collect-only -q", "python -m pytest -x --maxfail=2 --tb=short",
-    'python -m pytest -m "not slow" tests', "python -m pytest -s -v tests/x.py::TestA::test_b",
-    "python -m pytest -p no:cacheprovider -p no:randomly .", 'python -m pytest -k "a and (b or c)" tests/',
-    "python -m pytest -k test_a -m slow ./tests",
+    "python -m pytest -m serial tests", "python -m pytest -s -v tests/x.py::TestA::test_b",
+    "python -m pytest -p no:cacheprovider -p no:randomly .", "python -m pytest -k test_a -m slow ./tests",
 )
 # #676 review: options outside the closed read-only pytest set: plugin and config loading, file writes, argument files.
 DENIED_READ_ONLY_PYTEST = (
@@ -487,6 +486,13 @@ DENIED_READ_ONLY_PYTEST = (
     "python -m pytest -p n -q", "python -m pytest -kx", "python -m pytest ../x.py", "python -m pytest /x/y.py",
     r"python -m pytest tests\x.py", "python -m pytest C:/x.py", 'python -m pytest "x.py[a]::b"', "python -m pytest --cov=peerhub", "python -m pytest --version=x",
     "python -m pytest --collect-onlyx", "python -m pytest --co-x", "python -m pytest ---version",
+    # Round 2: -k and -m take bare words only; Bash quoting rebuilds options from pieces (cc denies every quote).
+    'python -m pytest -k "not slow"', 'python -m pytest -m "not slow"', "python -m pytest -k 'a or b'",
+    'python -m pytest "--basetemp=x"', "python -m pytest '--basetemp=x'", 'python -m pytest "--rootdir=x"',
+    'python -m pytest "-c" x', "python -m pytest '-c' x", 'python -m pytest "-p" evil', "python -m pytest '-p' evil",
+    'python -m pytest "@argfile"', "python -m pytest '@argfile'", 'python -m pytest -p "evil"',
+    "python -m pytest -p 'evil'", 'python -m pytest -q"o" cache_dir=x', "python -m pytest -q'o' cache_dir=x",
+    'python -m pytest --"basetemp=x"', r"python -m pytest \-c x", "python -m pytest -p $X", "python -m pytest -p `x`",
 )
 DENIED_READ_ONLY_CHECKS = (
     "python -m pyright", "python -m pyright peerhub", "python -m pytest CON", "python -m pytest -cnul",

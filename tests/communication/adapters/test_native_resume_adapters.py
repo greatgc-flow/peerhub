@@ -142,7 +142,8 @@ def _cc_pytest_closed_denies() -> list[str]:
                 denies.append(f"Bash(python -m pytest* {prefix}{char}*)")
         if prefix in ("-p n", "-p no"):
             denies += [f"Bash(python -m pytest* {prefix})", f"Bash(python -m pytest* {prefix} *)"]
-    return [*denies, "Bash(python -m pytest* -p  *)", "Bash(python -m pytest*\t*)", "Bash(python -m pytest* @*)"]
+    return [*denies, "Bash(python -m pytest* -p  *)", "Bash(python -m pytest*\t*)", "Bash(python -m pytest* @*)",
+            *(f"Bash(python -m pytest*{char}*)" for char in "\"'\\$`")]
 
 
 # #786: report and config options that write files, denied for read-only asks only.
@@ -384,7 +385,7 @@ def test_cc_brief_names_command_grant_classes() -> None:
              "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
              "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
     assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [
-        grant + " Read-only pytest takes only -q, -v, -x, -s, -k EXPR, -m EXPR, -p no:NAME, --maxfail=N, --tb=STYLE, "
+        grant + " Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
         "--version, --collect-only and relative test paths."]
     assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [
         grant + " Workspace edits allowed. Move or rename tracked files with git mv and workspace-relative paths; "

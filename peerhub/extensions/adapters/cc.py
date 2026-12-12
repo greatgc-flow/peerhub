@@ -97,7 +97,7 @@ _BASH_DENIES = (
     *(f"python *{separator}{letter}:**" for separator in (" ", "=") for letter in ascii_letters),
 )
 # #676 review: read-only pytest takes a closed option set, common to cc and ag (ag.py _PYTEST_READ_ONLY_ARG):
-# -q -v -x -s, -k EXPR, -m EXPR, -p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and test paths.
+# -q -v -x -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and test paths.
 # A deny glob has only `*`, so the set is closed by a prefix tree: at each prefix of an allowed option every next
 # character that leaves the set is denied. Short options and option values range over printable ASCII; long option
 # names over the characters an option name (or an argparse abbreviation of one) can hold. Words ending in `=` or `:`
@@ -122,7 +122,11 @@ def _closed_option_denies(command: str, allowed: tuple[str, ...]) -> tuple[str, 
         denies += [f"{command}* {prefix}{char}*" for char in chars if char not in following]
         if " " in prefix[:-1] and prefix not in allowed:  # a value cut short: `-p no` names the module `no`
             denies += [f"{command}* {prefix}", f"{command}* {prefix} *"]
-    return (*denies, f"{command}* -p  *", f"{command}*\t*", f"{command}* @*")
+    # Round 2: Bash quoting and escaping rebuild an option from pieces the prefix tree never sees ("-p" x, -q"o"),
+    # so any quote, backslash, `$` or backtick denies the command; -k and -m take bare-word expressions only.
+    # The global `*"*`-style denies already cover these; this keeps the closed set self-contained.
+    quoting = tuple(f"{command}*{char}*" for char in ('"', "'", "\\", "$", "`"))
+    return (*denies, f"{command}* -p  *", f"{command}*\t*", f"{command}* @*", *quoting)
 
 
 _BASH_READ_ONLY_DENIES = (
@@ -196,7 +200,7 @@ class CcSpec(ProviderSpec):
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         if not writable:
-            return (f"{self.brief_tools} Read-only pytest takes only -q, -v, -x, -s, -k EXPR, -m EXPR, -p no:NAME, "
+            return (f"{self.brief_tools} Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, "
                     "--maxfail=N, --tb=STYLE, --version, --collect-only and relative test paths.")
         return (f"{self.brief_tools} Workspace edits allowed. Move or rename tracked files with git mv and "
                 "workspace-relative paths; Bash mv is denied.")
