@@ -449,7 +449,14 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
             path = Path(argv[-1])
             settings_paths.append(path)
             settings = json.loads(path.read_text(encoding="ascii"))
-            settings["permissions"]["allow"].remove(f"write_file({scratch_path.as_posix()}/**)")
+            permissions = settings["permissions"]
+            for key in ("allow", "deny"):
+                rules = permissions[key]
+                (scratch_rule,) = (rule for rule in rules if rule.startswith("write_file(regex:"))
+                assert re.escape(scratch_path.as_posix()) in scratch_rule
+                rules.remove(scratch_rule)
+                if not rules:
+                    del permissions[key]
             argv = [*argv[:-1], json.dumps(settings, separators=(",", ":"))]
         invocations.append((argv, kwargs))
         stdin = kwargs["stdin"]

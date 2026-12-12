@@ -8,7 +8,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
@@ -109,32 +108,106 @@ def _outside_workspaces(parent: Path, roots: tuple[Path, ...]) -> None:
         raise ValueError("scratch parent is inside a checkout or an added root")
 
 
+def _local_windows_drive(anchor: str) -> bool:
+    kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    drive_type = kernel.GetDriveTypeW
+    drive_type.argtypes = (wintypes.LPCWSTR,)
+    drive_type.restype = wintypes.UINT
+    return drive_type(anchor) in (2, 3, 5, 6)  # Removable, fixed, optical, RAM disk.
+
+
+def _windows_temp_parent() -> Path:
+    # tempfile.gettempdir() tests candidate paths by writing a file. Check the
+    # drive first so an environment-supplied network path receives no probe.
+    kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    get_temp_path = kernel.GetTempPathW
+    get_temp_path.argtypes = (wintypes.DWORD, wintypes.LPWSTR)
+    get_temp_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not 0 < get_temp_path(len(buffer), buffer) < len(buffer):
+        raise OSError("cannot read the Windows scratch parent")
+    return Path(buffer.value)
+
+
+def _excluded_identities(checkouts: set[Path], added: tuple[Path, ...], *,
+                         windows: bool = False) -> set[tuple[int, ...]]:
+    def identity(path: Path) -> tuple[int, ...]:
+        info = path.stat()
+        return _identity(info) if windows else (info.st_dev, info.st_ino)
+
+    excluded = {identity(root) for root in added}
+    for root in checkouts:
+        try:
+            excluded.add(identity(root))
+        except FileNotFoundError:  # A prunable Git worktree.
+            continue
+    return excluded
+
+
+def _posix_directory_flags() -> int:
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory and shutil.rmtree.avoids_symlink_attacks):
+        raise OSError("safe scratch removal is unavailable")
+    return os.O_RDONLY | directory | nofollow
+
+
+def _pin_posix_parent(pins: ExitStack, parent: Path, excluded_ids: set[tuple[int, ...]]) -> int:
+    flags = _posix_directory_flags()
+    # Walk from the filesystem root without following links in any component.
+    fd: int | None = None
+    for component in (*reversed(parent.parents), parent):
+        fd = os.open(component.name if fd is not None else component, flags, dir_fd=fd)
+        pins.callback(os.close, fd)
+        info = os.fstat(fd)
+        # rmdir is name-based. Require trusted ownership and entry replacement
+        # rules along the path, including sticky directories such as /tmp.
+        if (info.st_uid not in (0, getattr(os, "geteuid")())
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+            raise ValueError("scratch parent permits untrusted entry replacement")
+        if (info.st_dev, info.st_ino) in excluded_ids:
+            raise ValueError("scratch parent aliases a checkout or an added root")
+        try:
+            os.stat(".git", dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise ValueError("scratch parent is inside a checkout")
+    assert fd is not None
+    return fd
+
+
 def allocate_ask_scratch(
     stack: ExitStack, workspace: Path, roots: tuple[str, ...], note: Callable[..., None], *,
     parent: Path | None = None,
 ) -> AskScratch:
-    parent = parent if parent is not None else Path(tempfile.gettempdir())
+    if parent is None:
+        if sys.platform == "win32":
+            parent = _windows_temp_parent()
+        else:
+            from tempfile import gettempdir
+
+            parent = Path(gettempdir())
     if not parent.is_absolute() or ".." in parent.parts:
         raise ValueError("scratch parent must be an absolute directory")
-    excluded = (*_checkout_roots(workspace), *map(Path, roots))
+    workspace = workspace.resolve(strict=True)
+    added = tuple((workspace / root).resolve(strict=True) for root in roots)
+    checkouts = _checkout_roots(workspace)
+    excluded = (*checkouts, *added)
+    parent_fd = None
     with ExitStack() as pins, ExitStack() as child_pin:
         if sys.platform == "win32":
-            if parent.anchor.startswith(("\\\\?\\", "\\\\.\\")) or any(
+            if parent.anchor.startswith("\\\\") or not _local_windows_drive(parent.anchor) or any(
                 ntpath.isreserved(part) for part in parent.parts[1:]
             ):
-                raise ValueError("scratch parent uses reserved Windows path syntax")
+                raise ValueError("scratch parent must use a local, non-reserved Windows path")
             ancestors: set[tuple[int, int, int]] = set()
             for component in (*reversed(parent.parents), parent):
                 pin = pins.enter_context(_pin_entry(component))
                 info = _directory_info(component, pin)
                 ancestors.add(_identity(info))
             parent = parent.resolve(strict=True)
-            for tree in excluded:
-                try:
-                    if _identity(tree.stat()) in ancestors:
-                        raise ValueError("scratch parent aliases a checkout")
-                except FileNotFoundError:  # A prunable worktree has no filesystem identity.
-                    continue
+            if ancestors.intersection(_excluded_identities(checkouts, added, windows=True)):
+                raise ValueError("scratch parent aliases a checkout or an added root")
             _outside_workspaces(parent, excluded)
             child = parent / f"peerhub-ask-{uuid4().hex}"
             child.mkdir()  # Inherit the parent's ACL.
@@ -142,11 +215,15 @@ def allocate_ask_scratch(
         else:
             parent = parent.resolve(strict=True)
             _outside_workspaces(parent, excluded)
-            child = Path(tempfile.mkdtemp(prefix="peerhub-ask-", dir=parent))
-            identity = _identity(child.lstat())
+            parent_fd = _pin_posix_parent(pins, parent, _excluded_identities(checkouts, added))
+            child = parent / f"peerhub-ask-{uuid4().hex}"
+            os.mkdir(child.name, 0o700, dir_fd=parent_fd)
+            fd = os.open(child.name, _posix_directory_flags(), dir_fd=parent_fd)
+            pins.callback(os.close, fd)
+            identity = _identity(os.fstat(fd))
         if not identity[1]:
             raise OSError("scratch filesystem did not supply a stable file ID")
-        scratch = AskScratch(child, identity)
+        scratch = AskScratch(child, identity, parent_fd=parent_fd)
         stack.enter_context(pins.pop_all())
         stack.callback(scratch.cleanup, note)
         stack.enter_context(child_pin.pop_all())  # Release the pin before reopening the child for deletion.
@@ -154,18 +231,22 @@ def allocate_ask_scratch(
         return scratch
 
 
-def _remove_posix_scratch(path: Path, expected: tuple[int, int, int]) -> None:
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    if not (shutil.rmtree.avoids_symlink_attacks and nofollow and directory):
-        raise OSError("safe scratch removal is unavailable")
-    fd = os.open(path.parent, os.O_RDONLY | directory | nofollow)
+def _remove_posix_scratch(parent_fd: int, name: str, expected: tuple[int, int, int]) -> None:
+    fd = os.open(name, _posix_directory_flags(), dir_fd=parent_fd)
     try:
-        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-        # POSIX ctime changes when the worker writes to the directory.
-        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != expected[:2]:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != expected[:2]:
             raise ValueError("scratch allocation was replaced")
-        shutil.rmtree(path.name, dir_fd=fd)
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.name, dir_fd=fd)
+                else:
+                    os.unlink(entry.name, dir_fd=fd)
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) != expected[:2]:
+            raise ValueError("scratch allocation was replaced")
+        os.rmdir(name, dir_fd=parent_fd)
     finally:
         os.close(fd)
 
@@ -191,27 +272,29 @@ def _remove_scratch_entry(path: Path, expected: tuple[int, int, int] | None = No
 
 
 class AskScratch:
-    def __init__(self, path: Path, identity: tuple[int, int, int]) -> None:
+    def __init__(self, path: Path, identity: tuple[int, int, int], *, parent_fd: int | None = None) -> None:
         self.path = path
         self._identity = identity
+        self._parent_fd = parent_fd
         self._jobs: list[Job] = []
         self._uncertain = False
 
     def track_worker(self, job_name: str | None) -> None:
         # Called before release_launch. Keep a queryable handle even after wait()
         # closes the runtime's handle.
-        self._uncertain = True
+        # A POSIX session is escapable via setsid. Keep the allocation once
+        # a worker can use it unless we have a containment primitive.
         if sys.platform != "win32":
+            self._uncertain = True
             return
-        job = open_ask_job(job_name) if job_name else None
-        if job is None:
-            raise OSError("cannot verify scratch worker job")
+        try:
+            job = open_ask_job(job_name) if job_name else None
+            if job is None:
+                raise OSError("cannot verify scratch worker job")
+        except (OSError, ValueError):
+            self._uncertain = True
+            raise
         self._jobs.append(job)
-        self._uncertain = False
-
-    def worker_exited(self) -> None:
-        if sys.platform != "win32":
-            self._uncertain = False
 
     def cleanup(self, note: Callable[..., None]) -> None:
         try:
@@ -224,8 +307,10 @@ class AskScratch:
                 return
             if sys.platform == "win32":
                 _remove_scratch_entry(self.path, self._identity)
+            elif self._parent_fd is not None:
+                _remove_posix_scratch(self._parent_fd, self.path.name, self._identity)
             else:
-                _remove_posix_scratch(self.path, self._identity)
+                raise OSError("scratch parent was not pinned")
         except (OSError, ValueError, RecursionError):
             note("scratch_retained", allocation=self.path.name, reason="identity_or_cleanup")
         else:

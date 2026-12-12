@@ -631,8 +631,6 @@ class CliRuntimeTarget:
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
-                    if scratch is not None and proc.termination_confirmed is True:
-                        scratch.worker_exited()
                     self.workspace_root_exited = proc.termination_confirmed is True
                     finished = True
                     yield ("timeout", self._timeout_s, proc.termination_confirmed,
@@ -646,10 +644,10 @@ class CliRuntimeTarget:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
             checkpoint = self._on_timeout_checkpoint
-            if self.workspace_activity is not None or (scratch is not None and sys.platform != "win32"):
+            if self.workspace_activity is not None:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint)
                                 if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS else None,
-                                on_activity=self.workspace_activity, confirm_tree=scratch is not None)
+                                on_activity=self.workspace_activity)
             elif checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
                 res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
             else:
@@ -657,8 +655,6 @@ class CliRuntimeTarget:
             self.workspace_root_exited = res.returncode is not None
             if self.workspace_activity is not None:
                 self.workspace_tree_exited = res.tree_exited
-            if scratch is not None and (res.tree_exited or res.termination_confirmed is True):
-                scratch.worker_exited()
             parser.close()
             finished = True
             if capture is not None:
@@ -668,8 +664,6 @@ class CliRuntimeTarget:
                 proc.cancel_launch()
                 if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
                     proc.abort()
-                    if scratch is not None and proc.termination_confirmed is True:
-                        scratch.worker_exited()
                     self.workspace_root_exited |= proc.termination_confirmed is True
                     self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
                     if capture is not None:

@@ -200,6 +200,9 @@ _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"
 _PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
 _WEB_RULES = ("read_url(*)", "search_web(*)")
+# Literal components and portable filenames, including dotfiles and internal spaces.
+_SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
+_SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
 _SLUG_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
@@ -255,13 +258,17 @@ def _user_deny_rules(path: Path) -> list[str]:
 
 def _permission_json(*, writable: bool, web: bool, scratch: Path | None = None) -> str:
     allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+    deny = list(_user_deny_rules(_user_settings_path()))
     if writable and scratch is not None:
         path = scratch.as_posix()
-        if not scratch.is_absolute() or re.search(r"[*?\[\]{}()\\\r\n]", path):
+        if not scratch.is_absolute() or not _SCRATCH_ROOT.fullmatch(path):
             raise PrespawnError("agy scratch path cannot be represented as a literal permission root")
-        allow.append(f"write_file({path}/**)")
+        root = re.escape(path)
+        allow.append(rf"write_file(regex:^{root}(/{_SCRATCH_COMPONENT})+$)")
+        # Denies win even when accept-edits or a user grant would allow a write.
+        deny.append(rf"write_file(regex:^{root}(\\.*|/.*(\.\.|\\|:).*)$)")
     permissions = {"allow": allow}
-    if deny := _user_deny_rules(_user_settings_path()):
+    if deny:
         permissions["deny"] = deny
     return json.dumps({"permissions": permissions}, separators=(",", ":"))
 

@@ -579,7 +579,7 @@ class BoundedProcess:
         self.wait()
 
     def wait(self, *, checkpoint: tuple[float, Callable[[float], None]] | None = None,
-             on_activity: Callable[[float], None] | None = None, confirm_tree: bool = False) -> ProcessResult:
+             on_activity: Callable[[float], None] | None = None) -> ProcessResult:
         p = self._proc
         assert p is not None
         timed_out = False
@@ -667,7 +667,7 @@ class BoundedProcess:
             last_output = self._last_output
         if on_activity is not None and last_output > published:
             on_activity(last_output)
-        if (on_activity is not None or confirm_tree) and p.poll() is not None:
+        if on_activity is not None and p.poll() is not None:
             try:
                 if self._job is not None:
                     # Windows can signal the root before job accounting records its exit.
@@ -681,8 +681,6 @@ class BoundedProcess:
                         tree_exited = True
                 elif self._gated and sys.platform.startswith("linux"):
                     tree_exited = not DeadlineSession(p.pid, None, None).active()
-                elif self._gated and confirm_tree and sys.platform != "win32":
-                    tree_exited = descendants_stopped(p.pid, {})
             except OSError:
                 pass  # A reaped root by itself is insufficient.
         self._close_job()
