@@ -80,3 +80,17 @@ def test_launch_policy_and_its_historical_inventory_are_reachable() -> None:
     history = (ROOT / "docs/adapters" / target).resolve()
     assert history.is_relative_to(ROOT / "docs/history")
     assert "\n## 1. Per-CLI MECE Inventory\n" in history.read_text(encoding="utf-8")
+
+
+def test_ag_schema_help_and_peerhub_verdict_support_are_documented() -> None:
+    adapters = ROOT / "docs/adapters"
+    contract = (adapters / "ag.md").read_text(encoding="utf-8")
+    (ag_verdicts,) = [line for line in contract.splitlines() if line.startswith("- Structured verdicts")]
+    assert "`agy --help` for agy 1.5.29 lists `--json-schema`" in ag_verdicts
+    assert "only to the final result" in ag_verdicts
+    assert "text verdict frame for ag votes and reviews" in ag_verdicts
+
+    policy = (adapters / "cli-options.md").read_text(encoding="utf-8")
+    (structured_options,) = [line for line in policy.splitlines() if line.startswith("| `cc.structured_output`")]
+    assert "agy 1.5.29 advertises `--json-schema`" in structured_options
+    assert "text verdict frames for [ag votes and reviews](ag.md#current-contract)" in structured_options
