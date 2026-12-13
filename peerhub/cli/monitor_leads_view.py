@@ -67,7 +67,21 @@ def _leads_header(data: dict[str, Any], leads: list[dict[str, Any]]) -> str:
     sessions = sum(bool(as_dict(lead.get("session"))) for lead in leads)
     if sessions or state in {"read", "partial", "error"}:
         header += f" | {sessions} {'session' if sessions == 1 else 'sessions'} found"
+        folders = read.get("folders")
+        if isinstance(folders, int) and not isinstance(folders, bool) and folders > 0:
+            header += f" in {folders} Claude {'folder' if folders == 1 else 'folders'}"
     return header
+
+
+def _no_leads_hint(data: dict[str, Any]) -> str | None:
+    """After a full read that found no lead, name how many Claude folders were read: sessions of another
+    CLAUDE_CONFIG_DIR are invisible until PEERHUB_LEAD_DIRS lists it. None without a folder count (older payloads)."""
+    read = as_dict(data.get("leads_read"))
+    folders = read.get("folders")
+    if read.get("state") != "read" or not isinstance(folders, int) or isinstance(folders, bool) or folders < 1:
+        return None
+    noun = "folder" if folders == 1 else "folders"
+    return f"{FRAME_SECTIONS['leads']} none in {folders} Claude {noun} | others: PEERHUB_LEAD_DIRS"
 
 
 def context_cell(pct: float | None, count: object, unicode: bool, *, meter: bool = False) -> str:
@@ -220,14 +234,15 @@ def _activity_notes(data: dict[str, Any], width: int, sep: str = " | ") -> list[
 
 def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool, keep: str | None = None, *,
                    rich: bool = False, paint: bool = False, adaptive: bool = False) -> tuple[list[str] | None, int]:
-    """LEADS (header and at most LEADS_CAP rows of the leads with a session or a running ask, the total before the cap),
-    or None when there is no such lead and the lead sessions were read completely. The rich view (P21) draws the head
+    """LEADS (header and at most LEADS_CAP rows of the leads with a session or a running ask, the total before the cap);
+    with no such lead after a complete read, one line naming the Claude folders read, or None without that count. The rich view (P21) draws the head
     as a rule and the context as a meter, unless the meter would cost a column."""
     data = group_data(groups, "activity")
     leads = [lead for lead in dict_items(data.get("leads")) if lead.get("session") or (finite_number(lead.get("running")) or 0) > 0]
     header = _leads_header(data, leads)
     if not leads and as_dict(data.get("leads_read")).get("state") not in {"partial", "error"}:
-        return None, 0
+        hint = _no_leads_hint(data)
+        return None if hint is None else [heading_rule(hint, width, unicode, paint) if rich else hint], 0
     shown = leads if adaptive else leads[:LEADS_CAP]
     table = [_lead_cells(lead, now, unicode, keep) for lead in shown]
     titled = any(row[-1] for row in table)

@@ -47,8 +47,9 @@ class _MonitorHelpFormatter(argparse.HelpFormatter):
 
 def _lead_reader(**facts: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The lead sessions of the registered Claude Code folders (#376 A-1); looked up at call time, so tests isolate it."""
-    from peerhub.extensions import lead_sessions
-    return lead_sessions.read_leads(lead_sessions.lead_dirs(os.environ), include_headless=True, **facts)
+    from peerhub.extensions import lead_registry, lead_sessions
+    dirs = lead_sessions.lead_dirs(os.environ, lead_registry.read(os.environ))
+    return lead_sessions.read_leads(dirs, include_headless=True, **facts)
 
 
 def register_monitor_parser(subparsers: Any) -> None:

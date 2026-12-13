@@ -1,7 +1,9 @@
 """Claude Code lead sessions read from the owner's registered config folders (#376 design v5, section 3.2).
 
-Read-only and bounded: nothing is written, no store is opened, and no path comes from a file's content. Every file and
-folder is confined below its registered folder (no link or junction), and the reader never raises."""
+Read-only and bounded: nothing is written and no store is opened. Folders come from the environment and from the
+user-level folder registry that PeerHub writes itself (passed in by the CLI, #1056); no path comes from a session or
+transcript file. Every file and folder is confined below its registered folder (no link or junction), and the reader
+never raises."""
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +15,7 @@ import re
 import sqlite3
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
@@ -75,11 +77,13 @@ class _Unreadable(Exception):
     """A file or folder exists but cannot be used: an OS error, not a regular file, too large, or behind a link."""
 
 
-def lead_dirs(env: Mapping[str, str]) -> list[str]:
-    """CLAUDE_CONFIG_DIR (else ~/.claude), then the PEERHUB_LEAD_DIRS entries: absolute, without normcase duplicates.
+def lead_dirs(env: Mapping[str, str], registered: Sequence[str] = ()) -> list[str]:
+    """CLAUDE_CONFIG_DIR (else ~/.claude), the PEERHUB_LEAD_DIRS entries, then `registered` (the folders other PeerHub
+    runs recorded, newest first, #1056): absolute, without normcase duplicates.
 
     `read_leads` reads the first LEAD_DIRS_CAP of them and counts the rest as not read."""
-    entries = [env.get("CLAUDE_CONFIG_DIR") or "~/.claude", *(p for p in env.get("PEERHUB_LEAD_DIRS", "").split(os.pathsep) if p)]
+    entries = [env.get("CLAUDE_CONFIG_DIR") or "~/.claude", *(p for p in env.get("PEERHUB_LEAD_DIRS", "").split(os.pathsep) if p),
+               *registered]
     dirs: list[str] = []
     for entry in entries:
         path = os.path.abspath(os.path.expanduser(entry))
@@ -104,7 +108,9 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
                ticks: Probe = process_ticks, os_name: str = sys.platform,
                host: str | None = None, context_evidence: bool = False,
                include_headless: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read}.
+    """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read, folders}.
+
+    `folders` counts the folders looked in, so a full read of one folder is not mistaken for every lead on the machine.
 
     A folder whose sessions cannot be listed (or that fails unexpectedly) makes the state `error`; the next folder is
     still read. One row per session id: the first kept file, replaced (in its place) by a later file of the same id only
@@ -122,7 +128,7 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
         except Exception:  # _Unreadable for the sessions folder; anything else is a defect that must not stop the frame
             failed = True
     state = "error" if failed else "partial" if counts["unreadable"] + counts["not_read"] else "read"
-    return list(kept.values()), {"state": state, **counts}
+    return list(kept.values()), {"state": state, **counts, "folders": min(len(dirs), LEAD_DIRS_CAP)}
 
 
 def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, int], *, now: float, text_on: bool,

@@ -180,6 +180,15 @@ def _ask_json_requested(argv: list[str]) -> bool:
     return False
 
 
+def _record_lead_dir() -> None:
+    """Best effort: let monitors of other workspaces find this run's Claude folder (#1056). Core-only runs skip it."""
+    try:
+        from peerhub.extensions import lead_registry
+    except ImportError:
+        return
+    lead_registry.record(os.environ)
+
+
 def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
     from peerhub._model_config import pop_batch_timeouts, pop_chain_binding
 
@@ -205,6 +214,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         else:
             error_line(code, message)
 
+    _record_lead_dir()
     explicit_db = any(a == "--db" or a.startswith("--db=") for a in actual)
     try:
         # Pure ask usage errors must win over store discovery and missing stores.

@@ -318,7 +318,8 @@ A peer-level probe failure clears when a newer measured pool row from the same p
 ## LEADS
 
 A lead is the session that launched asks: a Claude Code session read from the local session files of the registered
-folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`), joined with the ask history. `LEADS n entries |
+folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`, plus the folder registry below), joined with the
+ask history. `LEADS n entries |
 k sessions found` counts entries before the display cap (three rows in the compact frame). Columns: label (16 cells),
 state (`busy`, `?busy` = alive not confirmed, `?` unknown, `-` no session), age of the last activity, `ctx`, running
 asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
@@ -332,8 +333,24 @@ the section header and leave the verdict alone. Expanded rows include process
 identity, start time, working folder and recent conversation excerpts when
 available. In JSON, see `groups.activity.data.leads[]` for caller entries and
 their nullable `session` objects. The sibling `leads_read` reports `read`,
-`partial` or `error` with the `unreadable` and `not_read` counts. A caller
-entry needs a session ID to join to a discovered Claude session.
+`partial` or `error` with the `unreadable` and `not_read` counts and `folders`,
+the number of Claude folders looked in. A caller entry needs a session ID to
+join to a discovered Claude session.
+
+Each workspace may set its own `CLAUDE_CONFIG_DIR`. Every `peerhub` run
+records its Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) in
+`lead-dirs.json` under `PEERHUB_CONFIG_HOME` (default `~/.peerhub/config`). The
+file holds only each folder's path and last-seen time. A folder enters it only
+with a real `sessions` folder, and the file keeps the newest 32 such folders.
+The file is replaced atomically, rewritten at most hourly per folder, and pruned
+of folders that are gone or have lost `sessions`. LEADS reads its own folder,
+then `PEERHUB_LEAD_DIRS`, then the registered folders, newest first. So a monitor
+in one workspace finds the leads of every workspace where `peerhub` has run. A
+folder where `peerhub` never ran still needs `PEERHUB_LEAD_DIRS`. When a full
+read finds no lead, the compact frame keeps one line, `LEADS none in 1 Claude
+folder | others: PEERHUB_LEAD_DIRS`, and the expanded header ends `0 sessions
+found in 1 Claude folder`, so `leads 0/0` is not read as every session on the
+machine.
 
 `cache r/w` shows cache read and write tokens and `out` shows output tokens from
 the latest measured assistant turn. `start` adds measured input components and
