@@ -1018,7 +1018,7 @@ def _path_within(path: Path, root: Path) -> bool:
     return False
 
 
-def _refuse_store_in_read_only_workspace(db: Path, target: RuntimeTarget) -> None:
+def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
     roots: list[Path] = []
     for given in (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ()))):
