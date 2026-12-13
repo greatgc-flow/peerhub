@@ -45,6 +45,11 @@ Enforcement and known gaps by peer (details in the sections below):
 The writable rows `python -m <workspace package>`, `python <relative script>` and the scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
 
+On POSIX, PeerHub cannot prove a writable worker has exited (it can escape with `setsid`), so it keeps each
+per-ask scratch directory (`peerhub-ask-<hex>`, mode 0700, under the system temp directory) and records
+`scratch_retained`; nothing sweeps it. Peer output stays there until you delete it or the OS clears temp.
+Windows normally removes it after the ask, once its job object is empty.
+
 ## What PeerHub passes
 
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
