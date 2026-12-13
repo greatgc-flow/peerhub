@@ -1,1 +1,0 @@
-- Writable ag asks now also pin agy's `toolPermission` to `request-review` in per-ask settings, gate stdin and verify `init.permission_mode` on stream turns, and fail closed before spawn on the argv transport (including forced `argv` and discovery-timeout fallback) (#1048).

@@ -1,1 +1,0 @@
-- `FirstLineGate` caps the first stdout line itself, so a first line still missing its newline fails once it is over the cap while later lines in the same chunk no longer void a valid init; gated stdin also rechecks abort and the deadline right before writing the prompt (#1049).
