@@ -185,7 +185,7 @@ def test_snapshot_and_watch_use_the_same_lead_reader(monkeypatch, capsys):
     seen: list[Reader] = []
     marker = [session("from-the-patched-module")]
     monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: False)
-    monkeypatch.setattr(lead_sessions, "lead_dirs", lambda env: [])
+    monkeypatch.setattr(lead_sessions, "lead_dirs", lambda env, registered=(): [])
     monkeypatch.setattr(lead_sessions, "read_leads", lambda dirs, **facts: (marker, READ))
 
     def render(*args: Any, lead_reader: Reader, **kwargs: Any) -> dict[str, Any]:

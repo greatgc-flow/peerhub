@@ -276,7 +276,7 @@ def _isolate_lead_dirs(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     folder (#376 test 18, #948). The folder is made on first use, so tests that never read leads create none."""
     made: list[str] = []
 
-    def empty_lead_dirs(env: object) -> list[str]:
+    def empty_lead_dirs(env: object, registered: object = ()) -> list[str]:
         if not made:
             folder = _make_fixture_temp_dir(request, "lead-dirs")
             os.makedirs(os.path.join(folder, "sessions"), exist_ok=True)

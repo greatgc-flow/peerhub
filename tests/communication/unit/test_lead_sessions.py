@@ -134,7 +134,7 @@ def test_nine_folders_read_eight_and_count_one_not_read(tmp_path: Path):
 
 
 def test_lead_dirs_add_registered_folders_after_the_environment(tmp_path: Path):
-    from peerhub.extensions.lead_registry import REGISTRY_NAME
+    from peerhub.extensions.lead_registry import REGISTRY_NAME, read as read_registry
     own, extra, sibling = (tmp_path / name for name in ("own", "extra", "sibling"))
     for folder in (own, extra, sibling):
         folder.joinpath("sessions").mkdir(parents=True)
@@ -143,13 +143,14 @@ def test_lead_dirs_add_registered_folders_after_the_environment(tmp_path: Path):
     config.joinpath(REGISTRY_NAME).write_text(json.dumps({"version": 1, "folders": [
         {"path": str(sibling), "seen": NOW}, {"path": str(own), "seen": NOW - 1}]}), encoding="utf-8")
     env = {"CLAUDE_CONFIG_DIR": str(own), "PEERHUB_LEAD_DIRS": str(extra), "PEERHUB_CONFIG_HOME": str(config)}
-    assert real_lead_dirs(env) == [str(own), str(extra), str(sibling)]
+    assert real_lead_dirs(env, read_registry(env)) == [str(own), str(extra), str(sibling)]
+    assert real_lead_dirs(env) == [str(own), str(extra)]
 
 
 def test_a_monitor_finds_a_live_lead_in_a_registered_sibling_folder(tmp_path: Path):
     # #1056: the monitor's own CLAUDE_CONFIG_DIR is empty; the live lead runs under another workspace's folder, which
     # that workspace's PeerHub run registered.
-    from peerhub.extensions.lead_registry import REGISTRY_NAME
+    from peerhub.extensions.lead_registry import REGISTRY_NAME, read as read_registry
     own, sibling = tmp_path / "own", tmp_path / "sibling"
     own.joinpath("sessions").mkdir(parents=True)
     write_session(sibling)
@@ -158,7 +159,8 @@ def test_a_monitor_finds_a_live_lead_in_a_registered_sibling_folder(tmp_path: Pa
     Path(config, REGISTRY_NAME).write_text(json.dumps({"version": 1, "folders": [{"path": str(sibling), "seen": NOW}]}),
                                            encoding="utf-8")
     assert [s["pid"] for s in read([own])[0]] == []
-    sessions, state = read([Path(d) for d in real_lead_dirs({"CLAUDE_CONFIG_DIR": str(own), "PEERHUB_CONFIG_HOME": config})])
+    env = {"CLAUDE_CONFIG_DIR": str(own), "PEERHUB_CONFIG_HOME": config}
+    sessions, state = read([Path(d) for d in real_lead_dirs(env, read_registry(env))])
     assert [s["pid"] for s in sessions] == [4242] and sessions[0]["alive"] is True and state == clean_read(folders=2)
 
 

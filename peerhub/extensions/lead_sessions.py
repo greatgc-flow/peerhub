@@ -1,7 +1,7 @@
 """Claude Code lead sessions read from the owner's registered config folders (#376 design v5, section 3.2).
 
 Read-only and bounded: nothing is written and no store is opened. Folders come from the environment and from the
-user-level folder registry that PeerHub writes itself (`lead_registry`, #1056); no path comes from a session or
+user-level folder registry that PeerHub writes itself (passed in by the CLI, #1056); no path comes from a session or
 transcript file. Every file and folder is confined below its registered folder (no link or junction), and the reader
 never raises."""
 from __future__ import annotations
@@ -15,7 +15,7 @@ import re
 import sqlite3
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
@@ -77,14 +77,13 @@ class _Unreadable(Exception):
     """A file or folder exists but cannot be used: an OS error, not a regular file, too large, or behind a link."""
 
 
-def lead_dirs(env: Mapping[str, str]) -> list[str]:
-    """CLAUDE_CONFIG_DIR (else ~/.claude), the PEERHUB_LEAD_DIRS entries, then the folders other PeerHub runs registered
-    (newest first): absolute, without normcase duplicates.
+def lead_dirs(env: Mapping[str, str], registered: Sequence[str] = ()) -> list[str]:
+    """CLAUDE_CONFIG_DIR (else ~/.claude), the PEERHUB_LEAD_DIRS entries, then `registered` (the folders other PeerHub
+    runs recorded, newest first, #1056): absolute, without normcase duplicates.
 
     `read_leads` reads the first LEAD_DIRS_CAP of them and counts the rest as not read."""
-    from peerhub.extensions import lead_registry
     entries = [env.get("CLAUDE_CONFIG_DIR") or "~/.claude", *(p for p in env.get("PEERHUB_LEAD_DIRS", "").split(os.pathsep) if p),
-               *lead_registry.read(env)]
+               *registered]
     dirs: list[str] = []
     for entry in entries:
         path = os.path.abspath(os.path.expanduser(entry))
