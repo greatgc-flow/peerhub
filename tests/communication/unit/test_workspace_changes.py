@@ -694,7 +694,7 @@ def test_read_only_venv_entry_budget_and_ag_preflight(repo: Path, monkeypatch, l
         (repo / "environment" / "pyvenv.cfg").write_text("home = python\n", encoding="utf-8")
     if limit == "venv":
         monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 2 * ordinary_cap + 10)
-        monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_VENV_ENTRIES", ordinary_cap, raising=False)
+        monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_VENV_ENTRIES", ordinary_cap)
 
     snapshot = tree.snapshot()
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
@@ -720,7 +720,8 @@ def test_read_only_venv_entry_budget_and_ag_preflight(repo: Path, monkeypatch, l
 
 @pytest.mark.parametrize("relative_path", [
     "pyvenv.cfg", "Lib/site-packages/start.pth", "Lib/site-packages/sitecustomize.py",
-    "Lib/site-packages/usercustomize.py", "Scripts/python.exe", "bin/python",
+    "Lib/site-packages/usercustomize.py", "Lib/site-packages/__pycache__/sitecustomize.cpython-314.pyc",
+    "Scripts/python.exe", "bin/python",
     "Lib/site-packages/_virtualenv.py", "Lib/site-packages/_distutils_hack/override.py", "src/app.py",
 ])
 def test_read_only_venv_hashes_startup_and_non_payload_files(repo: Path, relative_path: str) -> None:
@@ -739,6 +740,66 @@ def test_read_only_venv_hashes_startup_and_non_payload_files(repo: Path, relativ
     after = tree.snapshot()
     assert not before["partial"] and not after["partial"]
     assert workspace_changes.changed_paths(before, after) == {f"environment/{relative_path}": "modified"}
+
+
+def test_read_only_venv_symlinks_recorded_without_partial(repo: Path, monkeypatch) -> None:
+    venv = repo / "environment"
+    (venv / "lib" / "python3.15" / "site-packages").mkdir(parents=True)
+    (venv / "bin").mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    in_venv_link = venv / "bin" / "python"
+    outside_link = repo / "outside-link"
+    target = "/usr/bin/python3.15"
+
+    try:
+        in_venv_link.symlink_to(target)
+    except OSError:
+        # Unprivileged Windows hosts cannot create symlinks; simulate lstat/readlink.
+        in_venv_link.write_text("placeholder", encoding="utf-8")
+        outside_link.write_text("placeholder", encoding="utf-8")
+        real_lstat = Path.lstat
+        real_readlink = os.readlink
+
+        def fake_lstat(path: Path):
+            info = real_lstat(path)
+            if path in (in_venv_link, outside_link):
+                values = list(info)
+                values[stat.ST_MODE] = stat.S_IFLNK | 0o777
+                return os.stat_result(values)
+            return info
+
+        def fake_readlink(path: Path | str) -> str:
+            if Path(path) in (in_venv_link, outside_link):
+                return target
+            return real_readlink(path)
+
+        monkeypatch.setattr(Path, "lstat", fake_lstat)
+        monkeypatch.setattr(os, "readlink", fake_readlink)
+    else:
+        outside_link.symlink_to(target)
+
+    # First verify without outside_link: in-venv symlink is recorded as link:<target> without partial.
+    if outside_link.exists() or outside_link.is_symlink():
+        outside_link.unlink()
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    assert not before["partial"] and before["paths_complete"]
+    assert before["entries"]["environment/bin/python"] == ("?", f"link:{target}", False)
+
+    target = "/usr/bin/python3.14"
+    if in_venv_link.is_symlink():
+        in_venv_link.unlink()
+        in_venv_link.symlink_to(target)
+    after = tree.snapshot()
+    assert not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {"environment/bin/python": "modified"}
+
+    # Negative control: a symlink outside a verified venv still marks the snapshot partial.
+    if not outside_link.exists():
+        outside_link.write_text("placeholder", encoding="utf-8")
+    outside_snap = tree.snapshot()
+    assert outside_snap["partial"] and not outside_snap["paths_complete"]
 
 
 def _rewrite_preserving_size_and_mtime(path: Path) -> None:
@@ -952,13 +1013,49 @@ def test_read_only_workspace_detects_pack_rewrite_with_same_stat(packed_repo) ->
 
 def test_read_only_workspace_marks_over_budget_pack_partial(packed_repo, monkeypatch) -> None:
     tree, pack, label = packed_repo
+    (idx,) = (pack.parent).glob("*.idx")
+    idx.chmod(idx.stat().st_mode | stat.S_IWRITE)
+    idx_label = idx.relative_to(pack.parents[3]).as_posix()
     before = tree.snapshot()
-    monkeypatch.setattr(workspace_changes, "MAX_TOTAL_PACK_HASH_BYTES", pack.stat().st_size - 1, raising=False)
+    monkeypatch.setattr(workspace_changes, "MAX_TOTAL_PACK_HASH_BYTES", idx.stat().st_size - 1)
     after = tree.snapshot()
-    assert after["partial"], "over-budget pack did not mark the snapshot partial"
+    assert after["partial"], "over-budget pack metadata did not mark the snapshot partial"
     assert after["paths_complete"]
-    assert after["entries"][label][1:3] == (None, True)
+    assert after["entries"][idx_label][1:3] == (None, True)
     assert workspace_changes.changed_paths(before, after) == {}
+
+    idx.write_bytes(idx.read_bytes() + b"\x00")
+    modified = tree.snapshot()
+    assert modified["partial"]
+    assert workspace_changes.changed_paths(after, modified) == {idx_label: "modified"}
+
+
+def test_read_only_workspace_hashes_large_pack_header_trailer_within_budget(repo: Path, monkeypatch) -> None:
+    (repo / "blob.bin").write_bytes(os.urandom(8192))
+    _git(repo, "add", "blob.bin")
+    _git(repo, "commit", "-q", "-m", "large blob")
+    _git(repo, "repack", "-ad")
+    (pack,) = (repo / ".git" / "objects" / "pack").glob("*.pack")
+    (idx,) = (repo / ".git" / "objects" / "pack").glob("*.idx")
+    pack.chmod(pack.stat().st_mode | stat.S_IWRITE)
+    label = pack.relative_to(repo).as_posix()
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    budget = idx.stat().st_size + 256
+    assert pack.stat().st_size > budget
+    monkeypatch.setattr(workspace_changes, "MAX_TOTAL_PACK_HASH_BYTES", budget)
+    before = tree.snapshot()
+    assert not before["partial"]
+    original = pack.stat()
+    with pack.open("r+b") as handle:
+        handle.seek(-1, os.SEEK_END)
+        last_byte = handle.read(1)
+        handle.seek(-1, os.SEEK_END)
+        handle.write(bytes([last_byte[0] ^ 1]))
+    os.utime(pack, ns=(original.st_atime_ns, original.st_mtime_ns))
+    after = tree.snapshot()
+    assert not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {label: "modified"}
 
 
 def test_read_only_workspace_unchanged_pack_is_complete(packed_repo) -> None:
@@ -994,6 +1091,7 @@ def test_read_only_snapshot_keeps_evidence_from_every_root(repo: Path, monkeypat
         monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", entry_count)
         for i in range(entry_count):
             (middle / f"added-{i}").touch()
+        (later / "removed.txt").unlink()
 
     after = evidence._read_only_snapshot(trees)
     assert after["partial"] == (limit != "none")
@@ -1006,9 +1104,58 @@ def test_read_only_snapshot_keeps_evidence_from_every_root(repo: Path, monkeypat
         assert changes == {"../add-dir-1/large.bin": "added", "../add-dir-2/kept.txt": "modified",
                            "../add-dir-2/removed.txt": "deleted"}
     elif limit == "paths":
-        assert "deleted" not in changes.values()
+        assert changes["../add-dir-2/removed.txt"] == "deleted"
+        assert not any(k.startswith("../add-dir-1/") and v == "deleted" for k, v in changes.items())
     else:
         assert changes == {"../add-dir-2/kept.txt": "modified"}
+
+
+def test_read_only_before_release_and_after_exit_with_partial_secondary_root(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.runtime_contract import RuntimeTargetError
+
+    secondary = repo.parent / "secondary"
+    shutil.copytree(repo, secondary)
+    primary_tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    secondary_tree = workspace_changes.ReadOnlyWorkspace.discover(secondary)
+    assert primary_tree is not None and secondary_tree is not None
+    trees = [primary_tree, secondary_tree]
+
+    target = CliRuntimeTarget("cc", repo, command=[sys.executable], timeout_s=10, writable=False,
+                              add_dirs=(secondary,))
+    evidence = ask_mod._WorkspaceEvidence(SimpleNamespace(claims=SimpleNamespace(db_path=str(repo.parent / "core.db"))),
+                                          SimpleNamespace(), target, writable=False)
+    evidence.read_only_trees = trees
+    evidence.before = evidence._read_only_snapshot(trees, baseline=True)
+    assert not evidence.before["partial"]
+
+    # before_release must refuse if the secondary root becomes partial.
+    entry_count = len(secondary_tree.snapshot()["entries"])
+    monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", entry_count)
+    for i in range(entry_count):
+        (secondary / f"extra-{i}").touch()
+    with pytest.raises(RuntimeTargetError, match="baseline could not be verified"):
+        evidence.before_release()
+    assert evidence.read_only_partial is True
+
+    # Reset and test after_exit when secondary root goes partial during the turn while primary deletes a file.
+    evidence.read_only_partial = False
+    target.workspace_tree_exited = True
+    (repo / "removed.txt").unlink()
+    assert not evidence.after_exit()
+    assert evidence.receipt is not None
+    assert evidence.receipt["partial"] is True
+    assert {"path": "removed.txt", "change": "deleted"} in evidence.receipt["files"]
+
+
+def test_read_only_workspace_marks_alternates_partial(repo: Path) -> None:
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    assert not tree.snapshot()["partial"]
+    alternates = repo / ".git" / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text("/some/other/objects\n", encoding="utf-8")
+    assert tree.snapshot()["partial"]
 
 
 def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred_deletions(
