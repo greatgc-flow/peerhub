@@ -1,7 +1,9 @@
 """Claude Code lead sessions read from the owner's registered config folders (#376 design v5, section 3.2).
 
-Read-only and bounded: nothing is written, no store is opened, and no path comes from a file's content. Every file and
-folder is confined below its registered folder (no link or junction), and the reader never raises."""
+Read-only and bounded: nothing is written and no store is opened. Folders come from the environment and from the
+user-level folder registry that PeerHub writes itself (`lead_registry`, #1056); no path comes from a session or
+transcript file. Every file and folder is confined below its registered folder (no link or junction), and the reader
+never raises."""
 from __future__ import annotations
 
 import hashlib
@@ -76,10 +78,13 @@ class _Unreadable(Exception):
 
 
 def lead_dirs(env: Mapping[str, str]) -> list[str]:
-    """CLAUDE_CONFIG_DIR (else ~/.claude), then the PEERHUB_LEAD_DIRS entries: absolute, without normcase duplicates.
+    """CLAUDE_CONFIG_DIR (else ~/.claude), the PEERHUB_LEAD_DIRS entries, then the folders other PeerHub runs registered
+    (newest first): absolute, without normcase duplicates.
 
     `read_leads` reads the first LEAD_DIRS_CAP of them and counts the rest as not read."""
-    entries = [env.get("CLAUDE_CONFIG_DIR") or "~/.claude", *(p for p in env.get("PEERHUB_LEAD_DIRS", "").split(os.pathsep) if p)]
+    from peerhub.extensions import lead_registry
+    entries = [env.get("CLAUDE_CONFIG_DIR") or "~/.claude", *(p for p in env.get("PEERHUB_LEAD_DIRS", "").split(os.pathsep) if p),
+               *lead_registry.read(env)]
     dirs: list[str] = []
     for entry in entries:
         path = os.path.abspath(os.path.expanduser(entry))

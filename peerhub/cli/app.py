@@ -205,6 +205,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         else:
             error_line(code, message)
 
+    from peerhub.extensions import lead_registry
+    lead_registry.record(os.environ)  # best effort: lets monitors of other workspaces find this Claude folder (#1056)
     explicit_db = any(a == "--db" or a.startswith("--db=") for a in actual)
     try:
         # Pure ask usage errors must win over store discovery and missing stores.

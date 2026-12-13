@@ -284,6 +284,9 @@ def _isolate_lead_dirs(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
         return list(made)
 
     monkeypatch.setattr("peerhub.extensions.lead_sessions.lead_dirs", empty_lead_dirs)
+    # No CLI run registers a Claude folder in the config home (#1056); registry tests bind the real function first.
+    monkeypatch.setattr("peerhub.extensions.lead_registry.record", lambda env, **kw: False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)  # CLI subprocesses fall back to ~/.claude under the test home
 
 
 @pytest.fixture(autouse=True)
