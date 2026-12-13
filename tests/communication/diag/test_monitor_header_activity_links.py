@@ -23,6 +23,143 @@ from tests.communication.diag.test_monitor_pool_health import frame, reading
 from tests.communication.diag.test_monitor_tree import frame_for
 
 
+@pytest.mark.parametrize("mode", ["missing", "cold", "warm", "json", "equivalent", "controls"])
+def test_snapshot_schema_rejection(monkeypatch, capsys, mode):
+    from peerhub.cli import store_select
+    from peerhub.core.schema_version import SchemaVersionError
+
+    selected = (Path.cwd() / ("selected  store " * 5) / ".peerhub/core.db").resolve()
+    ignored = (Path.cwd() / ("ignored  store " * 5) / ".peerhub/core.db").resolve()
+    db_env = selected.parent / ".." / ".peerhub/core.db" if mode == "equivalent" else ignored
+    monkeypatch.setenv("PEERHUB_DB", str(db_env))
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: mode != "missing" if path == selected else is_file(path))
+    monkeypatch.setattr(store_select, "DEFAULT_DB_PATH", str(ignored))
+    monkeypatch.setattr(monitor, "monotonic", lambda: 0)
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 32))
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda workspace, _: [{"profile": "cc.selected"}]
+                        if Path(workspace) == selected.parents[1] else [{"profile": "cc.foreign"}])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "excluded (workspace policy): ag")
+    rejected = mode != "warm"
+    calls = []
+    prepared = []
+    enrich = monitor._human_payload
+
+    def read(db, *args, **kwargs):
+        assert Path(db) == selected
+        if rejected:
+            detail = "database schema version 99 is newer than supported 4"
+            raise SchemaVersionError(detail + ("\x1b[2J\n\u202e" if mode == "controls" else ""))
+        return {"status": "OK", "groups": {}}
+
+    def capture(*args, **kwargs):
+        payload = enrich(*args, **kwargs)
+        prepared.append(payload)
+        return payload
+
+    def usable(db):
+        assert db == selected
+        calls.append(db)
+        return list(monitor._usable_rows_cached(str(db), 0))
+
+    monkeypatch.setattr(monitor, "_human_payload", capture)
+    monkeypatch.setattr(monitor, "_usable_rows", usable)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr("peerhub.extensions.profile_stats.usable_by_profile", lambda db: [{"profile": "stale-token"}])
+    monitor._usable_rows_cached.cache_clear()
+    args = argparse.Namespace(db=str(selected), db_source="explicit", view="plain", json=mode == "json", compact=True)
+    try:
+        if mode == "warm":
+            assert monitor._run_monitor_snapshot(args, ["capacity"], {}) == 0
+            assert prepared[-1]["_usable_rows"] == [{"profile": "stale-token"}]
+            assert calls == [selected]
+            rejected = True
+            calls.clear()
+            capsys.readouterr()
+        assert monitor._run_monitor_snapshot(args, ["capacity"], {}) == (5 if mode == "missing" else 6)
+    finally:
+        monitor._usable_rows_cached.cache_clear()
+
+    out, err = capsys.readouterr()
+    if mode == "missing":
+        assert out == "" and "[store_missing]" in err and str(selected) in err
+        assert not prepared and not calls
+    elif mode == "json":
+        assert out == ('{"schema_version":"2.0","status":"FAILED","selected_groups":["capacity"],'
+                       '"errors":{"schema":"SchemaVersionError"}}\n')
+        assert err == "[schema_version_error] Unsupported database schema; next: peerhub guide\n"
+        assert not prepared and not calls
+    else:
+        payload = prepared[-1]
+        assert payload["store_selection"] == {"path": str(selected), "source": "explicit"}
+        assert payload["configured_profiles"] == [{"profile": "cc.selected"}]
+        assert payload["_dispatch_policy"] == "excluded (workspace policy): ag"
+        assert payload["_usable_rows"] == [] and not calls
+        assert "stale-token" not in out and str(selected) not in out and str(ignored) not in out
+        assert "[schema_version_error]" in err and str(selected) in err and "explicit" in err
+        assert (f"PEERHUB_DB points to {ignored} (ignored)" in err) is (mode != "equivalent")
+        if mode == "controls":
+            assert "\x1b" not in err and "\u202e" not in err
+            assert r"supported 4\x1b[2J\n\u202e" in err
+
+
+def test_snapshot_rejects_changed_schema_with_a_warm_usable_cache(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from peerhub.cli.app import main
+    from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION
+    from tests.communication.harness.core import CoreHarness
+
+    chosen = tmp_path / "chosen  store with a name longer than the compact viewport"
+    invoking = tmp_path / "invoking  store with a different long name"
+    for workspace, model, peer in [(chosen, "chosen-model", "cx"), (invoking, "invoking-model", "ag")]:
+        CoreHarness(workspace / ".peerhub")
+        config = workspace / ".peerhub/config/models.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(f'[profiles."cc.standard"]\nmodel = "{model}"\n[dispatch]\nexclude_peers = ["{peer}"]\n',
+                          encoding="utf-8", newline="\n")
+    db = chosen / ".peerhub/core.db"
+    other = invoking / ".peerhub/core.db"
+    monkeypatch.chdir(invoking)
+    monkeypatch.setenv("PEERHUB_DB", str(other))
+    monkeypatch.setattr(monitor, "monotonic", lambda: 12)
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    prepare = monitor._human_payload
+    prepared = []
+    calls = []
+
+    def tokens(path):
+        calls.append(Path(path))
+        marker = "chosen-token" if Path(path) == db else "foreign-token"
+        return [{"profile": marker, "usable": 1, "failed": 0, "usable_pct": 1,
+                 "tokens": {"model": "synthetic", "input_tokens": 100}}]
+
+    def capture(payload, **kwargs):
+        enriched = prepare(payload, **kwargs)
+        prepared.append(enriched)
+        return enriched
+
+    monkeypatch.setattr(monitor, "_human_payload", capture)
+    monkeypatch.setattr("peerhub.extensions.profile_stats.usable_by_profile", tokens)
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 100))
+    command = ["--db", str(db), "monitor", "--snapshot", "--view", "plain", "--group", "usage"]
+    assert main([*command, "--expand"]) == 0
+    assert "chosen-token" in capsys.readouterr().out and calls == [db]
+    assert prepared[-1]["_usable_rows"] == list(monitor._usable_rows_cached(str(db), 0))
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(f"PRAGMA user_version = {SUPPORTED_SCHEMA_VERSION + 1}")
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 32))
+    assert main([*command, "--compact"]) == 6
+    out, err = capsys.readouterr()
+    assert calls == [db] and prepared[-1]["_usable_rows"] == []
+    profiles = {row["profile"]: row for row in prepared[-1]["configured_profiles"]}
+    assert profiles["cc.standard"]["fields"]["model"]["value"] == "chosen-model"
+    assert prepared[-1]["_dispatch_policy"] == "excluded (workspace policy): ag"
+    assert str(db) not in out and str(other) not in out and "chosen-token" not in out and "foreign-token" not in out
+    assert f"Selected database (explicit): {db}" in err and f"PEERHUB_DB points to {other} (ignored)" in err
+
+
 @pytest.mark.parametrize("expand", [False, True], ids=["compact", "expand"])
 @pytest.mark.parametrize("view", ["plain", "rich"])
 @pytest.mark.parametrize("with_evidence", [False, True], ids=["unknown", "informative"])

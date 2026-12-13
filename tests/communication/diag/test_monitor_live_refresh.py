@@ -26,6 +26,7 @@ from peerhub.cli.app import main
 from peerhub.extensions import monitor_read_model
 from peerhub.extensions.observation_model import EvidenceState
 from peerhub.extensions.quota_probes import common, poll_claude_usage
+from tests.communication.diag import test_monitor_g12_acceptance as acceptance
 from tests.communication.diag.test_monitor_activity_view import NOW, pool
 from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, _payload, full_payload
 
@@ -990,6 +991,554 @@ def test_live_loop_wires_load_more_and_the_tokens_pane(monkeypatch, tmp_path):
 
 REAL_WATCH_EPOCH = 1_790_812_800.0
 REAL_WATCH_SECONDS = 120
+
+
+@pytest.mark.parametrize("keyboard", [False, True], ids=["no-keys", "keys"])
+@pytest.mark.parametrize("case", ["missing", "cold", "equivalent", "warning", *acceptance.GEOMETRIES])
+def test_live_schema_rejection(monkeypatch, keyboard, case):
+    with monkeypatch.context() as shared:
+        _pin_live_schema_rejection(shared, keyboard, case)
+    if isinstance(case, tuple):
+        with monkeypatch.context() as redirected:
+            _pin_live_schema_rejection(redirected, keyboard, case, stderr_tty=False)
+
+
+def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
+    from peerhub.cli import monitor_viewport
+    from peerhub.core.schema_version import SchemaVersionError
+    from peerhub.extensions import monitor_sessions
+
+    competing = isinstance(case, tuple)
+    cold = case in ("missing", "cold", "equivalent")
+    rejected_at = 0 if cold else 2 if case == "warning" else 1
+    db = (Path.cwd() / ("selected  " + "x" * 70) / ".peerhub/core.db").resolve()
+    conflict = (Path.cwd() / ("ignored  " + "y" * 70) / ".peerhub/core.db").resolve()
+    env_path = db.parent / ".." / ".peerhub/core.db" if case == "equivalent" else conflict
+    monkeypatch.setenv("PEERHUB_DB", str(env_path))
+    monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1")
+    if case != "missing":
+        monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    clock = SimpleNamespace(now=0)
+    frames = []
+    prepared = []
+    launches = []
+    uses = []
+    views = []
+    pages_seen = []
+    requests = []
+    outputs = []
+
+    rejected_geometry = case if competing else (100, 28) if case == "warning" else (32, 2)
+    terminal = acceptance.TerminalCapture(rejected_geometry if cold else (100, 28), stderr_tty=stderr_tty)
+    terminal.install(monkeypatch)
+    out, err = terminal.stdout, terminal.stderr
+
+    def read(path, *a, **kw):
+        assert Path(path) == db
+        if clock.now >= rejected_at:
+            raise SchemaVersionError("database schema version 99 is newer than supported 4")
+        payload = full_payload()
+        payload["groups"] = {**payload["groups"], "capacity": {"status": "OK", "data": {
+            "observations": [pool("cx", "X-7D", .5)]}}}
+        if competing and keyboard:
+            payload["_retained_session_scope"] = {"source": "selected-generation", "read_at": NOW}
+            payload["groups"]["context"] = {"status": "OK", "data": {"truncated": True, "actors": [
+                {"id": f"idle-{n}", "role": "peer", "handle": f"idle-{n}", "liveness": "idle"}
+                for n in range(100)
+            ]}}
+        return payload
+
+    def advance(seconds):
+        assert seconds == 1 and clock.now < rejected_at
+        if competing and keyboard:
+            view = views[0]
+            if any(row.id == "head:retained" for row in view.rows):
+                _focus_watch_row(view, "head:retained")
+                view.handle("left")
+            _focus_watch_row(view, "fold:retained")
+            view.handle("enter")
+            assert view.focus_id == "head:retained" and view._asked == {"head:retained"}
+            assert pages_seen[-1]["total"] == 30 and len(pages_seen[-1]["actors"]) == 30
+            _focus_watch_row(view, "head:sessions")
+            view.handle("enter")
+            view.handle("end")
+            assert view.pane_top > 0 and "historical-token" in view.paint()
+            outputs[-1].write(view.paint())
+        clock.now += seconds
+        if clock.now == rejected_at:
+            if competing:
+                live = acceptance.Terminal(*terminal.geometry)
+                live.feed(out.getvalue())
+                assert live.alternate is not None and sum(bool(line) for line in live.visible()) > 2
+                if keyboard:
+                    assert any("historical-token" in line for line in live.visible())
+            terminal.geometry = rejected_geometry
+        return []
+
+    class View(monitor_viewport.ViewState):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            views.append(self)
+
+    merge = monitor._with_retained_pages
+
+    def merge_pages(payload, pages):
+        pages_seen.append(pages)
+        return merge(payload, pages)
+
+    def read_page(scope, cursor, **kwargs):
+        requests.append((scope.source, cursor))
+        return monitor_sessions.RetainedSessionPage([
+            {"id": f"old-{n}", "handle": f"old-{n}", "role": "peer", "liveness": "retained"}
+            for n in range(200, 230)
+        ], 30, 0, None)
+
+    original_write = _console.FrameOutput.write
+    original_prepare = monitor._human_payload
+
+    def write(self, frame):
+        outputs.append(self)
+        frames.append((clock.now, frame))
+        return original_write(self, frame)
+
+    def prepare(payload, **options):
+        result = original_prepare(payload, **options)
+        prepared.append(result)
+        return result
+
+    def launch(args, due, **kwargs):
+        assert due == ("cx",) and clock.now == 0
+        launches.append(due)
+        result = {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
+        if competing:
+            result["observations"] = [{"kind": "account", "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}]
+        return SimpleNamespace(done=lambda: clock.now >= 1, peers=due, result=result, stop=lambda: None)
+
+    monkeypatch.setattr(_console.FrameOutput, "write", write)
+    def open_keys(trace):
+        return SimpleNamespace(wait=advance, close=lambda: trace.restored("fixture", ok=True)) if keyboard else None
+
+    monkeypatch.setattr(monitor, "_open_keys", open_keys)
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr(monitor, "_human_payload", prepare)
+    monkeypatch.setattr(monitor, "_with_retained_pages", merge_pages)
+    monkeypatch.setattr(monitor_sessions, "read_retained_page", read_page)
+    monkeypatch.setattr(monitor_viewport, "ViewState", View)
+    token_rows = [{"profile": profile, "usable": 0, "failed": 0, "usable_pct": None,
+                   "tokens": {"model": "fixture", "input_tokens": 1}}
+                  for profile in [*(f"cx.{n:02}" for n in range(30)), "historical-token"]]
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: uses.append(clock.now) or token_rows)
+    required = {"cx": {"quota:cx:X-7D"}, "cc": {"quota:cc:C-7D"}}
+    monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
+    stale = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    if competing:
+        oracle = monitor_refresh.RefreshSchedule(required)
+        oracle.update([_reading("cc", "C-7D", stale - 1)], 0)
+        oracle.completed(("cx",), {"status": "ERROR"}, 1)
+        assert oracle.failed("cx") and oracle.due(1) == ("cc",)
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: [_reading("cc", "C-7D", stale - 1 + clock.now)]
+                        if competing else [_reading("cc", "C-7D", 0)])
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
+    args = argparse.Namespace(db=str(db), db_source="explicit", json=False, view="plain", cycles=0, interval=1,
+                              peers=["cx", "cc"], no_probe=cold, sys_dir=None, allow_agy_token_use=False,
+                              expand=case in ((32, 5), "warning"), compact=False)
+    groups = ["context", "capacity"] if competing and keyboard else ["capacity"]
+    if case == "missing":
+        assert monitor._run_monitor_grouped_watch(args, groups, {}) == 5
+        assert not out.getvalue() and not frames and not launches and not uses
+        assert "[store_missing]" in err.getvalue() and str(db) in err.getvalue()
+        return
+    assert monitor._run_monitor_grouped_watch(args, groups, {}) == (1 if competing else 6)
+    assert launches == ([] if cold else [("cx",)])
+    decoded = acceptance.decode_watch(terminal)
+    if keyboard:
+        trace = next(i for i, line in enumerate(decoded.restored_stderr.splitlines()) if '"stage":"restore"' in line)
+        report = next(i for i, line in enumerate(decoded.restored_stderr.splitlines()) if acceptance.SCHEMA in line)
+        assert trace < report
+    assert all(tick < rejected_at for tick in uses)
+    if competing:
+        assert frames[0][0] == 0 and len(frames[0][1].splitlines()) > 2
+        detail = monitor.agy_token_stop_message("/credits")
+        if case == (9, 2) and stderr_tty and not decoded.restored_stderr.endswith("AGY STOP\n"):
+            # The report is long enough to scroll out the replay without the final summary.
+            assert decoded.replay.strip() == "AGY STOP" and "AGY STOP" not in decoded.final
+        acceptance.assert_stop(terminal, detail=detail, selected=db, ignored=conflict, schema=acceptance.SCHEMA)
+        assert decoded.restored_stderr.index(detail) < decoded.restored_stderr.index(acceptance.SCHEMA)
+        if keyboard:
+            view = views[0]
+            assert requests == [("selected-generation", None)]
+            assert pages_seen[-1] == {} and not view._asked
+            assert view.pane is None and view.pane_top == view.top == 0 and view.rows == []
+    else:
+        acceptance.assert_restored_rejection(terminal, selected=db, ignored=None if case == "equivalent" else conflict,
+                                             schema=acceptance.SCHEMA)
+        assert str(db) not in frames[-1][1] and str(conflict) not in frames[-1][1]
+        if case == "warning":
+            historical = next(payload for payload in prepared if payload.get("refresh_warnings"))
+            assert historical["_refresh_outcomes"]["cx"]["state"] == "failed"
+            assert any("Warning: cx probe_timeout" in frame for tick, frame in frames if tick < rejected_at)
+            acceptance.require("refresh_warnings" not in prepared[-1] and "Warning: cx probe_timeout" not in frames[-1][1],
+                               "suppress_warning", "historical failed-job warning survived the rejected read")
+        assert prepared[-1]["_usable_rows"] == []
+        assert {"refresh_warnings", "_refresh_outcomes", "_live_refresh", "refresh_state"}.isdisjoint(prepared[-1])
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize("reject", [False, True], ids=["healthy", "rejected"])
+def test_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
+    _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject)
+
+
+def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
+    from peerhub.core.schema_version import SchemaVersionError
+
+    clock = SimpleNamespace(now=0)
+    deadline = int(warm)
+    required = {"cx": {"quota:cx:X-7D"}}
+    if warm:
+        required["cc"] = {"quota:cc:C-7D"}
+    age = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    readings = [_reading("cc", "C-7D", age - 1)] if warm else []
+    failed = {"status": "ERROR", "warnings": ["cx: probe_timeout"]}
+    oracle = monitor_refresh.RefreshSchedule(required)
+    oracle.update(readings, 0)
+    assert oracle.due(0) == ("cx",)
+    if warm:
+        oracle.completed(("cx",), failed, 1)
+        assert oracle.failed("cx") and oracle.retry_in(1) > 0 and oracle.due(1) == ("cc",)
+
+    launches = []
+    cancelled = []
+
+    def read(*args, **kwargs):
+        if reject and clock.now == deadline:
+            raise SchemaVersionError("future schema")
+        return full_payload()
+
+    def launch(args, due, **kwargs):
+        launches.append((clock.now, due))
+        first = warm and clock.now == 0
+        return SimpleNamespace(done=lambda: first and clock.now == 1, peers=due, result=failed,
+                               stop=lambda: cancelled.append(due))
+
+    def tick(seconds):
+        assert seconds == 1
+        if clock.now == deadline:
+            raise KeyboardInterrupt
+        clock.now += seconds
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: True)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 28)))
+    monkeypatch.setattr(_console.FrameOutput, "write", lambda *a: True)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: None)
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(monitor, "sleep", tick)
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: (
+        [_reading("cc", "C-7D", age - 1 + clock.now)] if warm else []))
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
+    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=0, interval=1,
+                              peers=list(required), no_probe=False, sys_dir=None, allow_agy_token_use=False)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == (6 if reject else 0)
+    due = ("cc",) if warm else ("cx",)
+    expected = ([(0, ("cx",))] if warm else []) + ([] if reject else [(deadline, due)])
+    acceptance.require(launches == expected, "scheduler_guard", f"unexpected refresh launches {launches!r}")
+    assert cancelled == ([] if reject else [due])
+
+
+def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys):
+    from peerhub.core.schema_version import SchemaVersionError
+
+    rejected = False
+    frames = []
+    prepared = []
+    prepare = monitor._human_payload
+
+    def read(*args, **kwargs):
+        if rejected:
+            raise SchemaVersionError("future schema")
+        return full_payload()
+
+    def probe(args, before_probe):
+        nonlocal rejected
+        before_probe()
+        rejected = True
+        return {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
+
+    def capture(payload, **options):
+        result = prepare(payload, **options)
+        prepared.append(result)
+        return result
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 28)))
+    monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: frames.append(frame))
+    monkeypatch.setattr(monitor, "_human_payload", capture)
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor, "refresh_monitor_quota", probe)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cx": {"quota:cx:X-7D"}})
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: [])
+    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=1, interval=1,
+                              peers=["cx"], no_probe=False, sys_dir=None, allow_agy_token_use=False)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 6
+    assert len(frames) == 3 and "REFRESHING" in frames[1]
+    assert prepared[-1]["_usable_rows"] == []
+    assert {"refresh_state", "refresh_warnings", "_refresh_outcomes"}.isdisjoint(prepared[-1])
+    assert "REFRESH" not in frames[-1] and "probe_timeout" not in frames[-1]
+    assert "[schema_version_error]" in capsys.readouterr().err
+
+
+def _focus_watch_row(view, row_id):
+    view.handle("home")
+    for _ in view.rows:
+        if view.focus_id == row_id:
+            return
+        view.handle("down")
+    pytest.fail(f"Missing monitor row {row_id}")
+
+
+@pytest.mark.parametrize("case", ["rejected", "generation", "unavailable", "read-failure"])
+def test_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case):
+    _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case)
+
+
+def _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case):
+    from peerhub.cli import monitor_viewport
+    from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION
+    from peerhub.extensions import monitor_sessions
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    root = tmp_path / "selected  store" / ".peerhub"
+    harness = BridgeHarness(root)
+    bseed(harness)
+    db = Path(harness.db_path)
+    ignored = (tmp_path / "ignored  store" / ".peerhub/core.db").resolve()
+    stat = db.stat()
+    now = harness.clock.now()
+    tick = 0
+    scope_sources = []
+    requests = []
+    views = []
+    pages_seen = []
+    checked = set()
+    frames = []
+    outputs = []
+    read_frame = monitor_read_model.render_monitor_frame
+    read_page = monitor_sessions.read_retained_page
+    merge = monitor._with_retained_pages
+    prepare = monitor._human_payload
+    terminal = acceptance.TerminalCapture((100, 12))
+    terminal.install(monkeypatch)
+
+    def replace_history(generation, prefix):
+        (root / "workspace.generation").write_text(generation, encoding="utf-8", newline="\n")
+        sessions = [(f"{prefix}-{n}", f"external-{prefix}-{n}", n, now - (10 if n < 200 else 4000))
+                    for n in (*range(1, 121), *range(200, 230))]
+        with harness.cs.transaction() as conn:
+            # Replace synthetic history at a paused boundary while keeping the physical store fixed.
+            conn.execute("DROP TRIGGER IF EXISTS bridge_history_no_delete")
+            conn.execute("DELETE FROM bridge_session_history")
+            conn.executemany(
+                "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+                "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
+                "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,'ACTIVE',?,?,?)",
+                [(*row, row[-1] - 1, generation) for row in sessions])
+        assert (db.stat().st_dev, db.stat().st_ino) == (stat.st_dev, stat.st_ino)
+
+    replace_history("g1", "initial")
+
+    def read(path, groups, **options):
+        assert Path(path) == db
+        payload = read_frame(path, groups, read_at=now, **options)
+        sample = payload["groups"]["context"]["data"]["actors"]
+        assert len(sample) == 100 and {actor["liveness"] for actor in sample} == {"idle"}
+        if tick == 1 and case in {"unavailable", "read-failure"}:
+            payload.pop("_retained_session_scope")
+        scope_sources.append(payload.get("_retained_session_scope", {}).get("source"))
+        return payload
+
+    def fetch(scope, cursor, **options):
+        requests.append((tick, Path(scope.db_path), scope.source, cursor))
+        if tick == 2 and case == "read-failure":
+            raise sqlite3.OperationalError("injected page failure")
+        return read_page(scope, cursor, **options)
+
+    class View(monitor_viewport.ViewState):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            views.append(self)
+
+    def assert_cleared():
+        acceptance.require(pages_seen[-1] == {}, "clear_retained", "loaded retained page survived invalidation")
+        acceptance.require(not views[0]._asked, "reset_boundaries", "requested head:retained boundary survived invalidation")
+
+    def merge_pages(payload, pages):
+        pages_seen.append(pages)
+        if tick > 0 and tick not in checked:
+            assert_cleared()
+            checked.add(tick)
+        return merge(payload, pages)
+
+    def capture(payload, **kwargs):
+        if "schema" in payload.get("errors", {}):
+            assert_cleared()
+            view = views[0]
+            acceptance.require(view.pane is None and view.pane_top == 0, "dismiss_pane", "scrolled Tokens pane survived rejection")
+            assert view.top == 0 and view.rows == []
+            checked.add(tick)
+        return prepare(payload, **kwargs)
+
+    def pause(seconds):
+        nonlocal tick
+        assert seconds == 1
+        view = views[0]
+        if tick == 1 and case in {"unavailable", "read-failure"}:
+            assert_cleared()
+            view.load_more("retained")
+            assert [request[0] for request in requests] == [0]
+        else:
+            _focus_watch_row(view, "fold:retained")
+            view.handle("enter")
+            # Loading can remove the focused fold row. Verify the actual boundary request and the opened heading.
+            assert view._asked == {"head:retained"}
+            assert any(row.id == "head:retained" and row.fold == "open" for row in view.rows)
+            pages = pages_seen[-1]
+            if tick == 2 and case == "read-failure":
+                assert pages["actors"] == [] and "total" not in pages
+            else:
+                prefix = ("initial", "second", "third")[tick] if case == "generation" else "initial"
+                assert pages["source"] == scope_sources[tick] and pages["total"] == 30
+                assert {actor["handle"] for actor in pages["actors"]} == {f"{prefix}-{n}" for n in range(200, 230)}
+            if case != "rejected":
+                _focus_watch_row(view, "head:retained")
+                view.handle("left")
+
+        if case == "rejected":
+            _focus_watch_row(view, "head:sessions")
+            view.handle("enter")
+            view.handle("end")
+            assert view.pane_top > 0 and "token-marker" in view.paint() and pages_seen[-1]["total"] == 30
+            outputs[-1].write(view.paint())
+            live = acceptance.Terminal(*terminal.geometry)
+            live.feed(terminal.stdout.getvalue())
+            assert any("token-marker" in line for line in live.visible())
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute(f"PRAGMA user_version = {SUPPORTED_SCHEMA_VERSION + 1}")
+            terminal.geometry = (32, 2)
+        elif tick == 2:
+            raise KeyboardInterrupt
+        elif case == "generation":
+            generation, prefix = (("g2", "second"), ("g1", "third"))[tick]
+            replace_history(generation, prefix)
+        tick += 1
+        return []
+
+    write_frame = _console.FrameOutput.write
+
+    def write(self, frame):
+        outputs.append(self)
+        frames.append(frame)
+        return write_frame(self, frame)
+
+    monkeypatch.setenv("PEERHUB_DB", str(ignored))
+    monkeypatch.setattr(_console.FrameOutput, "write", write)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: SimpleNamespace(wait=pause, close=lambda: None))
+    monkeypatch.setattr(monitor, "monotonic", lambda: tick)
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [
+        {"profile": profile, "usable": 0, "failed": 0, "usable_pct": None,
+         "tokens": {"model": "synthetic", "input_tokens": 1}}
+        for profile in [*(f"cc.{n:02}" for n in range(15)), "token-marker"]])
+    monkeypatch.setattr(monitor, "_with_retained_pages", merge_pages)
+    monkeypatch.setattr(monitor, "_human_payload", capture)
+    monkeypatch.setattr(monitor_viewport, "ViewState", View)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr(monitor_sessions, "read_retained_page", fetch)
+    args = argparse.Namespace(db=str(db), db_source="explicit", json=False, view="plain", cycles=0, interval=1,
+                              peers=["cc"], no_probe=True, sys_dir=None, allow_agy_token_use=False)
+    assert monitor._run_monitor_grouped_watch(args, ["activity", "context"], {}) == (6 if case == "rejected" else 0)
+    request_ticks = {"rejected": [0], "generation": [0, 1, 2], "unavailable": [0, 2], "read-failure": [0, 2]}[case]
+    assert requests == [(at, db, scope_sources[at], None) for at in request_ticks]
+    assert checked == ({1} if case == "rejected" else {1, 2})
+    if case == "generation":
+        assert scope_sources[0] == scope_sources[2] != scope_sources[1]
+    elif case == "rejected":
+        assert "token-marker" not in frames[-1]
+        decoded = acceptance.decode_watch(terminal)
+        assert decoded.live is not None and len(decoded.live) == 2 and any(decoded.live)
+        assert str(db) not in decoded.replay and str(ignored) not in decoded.replay
+        acceptance.assert_restored_rejection(terminal, selected=db.resolve(), ignored=ignored, schema=acceptance.SCHEMA)
+    else:
+        assert scope_sources[0] == scope_sources[2] and scope_sources[1] is None
+
+
+def test_g10_a1_source_omissions(tmp_path, monkeypatch):
+    """Qualify each named omission against the production function and its own positive pin."""
+    fixture_runs = 0
+
+    def retained_pin():
+        nonlocal fixture_runs
+        fixture_runs += 1
+        with monkeypatch.context() as patch:
+            _pin_watch_invalidates_populated_retained_pages(tmp_path / f"fixture-{fixture_runs}", patch, "rejected")
+
+    def live_pin(case):
+        with monkeypatch.context() as patch:
+            _pin_live_schema_rejection(patch, keyboard=True, case=case)
+
+    def scheduler_pin():
+        with monkeypatch.context() as patch:
+            _pin_schema_rejection_blocks_an_eligible_refresh(patch, warm=True, reject=False)
+        with monkeypatch.context() as patch:
+            _pin_schema_rejection_blocks_an_eligible_refresh(patch, warm=True, reject=True)
+
+    watch = "_run_monitor_grouped_watch"
+
+    def omit(before, after, pin, *, function=watch):
+        return acceptance.OmissionCase(acceptance.SourceOmission(function, before, after), pin)
+
+    def skip(line, pin):
+        return omit(line, " " * (len(line) - len(line.lstrip())) + "pass", pin)
+
+    cases = {
+        "dismiss_pane": skip("            focus.pane = None", retained_pin),
+        "clear_retained": skip("            retained.clear()", retained_pin),
+        "reset_boundaries": skip("            focus.reset_pages()", retained_pin),
+        "suppress_warning": omit(
+            'for key in ("refresh_state", "refresh_warnings", "_live_refresh"',
+            'for key in ("refresh_state", "_live_refresh"',
+            lambda: live_pin("warning"), function="_human_payload"),
+        "durable_reporting": skip("                print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
+        "priority_paint": omit("        elif rejected_stop is not None:",
+                              "        elif rejected_stop is not None and False:", lambda: live_pin((32, 2))),
+        "agy_detail": skip("                    print(agy_token_stop_message(rejected_stop), file=sys.stderr, flush=True)",
+                           lambda: live_pin((9, 2))),
+        "final_summary": skip("                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
+        "reserve_column": omit("width <= len(AGY_STOP_ROW)", "width < len(AGY_STOP_ROW)", lambda: live_pin((8, 2))),
+        "scheduler_guard": omit("if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):",
+                                "if collect and job is None and not stop and (due := schedule.due(now)):", scheduler_pin),
+    }
+    acceptance.qualify_omissions(monitor, cases, monkeypatch)
+
+    # The same two operations must be effective when a valid frame changes generation.
+    for name in ("clear_retained", "reset_boundaries"):
+        function, code = cases[name].edit.code(monitor)
+        with monkeypatch.context() as patch:
+            patch.setattr(function, "__code__", code)
+            with pytest.raises(acceptance.OmissionDetected) as failure:
+                _pin_watch_invalidates_populated_retained_pages(tmp_path / f"generation-{name}", patch, "generation")
+            assert failure.value.invariant == name
 
 
 def seed_real_watch(root: Path) -> Path:

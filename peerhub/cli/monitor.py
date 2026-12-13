@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from peerhub.cli.monitor_viewport import ViewState
 
 RUNNING_REFRESH_SECONDS = 5
+AGY_STOP_ROW = "AGY STOP"
 _GROUP_METAVAR = "GROUP"
 _OPEN_NEXT = "peerhub monitor --snapshot"
 
@@ -199,6 +200,25 @@ def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return decision_payload(payload, profiles)
 
 
+def _schema_rejected(payload: dict[str, Any]) -> bool:
+    errors = payload.get("errors")
+    return isinstance(errors, dict) and "schema" in errors
+
+
+def _schema_rejection_report(payload: dict[str, Any]) -> str:
+    from peerhub.cli.store_select import env_override_note
+
+    selection = payload["store_selection"]
+    path = str(Path(selection["path"]).resolve())
+    source = selection["source"]
+    lines = ["[schema_version_error] Unsupported database schema; next: peerhub guide",
+             f"Selected database ({source}): {path}", payload.get("_schema_failure", ""),
+             env_override_note(path, source)]
+    # Keep path whitespace verbatim, including repeated spaces, without letting any value send terminal controls.
+    return "\n".join("".join(char if char.isprintable() else ascii(char)[1:-1] for char in line)
+                     for line in lines if line)
+
+
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
     """The snapshot with the workspace facts every human layout reads (profiles, policy, store note, usable rows)."""
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
@@ -220,9 +240,15 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[s
         policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
     except (OSError, ValueError) as exc:
         policy = f"profile_config_error: {exc}"
-    return {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
-            "_store_note": env_override_note(str(store_path), selection.get("source")),
-            "_usable_rows": _usable_rows(store_path)}
+    rejected = _schema_rejected(payload)
+    display = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
+               "_store_note": env_override_note(str(store_path), selection.get("source")),
+               "_usable_rows": [] if rejected else _usable_rows(store_path)}
+    if rejected:
+        for key in ("refresh_state", "refresh_warnings", "_live_refresh", "_refresh_outcomes", "display_elapsed_seconds",
+                    "next_refresh_in"):
+            display.pop(key, None)
+    return display
 
 
 def _stream_text(view: str) -> tuple[bool, str | None]:
@@ -393,6 +419,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     focus: ViewState | None = None
     key_enabled = False  # the live loop opened a key reader: frames are windows onto the document
     key_trace: KeyTrace | None = None
+    rejection_report = ""
+    rejected_stop: str | None = None
 
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
@@ -401,16 +429,21 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                                             lead_reader=_lead_reader,
                                             efficiency=expand and not args.json, sample_system=not watch_system,
                                             decision_evidence=args.json)
-        except SchemaVersionError:
-            return {"schema_version": "2.0", "status": "FAILED", "groups": {},
-                    "errors": {"schema": "SchemaVersionError"}}
+        except SchemaVersionError as exc:
+            payload = {"schema_version": "2.0", "status": "FAILED", "groups": {},
+                       "errors": {"schema": "SchemaVersionError"}}
+            if not args.json:
+                payload["_schema_failure"] = str(exc)
+            return payload
 
     def read_frame() -> dict[str, Any]:
-        nonlocal last_payload, last_frame_monotonic
+        nonlocal last_payload, last_frame_monotonic, rejection_report
         payload = read_groups(selected)
         payload.update({"selected_groups": selected, "available_groups": list(GROUP_IDS),
                        "preference": preference,
                        "store_selection": {"path": str(args.db), "source": getattr(args, "db_source", "unknown")}})
+        if not args.json and _schema_rejected(payload):
+            rejection_report = _schema_rejection_report(payload)
         last_payload = payload
         last_frame_monotonic = monotonic()
         return payload
@@ -419,27 +452,37 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         if _read_failed(payload):
             error_line("diag_unavailable", "Monitor evidence could not be read", "peerhub diag health")
             return 4
-        errors_obj: object = payload.get("errors")
-        errors = cast(dict[str, Any], errors_obj) if isinstance(errors_obj, dict) else {}
-        if "schema" in errors:
-            error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
+        if _schema_rejected(payload):
+            if args.json:
+                error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
             return 6
         return 0
 
     def write_frame(payload: dict[str, Any]) -> None:
         nonlocal cpu_primed
-        if watch_system and "schema" not in payload.get("errors", {}):
+        rejected = _schema_rejected(payload)
+        if watch_system and not rejected:
             group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed, gpu_sampler=gpu_sampler)
             cpu_primed = True
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
-        bounded = output.live or adaptive
+        bounded = output.live or adaptive or (rejected and sys.stdout.isatty())
         width, height = output.geometry() if bounded else (output.width(), 24)
+        terminal_frame = None
+        if rejected and bounded and (width <= len(AGY_STOP_ROW) or height < 2):
+            terminal_frame = ""
+        elif rejected_stop is not None:
+            terminal_frame = AGY_STOP_ROW + ("\n" if output.live else "")
         if key_enabled:
-            write_view(payload, width, _live_rows(height, alternate=output.alt_screen))
-            return
-        output.write(_render_human_frame(payload, view=effective_view, width=width,
-                                         height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                         color=color, expand=expand, adaptive=adaptive, links=links))
+            write_view(payload, width, _live_rows(height, alternate=output.alt_screen), terminal_frame)
+        elif terminal_frame is None:
+            output.write(_render_human_frame(payload, view=effective_view, width=width,
+                                             height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
+                                             color=color, expand=expand, adaptive=adaptive, links=links))
+        elif terminal_frame or output.started:
+            output.write(terminal_frame)
+        if rejected_stop is not None and terminal_frame and output.live and output.alt_screen:
+            # Replay on the restored screen starts in column one even if the original cursor was mid-line.
+            output.last_frame = f"\r{AGY_STOP_ROW}\r\n"
 
     shown: dict[str, Any] = {}  # the read the viewport windows, and the geometry it was built for
 
@@ -475,7 +518,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                                     _stream_text(effective_view)[0])
         return ["TOKENS detail", "", *(lines or ["no token rows in this read"])]
 
-    def write_view(payload: dict[str, Any], width: int, rows: int) -> None:
+    def write_view(payload: dict[str, Any], width: int, rows: int, terminal_frame: str | None) -> None:
         """Repaint the window onto a new read; focus stays on its row id."""
         assert focus is not None
         before = focus.trace_view() if key_trace is not None and key_trace.enabled else None
@@ -488,13 +531,22 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
         old_scope = scope_source(shown.get("payload"))
         new_scope = scope_source(payload)
-        if old_scope != new_scope:
+        rejected = _schema_rejected(payload)
+        if rejected or old_scope != new_scope:
             retained.clear()
             focus.reset_pages()
-        prepared = _human_payload(payload, view=effective_view, links=links)
-        shown.update(payload=prepared, width=width, rows=rows)
-        focus.update(build_rows(focus.folds), height=rows)
-        repainted = output.write(focus.paint())
+        if rejected:
+            focus.pane = None
+            focus.pane_top = 0
+            focus.update([], height=rows)
+            shown.clear()
+        if terminal_frame is None:
+            prepared = _human_payload(payload, view=effective_view, links=links)
+            shown.update(payload=prepared, width=width, rows=rows)
+            focus.update(build_rows(focus.folds), height=rows)
+            repainted = output.write(focus.paint())
+        else:
+            repainted = output.write(terminal_frame) if terminal_frame or output.started else False
         if before is not None and key_trace is not None:
             key_trace.view(cause, before, focus.trace_view(), repainted=repainted)
 
@@ -534,7 +586,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         write_frame(display)
 
     def watch_live() -> int:
-        nonlocal last_payload, focus, key_trace, key_enabled
+        nonlocal last_payload, focus, key_trace, key_enabled, rejected_stop
         collect = auto_probe
         peers = tuple(cast(list[str], getattr(args, "peers", list(QUOTA_CAPABLE_PEERS))))
         required = required_quota_pools(args.db, peers) if collect else dict.fromkeys(peers, set[str]())
@@ -604,22 +656,27 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     pause(min(next_tick, next_activity))
                     continue
                 now = monotonic()
-                stop = False
+                stop = None
                 if completed is not None:
                     job = None
                     if completed.result is not None:
                         schedule.completed(completed.peers, completed.result, now)
                         warnings = completed.result.get("warnings", [])
-                        stop = bool(agy_token_command(completed.result) and not args.allow_agy_token_use)
+                        if not args.allow_agy_token_use:
+                            stop = agy_token_command(completed.result)
                     elif not completed.cancelled():
                         schedule.deferred(completed.peers, now)
-                schema_error = payload is not None and "schema" in (payload.get("errors") or {})
+                schema_error = payload is not None and _schema_rejected(payload)
                 if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):
                     job = RefreshJob.start(args, due, required=required,
                                            retry=tuple(peer for peer in due if schedule.failed(peer)))
                     if job is None:
                         schedule.deferred(due, now)
                     job_started = now
+                if payload is not None and schema_error and stop is not None:
+                    rejected_stop = stop
+                    write_frame(payload)
+                    return 1
                 if last_payload is not None:
                     last_payload["refresh_warnings"] = warnings
                 redraw("STOPPED · AGY TOKEN USE" if stop else None, live_refresh={
@@ -715,10 +772,18 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         raise
     finally:
         try:
-            output.close()
+            try:
+                output.close()
+            finally:
+                if key_trace is not None:
+                    key_trace.emit()
         finally:
-            if key_trace is not None:
-                key_trace.emit()
+            if rejection_report:
+                if rejected_stop is not None:
+                    print(agy_token_stop_message(rejected_stop), file=sys.stderr, flush=True)
+                print(rejection_report, file=sys.stderr, flush=True)
+                if rejected_stop is not None:
+                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)
 
 
 def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
@@ -743,14 +808,20 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     except SessionPageError as exc:
         error_line("invalid_session_cursor", str(exc), "peerhub monitor --snapshot --json")
         return 2
-    except SchemaVersionError:
+    except SchemaVersionError as exc:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
                    "errors": {"schema": "SchemaVersionError"}}
         if args.json:
             print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
+            error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
         else:
-            _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
-        error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
+            payload["store_selection"] = {"path": args.db, "source": getattr(args, "db_source", "unknown")}
+            payload["_schema_failure"] = str(exc)
+            report = _schema_rejection_report(payload)
+            try:
+                _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
+            finally:
+                print(report, file=sys.stderr, flush=True)
         return 6
     payload["selected_groups"] = selected
     payload["available_groups"] = list(GROUP_IDS)
