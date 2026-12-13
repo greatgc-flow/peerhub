@@ -86,6 +86,17 @@ peerhub ask <peer> --query-file NOW.md --query-file task.md --writable --stream 
 
 CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota when evidence is missing or older than 15 minutes. It waits at most one second for the refresh.
 
+## Sandbox access on Windows
+
+| Command | Purpose |
+|---|---|
+| `sandbox` | Manage Codex sandbox access. Use `--json` for a machine-readable receipt. |
+| `sandbox grant-read` | Grant inheritable read and execute access to the local `CodexSandboxUsers` group and built-in `Users` on `DIR`. Use `--json` to record the directory and granted permissions. |
+
+`DIR` must be an absolute path to an existing local directory below the drive
+root, with no symlinks or junctions in the path. A path through a file returns
+`invalid_arguments` and exits with code 2. See the [Windows sandbox workflow](adapters/cx.md#windows-sandbox-workflow).
+
 ## Detached runs
 
 These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace generation beside the selected store.
