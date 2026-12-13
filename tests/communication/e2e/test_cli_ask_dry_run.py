@@ -170,6 +170,7 @@ def test_retained_session_and_settled_replay(monkeypatch, capsys, tmp_path):
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "idempotency_conflict"
     assert _tree_bytes(tmp_path) == before
 
+    monkeypatch.undo()  # the real replay may inspect the Git workspace
     assert main(argv(*first)) == 0
     settled = json.loads(capsys.readouterr().out)
     assert (settled["status"], settled["response"], settled["session"]["handle"]) == ("recovered_terminal", "ok", handle)
@@ -220,6 +221,7 @@ def test_uncertain_prior_invocation_blocks_preview(monkeypatch, capsys, tmp_path
     preview = capsys.readouterr()
     assert json.loads(preview.out)["processed_status"] == "blocked_uncertain"
     assert db.read_bytes() == before
+    monkeypatch.undo()  # the real ask inspects the Git workspace
     assert main(next_ask) == 1
     real = capsys.readouterr()
     assert json.loads(preview.out)["error"] == json.loads(real.out)["error"]

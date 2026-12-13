@@ -1054,7 +1054,7 @@ def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, 
     for given in (target.workspace, *getattr(target, "add_dirs", ())):
         start = Path(given).resolve()
         check(start)
-        candidates = []
+        candidates: list[Path] = []
         for ancestor in (start, *start.parents):
             dotgit = ancestor / ".git"
             try:
@@ -1067,7 +1067,7 @@ def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, 
         if not candidates:
             continue
         # Dry runs spawn nothing, so they use the same path checks as unavailable Git.
-        roots = None
+        roots: Sequence[Path] | None = None
         if not dry_run:
             try:
                 roots = workspace_changes.read_only_git_roots(start)
@@ -1209,8 +1209,6 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
-        if isinstance(target, adapters.CliRuntimeTarget) and not target.workspace_writable:
-            _refuse_store_in_read_only_workspace(db, target, dry_run=dry_run)  # before replays and callbacks
         chain_attempt: str | None = None
         if _chain_binding is not None:
             try:
@@ -1226,6 +1224,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 raise PrespawnError("chain binding changed since preflight")
             target.require_chain_workspace(binding[1])
             chain_attempt = attempt
+        if isinstance(target, adapters.CliRuntimeTarget) and not target.workspace_writable:
+            _refuse_store_in_read_only_workspace(db, target, dry_run=dry_run)  # before replays and callbacks
         applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
