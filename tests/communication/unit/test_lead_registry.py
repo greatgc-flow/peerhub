@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -151,12 +152,16 @@ def test_the_staging_write_never_opens_a_planted_name(tmp_path: Path):
     assert sorted(p.name for p in cfg.iterdir()) == sorted([lr.REGISTRY_NAME, planted.name])
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and mode bits")
-def test_a_group_or_world_writable_registry_is_ignored(tmp_path: Path):
+def test_a_group_or_world_writable_registry_is_ignored(tmp_path: Path, monkeypatch):
+    # The POSIX rule, run on every platform by giving `os` a getuid: owner must match, no group or world write bit.
+    def info(uid: int, mode: int) -> os.stat_result:
+        return os.stat_result((stat.S_IFREG | mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(lr.os, "getuid", lambda: 4242, raising=False)
+    assert lr._private(info(4242, 0o600)) and lr._private(info(4242, 0o644))
+    assert not lr._private(info(4242, 0o620)) and not lr._private(info(4242, 0o602)) and not lr._private(info(7, 0o600))
     folder = claude(tmp_path, "a")
     assert real_record(env_for(tmp_path, folder), now=NOW) is True
-    target = tmp_path / "cfg" / lr.REGISTRY_NAME
-    target.chmod(0o666)
+    monkeypatch.setattr(lr.os, "getuid", lambda: 2**31 - 7, raising=False)  # the file is owned by someone else
     assert lr.read(env_for(tmp_path, folder)) == []
 
 
