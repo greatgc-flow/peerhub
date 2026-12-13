@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,6 +179,8 @@ def pre_pr(root: Path, base: str, tests: list[str], not_run: list[str]) -> int:
         print("docs: check changed claims against source and get one fresh reader")
     incomplete = False
     failed = False
+    generator_s = 0.0
+    gate_s = 0.0
     for check in checks:
         if check.name in skips:
             print(f"NOT RUN {check.name}: unavailable in this environment")
@@ -186,12 +189,19 @@ def pre_pr(root: Path, base: str, tests: list[str], not_run: list[str]) -> int:
             print(f"NOT RUN {check.name}: pending after failure")
         else:
             print(f"Running {check.name}", flush=True)
+            started = time.monotonic()
             try:
                 status = run_pre_pr_check(root, check)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 print(f"NOT RUN {check.name}: {exc}")
                 incomplete = True
                 continue
+            finally:
+                elapsed = max(0.0, time.monotonic() - started)
+                if check.outputs:
+                    generator_s += elapsed
+                else:
+                    gate_s += elapsed
             if status:
                 hint = ("; review CLI/API and hash changes against their sources"
                         if check.name == "integration-manifest" else "")
@@ -199,6 +209,7 @@ def pre_pr(root: Path, base: str, tests: list[str], not_run: list[str]) -> int:
                 failed = True
             else:
                 print(f"PASS {check.name}")
+    print(f"Durations: generators {generator_s:.2f}s, host-gates {gate_s:.2f}s")
     if incomplete:
         print("Host completion required: rerun without --not-run on the lead's host before opening the PR.")
     return 1 if failed else 2 if incomplete else 0

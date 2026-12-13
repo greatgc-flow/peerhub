@@ -45,6 +45,15 @@ def test_no_note_without_a_conflict(tmp_path, source, env):
     assert env_override_note(str((tmp_path / "a.db").resolve()), source, env=env, cwd=tmp_path) == ""
 
 
+def test_env_override_note_escapes_control_chars_while_preserving_raw_identity(tmp_path):
+    raw_selected = str(tmp_path / "sel\x1b[2J\u202e.db")
+    raw_other = str(tmp_path / "env\r\n\x1b[31m.db")
+    assert env_override_note(raw_selected, "explicit", env={"PEERHUB_DB": raw_selected}, cwd=tmp_path) == ""
+    note = env_override_note(raw_selected, "explicit", env={"PEERHUB_DB": raw_other}, cwd=tmp_path)
+    assert "\x1b" not in note and "\r" not in note and "\n" not in note and "\u202e" not in note
+    assert r"sel\x1b[2J\u202e.db" in note and r"env\r\n\x1b[31m.db" in note
+
+
 # --- diag header ---------------------------------------------------------------------------------
 
 def test_diag_header_shows_full_path_and_source():
