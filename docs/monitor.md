@@ -278,10 +278,13 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
      Independently correlate the interrupted delivery and session before drawing
      recovery conclusions. Superseded or unmatched evidence leaves the original
      outcome unresolved.
-   - Queue evidence is scoped by caller, generation and stream. Default listings
-     cover pending, claimed and held entries. Missing annotations or tables
-     establish neither eligibility nor emptiness. Reconstruct continuations with
-     the verified database and returned cursor.
+   - Queue evidence is scoped by caller, generation and stream. Passing
+     `--db PATH` selects the database only and leaves caller identity
+     unchanged; listings and continuations must run under the verified original
+     caller and workspace generation. Default listings cover pending, claimed
+     and held entries. Missing annotations or tables establish neither
+     eligibility nor emptiness. Reconstruct continuations with the verified
+     database and returned cursor.
    - Printed worker, show and continuation hints are advisory. Never run the
      worker as diagnosis or recovery preparation. It can launch providers and
      deliver across streams.
@@ -294,22 +297,28 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
    peerhub --db PATH monitor repair
    ```
 
-   Require independent authority for generation-wide claim recovery, possible
-   deadline enforcement against other eligible orphan process trees and
-   database-wide projection reconstruction. An active or unverifiable affected
-   provider, uncertain scope or insufficient authority means stop. After
-   authorized repair, perform a subsequent scoped recheck of stream health and
-   read the durable result or blocker. An expired deadline leaves possible
-   provider effects uncertain and holds the offset.
-3. A committed reply replays with the identical request ID and inputs. For
+   An active or unverifiable affected provider, uncertain scope or insufficient
+   authority means stop. Explicit repair requires independent authority for all
+   three effects: generation-wide claim recovery, possible deadline enforcement
+   against other eligible orphan process trees and database-wide projection
+   reconstruction. After every authorized repair, perform a subsequent scoped
+   recheck of stream health and read the durable result or blocker. An expired
+   deadline leaves possible provider effects uncertain and holds the offset.
+3. Carry the verified scope (exact absolute `--db PATH`, original `--stream`
+   and `--peer`, verified original caller and workspace generation) through
+   [the linked recovery guidance](guidance-reference.md#ask_uncertain), replay,
+   `monitor abandon` preview and apply, and downstream work, even when linked
+   examples or printed hints omit `--db` or `--peer`. A committed reply replays
+   with the identical request ID and inputs on the verified store and scope. For
    uncertain execution, inspect the affected workspace and review
    [the recovery guidance](guidance-reference.md#ask_uncertain). If health
    offers a `monitor abandon` preview, inspect its recorded changes and
-   queued prompts before deciding whether to apply it. After the old
-   invocation is confirmed stopped and its effects are reconciled, use a
-   new stream and a new request ID for follow-up work. Include any needed
-   committed context in the new prompt. Follow health's downstream hint
-   when it offers one.
+   queued prompts before deciding whether to apply it under the verified store
+   and scope. After the old invocation is confirmed stopped and its effects are
+   reconciled, use a new stream and a new request ID on the verified store for
+   follow-up work. Include any needed committed context in the new prompt.
+   Follow health's downstream hint when it offers one, keeping the verified
+   `--db PATH` and scope explicit.
 
 ## ALERTS
 
@@ -340,13 +349,16 @@ claim. Other hosts retain their lease-based behavior.
 
 Recovery can run at the next `peerhub ask` start, `peerhub batch run`, or
 explicit `peerhub --db PATH monitor repair` when the detached reaper has not
-settled a stranded local claim. Explicit repair performs generation-wide claim
-recovery, possible deadline enforcement against other eligible orphan process
-trees and database-wide projection reconstruction; it requires independent
-authority for all three effects, and an active or unverifiable affected
-provider, uncertain scope or insufficient authority means stop. Verified cleanup
-permits claim expiry, after which a subsequent scoped recheck of stream health
-is required. When exit is the only evidence after possible invocation, recovery
+settled a stranded local claim. First complete the absolute-path, stream, peer,
+caller and generation verification in
+[Recover an interrupted ask](#recover-an-interrupted-ask). An active or
+unverifiable affected provider, uncertain scope or insufficient authority means
+stop. Explicit repair requires independent authority for all three effects:
+generation-wide claim recovery, possible deadline enforcement against other
+eligible orphan process trees and database-wide projection reconstruction.
+After every authorized repair, perform a subsequent scoped recheck of stream
+health and read the durable result or blocker. Verified cleanup permits claim
+expiry. When exit is the only evidence after possible invocation, recovery
 records `processes_dead` and keeps the result uncertain. A pre-invocation
 wrapper exit can expire the claim with delivery certainty intact. Monitor
 snapshots and diagnostics only report the evidence.

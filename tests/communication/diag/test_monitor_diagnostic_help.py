@@ -10,7 +10,6 @@ import sqlite3
 import subprocess
 from contextlib import closing, nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -24,7 +23,6 @@ from peerhub.cli.monitor_viewport import HELP_LINES, ViewState
 from peerhub.extensions import (
     bridge_claims,
     bridge_ledger,
-    bridge_registry,
     bridge_schema,
     caller,
     diag_running,
@@ -34,8 +32,7 @@ from peerhub.extensions import (
 )
 from peerhub.extensions.bridge_ledger import BridgeLedger
 from peerhub.extensions.followup_queue import FollowupScope
-from tests.communication.diag.test_monitor_budget import compact_payload, document
-from tests.communication.diag.test_monitor_plain_golden import full_payload
+from tests.communication.diag.test_monitor_budget import actor, compact_payload, doc_payload, document
 from tests.communication.harness.core import CoreHarness
 
 pytestmark = [pytest.mark.integration, pytest.mark.diag]
@@ -44,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MONITOR_DOC = ROOT / "docs" / "monitor.md"
 NOW = 1_790_812_800.0
 BINDING = "cx.standard/test-model/low#0123456789ab"
+SYNTHETIC_JOB_NAME = r"Local\PeerHubAsk-0123456789abcdef0123456789abcdef"
 
 EXPECTED_DIAGNOSTIC_HELP = (
     "Diagnostic guidance",
@@ -75,7 +73,8 @@ def _init_store(workspace: Path, *, generation: str = "gen-orig") -> Path:
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "workspace.generation").write_text(generation, encoding="utf-8")
     h = CoreHarness(workspace)
-    bridge_schema.initialize(bridge_claims.ClaimStore(h.db_path, generation), lambda _: None)
+    assert h.ws.generation() == generation
+    bridge_schema.initialize(bridge_claims.ClaimStore(h.db_path, h.ws.generation), lambda _: None)
     with closing(sqlite3.connect(h.db_path)) as conn:
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_be_session_call_once "
@@ -96,6 +95,7 @@ def _seed_stream_and_sessions(
     p_gen: int = 1,
     q_handle: str = "sess-q1-ok",
     q_gen: int = 1,
+    p_state: str = "LOST",
 ) -> None:
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
@@ -111,7 +111,7 @@ def _seed_stream_and_sessions(
                 "INSERT OR IGNORE INTO stream_members (stream_id, peer_id) VALUES (?, ?)",
                 (stream, peer),
             )
-        # Delivery 1: original peer P -> LOST session P1
+        # Delivery 1: original peer P -> p_state session P1
         conn.execute(
             "INSERT INTO records (record_id, stream_id, position, author_peer_id, kind, metadata_json, "
             "idempotency_key, payload_digest, created_at, appended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -129,8 +129,8 @@ def _seed_stream_and_sessions(
             "INSERT INTO bridge_session_history ("
             "session_handle, stream_id, peer_id, runtime_kind, external_session_id, session_generation, "
             "adapter_fingerprint, binding, resumable, state, last_seen, workspace_generation, created_at"
-            ") VALUES (?, ?, ?, 'cli', ?, ?, 'fp-p1', ?, 1, 'LOST', 100.0, 'gen-orig', 100.0)",
-            (p_handle, stream, peer_p, f"ext-{p_handle}", p_gen, BINDING),
+            ") VALUES (?, ?, ?, 'cli', ?, ?, 'fp-p1', ?, 1, ?, 100.0, 'gen-orig', 100.0)",
+            (p_handle, stream, peer_p, f"ext-{p_handle}", p_gen, BINDING, p_state),
         )
         # Delivery 2: later peer Q -> healthy ACTIVE session Q1
         conn.execute(
@@ -198,6 +198,8 @@ def _build_scoped_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tupl
     db_b = _init_store(ws_b, generation="gen-b")
     _seed_stream_and_sessions(db_a)
     _seed_scoped_queue(db_a)
+    # Seed store B with an unrelated healthy s-orig session so unqualified fail-open is observable.
+    _seed_stream_and_sessions(db_b, p_handle="sess-b-ok", q_handle="sess-b-q-ok", p_state="ACTIVE")
     monkeypatch.setenv("PEERHUB_DB", str(db_b))
     monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "caller-orig"})
     return db_a, db_b
@@ -213,6 +215,15 @@ def _select_only(argv: list[str]) -> argparse.Namespace:
         diag_cmd.validate_health_args(args, parser)
     app._select_command_store(args, explicit_db)  # pyright: ignore[reportPrivateUsage]
     return args
+
+
+def _run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+    try:
+        rc = app.main(list(argv))
+    except SystemExit as exc:
+        rc = int(exc.code or 0)
+    captured = capsys.readouterr()
+    return rc, captured.out, captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +324,7 @@ def test_a3_13_to_15_option_like_stream(
 
 
 # ---------------------------------------------------------------------------
-# Cases 16-23: Scoped evidence (8 variants)
+# Cases 16-23: Scoped evidence (8 variants) via CLI dispatch + helper contracts
 # ---------------------------------------------------------------------------
 
 def test_a3_16_to_23_scoped_evidence_variants(
@@ -321,100 +332,98 @@ def test_a3_16_to_23_scoped_evidence_variants(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_a, _db_b = _build_scoped_world(tmp_path, monkeypatch)
+    db_a, db_b = _build_scoped_world(tmp_path, monkeypatch)
 
-    # Variant 16: Original P -> P1 facts & TAINTED, queue count 101, head 4, pending worker hint,
-    # first page 4..103 with cursor 103, continuation 107 exhausted.
+    # Variant 16: Original P via real CLI dispatch (`diag health` and `followup list`).
+    rc, out, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "health: TAINTED (tainted) -> fresh" in out
+    assert f"followups: 101 queued; head pending; next: {followup_cmd.DRAIN}" in out
+
     h_p = stream_health.stream_health(db_a, "s-orig", peer="p1")
     assert h_p["verdict"] == "TAINTED"
     assert h_p["facts"]["peer_id"] == "p1"
     assert h_p["facts"]["session_handle"] == "sess-p1-lost"
     assert h_p["facts"]["generation"] == 1
 
-    qh = followup_cmd.queue_health(str(db_a), "s-orig")
-    assert qh is not None
-    assert qh["count"] == 101
-    assert qh["head"] == {
-        "queue_id": "fq-004",
-        "state": "pending",
-        "reason": None,
-        "next": followup_cmd.DRAIN,
-    }
-    assert followup_cmd.queue_health_line(qh) == (
-        f"followups: 101 queued; head pending; next: {followup_cmd.DRAIN}"
-    )
-
-    scope_orig = followup_cmd.resolve_scope(str(db_a))
-    page1 = followup_cmd._list(str(db_a), scope_orig, "s-orig", 0, False)  # pyright: ignore[reportPrivateUsage]
-    assert [e["seq"] for e in page1["entries"]] == list(range(4, 104))
-    assert [e["queue_id"] for e in page1["entries"]] == [f"fq-{s:03d}" for s in range(4, 104)]
-    assert page1["next_after"] == 103
-    # Verify all three later foreign sequences exceed the saved cursor.
-    assert all(seq > page1["next_after"] for seq in (104, 105, 106))
-    lines1 = followup_cmd._list_lines(page1)  # pyright: ignore[reportPrivateUsage]
-    assert lines1[0].startswith("4\tfq-004\tpending\t")
+    rc, list_out1, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-orig"], capsys)
+    assert rc == 0 and err == ""
+    lines1 = list_out1.splitlines()
+    assert len(lines1) == 101  # 100 entries + continuation hint
+    assert [int(line.split("\t", 1)[0]) for line in lines1[:100]] == list(range(4, 104))
+    assert [line.split("\t", 2)[1] for line in lines1[:100]] == [f"fq-{s:03d}" for s in range(4, 104)]
     assert lines1[-1] == "next: peerhub followup list s-orig --after 103"
+    assert all(seq > 103 for seq in (104, 105, 106))
 
-    page2 = followup_cmd._list(str(db_a), scope_orig, "s-orig", 103, False)  # pyright: ignore[reportPrivateUsage]
-    assert [e["seq"] for e in page2["entries"]] == [107]
-    assert [e["queue_id"] for e in page2["entries"]] == ["fq-107"]
-    assert page2["next_after"] is None
-    lines2 = followup_cmd._list_lines(page2)  # pyright: ignore[reportPrivateUsage]
+    rc, list_out2, err = _run_cli(["--db", str(db_a), "followup", "list", "--after", "103", "--", "s-orig"], capsys)
+    assert rc == 0 and err == ""
+    lines2 = list_out2.splitlines()
     assert len(lines2) == 1 and lines2[0].startswith("107\tfq-107\tpending\t")
 
-    # Variant 17: Later Q (omitted peer) selects Q and OK verdict; identical queue evidence.
+    # Variant 17: Later Q (omitted --peer) selects Q and OK verdict; identical queue evidence.
+    rc, out_q, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig"], capsys)
+    assert rc == 0 and err == ""
+    assert "health: OK -> resume" in out_q
+    assert f"followups: 101 queued; head pending; next: {followup_cmd.DRAIN}" in out_q
     h_q = stream_health.stream_health(db_a, "s-orig", peer=None)
-    assert h_q["verdict"] == "OK"
-    assert h_q["facts"]["peer_id"] == "p2"
-    assert h_q["facts"]["session_handle"] == "sess-q1-ok"
-    assert followup_cmd.queue_health(str(db_a), "s-orig") == qh
+    assert h_q["facts"]["peer_id"] == "p2" and h_q["facts"]["session_handle"] == "sess-q1-ok"
 
-    # Variant 18: Changed caller -> count 2, exact ordered sequences 1 and 104.
+    # Two-store fail-open pin: omitting --db reads PEERHUB_DB=B (OK, no queue), and switching caller changes queue.
+    rc, out_b, err = _run_cli(["diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert str(db_b) in out_b
+    assert "health: OK -> resume" in out_b
+    assert "followups:" not in out_b
+
+    # Variant 18: Changed caller (--db leaves caller unchanged -> sees caller-other's 2 entries, not caller-orig's 101).
     monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "caller-other"})
-    qh_cal = followup_cmd.queue_health(str(db_a), "s-orig")
-    assert qh_cal is not None and qh_cal["count"] == 2 and qh_cal["head"]["queue_id"] == "fq-001"
-    scope_cal = followup_cmd.resolve_scope(str(db_a))
-    page_cal = followup_cmd._list(str(db_a), scope_cal, "s-orig", 0, False)  # pyright: ignore[reportPrivateUsage]
-    assert [e["seq"] for e in page_cal["entries"]] == [1, 104]
-    assert page_cal["next_after"] is None
+    rc, out_cal, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "health: TAINTED (tainted) -> fresh" in out_cal
+    assert f"followups: 2 queued; head pending; next: {followup_cmd.DRAIN}" in out_cal
+    rc, list_cal, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-orig"], capsys)
+    assert rc == 0 and err == ""
+    assert [int(line.split("\t", 1)[0]) for line in list_cal.splitlines()] == [1, 104]
+
+    # Unrelated caller sees no queue annotation at all even with --db A.
+    monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "caller-third"})
+    rc, out_third, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "followups:" not in out_third
 
     # Variant 19: Changed generation -> count 2, exact ordered sequences 2 and 105.
     monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "caller-orig"})
     gen_file = db_a.parent / "workspace.generation"
     gen_file.write_text("gen-other", encoding="utf-8")
-    qh_gen = followup_cmd.queue_health(str(db_a), "s-orig")
-    assert qh_gen is not None and qh_gen["count"] == 2 and qh_gen["head"]["queue_id"] == "fq-002"
-    scope_gen = followup_cmd.resolve_scope(str(db_a))
-    page_gen = followup_cmd._list(str(db_a), scope_gen, "s-orig", 0, False)  # pyright: ignore[reportPrivateUsage]
-    assert [e["seq"] for e in page_gen["entries"]] == [2, 105]
-    assert page_gen["next_after"] is None
+    rc, out_gen, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert f"followups: 2 queued; head pending; next: {followup_cmd.DRAIN}" in out_gen
+    rc, list_gen, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-orig"], capsys)
+    assert rc == 0 and err == ""
+    assert [int(line.split("\t", 1)[0]) for line in list_gen.splitlines()] == [2, 105]
 
     # Variant 20: Changed stream -> count 2, exact ordered sequences 3 and 106.
     gen_file.write_text("gen-orig", encoding="utf-8")
     qh_strm = followup_cmd.queue_health(str(db_a), "s-other")
     assert qh_strm is not None and qh_strm["count"] == 2 and qh_strm["head"]["queue_id"] == "fq-003"
-    page_strm = followup_cmd._list(str(db_a), scope_orig, "s-other", 0, False)  # pyright: ignore[reportPrivateUsage]
-    assert [e["seq"] for e in page_strm["entries"]] == [3, 106]
-    assert page_strm["next_after"] is None
+    rc, list_strm, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-other"], capsys)
+    assert rc == 0 and err == ""
+    assert [int(line.split("\t", 1)[0]) for line in list_strm.splitlines()] == [3, 106]
 
     # Variant 21: Unidentified caller -> no health annotation and refused scoped listing.
     monkeypatch.setattr(caller, "detect_caller", lambda: {})
-    assert followup_cmd.queue_health(str(db_a), "s-orig") is None
-    rc = followup_cmd.run_followup(
-        argparse.Namespace(db=str(db_a), followup_action="list", stream="s-orig", after=0,
-                           include_terminal=False, json=False)
-    )
-    assert rc == 2 and "[followup_caller_unidentified]" in capsys.readouterr().err
+    rc, out_unid, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == "" and "followups:" not in out_unid
+    rc, _, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-orig"], capsys)
+    assert rc == 2 and "[followup_caller_unidentified]" in err
 
     # Variant 22: Missing generation -> no health annotation and refused scoped listing.
     monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "caller-orig"})
     gen_file.unlink()
-    assert followup_cmd.queue_health(str(db_a), "s-orig") is None
-    rc = followup_cmd.run_followup(
-        argparse.Namespace(db=str(db_a), followup_action="list", stream="s-orig", after=0,
-                           include_terminal=False, json=False)
-    )
-    assert rc == 2 and "[followup_generation_missing]" in capsys.readouterr().err
+    rc, out_nogen, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == "" and "followups:" not in out_nogen
+    rc, _, err = _run_cli(["--db", str(db_a), "followup", "list", "--", "s-orig"], capsys)
+    assert rc == 2 and "[followup_generation_missing]" in err
 
     # Variant 23: Held original head -> head 4 with unregistered hold reason produces actual unqualified show hint.
     gen_file.write_text("gen-orig", encoding="utf-8")
@@ -423,18 +432,9 @@ def test_a3_16_to_23_scoped_evidence_variants(
             "UPDATE followups SET state = 'held', hold_reason = 'unregistered_hold_reason' WHERE queue_id = 'fq-004'"
         )
         conn.commit()
-    qh_held = followup_cmd.queue_health(str(db_a), "s-orig")
-    assert qh_held is not None
-    assert qh_held["count"] == 101
-    assert qh_held["head"] == {
-        "queue_id": "fq-004",
-        "state": "held",
-        "reason": "unregistered_hold_reason",
-        "next": "peerhub followup show fq-004",
-    }
-    assert followup_cmd.queue_health_line(qh_held) == (
-        "followups: 101 queued; head held (unregistered_hold_reason); next: peerhub followup show fq-004"
-    )
+    rc, out_held, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "followups: 101 queued; head held (unregistered_hold_reason); next: peerhub followup show fq-004" in out_held
 
 
 # ---------------------------------------------------------------------------
@@ -499,25 +499,97 @@ def test_a3_nine_independent_sql_controls(
 
         assert mut.mutated >= 1
         if site == "count":
-            # Health count leaks the 2 foreign rows for that dimension; pages remain intact.
             assert qh["count"] == 103
             assert [e["seq"] for e in page1["entries"]] == list(range(4, 104))
             assert [e["seq"] for e in page2["entries"]] == [107]
         elif site == "page_initial":
-            # Initial page leaks the early foreign head (1, 2, or 3); count and continuation stay intact.
             assert qh["count"] == 101
             assert page1["entries"][0]["seq"] == expected_foreign_before
             assert [e["seq"] for e in page2["entries"]] == [107]
         else:
-            # Continuation page leaks the late foreign sequence (104, 105, or 106); count and initial stay intact.
             assert qh["count"] == 101
             assert [e["seq"] for e in page1["entries"]] == list(range(4, 104))
             assert [e["seq"] for e in page2["entries"]] == [expected_foreign_after, 107]
 
 
 # ---------------------------------------------------------------------------
-# Case 24 + Five independent documentation controls
+# Case 24 + Per-reference authority/order checks & documentation controls
 # ---------------------------------------------------------------------------
+
+def _sentences(text: str) -> list[str]:
+    flat = " ".join(text.split())
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", flat) if s.strip()]
+
+
+def _validate_repair_reference(name: str, body: str) -> list[str]:
+    """Validate one repair reference for single-sentence 3-effect authority, ordered prerequisites, and recheck."""
+    violations: list[str] = []
+    sentences = _sentences(body)
+    lower_sentences = [s.lower() for s in sentences]
+
+    # Single-sentence authority covering ALL THREE effects together.
+    auth_idx: int | None = None
+    for idx, sent in enumerate(lower_sentences):
+        if (
+            "authority" in sent
+            and "generation-wide" in sent and "claim" in sent
+            and "deadline enforcement" in sent and "orphan" in sent and "tree" in sent
+            and "database-wide" in sent and "projection" in sent
+        ):
+            auth_idx = idx
+            break
+    if auth_idx is None:
+        violations.append(f"{name}: missing single-sentence authority covering all three repair effects")
+
+    # Stop prerequisite (active/unverifiable provider, uncertain scope, insufficient authority -> stop).
+    stop_idx = next(
+        (i for i, s in enumerate(lower_sentences)
+         if "active or unverifiable" in s and "stop" in s and "authority" in s),
+        None,
+    )
+    if stop_idx is None:
+        violations.append(f"{name}: missing stop prerequisite for active/unverifiable provider or insufficient authority")
+
+    # Detached-reaper prerequisite.
+    reaper_idx = next((i for i, s in enumerate(lower_sentences) if "detached reaper" in s), None)
+    if reaper_idx is None:
+        violations.append(f"{name}: missing detached-reaper prerequisite")
+
+    # Subsequent scoped recheck after every authorized repair (not gated solely on claim expiry).
+    recheck_idx = next(
+        (i for i, s in enumerate(lower_sentences)
+         if "after every authorized repair" in s and "recheck" in s and "stream health" in s),
+        None,
+    )
+    if recheck_idx is None:
+        violations.append(f"{name}: missing subsequent scoped recheck after every authorized repair")
+
+    # Uncertain-effect awareness.
+    if not any("uncertain" in s for s in lower_sentences):
+        violations.append(f"{name}: missing uncertain-effect requirement")
+
+    # Ordering: reaper/stop/authority must precede the post-repair recheck.
+    if recheck_idx is not None:
+        if stop_idx is not None and stop_idx >= recheck_idx:
+            violations.append(f"{name}: stop prerequisite must precede recheck")
+        if auth_idx is not None and auth_idx >= recheck_idx:
+            violations.append(f"{name}: authority requirement must precede recheck")
+        if reaper_idx is not None and reaper_idx >= recheck_idx:
+            violations.append(f"{name}: detached-reaper prerequisite must precede recheck")
+
+    if name == "alerts":
+        # ALERTS must link back to the verification step before repair.
+        link_idx = next(
+            (i for i, s in enumerate(lower_sentences) if "#recover-an-interrupted-ask" in s and "verification" in s),
+            None,
+        )
+        if link_idx is None:
+            violations.append("alerts: missing link to verification step in Recover an interrupted ask")
+        elif auth_idx is not None and link_idx >= auth_idx:
+            violations.append("alerts: verification link must precede repair authority")
+
+    return violations
+
 
 def _validate_monitor_doc(text: str) -> list[str]:
     """Validate G2.1 / A3 documentation invariants; return list of violations."""
@@ -536,7 +608,6 @@ def _validate_monitor_doc(text: str) -> list[str]:
         if cmd not in text:
             violations.append(f"missing command: {cmd}")
 
-    # Scoping, quoting, and adverse-evidence caveats
     required_checks = [
         ("absolute database", ("absolute" in lower and "database" in lower)),
         ("shell-appropriate quoting", ("quoting" in lower)),
@@ -544,65 +615,83 @@ def _validate_monitor_doc(text: str) -> list[str]:
          ("20" in lower and "absence" in lower and "truncation" in lower and "expiry" in lower and "termination" in lower)),
         ("health latest session and correlation",
          ("latest session" in lower and "correlate" in lower and "unresolved" in lower)),
-        ("queue scoping and missing tables/annotations",
-         ("caller" in lower and "generation" in lower and "pending" in lower and "claimed" in lower and "held" in lower)),
+        ("queue scoping and caller unchanged by --db",
+         ("leaves caller identity unchanged" in lower and "verified original caller" in lower)),
+        ("missing annotations or tables caveat",
+         ("missing annotations or tables establish neither eligibility nor emptiness" in lower)),
         ("advisory hints and never run worker",
          ("advisory" in lower and "never run the worker" in lower)),
-        ("preserved downstream and replay",
-         ("replay" in lower and "downstream" in lower)),
+        ("verified scope carried through linked guidance, replay, abandon, downstream",
+         ("carry the verified scope" in lower and "replay" in lower
+          and "monitor abandon" in lower and "preview and apply" in lower and "downstream" in lower)),
     ]
     for label, ok in required_checks:
         if not ok:
             violations.append(f"missing requirement: {label}")
 
-    # Prohibited claims
     prohibited_patterns = [
         ("single-claim isolation claim", re.compile(r"single[- ]claim\s+(only|isolation)", re.I)),
-        ("empty running proves clearance", re.compile(r"empty\s+running\s+(output\s+)?(proves|means|establishes)\s+(clearance|stopped|termination)", re.I)),
-        ("--peer identifies interrupted session", re.compile(r"--peer\s+(identifies|proves|guarantees)\s+the\s+interrupted\s+session", re.I)),
-        ("run worker as diagnosis/recovery prep", re.compile(r"(?<!never )(?<!do not )(run|execute)\s+the\s+worker\s+(as|for)\s+(diagnosis|recovery\s+preparation)", re.I)),
+        ("empty running proves clearance",
+         re.compile(r"empty\s+running\s+(output\s+)?(proves|means|establishes)\s+(clearance|stopped|termination)", re.I)),
+        ("--peer identifies interrupted session",
+         re.compile(r"--peer\s+(identifies|proves|guarantees)\s+the\s+interrupted\s+session", re.I)),
+        ("run worker as diagnosis/recovery prep",
+         re.compile(r"(?<!never )(?<!do not )(run|execute)\s+the\s+worker\s+(as|for)\s+(diagnosis|recovery\s+preparation)", re.I)),
     ]
     for label, pattern in prohibited_patterns:
         if pattern.search(flat):
             violations.append(f"prohibited claim: {label}")
 
-    # Both existing repair references must specify all three effects and safety prerequisites.
     recover_match = re.search(r"### Recover an interrupted ask(?P<body>.*?)## ALERTS", text, re.S)
     alerts_match = re.search(r"## ALERTS(?P<body>.*?)## LEADS", text, re.S)
     if recover_match is None or alerts_match is None:
         violations.append("missing Recover or ALERTS section")
         return violations
 
-    for name, body in (("recover", recover_match.group("body")), ("alerts", alerts_match.group("body"))):
-        b_lower = " ".join(body.split()).lower()
-        for effect_label, ok in (
-            ("generation-wide claim recovery", "generation-wide" in b_lower and "claim" in b_lower),
-            ("deadline enforcement against orphan process trees", "deadline" in b_lower and "orphan" in b_lower and "tree" in b_lower),
-            ("database-wide projection reconstruction", "database-wide" in b_lower and "projection" in b_lower),
-            ("independent authority", "authority" in b_lower),
-            ("provider-stop / stop condition", "stop" in b_lower and ("unverifiable" in b_lower or "verified" in b_lower)),
-            ("uncertain effect", "uncertain" in b_lower),
-            ("recheck", "recheck" in b_lower),
-            ("detached reaper", "reaper" in b_lower),
-        ):
-            if not ok:
-                violations.append(f"{name} section missing {effect_label}")
+    violations.extend(_validate_repair_reference("recover", recover_match.group("body")))
+    violations.extend(_validate_repair_reference("alerts", alerts_match.group("body")))
     return violations
 
 
-def test_a3_24_documentation_contract_and_five_controls() -> None:
+def test_a3_24_documentation_contract_and_per_reference_controls() -> None:
     doc_text = MONITOR_DOC.read_text(encoding="utf-8")
     assert _validate_monitor_doc(doc_text) == []
 
-    # Five independent mutated documentation variants must each fail validation.
+    # Per-reference single-effect omission: remove ONLY deadline-enforcement authority from one reference at a time,
+    # while still mentioning deadline enforcement in a separate non-authority sentence!
+    auth_re = re.compile(
+        r"Explicit\s+repair\s+requires\s+independent\s+authority\s+for\s+all\s+three\s+effects:\s+"
+        r"generation-wide\s+claim\s+recovery,\s+possible\s+deadline\s+enforcement\s+against\s+other\s+"
+        r"eligible\s+orphan\s+process\s+trees\s+and\s+database-wide\s+projection\s+reconstruction\."
+    )
+    matches = list(auth_re.finditer(doc_text))
+    assert len(matches) == 2, f"expected 2 repair authority statements, found {len(matches)}"
+    mutated_sentence = (
+        "Explicit repair requires independent authority for generation-wide claim recovery "
+        "and database-wide projection reconstruction. Separate notes mention deadline "
+        "enforcement against other eligible orphan process trees."
+    )
+    m_rec, m_alt = matches
+    omit_deadline_auth_recover = doc_text[:m_rec.start()] + mutated_sentence + doc_text[m_rec.end():]
+    omit_deadline_auth_alerts = doc_text[:m_alt.start()] + mutated_sentence + doc_text[m_alt.end():]
+    omit_missing_tables = re.sub(
+        r"Missing\s+annotations\s+or\s+tables\s+establish\s+neither\s+eligibility\s+nor\s+emptiness\.",
+        "Missing annotations or tables are omitted.",
+        doc_text,
+        count=1,
+    )
+
     variants = {
         "single_claim_isolation": doc_text + "\nNote: monitor repair guarantees single-claim isolation.\n",
-        "omit_termination_authority": re.sub(r"authority", "permissionless", doc_text, flags=re.I),
+        "omit_deadline_authority_recover_only": omit_deadline_auth_recover,
+        "omit_deadline_authority_alerts_only": omit_deadline_auth_alerts,
+        "omit_missing_tables_caveat": omit_missing_tables,
         "empty_running_clearance": doc_text + "\nNote: empty running output proves clearance.\n",
         "peer_equals_session": doc_text + "\nNote: --peer identifies the interrupted session.\n",
         "run_worker_as_diagnosis": doc_text + "\nNote: run the worker as diagnosis before recovery.\n",
     }
     for name, mutated in variants.items():
+        assert mutated != doc_text, f"control {name} did not mutate document"
         assert _validate_monitor_doc(mutated), f"control {name} failed to trigger"
 
 
@@ -675,52 +764,179 @@ def test_a3_25_to_28_activation_branches() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Cases 29-30: Repeated input, input isolation, absent/foreign queues,
-# anchored rows, disabled wrapping, restored terminal, resize/removed/write-error
+# Minimal VT terminal cell emulator (for rows 29-34 real-cell verification)
 # ---------------------------------------------------------------------------
 
-class _ScriptedKeys:
-    def __init__(self, script: list[tuple[float, list[str] | type[BaseException]]]) -> None:
-        self._script = list(script)
-        self.timeouts: list[float] = []
+_CSI_RE = re.compile(r"\x1b\[([?]?)([0-9;]*)([A-Za-z])")
+
+
+class _TerminalGrid:
+    """Decode FrameOutput VT output into exact width x height terminal cells."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width = width
+        self.height = height
+        self.autowrap = True
+        self.alt_screen = False
+        self.cursor_row = 0
+        self.cursor_col = 0
+        self.cells: list[list[str]] = [[" "] * width for _ in range(height)]
+        self.spilled = False
+
+    def feed(self, stream: str) -> None:
+        idx = 0
+        n = len(stream)
+        while idx < n:
+            ch = stream[idx]
+            if ch == "\x1b":
+                m = _CSI_RE.match(stream, idx)
+                if m:
+                    priv, params_s, cmd = m.groups()
+                    params = [int(p) if p else 0 for p in params_s.split(";")] if params_s else []
+                    self._csi(priv, params, cmd)
+                    idx = m.end()
+                    continue
+                idx += 1
+                continue
+            if ch == "\r":
+                self.cursor_col = 0
+            elif ch == "\n":
+                self.cursor_row = min(self.height - 1, self.cursor_row + 1)
+                self.cursor_col = 0
+            else:
+                if self.cursor_col < self.width:
+                    self.cells[self.cursor_row][self.cursor_col] = ch
+                    self.cursor_col += 1
+                elif self.autowrap:
+                    self.spilled = True
+                    self.cursor_row = min(self.height - 1, self.cursor_row + 1)
+                    self.cursor_col = 0
+                    self.cells[self.cursor_row][self.cursor_col] = ch
+                    self.cursor_col += 1
+                else:
+                    # DECAWM off: characters past the right margin clip at the final cell, never spilling to next row.
+                    self.cells[self.cursor_row][self.width - 1] = ch
+            idx += 1
+
+    def _csi(self, priv: str, params: list[int], cmd: str) -> None:
+        if priv == "?":
+            code = params[0] if params else 0
+            if code == 1049:
+                self.alt_screen = (cmd == "h")
+            elif code == 7:
+                self.autowrap = (cmd == "h")
+            return
+        if cmd == "H":
+            row = (params[0] if len(params) >= 1 and params[0] else 1) - 1
+            col = (params[1] if len(params) >= 2 and params[1] else 1) - 1
+            self.cursor_row = max(0, min(self.height - 1, row))
+            self.cursor_col = max(0, min(self.width - 1, col))
+        elif cmd == "J":
+            mode = params[0] if params else 0
+            if mode == 2:
+                self.cells = [[" "] * self.width for _ in range(self.height)]
+            elif mode == 0:
+                for c in range(self.cursor_col, self.width):
+                    self.cells[self.cursor_row][c] = " "
+                for r in range(self.cursor_row + 1, self.height):
+                    self.cells[r] = [" "] * self.width
+        elif cmd == "K":
+            for c in range(self.cursor_col, self.width):
+                self.cells[self.cursor_row][c] = " "
+
+    def rows(self) -> list[str]:
+        return ["".join(row).rstrip(" ") for row in self.cells]
+
+
+# ---------------------------------------------------------------------------
+# Cases 29-30: Exact timing across activity + full reads, pending retained-page
+# boundary focus restoration after Esc, input isolation, terminal restoration
+# ---------------------------------------------------------------------------
+
+def _retained_boundary_payload() -> dict[str, Any]:
+    """Multi-group payload with activity, capacity, and context having a pending retained-page boundary."""
+    actors = [actor(f"old-{i:03d}", "retained") for i in range(5)]
+    payload = doc_payload(pools=(1, 1), ended=2, actors=actors)
+    payload["selected_groups"] = ["activity", "capacity", "context"]
+    payload["groups"]["context"]["data"]["truncated"] = True
+    payload["groups"]["context"]["data"]["session_page"] = {
+        "shown": 5, "total": 20, "next_before": "cursor-5",
+    }
+    payload["_retained_session_scope"] = {"source": "s-scope", "db": "db-scope"}
+    return payload
+
+
+class _TimedKeys:
+    """Scripted key stream driven by exact virtual clock events."""
+
+    def __init__(self, events: list[tuple[float, list[str]]]) -> None:
+        self._events = list(events)
+        self.wait_log: list[tuple[float, float]] = []
         self.closed = False
+        self.now = 0.0
 
     def wait(self, timeout: float) -> list[str]:
-        self.timeouts.append(timeout)
-        if not self._script:
+        self.wait_log.append((round(self.now, 6), round(timeout, 6)))
+        if not self._events:
             raise KeyboardInterrupt
-        advance, item = self._script.pop(0)
-        self._advance(advance)
-        if isinstance(item, type) and issubclass(item, BaseException):
-            raise item()
-        return list(item)
-
-    def _advance(self, delta: float) -> None:
-        pass
+        target_t, keys = self._events[0]
+        deadline = self.now + timeout
+        if target_t <= deadline + 1e-9:
+            self._events.pop(0)
+            self.now = max(self.now, target_t)
+            return list(keys)
+        self.now = deadline
+        return []
 
     def close(self) -> None:
         self.closed = True
 
 
-def _run_isolated_watch(
+def _run_timed_watch(
     monkeypatch: pytest.MonkeyPatch,
     db_path: Path,
-    script: list[tuple[float, list[str] | type[BaseException]]],
+    events: list[tuple[float, list[str]]],
     *,
     width: int = 80,
-    height: int = 12,
-    exit_key: str | None = None,
+    height: int = 16,
+    on_key: Any = None,
 ) -> dict[str, Any]:
-    now = 0.0
-    reads: list[int] = []
+    read_events: list[tuple[tuple[str, ...], float]] = []
+    retained_calls: list[tuple[str, float]] = []
     forbidden: list[str] = []
-    out_buf = io.StringIO()
+    created_views: list[ViewState] = []
 
     class _TTYBuffer(io.StringIO):
         def isatty(self) -> bool:
             return True
 
     tty = _TTYBuffer()
+    keys = _TimedKeys(events)
+
+    orig_view_cls = monitor_viewport_viewstate = ViewState
+
+    class _RecordingView(monitor_viewport_viewstate):
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            super().__init__(*a, **kw)
+            created_views.append(self)
+
+        def handle(self, key: str) -> bool:
+            if on_key is not None:
+                on_key("before", key, self)
+            res = super().handle(key)
+            if on_key is not None:
+                on_key("after", key, self)
+            return res
+
+    def _fake_render(_db: Any, selected_groups: Any = (), **kw: Any) -> dict[str, Any]:
+        groups = tuple(selected_groups or kw.get("selected_groups") or ())
+        read_events.append((groups, round(keys.now, 6)))
+        return _retained_boundary_payload()
+
+    def _fake_retained_page(*a: Any, **kw: Any) -> bool:
+        retained_calls.append((str(a[-1] if a else ""), round(keys.now, 6)))
+        return False
+
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setattr("sys.stdout", tty)
     monkeypatch.setattr(_console, "enable_vt", lambda: True)
@@ -729,49 +945,41 @@ def _run_isolated_watch(
     monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (width, height)))
     monkeypatch.setattr("shutil.get_terminal_size", lambda fallback=(100, 24): os.terminal_size((width, height)))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
-    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: reads.append(1) or full_payload())
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", _fake_render)
+    monkeypatch.setattr(monitor, "_read_retained_page", _fake_retained_page)
     monkeypatch.setattr(monitor, "_usable_rows", lambda *a, **kw: [])
-    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "monotonic", lambda: keys.now)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _trace: keys)
+    monkeypatch.setattr("peerhub.cli.monitor_viewport.ViewState", _RecordingView)
 
-    # Trap any queue, health, subprocess, or dispatch calls during input handling.
+    # Trap queue, health, and subprocess calls.
     monkeypatch.setattr(followup_cmd, "queue_health", lambda *a, **kw: forbidden.append("queue_health"))
     monkeypatch.setattr(followup_cmd, "run_followup", lambda *a, **kw: forbidden.append("run_followup"))
     monkeypatch.setattr(stream_health, "stream_health", lambda *a, **kw: forbidden.append("stream_health"))
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: forbidden.append("subprocess.run"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: forbidden.append("subprocess.Popen"))
 
-    final_script = list(script)
-    if exit_key is not None:
-        final_script.append((0.0, [exit_key]))
-
-    keys = _ScriptedKeys(final_script)
-
-    def _adv(delta: float) -> None:
-        nonlocal now
-        now += delta
-
-    keys._advance = _adv  # type: ignore[method-assign]
-    monkeypatch.setattr(monitor, "_open_keys", lambda _trace: keys)
-
     args = argparse.Namespace(
-        db=str(db_path), db_source="explicit", json=False, view="plain", cycles=0, interval=3600,
-        peers=["cc"], no_probe=True, sys_dir=None, timeout=15, allow_agy_token_use=False, expand=False,
+        db=str(db_path), db_source="explicit", json=False, view="plain", cycles=0, interval=10,
+        peers=["cc"], no_probe=True, sys_dir=None, timeout=15, allow_agy_token_use=False, expand=True,
     )
-    rc = monitor._run_monitor_grouped_watch(args, ["capacity"], {})  # pyright: ignore[reportPrivateUsage]
-    out_buf.write(tty.getvalue())
+    rc = monitor._run_monitor_grouped_watch(args, ["activity", "capacity", "context"], {})  # pyright: ignore[reportPrivateUsage]
+    assert orig_view_cls is ViewState
     return {
         "rc": rc,
-        "reads": len(reads),
+        "read_events": read_events,
+        "retained_calls": retained_calls,
         "forbidden": forbidden,
-        "timeouts": keys.timeouts,
+        "wait_log": keys.wait_log,
         "closed": keys.closed,
-        "output": out_buf.getvalue(),
+        "output": tty.getvalue(),
+        "view": created_views[0] if created_views else None,
     }
 
 
 @pytest.mark.parametrize("queue_mode", ["absent", "foreign"])
 @pytest.mark.parametrize("exit_key", ["q", "ctrl-c"])
-def test_a3_29_30_repeated_input_isolation_and_terminal_state(
+def test_a3_29_30_repeated_input_exact_timing_focus_and_terminal_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     queue_mode: str,
@@ -784,35 +992,60 @@ def test_a3_29_30_repeated_input_isolation_and_terminal_state(
             conn.execute("DROP TABLE IF EXISTS followups")
             conn.commit()
     else:
-        _seed_scoped_queue(db, orig_caller="session:other-owner", orig_gen="gen-foreign")
+        _seed_scoped_queue(db, orig_caller="other-owner", orig_gen="gen-foreign")
 
-    # Baseline no-input watch with two 1-second virtual ticks.
-    baseline = _run_isolated_watch(monkeypatch, db, [(1.0, []), (1.0, [])], exit_key=exit_key)
-    # Repeated input inside help across batches: ?, Enter, Space, Right, clicks, scrolls, Esc.
-    scripted = _run_isolated_watch(
+    # Baseline no-input watch running t=0..10.5 so activity fires at t=5.0 and full read fires at t=0.0, 10.0.
+    baseline = _run_timed_watch(monkeypatch, db, [(10.5, [exit_key])])
+    assert baseline["rc"] == 0
+    assert baseline["read_events"] == [
+        (("activity", "capacity", "context"), 0.0),
+        (("activity",), 5.0),
+        (("activity", "capacity", "context"), 10.0),
+    ]
+
+    # Scripted watch: focus a known row on a pending retained-page boundary, open help, hammer inert keys,
+    # scroll through help across both activity (t=5) and full-read (t=10) ticks, close with Esc, verify focus.
+    snapshots: dict[str, tuple[str, int, bool]] = {}
+
+    def _on_key(stage: str, key: str, view: ViewState) -> None:
+        if stage == "before" and key == "?" and "before_help" not in snapshots:
+            # Verify we are sitting on a known retained-boundary focus with page_pending=True.
+            head_ret = next((r for r in view.rows if r.id == "head:retained"), None)
+            assert head_ret is not None and head_ret.page_pending is True
+            view.focus_id = "head:retained"
+            view._reveal()  # pyright: ignore[reportPrivateUsage]
+            snapshots["before_help"] = (view.focus_id, view.top, view.pane is not None)
+        elif stage == "after" and key == "esc":
+            snapshots["after_esc"] = (view.focus_id, view.top, view.pane is not None)
+
+    scripted = _run_timed_watch(
         monkeypatch,
         db,
         [
-            (0.0, ["?"]),
-            (0.0, ["enter", "space", "right", "?", "click:2:3"]),
-            (0.0, ["down", "pgdn", "end"]),
-            (0.0, ["home"]),
-            (1.0, []),
-            (0.0, ["enter", "click:1:1", "esc"]),
-            (1.0, []),
+            (0.2, ["?"]),
+            (0.4, ["enter", "space", "right", "?", "click:2:3"]),
+            (2.5, ["down", "pgdn", "end"]),
+            (5.5, ["enter", "space", "right", "click:1:1"]),
+            (7.5, ["home"]),
+            (10.2, ["esc"]),
+            (10.5, [exit_key]),
         ],
-        exit_key=exit_key,
+        on_key=_on_key,
     )
 
-    assert baseline["rc"] == 0 and scripted["rc"] == 0
-    assert baseline["closed"] and scripted["closed"]
-    assert scripted["reads"] == baseline["reads"] == 1
+    assert scripted["rc"] == 0 and scripted["closed"]
+    # Exact read/activity timestamps match the no-input baseline identically.
+    assert scripted["read_events"] == baseline["read_events"]
+    # Zero retained-page calls, zero queue/health/subprocess calls.
+    assert scripted["retained_calls"] == []
     assert scripted["forbidden"] == []
-    # Tick deadlines remain unchanged (every wait timeout stays bounded by MONITOR_TICK_SECONDS).
-    assert max(scripted["timeouts"]) <= monitor.MONITOR_TICK_SECONDS
-    assert sum(1 for t in scripted["timeouts"] if t == monitor.MONITOR_TICK_SECONDS) >= sum(
-        1 for t in baseline["timeouts"] if t == monitor.MONITOR_TICK_SECONDS
-    )
+    # Every wait call targeted the exact next integer tick deadline (no moved deadlines).
+    for now_t, remaining in scripted["wait_log"]:
+        expected_next = float(int(now_t) + 1)
+        assert round(now_t + remaining, 6) == expected_next, (now_t, remaining)
+    # Exact focus and scroll restored after Esc from the pending retained-page boundary.
+    assert snapshots["before_help"] == ("head:retained", snapshots["before_help"][1], False)
+    assert snapshots["after_esc"] == snapshots["before_help"]
 
     # Verify anchored rows, disabled wrapping on start, and restored terminal state on exit.
     raw = scripted["output"]
@@ -822,7 +1055,6 @@ def test_a3_29_30_repeated_input_isolation_and_terminal_state(
     assert "\x1b[?1049l" in raw
     assert _console.AUTOWRAP in raw
     assert "\x1b[?25h" in raw
-    # Diagnostic guidance appeared while scrolling help, and Esc returned to normal footer before exit.
     assert "Diagnostic guidance" in raw
     assert "Esc closes" in raw
 
@@ -835,18 +1067,16 @@ def test_a3_input_resize_removed_focus_and_write_error(monkeypatch: pytest.Monke
     assert view.focus_id == "row:9"
     view.handle("?")
     assert view.pane == list(HELP_LINES)
-    # Resize and remove focused row while help pane is open.
     view.update([r for r in rows if r.id != "row:9"], height=12)
     view.handle("esc")
     assert view.pane is None and view.focus_id == "row:10"
 
-    # Write error in FrameOutput still closes/restores cleanly via watch cleanup.
-    keys = _ScriptedKeys([])
+    keys = _TimedKeys([])
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setattr(_console, "enable_vt", lambda: True)
     monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: (_ for _ in ()).throw(BrokenPipeError("pipe")))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
-    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: full_payload())
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: _retained_boundary_payload())
     monkeypatch.setattr(monitor, "_usable_rows", lambda *a, **kw: [])
     monkeypatch.setattr(monitor, "_open_keys", lambda _trace: keys)
     args = argparse.Namespace(
@@ -859,63 +1089,104 @@ def test_a3_input_resize_removed_focus_and_write_error(monkeypatch: pytest.Monke
 
 
 # ---------------------------------------------------------------------------
-# Cases 31-34: Widths 29, 30, 32, and 80 with four body rows
+# Cases 31-34: Real FrameOutput + terminal cell verification at widths 29, 30, 32, 80
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("width", [29, 30, 32, 80])
-def test_a3_31_to_34_help_widths_and_no_executable_examples(width: int) -> None:
-    rows = [Row("head:pools", "pools", "heading", "POOLS 1 [?]")]
-    view = ViewState(rows, height=5)  # 4 body rows + 1 footer row
+def test_a3_31_to_34_help_widths_real_terminal_cells(
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+) -> None:
+    height = 5  # 4 body rows + 1 footer row
+
+    class _TTYBuffer(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    tty = _TTYBuffer()
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr("sys.stdout", tty)
+    monkeypatch.setattr(_console, "enable_vt", lambda: True)
+    monkeypatch.setattr(_console, "_console_mode", lambda: None)
+    monkeypatch.setattr(_console, "_restore_console_mode", lambda _m: None)
+    monkeypatch.setattr("shutil.get_terminal_size", lambda fallback=(100, 24): os.terminal_size((width, height)))
+
+    grid = _TerminalGrid(width, height)
+    output = _console.FrameOutput(interactive=True, anchor_rows=True, alternate=True)
+    assert output.live is True
+
+    view = ViewState([Row("head:pools", "pools", "heading", "POOLS 1 [?]")], height=height)
     assert view.body == 4
     view.handle("?")
-    assert view.pane == list(HELP_LINES)
 
-    seen_lines: list[str] = []
+    observed_body_rows: list[str] = []
+    cursor_pos = 0
     while True:
-        body_lines = view.paint().splitlines()[:view.body]
-        for line in body_lines:
-            if line not in seen_lines:
-                seen_lines.append(line)
+        output.write(view.paint())
+        chunk = tty.getvalue()[cursor_pos:]
+        cursor_pos = len(tty.getvalue())
+        grid.feed(chunk)
+        assert grid.autowrap is False
+        assert grid.spilled is False
+        for row_text in grid.rows()[:view.body]:
+            if row_text not in observed_body_rows:
+                observed_body_rows.append(row_text)
         before = view.pane_top
         view.handle("down")
         if view.pane_top == before:
             break
 
-    # No executable examples anywhere in real help.
-    for line in HELP_LINES:
+    output.close()
+    grid.feed(tty.getvalue()[cursor_pos:])
+    assert grid.alt_screen is False
+    assert grid.autowrap is True
+
+    # No executable text anywhere in the reconstructed terminal cells at any width (even after clipping at 29/30).
+    for row_text in observed_body_rows:
         for pat in EXECUTABLE_PATTERNS:
-            assert not pat.search(line), f"executable example {pat.pattern!r} in {line!r}"
+            assert not pat.search(row_text), f"executable text {pat.pattern!r} in cell row {row_text!r} at width {width}"
 
-    # Scrolling reaches every diagnostic guidance line.
-    for expected in EXPECTED_DIAGNOSTIC_HELP:
-        assert expected in seen_lines
-
-    # At widths 32 and 80, every diagnostic guidance line fits completely with 1 column reserved for autowrap.
     if width in (32, 80):
+        # Complete guidance fits verbatim in reconstructed terminal cells with >= 1 free right-margin column.
         for expected in EXPECTED_DIAGNOSTIC_HELP:
-            assert len(expected) <= width - 1, (width, expected, len(expected))
+            assert expected in observed_body_rows, (width, expected, observed_body_rows)
+            assert len(expected) <= width - 1
+    elif width == 30:
+        # 30-char line occupies all 30 columns (clipped to 30 cells, no wrap spill).
+        for expected in EXPECTED_DIAGNOSTIC_HELP:
+            assert expected in observed_body_rows
     elif width == 29:
-        # At 29 columns, the 30-char line cannot fit without clipping; verify no executable example could be broadened.
-        assert max(len(line) for line in EXPECTED_DIAGNOSTIC_HELP) == 30
+        # At 29 columns, the 30-char line clips at column 29 without spilling into row+1 or becoming executable.
+        assert "Verify original DB and stream." not in observed_body_rows
+        assert any(row.startswith("Verify original DB and strea") and len(row) == 29 for row in observed_body_rows)
+        for expected in EXPECTED_DIAGNOSTIC_HELP:
+            if len(expected) <= 29:
+                assert expected in observed_body_rows
 
 
 # ---------------------------------------------------------------------------
-# Case 35: Same-peer supersession
+# Case 35: Same-peer supersession (CLI output + stream_health contract)
 # ---------------------------------------------------------------------------
 
-def test_a3_35_same_peer_supersession(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a3_35_same_peer_supersession(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     db_a, _db_b = _build_scoped_world(tmp_path, monkeypatch)
 
-    # Before supersession: peer p1 reports LOST session P1 and TAINTED.
+    # Before supersession: CLI diag health reports TAINTED and 101 queued follow-ups.
+    rc, out_before, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "health: TAINTED (tainted) -> fresh" in out_before
+    assert f"followups: 101 queued; head pending; next: {followup_cmd.DRAIN}" in out_before
+
     before = stream_health.stream_health(db_a, "s-orig", peer="p1")
     assert before["verdict"] == "TAINTED"
     assert before["facts"]["session_handle"] == "sess-p1-lost"
     assert before["facts"]["generation"] == 1
-    qh_before = followup_cmd.queue_health(str(db_a), "s-orig")
-    assert qh_before is not None and qh_before["count"] == 101
 
     # Add newer healthy session P2 on the SAME peer p1 with distinct handle, session generation, and workspace gen.
-    (db_a.parent / "workspace.generation").write_text("gen-orig", encoding="utf-8")
     with closing(sqlite3.connect(db_a)) as conn:
         conn.execute(
             "INSERT INTO records (record_id, stream_id, position, author_peer_id, kind, metadata_json, "
@@ -939,21 +1210,23 @@ def test_a3_35_same_peer_supersession(tmp_path: Path, monkeypatch: pytest.Monkey
         )
         conn.commit()
 
+    rc, out_after, err = _run_cli(["--db", str(db_a), "diag", "health", "--stream=s-orig", "--peer=p1"], capsys)
+    assert rc == 0 and err == ""
+    assert "health: OK -> resume" in out_after
+    assert f"followups: 101 queued; head pending; next: {followup_cmd.DRAIN}" in out_after
+    assert "sess-p2-healthy" not in out_after
+    assert "sess-p1-lost" not in out_after
+
     after = stream_health.stream_health(db_a, "s-orig", peer="p1")
     assert after["verdict"] == "OK"
     assert after["facts"]["session_handle"] == "sess-p2-healthy"
     assert after["facts"]["generation"] == 2
-    # P1 attribution is superseded (unresolved by latest-session query); health_line omits both session identity fields.
     line = stream_health.health_line(after)
-    assert "sess-p2-healthy" not in line
-    assert "sess-p1-lost" not in line
-    assert "generation" not in line.lower()
-    # Original scoped queue remains unchanged.
-    assert followup_cmd.queue_health(str(db_a), "s-orig") == qh_before
+    assert "sess-p2-healthy" not in line and "sess-p1-lost" not in line and "generation" not in line.lower()
 
 
 # ---------------------------------------------------------------------------
-# Case 36: Truncated running sample (21 active leases -> 20 returned, truncated)
+# Case 36: Truncated running sample (21 active leases with bridge_invocations rows)
 # ---------------------------------------------------------------------------
 
 def test_a3_36_truncated_running_sample(tmp_path: Path) -> None:
@@ -979,6 +1252,11 @@ def test_a3_36_truncated_running_sample(tmp_path: Path) -> None:
             )
             conn.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id=?", (f"d{n:02d}",))
             conn.execute(
+                "INSERT INTO bridge_invocations (delivery_id, invocation_no, stream_id, peer_id, claim_generation) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (f"d{n:02d}", 1, stream, "cx", 1),
+            )
+            conn.execute(
                 "INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) "
                 "VALUES (?, ?, ?, 'session_call', 'STARTED', ?)",
                 (f"d{n:02d}", stream, "cx", json.dumps({"started_at": NOW - 30.0})),
@@ -995,7 +1273,7 @@ def test_a3_36_truncated_running_sample(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Case 37: Expired orphan absent from running output, positively selected by read-only recovery logic
+# Case 37: Expired orphan with named synthetic Job Object & inert opener
 # ---------------------------------------------------------------------------
 
 def test_a3_37_expired_orphan_absent_from_running_but_selected_for_recovery(
@@ -1004,7 +1282,6 @@ def test_a3_37_expired_orphan_absent_from_running_but_selected_for_recovery(
 ) -> None:
     db = _init_store(tmp_path / "ws-orphan", generation="gen-orphan")
     with closing(sqlite3.connect(db)) as conn:
-        # Second-stream, different-caller eligible orphan with expired lease and passed stored deadline.
         conn.execute(
             "INSERT INTO records (record_id, stream_id, position, author_peer_id, kind, metadata_json, "
             "idempotency_key, payload_digest, created_at, appended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1031,7 +1308,7 @@ def test_a3_37_expired_orphan_absent_from_running_but_selected_for_recovery(
             ("about_to_invoke", "NOT_STARTED", json.dumps({"invocation_no": 1, "caller": {"session": "other-caller"}})),
             ("launch_reserved", "NOT_STARTED", json.dumps({
                 "invocation_no": 1, "provider_pid": 4242, "provider_created": 123.0,
-                "deadline_monotonic": 50.0, "limit_seconds": 5,
+                "provider_job": SYNTHETIC_JOB_NAME, "deadline_monotonic": 50.0, "limit_seconds": 5,
             })),
         ]
         conn.executemany(
@@ -1045,10 +1322,17 @@ def test_a3_37_expired_orphan_absent_from_running_but_selected_for_recovery(
     assert rep["status"] == "OK"
     assert rep["rows"] == []
 
-    # Inert identity and tree doubles only; never dispatch repair, signal a process, or run a worker.
-    fake_tree = Mock()
-    fake_tree.active.return_value = True
+    # Inert identity and Job Object opener doubles only; never dispatch repair, signal a process, or run a worker.
+    fake_job = Mock()
+    fake_job.active.return_value = True
+    opened_names: list[str] = []
+
+    def _inert_open_ask_job(name: str) -> Any:
+        opened_names.append(name)
+        return fake_job
+
     monkeypatch.setattr(bridge_ledger, "claim_wrapper_alive", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(bridge_ledger, "open_ask_job", _inert_open_ask_job)
 
     with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
@@ -1059,7 +1343,11 @@ def test_a3_37_expired_orphan_absent_from_running_but_selected_for_recovery(
     row, launch = deadlines[0]
     assert row["delivery_id"] == "d-orph"
     assert row["stream_id"] == "s-second"
-    assert launch.verdict(fake_tree) == "active"
+    assert launch.job == SYNTHETIC_JOB_NAME
+    # Exercise real DeadlineLaunch.observe() -> tree() -> open_ask_job(self.job) -> verdict(job).
+    assert launch.observe() == "active"
+    assert opened_names == [SYNTHETIC_JOB_NAME]
+    fake_job.close.assert_called_once()
+    fake_job.terminate.assert_not_called()
     # Stored deadline has elapsed relative to simulated monotonic clock 100.0 >= 50.0.
     assert 100.0 >= launch.deadline
-    fake_tree.terminate.assert_not_called()
