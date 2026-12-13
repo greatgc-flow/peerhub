@@ -133,6 +133,12 @@ def test_nine_folders_read_eight_and_count_one_not_read(tmp_path: Path):
     assert ls.LEAD_DIRS_CAP == 8
 
 
+def registry_entry(folder: Path, seen: float) -> dict[str, object]:
+    """A registry entry as `lead_registry.record` writes it: path, time and the folder's device and file id."""
+    info = os.lstat(folder)
+    return {"path": str(folder), "seen": seen, "dev": info.st_dev, "ino": info.st_ino}
+
+
 def test_lead_dirs_add_registered_folders_after_the_environment(tmp_path: Path):
     from peerhub.extensions.lead_registry import REGISTRY_NAME, read as read_registry
     own, extra, sibling = (tmp_path / name for name in ("own", "extra", "sibling"))
@@ -141,7 +147,7 @@ def test_lead_dirs_add_registered_folders_after_the_environment(tmp_path: Path):
     config = tmp_path / "cfg"
     config.mkdir()
     config.joinpath(REGISTRY_NAME).write_text(json.dumps({"version": 1, "folders": [
-        {"path": str(sibling), "seen": NOW}, {"path": str(own), "seen": NOW - 1}]}), encoding="utf-8")
+        registry_entry(sibling, NOW), registry_entry(own, NOW - 1)]}), encoding="utf-8")
     env = {"CLAUDE_CONFIG_DIR": str(own), "PEERHUB_LEAD_DIRS": str(extra), "PEERHUB_CONFIG_HOME": str(config)}
     assert real_lead_dirs(env, read_registry(env)) == [str(own), str(extra), str(sibling)]
     assert real_lead_dirs(env) == [str(own), str(extra)]
@@ -156,7 +162,7 @@ def test_a_monitor_finds_a_live_lead_in_a_registered_sibling_folder(tmp_path: Pa
     write_session(sibling)
     config = str(tmp_path / "cfg")
     Path(config).mkdir()
-    Path(config, REGISTRY_NAME).write_text(json.dumps({"version": 1, "folders": [{"path": str(sibling), "seen": NOW}]}),
+    Path(config, REGISTRY_NAME).write_text(json.dumps({"version": 1, "folders": [registry_entry(sibling, NOW)]}),
                                            encoding="utf-8")
     assert [s["pid"] for s in read([own])[0]] == []
     env = {"CLAUDE_CONFIG_DIR": str(own), "PEERHUB_CONFIG_HOME": config}

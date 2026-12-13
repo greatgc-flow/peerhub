@@ -31,7 +31,9 @@ def stored(tmp_path: Path) -> dict[str, object]:
 def test_a_run_records_only_its_folder_path_and_time_atomically(tmp_path: Path):
     folder = claude(tmp_path, "a")
     assert real_record(env_for(tmp_path, folder), now=NOW) is True
-    assert stored(tmp_path) == {"version": 1, "folders": [{"path": str(folder), "seen": NOW}]}
+    info = os.lstat(folder)
+    assert stored(tmp_path) == {"version": 1, "folders": [{"path": str(folder), "seen": NOW, "dev": info.st_dev,
+                                                           "ino": info.st_ino}]}
     assert sorted(p.name for p in (tmp_path / "cfg").iterdir()) == [lr.REGISTRY_NAME]  # no staged file left
     assert lr.read(env_for(tmp_path, folder)) == [str(folder)]
 
@@ -196,11 +198,14 @@ def test_a_folder_behind_a_link_is_stored_by_its_real_path_and_a_retargeted_spel
     shared.mkdir()
     _link(shared / "claude", private)
     assert real_record(env_for(tmp_path, shared / "claude"), now=NOW) is True
-    assert stored(tmp_path)["folders"] == [{"path": os.path.realpath(private), "seen": NOW}]
+    assert [item["path"] for item in stored(tmp_path)["folders"]] == [os.path.realpath(private)]  # type: ignore[index]
     (shared / "claude").rmdir() if os.name == "nt" else (shared / "claude").unlink()
     _link(shared / "claude", other)  # another principal retargets the shared link
+    assert lr.read(env_for(tmp_path, other)) == [os.path.realpath(private)]  # the untouched registry is unaffected
     target = tmp_path / "cfg" / lr.REGISTRY_NAME
-    target.write_text(json.dumps({"folders": [{"path": str(shared / "claude"), "seen": NOW}]}), encoding="utf-8")
+    info = os.stat(other)
+    target.write_text(json.dumps({"folders": [{"path": str(shared / "claude"), "seen": NOW, "dev": info.st_dev,
+                                                "ino": info.st_ino}]}), encoding="utf-8")
     assert lr.read(env_for(tmp_path, private)) == []  # a linked spelling is never admitted
 
 
@@ -211,3 +216,23 @@ def test_a_network_drive_is_never_probed(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lr.os, "lstat", lambda p, *a, **k: probed.append(str(p)) or os.stat(p))
     assert lr.has_sessions(str(folder)) is False and probed == []
     assert real_record(env_for(tmp_path, folder), now=NOW) is False and probed == []
+
+
+def test_a_different_folder_at_the_registered_path_is_dropped(tmp_path: Path):
+    parent = tmp_path / "shared-parent"
+    parent.mkdir()
+    folder = claude(parent, "claude")
+    assert real_record(env_for(tmp_path, folder), now=NOW) is True
+    assert lr.read(env_for(tmp_path, folder)) == [str(folder)]
+    folder.rename(parent / "moved")  # another principal renames the folder and installs a real one at the old path
+    claude(parent, "claude")
+    assert lr.read(env_for(tmp_path, parent / "moved")) == []
+
+
+def test_an_entry_without_the_folder_identity_is_not_read(tmp_path: Path):
+    folder = claude(tmp_path, "a")
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"folders": [{"path": str(folder), "seen": NOW}]}), encoding="utf-8")
+    assert lr.read(env_for(tmp_path, folder)) == []
+    assert real_record(env_for(tmp_path, folder), now=NOW) is True and lr.read(env_for(tmp_path, folder)) == [str(folder)]

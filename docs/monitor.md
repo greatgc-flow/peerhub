@@ -341,7 +341,8 @@ Each workspace may set its own `CLAUDE_CONFIG_DIR`. Every completed
 `peerhub ask` (each batch ask too, never a dry run) records the real path of its
 Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) in
 `lead-dirs.json` under `PEERHUB_CONFIG_HOME` (default `~/.peerhub/config`). The
-file holds only each folder's path and last-seen time. A folder enters it only
+file holds only each folder's path, last-seen time and device and file id; a
+different folder later found at the same path is dropped. A folder enters it only
 with a real `sessions` folder, and the file keeps the newest 32 such folders.
 The file is replaced atomically, rewritten at most hourly per folder, and pruned
 of folders that are gone or have lost `sessions`. Every other command, and an
