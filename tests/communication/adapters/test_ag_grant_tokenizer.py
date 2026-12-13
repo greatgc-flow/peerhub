@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import random
 import re
+from contextlib import ExitStack
+from pathlib import Path
 
 import pytest
 
 from peerhub.extensions.adapters import ag as ag_module
 from peerhub.extensions.adapters.grant_classifier import allows
-from peerhub.extensions.adapters.python_grant import DEVICE_NAMES
+from peerhub.extensions.adapters.python_grant import DEVICE_NAMES, workspace_packages
 from tests.communication.adapters.test_native_resume_adapters import _cc_grant_allows
 
 PACKAGES = ("peerhub", "tools")
@@ -26,8 +28,7 @@ def oracle_allows(command: str, writable: bool) -> bool:
 
 
 def _patterns(writable: bool) -> list[re.Pattern[str]]:
-    """The ask's allow rules for a workspace holding the packages in PACKAGES (#676)."""
-    rules = json.loads(ag_module._permission_json(writable=writable, web=False, packages=PACKAGES))["permissions"]["allow"]
+    rules = json.loads(ag_module._permission_json(writable=writable, web=False))["permissions"]["allow"]
     return [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
 
 
@@ -95,8 +96,7 @@ GRANTED_WRITABLE = (
     "python -m pytest -c pytest.ini", "python -m pytest -qc x.ini", "python -m pytest tests/x.py::CON",
     "python -m pytest -rsxX", "python -m pytest -W error::DeprecationWarning", "python -m pytest /x/y.py",
     "python -m pytest --",
-    # #676: workspace packages and relative scripts
-    "python -m peerhub profile check", "python -m peerhub", "python -m peerhub.extensions.ask --x", "python -m tools.probe -q",
+    # #676: relative scripts
     "python tools/probe.py", "python x.py -q", "python tests/helpers/run_it.py arg", "python ./x.py", "python pkg/console.py",
 )
 DENIED_PYTHON = (
@@ -148,8 +148,6 @@ def test_every_canonical_device_name_is_denied_by_ag_and_the_classifier(name):
 def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
     """#676 round 3: agy rules match command text only, so a check whose module a workspace file or directory would
     replace (`python -m pytest` puts the working directory first on sys.path) is not granted at launch."""
-    from contextlib import ExitStack
-
     module = "pyright" if namesake.startswith("pyright") else "pytest"
     target = tmp_path / namesake
     target.mkdir() if "." not in namesake else target.write_text("")
@@ -168,12 +166,24 @@ def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
     assert any(re.fullmatch(rule[len("command(regex:"):-1], f"python -m {other} -q") for rule in allowed(True))
 
 
-def test_python_grant_is_writable_only_and_needs_discovered_packages():
-    assert not _regex_allows("python tools/x.py", False) and not _regex_allows("python -m peerhub x", False)
+def test_python_script_grant_is_writable_only():
+    assert not _regex_allows("python tools/x.py", False)
     assert _regex_allows("python tools/x.py", True)
-    rules = json.loads(ag_module._permission_json(writable=True, web=False))["permissions"]["allow"]
-    assert not any(re.fullmatch(rule[len("command(regex:"):-1], "python -m peerhub") for rule in rules
-                   if rule.startswith("command(regex:"))
+
+
+@pytest.mark.parametrize("command", ["python -m peerhub", "python -m peerhub.cli", "python -m tools.traceability"])
+def test_ag_writable_settings_exclude_workspace_modules(command):
+    workspace = Path(__file__).resolve().parents[3]
+    assert {"peerhub", "tools"} <= set(workspace_packages(workspace))
+    with ExitStack() as stack:
+        path = ag_module.ask_settings_file(stack, workspace, (), writable=True, web=False, note=lambda *a, **k: None)
+        rules = json.loads(path.read_text(encoding="ascii"))["permissions"]["allow"]
+    patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
+
+    for granted in ("python -m pytest -q", "python -m pyright peerhub", "python tools/traceability.py"):
+        assert any(pattern.fullmatch(granted) for pattern in patterns), granted
+    assert _cc_grant_allows(command, writable=True, workspace=workspace)
+    assert not any(pattern.fullmatch(command) for pattern in patterns), command
 
 
 # #676: the read-only grant has pytest and gh read, the same capability as cc and cx; pyright stays writable-only.

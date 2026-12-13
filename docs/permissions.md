@@ -9,7 +9,8 @@ records later measurements.
 
 ## Capability policy (one for every peer)
 
-Owner policy 2026-12-12 (#676): every peer gets the same capabilities. Peers differ only in how a CLI enforces them.
+Owner policy 2026-12-12 (#676) sets the common capabilities. The table includes the cc-only workspace module grant
+([#1007](https://github.com/greatgc-flow/peerhub/issues/1007)).
 Each peer is told its tools and that no approval exists; a denial never discards the answer.
 
 | Capability | Read-only ask (default) | `--writable` ask |
@@ -20,7 +21,8 @@ Each peer is told its tools and that no approval exists; a denial never discards
 | `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
 | Workspace edits | no | yes |
 | Per-ask scratch directory | no | yes |
-| Run workspace code (`python -m <workspace package>`, `python <relative script>`) | no | yes |
+| Run a workspace script (`python <relative script>.py`) | no | yes |
+| Run a workspace module (`python -m <workspace package>[.sub]*`) | no | cc only |
 | `python -c`, network writes, push or publish, writes outside workspace and scratch | never | never |
 | `--web` research tools | only with `--web` | refused |
 
@@ -42,7 +44,7 @@ Enforcement and known gaps by peer (details in the sections below):
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off | Read-only: no temp directory for pytest and no network for `gh` read. See [cx](#cx-codex). |
 | `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
 
-The writable rows `python -m <workspace package>`, `python <relative script>` and the scratch directory are
+The writable rows `python <relative script>.py` and the scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
 
 On POSIX, PeerHub cannot prove a writable worker has exited (it can escape with `setsid`), so it keeps each
@@ -167,11 +169,11 @@ rule has only `*`, so at each prefix of an allowed option every next character t
 Bash quoting and escaping can rebuild an option from pieces the tree never sees (`"-p" x`, `-q"o"`), so a
 read-only pytest command with any `"`, `'`, backslash, `$` or backtick is denied outright; `-k` and `-m` therefore
 take bare-word expressions only.
-The exception extends (#676) to `python -m <top-level workspace package>[.sub]*` and `python <relative path>.py` in writable
-cc and ag asks: a writable peer can already edit `conftest.py` and run pytest, so this adds no capability. Packages are the
-workspace root's directories with an `__init__.py` (identifier names, no link, no stdlib or device name); ag reads them
-when the ask launches, the cc gate on every call. There is still no `python -c`, no other module and no absolute, `..`,
-drive or device path; the network, push and outside-write limits stay policy, not enforcement.
+The exception extends (#676) to `python <relative path>.py` in writable cc and ag asks. The writable
+`python -m <top-level workspace package>[.sub]*` grant applies only to cc. The cc gate checks workspace packages
+and module resolution on every call. Packages are directories at the workspace root with an `__init__.py`,
+an identifier name, and no link, stdlib or device name. Both grants exclude `python -c` and absolute, `..`,
+drive or device paths. The network, push and outside-write limits stay policy, not enforcement.
 Use only repository-relative paths for pytest. Claude Bash globs catch common
 literal spellings of absolute and parent paths, with possible false positives such
 as slash-prefixed options and search terms. They cannot validate parsed paths,
@@ -240,8 +242,10 @@ and `pol` are denied too. Git revision expressions such as `main..CON` are not c
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -m pyright`, plus `python -m <workspace package>[.sub]*` and `python <relative>.py` (#676; the path is a run of
-letters, digits and `_` per segment, never a device name; their arguments are bare relative words). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
+`python -m pyright` and `python <relative>.py` (#676). Script paths use letters, digits and `_` per segment and
+exclude device names. Script arguments are bare relative words. ag omits `python -m <workspace package>[.sub]*`
+because agy's launch-time regex rules cannot validate Python's module resolution at execution
+([#1007](https://github.com/greatgc-flow/peerhub/issues/1007)). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
