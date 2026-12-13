@@ -80,6 +80,12 @@ def test_read_only_argv_transport_is_refused_before_launch():
         ag.require_read_only_stream(False)
 
 
+def test_writable_argv_transport_is_refused_before_launch():
+    ag.require_writable_stream(True)
+    with pytest.raises(PrespawnError, match="Writable ag needs the stream-json transport to verify toolPermission=request-review"):
+        ag.require_writable_stream(False)
+
+
 _CHILD = (
     "import sys, pathlib\n"
     "print(sys.argv[1], flush=True)\n"

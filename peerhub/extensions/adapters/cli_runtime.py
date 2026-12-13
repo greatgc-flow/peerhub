@@ -506,6 +506,11 @@ class CliRuntimeTarget:
         if n_bytes > limit:
             raise PrespawnError(f"prompt is {n_bytes} bytes, exceeding the {self.runtime_kind} inline limit of {limit} bytes "
                                 f"(catch-up history is never truncated silently; lower the catch-up budget)")
+        if is_ag:
+            if self._writable:
+                ag.require_writable_stream(stream)
+            else:
+                ag.require_read_only_stream(stream)
         san = self._san.with_prompt(prompt)
         if tools is not None:
             san = san.with_prompt(original_prompt)
@@ -589,8 +594,6 @@ class CliRuntimeTarget:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch directory")
                 san = san.with_prompt(prompt)
             if is_ag:
-                if not self._writable:
-                    ag.require_read_only_stream(stream)
                 settings_path = continuation.settings_path if continuation is not None else ag.ask_settings_file(
                     ask_resources, Path(self._workspace), roots, writable=self._writable, web=web, note=self._note,
                     scratch=scratch.path if scratch else None)

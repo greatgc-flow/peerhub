@@ -489,10 +489,22 @@ def test_07a_env_argv_forces_argv_without_probe(kit):
                                            "ag_cli_version": None}
     with pytest.raises(PrespawnError, match="inline limit"):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
-    assert _drain(target, "short prompt")[-1][0] == "terminal"
-    (launch,) = _lines(kit.launch_log)
-    assert launch["argv"][:4] == ["-p", _ag_brief("short prompt", launch["argv"][1]), "--output-format", "json"]
-    assert kit.probes == []
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review"):
+        _drain(target, "short prompt")
+    assert kit.launches == 0 and kit.probes == []
+
+
+def test_07d_writable_discovery_timeout_fallback_refuses_before_spawn(kit, monkeypatch):
+    """#1048: writable asks refuse argv even when selected automatically by discovery-timeout fallback."""
+    real_probe = common.probe_cli
+    monkeypatch.setattr(common, "probe_cli", lambda b, args, **kw: real_probe(b, args, **{
+        **kw, "timeout_s": 1.0 if args[0] == "--help" else kw["timeout_s"]}))
+    target = kit.target(env={"FAKE_PROBE_HANG": "--help"})
+    assert target.execution_metadata() == {"launch_options": [], "ag_transport": "argv",
+                                           "ag_transport_source": "timeout_fallback", "ag_cli_version": "9.8.7"}
+    with pytest.raises(PrespawnError, match="Writable ag needs the stream-json transport to verify toolPermission=request-review"):
+        _drain(target, "hello")
+    assert kit.launches == 0
 
 
 @pytest.mark.parametrize("value", ["stream", "ARGV", " x"])
@@ -1393,6 +1405,7 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
     env = kit.replay_env(stdout)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
     monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
+    monkeypatch.setattr(ag, "require_writable_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
     return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",
@@ -1449,7 +1462,7 @@ def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage():
     assert observed["usage"]["input_tokens"] == 9044
 
 
-@TRANSPORTS
+@pytest.mark.parametrize("stream", [True], ids=["stream"])  # writable argv is refused before spawn (#1048)
 @pytest.mark.parametrize(("answer", "scratch_available"), [("", True), ("continued answer", True), ("", False)])
 def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, stream, answer, scratch_available):
     denied = _command_denial_events("gh issue view 1")
@@ -1693,12 +1706,16 @@ def test_ag_argv_with_a_max_prompt_fits_the_windows_command_line(writable):
     assert len(subprocess.list2cmdline(argv)) < 32_767 - 256
 
 
+@pytest.mark.parametrize("session", [None, "c1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize("writable", [False, True], ids=["read_only", "writable"])
 @pytest.mark.parametrize("mode", ["always-proceed", "none", "request-review"])
-def test_read_only_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, mode):
-    """#1043: agy prints init before it reads stdin, so a read-only prompt waits for the pinned mode; a wrong or
+def test_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, writable, session, mode):
+    """#1043/#1048: agy prints init before it reads stdin, so prompts wait for the pinned mode; a wrong or
     missing mode means the prompt (and any tool call it could cause) is never sent."""
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
-    target = kit.target(writable=False, env={"FAKE_AG_PERMISSION_MODE": mode})
+    target = kit.target(writable=writable, env={"FAKE_AG_PERMISSION_MODE": mode})
+    if session is not None:
+        assert target.resume_session("ext-1", vendor_session_id=session) == "ok"
     if mode == "request-review":
         _drain(target, "hello")
         assert [line["message"]["message"]["content"] for line in _lines(kit.msgs) if "message" in line][-1].endswith("hello")

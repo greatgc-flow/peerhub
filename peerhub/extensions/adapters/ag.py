@@ -422,6 +422,13 @@ def require_read_only_stream(stream: bool) -> None:
                             f"{READ_ONLY_TOOL_PERMISSION}. Unset PEERHUB_AG_TRANSPORT or update agy.")
 
 
+def require_writable_stream(stream: bool) -> None:
+    """Only the stream's `init` event shows the resolved toolPermission, so writable asks refuse argv (#1048)."""
+    if not stream:
+        raise PrespawnError(f"Writable ag needs the stream-json transport to verify toolPermission="
+                            f"{READ_ONLY_TOOL_PERMISSION}. Unset PEERHUB_AG_TRANSPORT or update agy.")
+
+
 def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
     try:
         directory.cleanup()
