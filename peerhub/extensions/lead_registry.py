@@ -12,12 +12,15 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 REGISTRY_CAP = 32
+_RECORD_LOCK = threading.RLock()
+_WRITE_RETRIES = 5
 REGISTRY_NAME = "lead-dirs.json"
 REGISTRY_MAX_BYTES = 64 * 1024
 PATH_MAX_CHARS = 1024
@@ -71,7 +74,7 @@ def identity(folder: str) -> Identity | None:
             if not stat.S_ISDIR(here.st_mode) or _is_link(path, here):
                 return None
             info = here if depth == len(parts) else info
-        if info is None or os.path.normcase(os.path.realpath(folder)) != os.path.normcase(folder):
+        if info is None or info.st_ino == 0 or os.path.normcase(os.path.realpath(folder)) != os.path.normcase(folder):
             return None
         return info.st_dev, info.st_ino
     except (OSError, ValueError):
@@ -97,7 +100,7 @@ def _valid(item: object) -> Entry | None:
     path, seen, dev, ino = entry.get("path"), entry.get("seen"), entry.get("dev"), entry.get("ino")
     if not isinstance(path, str) or not _admissible(path) or isinstance(seen, bool) or not isinstance(seen, (int, float)):
         return None
-    if type(dev) is not int or type(ino) is not int:
+    if type(dev) is not int or type(ino) is not int or ino <= 0:
         return None
     try:
         when = float(seen)
@@ -132,15 +135,25 @@ def _prune(entries: list[Entry]) -> list[Entry]:
     a replacement at the same path is dropped) with `sessions`, at most REGISTRY_CAP."""
     kept: dict[str, Entry] = {}
     for path, seen, ident in sorted(entries, key=lambda entry: -entry[1]):
+        if len(kept) >= REGISTRY_CAP:
+            break
         key = os.path.normcase(os.path.normpath(path))
         if key not in kept and identity(path) == ident:
             kept[key] = (path, seen, ident)
-    return list(kept.values())[:REGISTRY_CAP]
+    return list(kept.values())
 
 
 def read(env: Mapping[str, str]) -> list[str]:
     """The registered folders, newest first, that are still the registered folder with a `sessions` folder."""
     return [path for path, _, _ in _prune(_load(registry_path(env)))]
+
+
+def _target_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def record(env: Mapping[str, str], *, now: float | None = None) -> bool:
@@ -155,24 +168,30 @@ def record(env: Mapping[str, str], *, now: float | None = None) -> bool:
             return False
         at = time.time() if now is None else now
         target = registry_path(env)
-        entries = _load(target)
         key = os.path.normcase(os.path.normpath(folder))
-        if any(os.path.normcase(os.path.normpath(path)) == key and known == ident and 0 <= at - seen < REFRESH_S
-               for path, seen, known in entries):
-            return False
-        pruned = _prune([(folder, at, ident), *entries])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "folders": [{"path": path, "seen": seen, "dev": dev, "ino": ino}
-                                             for path, seen, (dev, ino) in pruned]}
-        # A new, randomly named file created exclusively (O_EXCL, mode 0600): a planted link or name is never opened.
-        fd, staged = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".tmp", dir=target.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=1)
-            os.replace(staged, target)  # atomic: readers see the old or the new registry
-        finally:
-            if os.path.lexists(staged):
-                os.unlink(staged)
-        return True
+        with _RECORD_LOCK:
+            for _ in range(_WRITE_RETRIES):
+                before = _target_stamp(target)
+                entries = _load(target)
+                if any(os.path.normcase(os.path.normpath(path)) == key and known == ident and 0 <= at - seen < REFRESH_S
+                       for path, seen, known in entries):
+                    return False
+                pruned = _prune([(folder, at, ident), *entries])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                payload = {"version": 1, "folders": [{"path": path, "seen": seen, "dev": dev, "ino": ino}
+                                                     for path, seen, (dev, ino) in pruned]}
+                # A new, randomly named file created exclusively (O_EXCL, mode 0600): a planted link or name is never opened.
+                fd, staged = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".tmp", dir=target.parent)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                        json.dump(payload, handle, ensure_ascii=False, indent=1)
+                    if _target_stamp(target) != before:
+                        continue
+                    os.replace(staged, target)  # atomic: readers see the old or the new registry
+                finally:
+                    if os.path.lexists(staged):
+                        os.unlink(staged)
+                return True
+        return False
     except Exception:  # noqa: BLE001 - the registry is a convenience; it must never fail a command
         return False

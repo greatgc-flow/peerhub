@@ -1,0 +1,3 @@
+- Carry verified directory and file `(st_dev, st_ino)` identities through lead session listing, file opens, and transcript cache reuse (#1073).
+- Harden the lead folder registry: serialize/merge concurrent `record` writes, bound `lstat` probes at the 32-entry cap, and reject zero-inode folders (#1073).
+- Label `leads_read.folders` as attempted in partial/error monitor headers and align `lead_registry` classification across architecture and continuity gates (#1073).
