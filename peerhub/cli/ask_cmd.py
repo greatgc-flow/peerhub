@@ -834,8 +834,6 @@ def run_ask(args: argparse.Namespace) -> int:
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
-    if args.json and getattr(args, "ask_stderr", ""):
-        result["stderr"] = "\n".join(filter(None, (result.get("stderr", ""), args.ask_stderr)))
     action_hint = render_hold_receipt(result)
     if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
         result["next_action"] = "resume_report_only"
@@ -865,7 +863,7 @@ def run_ask(args: argparse.Namespace) -> int:
             final["status"] = "response_output_failed"
         _print_final_result(final)
     elif args.json:
-        result.update(facts, stderr="\n".join(filter(None, (getattr(args, "ask_stderr", ""), result.get("stderr", "")))))
+        result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
     elif summary:
         _print_ask_result(args, result, facts, rc, metrics=metrics)
