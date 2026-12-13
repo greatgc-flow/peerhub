@@ -40,6 +40,7 @@ from peerhub.extensions.diag_read_model import (
     threat_summary,
 )
 from peerhub.extensions.quota_restarts import available_credit_count
+from peerhub.extensions.quota_windows import pool_family
 
 if TYPE_CHECKING:
     from peerhub.extensions.diag import DiagnosticReport
@@ -226,7 +227,8 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                 if f"{kind} (no mapped pool)" not in collapsed.setdefault("n/a", []):
                     collapsed["n/a"].append(f"{kind} (no mapped pool)")
             for pool in pools:
-                if (name, pool) not in observed:
+                if (name, pool) not in observed and not (
+                        pool_family(pool) == "X" and any(n == name and pool_family(p) == "X" for n, p in observed)):
                     caveats.setdefault(name, []).append(f"{pool} unknown")
                     label = f"{kind} {pool}"
                     if label not in collapsed.setdefault("unknown", []):

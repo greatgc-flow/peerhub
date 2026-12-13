@@ -152,14 +152,24 @@ def _quota_consumers(rows: list[QuotaRow], items: list[Obj],
         ref, subject = item.get("resource_pool_ref"), item.get("subject_ref")
         if item.get("kind") in ("quota", "rate_limit") and isinstance(ref, str) and isinstance(subject, str):
             reporters.setdefault(ref, set()).add(subject)
+    x_profiles = sorted({profile for pool, names in profiles_by_pool.items()
+                         if pool_family(pool) == "X" for profile in names})
+    measured_mapped_x_scopes = {
+        _plan_scope(row)[1] for row in rows
+        if pool_family(row.pool) == "X" and row.left_fraction is not None and profiles_by_pool.get(row.pool)
+    }
     result: dict[str, list[str]] = {}
     for row in rows:
         raw_ref = row.item.get("resource_pool_ref")
         subjects: set[str] = {row.subject_ref} if row.subject_ref is not None else set()
         if isinstance(raw_ref, str):
             subjects.update(reporters.get(raw_ref, ()))
-        result[row.ref] = [profile for profile in profiles_by_pool.get(row.pool, [])
-                           if profile.partition(".")[0] in subjects]
+        direct = [profile for profile in profiles_by_pool.get(row.pool, [])
+                  if profile.partition(".")[0] in subjects]
+        if (not direct and x_profiles and pool_family(row.pool) == "X"
+                and row.left_fraction is not None and _plan_scope(row)[1] not in measured_mapped_x_scopes):
+            direct = [profile for profile in x_profiles if profile.partition(".")[0] in subjects]
+        result[row.ref] = direct
     return result
 
 
@@ -509,6 +519,10 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
         elif window < WEEK_SECONDS and family != "?":
             parent = next((s for s, _, action, _ in siblings
                            if action != "n/a" and parse_window(s.pool)[0] == WEEK_SECONDS), None)
+            if parent is None and family == "X":
+                long_siblings = [s for s, _, action, _ in siblings
+                                 if action != "n/a" and parse_window(s.pool)[0] >= WEEK_SECONDS]
+                parent = max(long_siblings, key=lambda s: (parse_window(s.pool)[0], s.pool), default=None)
         if parent is not None:
             parents[r.ref] = parent
         row.update(age_seconds=r.age, ttl_seconds=r.ttl if r.ttl is not None else QUOTA_TTL_SECONDS,
@@ -632,7 +646,7 @@ def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]
             # Accounts are scoped by pool ref, so an alias reporter of the same account gates too (#504).
             entry for entry in accounts.get(account, []) if (other := entry[0]) is not r
             and (_family(r.pool) == _family(other.pool) if profiles_by_pool is None
-                 else profiles.intersection(profiles_by_pool.get(other.pool, [])))
+                 else profiles.intersection(profiles_by_pool.get(other.pool, []) or consumers[other.ref]))
         ]
     return gates
 
