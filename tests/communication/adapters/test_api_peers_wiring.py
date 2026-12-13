@@ -469,6 +469,25 @@ def _deliver_env(monkeypatch, workspace: Path, *, writable: bool) -> dict[str, s
     return envs[0]
 
 
+def test_read_only_git_env_pins_submodule_inspection_off():
+    from peerhub.extensions.adapters.common import read_only_check_env
+
+    env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.ignoreSubmodules", "GIT_CONFIG_VALUE_0": "none"}
+    pins = read_only_check_env(env, "outside", ())
+    assert pins["GIT_CONFIG_COUNT"] == "4"
+    assert [(pins[f"GIT_CONFIG_KEY_{i}"], pins[f"GIT_CONFIG_VALUE_{i}"]) for i in range(1, 4)] == [
+        ("diff.ignoreSubmodules", "all"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
+
+
+@pytest.mark.parametrize("bash_only", [False, True], ids=["ag", "cc"])
+def test_git_grants_reject_ignore_submodules_override(bash_only):
+    from peerhub.extensions.adapters.grant_classifier import allows
+
+    for command in ("git status", "git diff --no-ext-diff --no-textconv"):
+        assert allows(command, writable=False, bash_only=bash_only)
+        assert not allows(f"{command} --ignore-submodules=none", writable=False, bash_only=bash_only)
+
+
 def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypatch):
     """#1025: a read-only ask runs granted pytest without cache, bytecode or a basetemp in the checkout, and granted
     Git display with every configured filter driver pinned off. Writable asks keep their environment."""
@@ -497,7 +516,8 @@ def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypat
     assert pairs(env)[-8:] == [*((f"filter.{name}.{key}", "") for name in ("lfs", "My.Crypt")
                                  for key in ("clean", "smudge", "process")),
                                ("filter.lfs.required", "false"), ("filter.My.Crypt.required", "false")]
-    assert pairs(env)[:-8] == pairs(writable)
+    assert pairs(env)[:-8] == [*pairs(writable), ("diff.ignoreSubmodules", "all"),
+                              ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
 
 
 def test_read_only_ask_refuses_when_git_filters_cannot_be_listed(monkeypatch):

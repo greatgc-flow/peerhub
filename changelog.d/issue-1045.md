@@ -1,0 +1,1 @@
+- Cache the latest PeerHub release check for offline diagnostics, default `peerhub update` to `--check`, and accept `ask --final-only --dry-run`.

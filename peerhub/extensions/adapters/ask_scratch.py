@@ -129,6 +129,16 @@ def _windows_temp_parent() -> Path:
     return Path(buffer.value)
 
 
+def temp_parent_without_probe() -> Path:
+    """Select a temp parent without testing writability."""
+    if sys.platform == "win32":
+        return _windows_temp_parent()
+    for candidate in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"), "/tmp"):
+        if candidate and os.path.isabs(candidate) and os.path.isdir(candidate):  # existence only, never a write
+            return Path(candidate)
+    raise OSError("no existing absolute temp directory")
+
+
 def _excluded_identities(checkouts: set[Path], added: tuple[Path, ...], *,
                          windows: bool = False) -> set[tuple[int, ...]]:
     def identity(path: Path) -> tuple[int, ...]:

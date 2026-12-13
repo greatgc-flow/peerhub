@@ -1,4 +1,4 @@
-usage: peerhub update [-h] (--check | --plan) [--json]
+usage: peerhub update [-h] [--check | --plan] [--json]
 
 Check local versions, the bundled Codex catalog and public release metadata, or print a plan for
 the selected store. With --plan, exit 1 if asks are running, 4 or 5 if the store cannot be read,
