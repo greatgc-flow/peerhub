@@ -1,0 +1,1 @@
+- Refresh and verify the symbolic HEAD chain for each read-only workspace baseline so a branch switch before dispatch cannot hide changes to the active branch ref.

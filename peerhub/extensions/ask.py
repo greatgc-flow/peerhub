@@ -787,11 +787,9 @@ class _WorkspaceEvidence:
         self.delivery = delivery
         self.receipt = None
 
-    def _discover_read_only_trees(self) -> None:
+    def _discover_read_only_trees(self) -> list[workspace_changes.ReadOnlyWorkspace]:
         if sys.platform != "win32":
             raise PrespawnError("Read-only workspace asks require enforceable process containment on this host.")
-        if self.read_only_trees:
-            return
         trees: list[workspace_changes.ReadOnlyWorkspace] = []
         for root in (self.target.workspace, *self.target.add_dirs):
             try:
@@ -801,17 +799,17 @@ class _WorkspaceEvidence:
             if tree is None:
                 raise PrespawnError("Read-only workspace asks require a verifiable Git worktree for every workspace root.")
             trees.append(tree)
-        self.read_only_trees = trees
+        return trees
 
     @contextmanager
     def probe_scope(self) -> Generator[None]:
         # AG can probe while collecting execution metadata, before the delivery baseline.
-        self._discover_read_only_trees()
-        before = self._try_read_only_snapshot()
+        trees = self._discover_read_only_trees()
+        before = self._try_read_only_snapshot(trees, baseline=True)
         try:
             yield
         finally:
-            self._record_read_only_changes(before, self._try_read_only_snapshot())
+            self._record_read_only_changes(before, self._try_read_only_snapshot(trees))
 
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
@@ -821,15 +819,15 @@ class _WorkspaceEvidence:
         self.target.workspace_root_exited = True
         self.target.workspace_activity = None
         if not self.writable:
-            self._discover_read_only_trees()
             if self.before is None or self.delivery != delivery:
                 self.delivery = delivery
-                self.before = self._read_only_snapshot()
+                self.read_only_trees = self._discover_read_only_trees()
+                self.before = self._read_only_snapshot(self.read_only_trees, baseline=True)
                 store = Path(self.bridge.claims.db_path).resolve()
                 owned_paths = (store, store.with_name(store.name + "-wal"), store.with_name(store.name + "-shm"))
                 self.bridge_store_entries = {
                     prefix + label + owned.relative_to(root).as_posix()
-                    for prefix, tree in self._read_only_roots()
+                    for prefix, tree in self._read_only_roots(self.read_only_trees)
                     for label, root in tree.paths
                     for owned in owned_paths
                     if owned.is_relative_to(root)
@@ -889,22 +887,27 @@ class _WorkspaceEvidence:
         except (OSError, sqlite3.Error, StaleClaimError, InvocationMarkerError):
             pass  # Dropping a progress sample under contention keeps execution and silence timing independent.
 
-    def _read_only_roots(self) -> Iterable[tuple[str, workspace_changes.ReadOnlyWorkspace]]:
-        for index, tree in enumerate(self.read_only_trees):
+    @staticmethod
+    def _read_only_roots(
+        trees: Sequence[workspace_changes.ReadOnlyWorkspace],
+    ) -> Iterable[tuple[str, workspace_changes.ReadOnlyWorkspace]]:
+        for index, tree in enumerate(trees):
             yield (f"../add-dir-{index}/" if index else ""), tree
 
-    def _read_only_snapshot(self) -> workspace_changes.Snapshot:
+    def _read_only_snapshot(self, trees: Sequence[workspace_changes.ReadOnlyWorkspace], *,
+                            baseline: bool = False) -> workspace_changes.Snapshot:
         entries: dict[str, workspace_changes.Entry] = {}
-        for prefix, tree in self._read_only_roots():
-            current = tree.snapshot()
+        for prefix, tree in self._read_only_roots(trees):
+            current = tree.baseline_snapshot() if baseline else tree.snapshot()
             if current["partial"]:
                 return current
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
         return {"head": None, "entries": entries, "partial": False}
 
-    def _try_read_only_snapshot(self) -> workspace_changes.Snapshot | None:
+    def _try_read_only_snapshot(self, trees: Sequence[workspace_changes.ReadOnlyWorkspace], *,
+                                baseline: bool = False) -> workspace_changes.Snapshot | None:
         try:
-            return self._read_only_snapshot()
+            return self._read_only_snapshot(trees, baseline=baseline)
         except (OSError, RuntimeError):
             return None
 
@@ -939,8 +942,15 @@ class _WorkspaceEvidence:
             return unknown
 
     def before_release(self) -> None:
-        release = self._read_only_snapshot()
-        if self.before is None or release["partial"]:
+        try:
+            trees = self._discover_read_only_trees()
+        except PrespawnError as exc:
+            self.read_only_partial = True
+            raise RuntimeTargetError("The read-only workspace baseline could not be verified before provider release.") from exc
+        release = self._try_read_only_snapshot(trees, baseline=True)
+        if (self.before is None or release is None or release["partial"]
+                or [tree.paths for tree in trees] != [tree.paths for tree in self.read_only_trees]):
+            self.read_only_partial = True
             raise RuntimeTargetError("The read-only workspace baseline could not be verified before provider release.")
 
         def without_bridge_store(snapshot: workspace_changes.Snapshot) -> workspace_changes.Snapshot:
@@ -950,6 +960,7 @@ class _WorkspaceEvidence:
         # Bridge records launch and start in SQLite here. Probe writes were checked separately.
         self._record_read_only_changes(without_bridge_store(self.before), without_bridge_store(release))
         self.receipt = None
+        self.read_only_trees = trees
         self.before = release
 
     def after_exit(self) -> bool:
@@ -959,7 +970,7 @@ class _WorkspaceEvidence:
     def _compare_read_only(self) -> dict[str, Any]:
         if self.before is None or self.target.workspace_tree_exited is not True:
             return self._read_only_receipt(unavailable=True)
-        self._record_read_only_changes(self.before, self._try_read_only_snapshot())
+        self._record_read_only_changes(self.before, self._try_read_only_snapshot(self.read_only_trees))
         return self._read_only_receipt()
 
     def _record_read_only_changes(self, before: workspace_changes.Snapshot | None,

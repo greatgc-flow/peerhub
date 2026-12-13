@@ -351,7 +351,7 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
             "entries": entries, "partial": partial, "paths_complete": True}
 
 
-def _head_ref_paths(ws: Path, git_dir: Path, common_dir: Path) -> set[Path] | None:
+def _head_ref_chain(ws: Path, git_dir: Path, common_dir: Path) -> list[tuple[str, Path]] | None:
     deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
 
     def git(*args: str, ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
@@ -362,13 +362,13 @@ def _head_ref_paths(ws: Path, git_dir: Path, common_dir: Path) -> set[Path] | No
 
     seen = {"HEAD"}
     ref = "HEAD"
-    paths: set[Path] = set()
+    chain: list[tuple[str, Path]] = []
     while True:
         raw = git("symbolic-ref", "--quiet", "--no-recurse", "--", ref, ok_codes=(0, 1))
         if raw is None:
             return None
         if not raw:  # Detached HEAD or a final ref, which may be packed or unborn.
-            return paths
+            return chain
         ref = os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))
         if ref in seen:
             return None
@@ -384,17 +384,18 @@ def _head_ref_paths(ws: Path, git_dir: Path, common_dir: Path) -> set[Path] | No
         path = Path(os.path.abspath(path))
         if not (path.is_relative_to(git_dir) or path.is_relative_to(common_dir)):
             return None
-        paths.add(path)
+        chain.append((ref, path))
 
 
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
-    """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
+    """A Git inventory scope resolved for one baseline and its exit comparison."""
 
     paths: tuple[tuple[str, Path], ...]
     pack_dirs: frozenset[Path] = frozenset()
     ignored: Callable[[Path], bool] | None = None
     ref_parents: frozenset[Path] = frozenset()
+    verify_head: Callable[[], bool] | None = None
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -403,9 +404,10 @@ class ReadOnlyWorkspace:
         if roots is None:
             return None
         root, git_dir, common_dir = roots
-        head_refs = _head_ref_paths(ws, git_dir, common_dir)
-        if head_refs is None or not ws.is_relative_to(root):
+        head_chain = _head_ref_chain(ws, git_dir, common_dir)
+        if head_chain is None or not ws.is_relative_to(root):
             return None
+        head_refs = {path for _, path in head_chain}
         refs = common_dir / "refs"
         worktree_refs = refs / "worktree"
         common_ignored = tuple(common_dir / name for name in ("refs", "worktrees", "logs", "FETCH_HEAD", "ORIG_HEAD"))
@@ -432,7 +434,16 @@ class ReadOnlyWorkspace:
         if common_dir != git_dir and not common_dir.is_relative_to(root):
             paths.append(("../.git-common/", common_dir))
         pack_dirs = frozenset({git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
-        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents)
+        def verify_head() -> bool:
+            return _head_ref_chain(ws, git_dir, common_dir) == head_chain
+
+        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents, verify_head)
+
+    def baseline_snapshot(self) -> Snapshot:
+        current = self.snapshot()
+        if self.verify_head is not None and not self.verify_head():
+            current.update(partial=True, paths_complete=False)
+        return current
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS

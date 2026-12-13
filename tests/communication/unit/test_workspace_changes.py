@@ -242,7 +242,7 @@ def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -
     old = {"head": None, "entries": {}, "partial": False}
     new = {"head": None, "entries": {"ignored.txt": ("?", "added", False)}, "partial": False}
     samples = iter((old, new))
-    tree = SimpleNamespace(paths=(), snapshot=lambda: next(samples))
+    tree = SimpleNamespace(paths=(), baseline_snapshot=lambda: next(samples), snapshot=lambda: next(samples))
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
     target = SimpleNamespace(workspace=".", add_dirs=(), env={}, workspace_before_release=None)
@@ -416,6 +416,67 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     assert payload["workspace_changes"]["count"] == len(changed)
     assert payload["workspace_changes"]["files"] == [{"path": path, "change": "modified"} for path in changed]
     assert payload["response"] == (None if changed else "answer")
+
+
+def test_read_only_dispatch_tracks_branch_selected_after_probe(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    _git(asked, "branch", "alternate")
+    _git(asked, "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "next")
+    branches = repo / ".git" / "refs" / "heads"
+
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    bridge = _workspace_delivery()
+    bridge.caller = {}
+    bridge.claims.db_path = str(repo.parent / "core.db")
+    runtime = CliRuntimeTarget("ag", asked, command=[sys.executable, "mock-provider"])
+    token = SimpleNamespace(peer_id="ag", stream_id="stream")
+    ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
+    assert runtime.workspace_probe_scope is not None
+    with runtime.workspace_probe_scope():
+        pass
+    _git(asked, "checkout", "-q", "alternate")
+
+    def supervised(_session, _record, _catch_up, publish):
+        publish({})
+        yield ("started", "exec")
+        (branches / "alternate").write_bytes((branches / "asked").read_bytes())
+        runtime.workspace_tree_exited = True
+        assert runtime.workspace_after_exit is not None
+        runtime.workspace_after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime, "deliver_supervised", supervised)
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
+                                    "delivery", "session", 1, [], None, cleanup)
+
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["response"] is None
+    assert payload["workspace_changes"]["files"] == [
+        {"path": "../.git-common/refs/heads/alternate", "change": "modified"},
+    ]
+
+
+def test_read_only_baseline_is_partial_when_head_chain_changes_during_capture(monkeypatch) -> None:
+    root = Path.cwd()
+    git_dir = root / ".git"
+    head_chain = [("refs/heads/asked", git_dir / "refs" / "heads" / "asked")]
+    monkeypatch.setattr(workspace_changes, "read_only_git_roots", lambda _: (root, git_dir, git_dir))
+    monkeypatch.setattr(workspace_changes, "_head_ref_chain", lambda *_: head_chain.copy())
+    tree = workspace_changes.ReadOnlyWorkspace.discover(root)
+    assert tree is not None
+
+    def snapshot(_):
+        head_chain.clear()
+        return {"head": None, "entries": {}, "partial": False, "paths_complete": True}
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    result = tree.baseline_snapshot()
+    assert result["partial"] and not result["paths_complete"]
 
 
 @READ_ONLY_HOST
