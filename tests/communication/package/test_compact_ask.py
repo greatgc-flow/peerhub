@@ -939,3 +939,9 @@ def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(tmp_path: P
         with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
             ask_module.ask(db, "cx", "brief", workspace=sub, **options)
     assert not called and not db.exists() and not db.parent.exists()
+
+    scratch_parent = tmp_path / "parent"
+    (scratch_parent / ".peerhub").mkdir(parents=True)  # scratch beside a store that sits outside the workspace
+    with pytest.raises(ReadOnlyWorkspaceStoreError):
+        ask_module.ask(scratch_parent / "core.db", "cx", "brief", workspace=scratch_parent / ".peerhub")
+    assert not (scratch_parent / "core.db").exists()

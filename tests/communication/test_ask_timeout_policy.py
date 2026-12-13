@@ -1,3 +1,4 @@
+import tempfile
 import json
 import shlex
 from pathlib import Path
@@ -171,7 +172,7 @@ def test_low_level_timeout_default_and_validation():
 
 def test_ask_uses_vote_policy_without_creating_store(monkeypatch):
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(Path.cwd() / uuid4().hex))
-    db = Path.cwd() / uuid4().hex / "core.db"
+    db = Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "core.db"  # #1052: outside the workspace
     result = ask(db, "cx", "Vote", task_class="vote", dry_run=True)
     assert result["timeout_seconds"] == 1800
     assert result["silence_timeout_seconds"] is None

@@ -1,5 +1,7 @@
 """Public CLI aliases resolve to the same arguments and output."""
 
+import tempfile
+from uuid import uuid4
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,7 +47,7 @@ def test_profile_workspace_short_option(action, positional, monkeypatch, capsys)
 
 def test_ask_prompt_file_alias(capsys, monkeypatch):
     monkeypatch.setattr(load_limits, "read_resources", load_limits.ResourceSample)
-    db = str(Path(__file__).with_suffix(".db"))
+    db = str(Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "aliases.db")  # #1052: outside the workspace
     request_id = "file-alias-preview"
     command = ["--db", db, "ask", "cx", "--dry-run", "--json", "--request-id", request_id]
     output = _equivalent(capsys, [*command, "--query-file", __file__], [*command, "--prompt-file", __file__])

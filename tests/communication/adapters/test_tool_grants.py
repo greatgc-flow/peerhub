@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from uuid import uuid4
 
 from peerhub.cli import ask_receipts
 from peerhub.cli.app import main
@@ -272,7 +274,7 @@ def test_ag_child_env_disables_ripgrep_config(monkeypatch):
 def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
     doc = {"tasks": [{"task_id": "research", "peer": "cx", "prompt": "research", "web": True}]}
     [task] = batch.parse_manifest(doc, base=WORKSPACE, batch_id="web")
-    db = WORKSPACE / "unused-batch-web.db"
+    db = Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "unused-batch-web.db"  # #1052: outside the workspace
     worker = batch.default_argv_builder(task, stream="web", request_id="web", db=str(db), query_file=Path(__file__))
     launched: list[list[str]] = []
     targets: list[CliRuntimeTarget] = []

@@ -1,5 +1,7 @@
 """Batch reports expose load and outcome facts without dispatching providers."""
 
+import tempfile
+from uuid import uuid4
 import io
 import json
 import os
@@ -46,7 +48,7 @@ def _argv(db, manifest, max_parallel=1):
 
 @pytest.fixture
 def dry_run(monkeypatch):
-    db = Path.cwd() / "batch-facts-missing.db"
+    db = Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "batch-facts-missing.db"  # #1052: outside the workspace
     manifest = Path("batch-facts.json")
     read_text = Path.read_text
     monkeypatch.setattr(diag_running, "sample_load", lambda _db: load_limits.load_snapshot(None, load_limits.ResourceSample()))

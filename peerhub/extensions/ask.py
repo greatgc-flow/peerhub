@@ -1018,18 +1018,42 @@ def _path_within(path: Path, root: Path) -> bool:
     return False
 
 
+def _git_roots(given: Path) -> list[Path]:
+    """The enclosing Git worktree root and its metadata directories, found without starting Git (dry runs spawn nothing)."""
+    try:
+        start = given.resolve(strict=True)
+    except OSError:
+        return []
+    for ancestor in (start, *start.parents):
+        dotgit = ancestor / ".git"
+        if dotgit.is_dir():
+            return [ancestor, dotgit]
+        if dotgit.is_file():
+            roots = [ancestor]
+            try:
+                text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+                if text.startswith("gitdir:"):
+                    git_dir = ancestor / text[len("gitdir:"):].strip()
+                    roots.append(git_dir)
+                    common = git_dir / "commondir"
+                    if common.is_file():
+                        roots.append(git_dir / common.read_text(encoding="utf-8", errors="replace").strip())
+            except OSError:
+                pass  # the worktree root itself is still checked
+            return roots
+    return []
+
+
 def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
     roots: list[Path] = []
     for given in (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ()))):
-        roots.append(given)
-        try:
-            tree = workspace_changes.ReadOnlyWorkspace.discover(given)
-        except Exception:
-            tree = None  # the given root is still checked
-        roots.extend(path for _label, path in (tree.paths if tree is not None else ()))
+        roots.extend((given, *_git_roots(given)))
+    from peerhub.core.workspace import store_scratch_dir
+
+    owned = (db, store_scratch_dir(db).parent)  # the store and its scratch tree (tmp, work, locks)
     for root in roots:
-        if _path_within(db, root):
+        if any(_path_within(path, root) for path in owned):
             raise ReadOnlyWorkspaceStoreError(
                 f"The active store {db} is inside the read-only workspace root {root}. Point -w and --add-dir "
                 "outside that root, or select a store outside it with --db / PEERHUB_DB."

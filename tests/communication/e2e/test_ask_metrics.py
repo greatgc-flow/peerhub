@@ -1,4 +1,6 @@
 """M2 ask metrics exercised with SQLite and scripted provider evidence."""
+import tempfile
+from uuid import uuid4
 import json
 import sqlite3
 from contextlib import closing
@@ -583,7 +585,7 @@ def test_ask_alias_notice_uses_receipt_policy(monkeypatch, capsys, tty, json_mod
         *load_layers(workspace), ("workspace", {"profiles": {"cx.review_alias": {"alias_of": "cx.effort"}}}),
     ])
     reset_deprecation_notices()
-    argv = ["--db", "unused.db", "ask", "cx", "question", "--profile", "cx.review_alias"]
+    argv = ["--db", str(Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "unused.db"), "ask", "cx", "question", "--profile", "cx.review_alias"]
     assert main(argv + (["--json"] if json_mode else [])) == 1
     assert ("cx.review_alias is deprecated" in capsys.readouterr().err) is expected
 
