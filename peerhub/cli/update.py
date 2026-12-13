@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import re
@@ -44,6 +45,51 @@ _METADATA_LIMIT = 2 * 1024 * 1024
 UPDATE_BACKUP_SUFFIX = ".pre-update-{timestamp}.bak"
 UPDATE_BACKUP_TIMESTAMP_FORMAT = "%Y%m%d-%H%M%S"
 _PROVIDERS = {"codex": "cx", "claude": "cc", "agy": "ag", "ant": "ca"}
+LATEST_CACHE_NAME = "latest-release.json"
+
+
+def latest_cache_path() -> Path:
+    configured = os.environ.get("PEERHUB_CONFIG_HOME")
+    root = Path(configured).expanduser() if configured else Path.home() / ".peerhub" / "config"
+    return root / LATEST_CACHE_NAME
+
+
+def read_latest_cache(path: Path | None = None) -> dict[str, Any] | None:
+    try:
+        raw = (path or latest_cache_path()).read_bytes()
+        if len(raw) > 4096:
+            return None
+        value = json.loads(raw)
+        if (isinstance(value, dict) and isinstance(value.get("latest"), str) and _version(value["latest"])
+                and isinstance(value.get("checked_at"), (int, float)) and math.isfinite(value["checked_at"])):
+            return {"latest": _version(value["latest"]), "checked_at": float(value["checked_at"])}
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def _write_latest_cache(latest: str | None) -> None:
+    if latest is None:
+        return
+    import tempfile
+    path = latest_cache_path()
+    staging: str | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+            staging = stream.name
+            json.dump({"latest": latest, "checked_at": time.time()}, stream, separators=(",", ":"))
+            stream.write("\n")
+        os.replace(staging, path)
+    except OSError:
+        pass
+    finally:
+        if staging:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
 
 
 def _version(value: object) -> str | None:
@@ -120,9 +166,11 @@ def _check() -> dict[str, Any]:
     observed = packaged["observed_versions"]
     commands = {tool: _local_command(tool) for tool in _PROVIDERS}
     installed = {"peerhub": __version__, **{tool: _local_version(cmd) for tool, cmd in commands.items()}}
+    peerhub_latest = _latest("peerhub")
+    _write_latest_cache(peerhub_latest)
     versions: dict[str, Any] = {}
     for tool, local in installed.items():
-        latest, baseline = _latest(tool), observed.get(_PROVIDERS.get(tool))
+        latest, baseline = (peerhub_latest if tool == "peerhub" else _latest(tool)), observed.get(_PROVIDERS.get(tool))
         local_version = _version(local)
         versions[tool] = dict(installed=local, latest=latest, packaged=baseline,
                               update_available=_version_key(latest) > _version_key(local_version) if latest and local_version else None,
@@ -437,7 +485,7 @@ def _plan(db: Path) -> tuple[dict[str, Any], int]:
 
 def validate_update_args(args: argparse.Namespace, parser: ArgumentParser) -> None:
     if not (args.update_check or args.plan):
-        parser.error("Choose a mode: peerhub update --check or peerhub update --plan", hint=f"{parser.prog} update --check")
+        args.update_check = True
 
 
 def run_update(args: argparse.Namespace) -> int:
@@ -488,7 +536,7 @@ def run_update(args: argparse.Namespace) -> int:
 def register_update_parser(subparsers: Subparsers) -> None:
     update_parser = subparsers.add_parser(
         "update", help="Check versions or print an upgrade plan (read-only)",
-        usage="%(prog)s [-h] (--check | --plan) [--json]",
+        usage="%(prog)s [-h] [--check | --plan] [--json]",
         description="Check local versions, the bundled Codex catalog and public release metadata, or print a plan for the selected store. "
                     "With --plan, exit 1 if asks are running, 4 or 5 if the store cannot be read, and 6 for an unsupported store schema.",
     )

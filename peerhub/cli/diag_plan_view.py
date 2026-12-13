@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+import time
 from typing import Any, cast
 
 from peerhub.cli.monitor_format import ordered_pools
@@ -180,8 +181,14 @@ def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
              "vram_used_gib": None if gpu.get("vram_used_mib") is None else gpu["vram_used_mib"] * _GIB_PER_MIB,
              "vram_total_gib": None if gpu.get("vram_total_mib") is None else gpu["vram_total_mib"] * _GIB_PER_MIB}
             for gpu in cast(list[dict[str, Any]], data.get("gpus") or [])]
-    # No source reads the latest release without a network call, so the upgrade state stays unknown here.
-    return {"version": data.get("version") or version or "unknown", "latest": None, "upgrade": "unknown",
+    from peerhub.cli.update import read_latest_cache
+    cached = read_latest_cache()
+    latest = None
+    if cached is not None:
+        seconds = max(0, int(time.time() - cached["checked_at"]))
+        age = f"{seconds // 86400}d" if seconds >= 86400 else f"{seconds // 3600}h" if seconds >= 3600 else f"{seconds // 60}m"
+        latest = f"{cached['latest']} (checked {age} ago)"
+    return {"version": data.get("version") or version or "unknown", "latest": latest, "upgrade": "unknown",
             "cpu_pct": data.get("cpu_busy_pct"), "ram_free_gib": data.get("ram_free_gb"),
             "ram_total_gib": data.get("ram_total_gb"), "gpus": gpus}
 

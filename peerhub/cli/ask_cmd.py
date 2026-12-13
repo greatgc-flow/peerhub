@@ -124,8 +124,6 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         if isinstance(parser, ArgumentParser):
             parser.error(f"ask requires exactly one of prompt or {opts}", hint=hint)
         parser.error(f"ask requires exactly one of prompt or {opts}")
-    if args.final_only and args.dry_run:
-        parser.error("ask --final-only applies to execution; remove --dry-run to use it")
     if args.role_file is not None and not args.query_file:
         parser.error("ask --role-file requires query files")
     if args.receipt_only and (args.dry_run or args.final_only or args.json or args.quiet or args.response_out):
