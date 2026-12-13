@@ -129,6 +129,13 @@ def _windows_temp_parent() -> Path:
     return Path(buffer.value)
 
 
+def temp_parent_without_probe() -> Path:
+    """Select a temp parent without testing writability."""
+    if sys.platform == "win32":
+        return _windows_temp_parent()
+    return Path(os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp")
+
+
 def _excluded_identities(checkouts: set[Path], added: tuple[Path, ...], *,
                          windows: bool = False) -> set[tuple[int, ...]]:
     def identity(path: Path) -> tuple[int, ...]:

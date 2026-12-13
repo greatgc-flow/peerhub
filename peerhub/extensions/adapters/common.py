@@ -87,11 +87,11 @@ def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...
 
 
 def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...]) -> dict[str, str]:
-    """#1025: read-only pytest writes no cache, bytecode or temp files in the checkout, and Git display runs no
-    configured clean, smudge or process filter. Pairs follow the env's GIT_CONFIG_* pairs (`git_display_env`)."""
+    """Keep pytest writes outside the checkout, pin launch-repo filters off, and suppress submodule inspection."""
     count = env.get("GIT_CONFIG_COUNT", "0")
     start = int(count) if count.isdigit() else 0
-    pins = [(f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process")]
+    pins = [("diff.ignoreSubmodules", "all"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
+    pins.extend((f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process"))
     pins.extend((f"filter.{name}.required", "false") for name in drivers)
     out = {"PYTEST_ADDOPTS": f"-p no:cacheprovider {shlex.quote('--basetemp=' + basetemp)}",
            "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": str(start + len(pins))}

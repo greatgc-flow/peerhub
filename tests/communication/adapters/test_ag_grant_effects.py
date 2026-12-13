@@ -41,6 +41,37 @@ def _ag_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return launch_environment(AgSpec(), dict(os.environ) if base is None else base, model_turn=True)
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
+    base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    repo, child = tmp_path / "repo", tmp_path / "child"
+
+    def git(work: Path, *args: str) -> str:
+        result = _git(work, *args, env=base)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    for work in (repo, child):
+        work.mkdir()
+        git(work, "init", "-q")
+    (child / "tracked.txt").write_bytes(b"original\n")
+    git(child, "add", "tracked.txt")
+    git(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", child.as_posix(), "module")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    (repo / "module" / "tracked.txt").write_bytes(b"changed contents\n")
+
+    assert _granted("git status --short")
+    assert git(repo, "status", "--short").strip() == "m module"
+    env = _ag_env(base)
+    drivers = git_filter_drivers(str(repo), env)
+    assert drivers == ()
+    env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers))
+    status = _git(repo, "status", "--short", env=env)
+    assert (status.returncode, status.stdout) == (0, ""), status.stderr
+
+
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], repo, env)
 
