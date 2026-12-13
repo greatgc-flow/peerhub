@@ -5,6 +5,8 @@
   "not_applicable": {},
   "additional_boundaries": {"account bind":"Account binding requires installed provider state outside this fixture.","batch run":"Execution requires separately qualified fake provider coverage.","run work":"Detached worker execution requires a separately scoped fake provider fixture.","observation refresh":"Refresh can contact providers and is outside offline capture.","update":"Success requires trusted release and install evidence.","monitor abandon":"Apply mode requires a stranded ask fixture and is outside the seeded baseline.","monitor orphan-override":"Apply mode requires a qualified orphan invocation fixture."},
   "cases": [
+    {"id":"B:usage:sandbox","command":"sandbox","argv":["sandbox","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:sandbox grant-read","command":"sandbox grant-read","argv":["sandbox","grant-read"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer","command":"peer","argv":["peer","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer register","command":"peer register","argv":["peer","register","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer get","command":"peer get","argv":["peer","get","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
@@ -107,7 +109,7 @@
     {"id":"B:peer get","command":"peer get","argv":["peer","get","--peer","fixture","--json"],"stdout_kind":"json","sources":["peerhub/cli/core_cmd.py"]},
     {"id":"B:peer show","command":"peer show","argv":["peer","show","--peer","fixture","--json"],"stdout_kind":"json","sources":["peerhub/cli/core_cmd.py"]},
     {"id":"B:peer-list","command":"peer list","argv":["peer","list","--json"],"stdout_kind":"json","sources":["peerhub/cli/core_cmd.py"]},
-    {"id":"B:ask-extra-root-read-only","command":"ask","argv":["ask","cx","Synthetic audit","--profile","cx.standard","--class","review","--add-dir","{workspace}","--json"],"expected_rc":2,"stdout_kind":"json","stderr_kind":"text","sources":["peerhub/cli/ask_cmd.py"]},
+    {"id":"B:ask-extra-root-read-only","command":"ask","argv":["ask","cx","Synthetic audit","--profile","cx.standard","--class","review","--add-dir","{review}","--dry-run","--json"],"expected_rc":2,"stdout_kind":"json","stderr_kind":"text","sources":["peerhub/cli/ask_cmd.py","peerhub/extensions/adapters/cli_runtime.py"]},
     {"id":"choose-peer","command":"diag","argv":["diag","--plan","--pick"],"lane":"workflow","sources":["peerhub/cli/diag_cmd.py"],"task":{"decision":"Unknown is acceptable with no measured eligible pool.","optional_reads":["diag quota"],"cutoff":"One starting read and one optional read."}},
     {"id":"retrieve-disputed-result","command":"result","argv":["result","audit-missing","--json","--full"],"lane":"workflow","stdout_kind":"json","sources":["peerhub/cli/job_views.py"],"task":{"decision":"No verified response for the missing locator.","optional_reads":[],"cutoff":"One scoped result read."},"expected_rc":1,"stderr_kind":"text"},
     {"id":"triage-stalled-writer","command":"diag running","argv":["diag","running","--json"],"lane":"workflow","stdout_kind":"json","sources":["peerhub/cli/diag_cmd.py"],"task":{"decision":"No evidence of a lease-active writer in the fixture.","optional_reads":["diag health"],"cutoff":"One starting read and one optional read."}},

@@ -25,7 +25,7 @@ def test_inventory_file_equals_the_real_parser():
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
-        "run ack", "run await", "run inbox", "run submit", "run work", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -770,6 +770,32 @@ _FOLLOWUP_KEYS = {
     "test_import_prints_the_report_holds_unproven_rows_and_is_idempotent": ("followup import source", "followup import --json"),
 }
 EFFECT.update({key: _followup_effect(name) for name, keys in _FOLLOWUP_KEYS.items() for key in keys})
+
+
+def _sandbox_effect(capsys, key):
+    from tests.communication.adapters.test_cx_read_grants import mock_windows_acl
+
+    directory = r"C:\tools\interpreter"
+    command = ("sandbox", "grant-read", directory)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        calls = mock_windows_acl(monkeypatch)
+        code, text, err = run(capsys, "unused.db", *command)
+        assert code == 0 and not err and f"directory: {directory}" in text
+        if key == "sandbox grant-read directory":
+            other = r"C:\tools\other-interpreter"
+            code, out, err = run(capsys, "unused.db", *command[:2], other)
+            assert code == 0 and not err and f"directory: {other}" in out
+            assert [argv[1] for argv in calls] == [directory, other]
+        else:
+            args = ("sandbox", "--json", *command[1:]) if key == "sandbox --json" else (*command, "--json")
+            code, out, err = run(capsys, "unused.db", *args)
+            assert code == 0 and not err
+            assert json.loads(out) == {"status": "granted", "directory": directory, "grants": calls[0][4:]}
+            assert len(calls) == 2 and calls[0] == calls[1]
+
+
+_SANDBOX_EFFECT_KEYS = ("sandbox --json", "sandbox grant-read --json", "sandbox grant-read directory")
+EFFECT.update({key: lambda e, key=key: _sandbox_effect(e.capsys, key) for key in _SANDBOX_EFFECT_KEYS})
 
 
 def test_every_published_option_has_an_effect_proof():

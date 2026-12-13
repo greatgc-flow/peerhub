@@ -14,20 +14,13 @@ from peerhub.extensions.adapters import CliRuntimeTarget
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.helpers import git_worktree
 
-CX_READ_ONLY_ADD_DIR_ERROR = (
-    "Codex --add-dir grants writable roots. For read-only cx, remove --add-dir and use --workspace DIR "
-    "with all review inputs in that workspace. For multiple roots, use a read-only cc or ag ask."
-)
-
-
-def test_add_dir_needs_existing_dirs_and_writable_cx(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_add_dir_needs_existing_dirs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", __file__)
     workspace = Path(__file__).parent
     lane = workspace.parent
-    with pytest.raises(ValueError, match="remove --add-dir and use --workspace DIR"):
-        CliRuntimeTarget("cx", workspace, add_dirs=[lane])
-    with pytest.raises(ValueError, match="not an existing directory"):
-        CliRuntimeTarget("cx", workspace, writable=True, add_dirs=[Path(__file__)])
+    for writable in (False, True):
+        with pytest.raises(ValueError, match="not an existing directory"):
+            CliRuntimeTarget("cx", workspace, writable=writable, add_dirs=[Path(__file__)])
     for kind in ("cc", "cx", "ag"):
         writable = kind == "cx"
         plain = CliRuntimeTarget(kind, workspace, writable=writable)
@@ -74,24 +67,23 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
 
 @pytest.mark.parametrize("flags", [[], ["--quiet"], ["--verbose"], ["--json"], ["--dry-run", "--json"]],
                          ids=["default", "compact", "verbose", "json", "dry-run"])
-def test_cli_rejects_add_dir_without_writable(flags, capsys, monkeypatch) -> None:
+def test_cli_rejects_file_as_read_only_extra_root(flags, capsys) -> None:
     from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
-    from peerhub.cli import ask_cmd
     from peerhub.cli.app import main
 
     db = Path(__file__).with_name("s2-uninitialized.db")
     assert not db.exists()
-    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda *_: pytest.fail("ask dispatch reached"))
     code = main(["--db", str(db), "ask", "cx", "review this", "-p", "cx.standard", "--class", "review",
-                 "--add-dir", str(Path(__file__).parent), *flags])
+                 "--add-dir", __file__, *flags])
     assert not db.exists()
     output = capsys.readouterr()
     assert code == INVALID_ARGUMENTS_EXIT
-    message = CX_READ_ONLY_ADD_DIR_ERROR
+    message = "--add-dir is not an existing directory"
     if "--json" in flags:
-        assert json.loads(output.out)["error"] == {"code": "invalid_arguments", "message": message}
+        error = json.loads(output.out)["error"]
+        assert error["code"] == "invalid_arguments" and message in error["message"]
     elif "--quiet" in flags:
-        assert "class=invalid_arguments" in output.out and message in output.out
+        assert "ASK-RESULT rc=2 " in output.out
         assert not output.err
     else:
         assert message in output.err
@@ -99,7 +91,6 @@ def test_cli_rejects_add_dir_without_writable(flags, capsys, monkeypatch) -> Non
 
 @pytest.mark.parametrize("profile", [["-p", "cx.standard"], []], ids=["qualified-profile", "no-profile"])
 def test_locked_cx_alias_with_extra_root_stops_before_dispatch(profile, monkeypatch, capsys) -> None:
-    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
     from peerhub.cli import ask_cmd
     from peerhub.cli.app import main
 
@@ -127,16 +118,11 @@ def test_locked_cx_alias_with_extra_root_stops_before_dispatch(profile, monkeypa
         code = main(["--db", str(db), "ask", "review-lane", "review this", *profile, "--class", "review",
                      "--add-dir", str(db.parent), "--json"])
     error = json.loads(capsys.readouterr().out)["error"]
-    if profile:
-        assert code == INVALID_ARGUMENTS_EXIT
-        assert error == {"code": "invalid_arguments", "message": CX_READ_ONLY_ADD_DIR_ERROR}
-        assert len(reads) == 1
-    else:
-        assert code != 0 and "locked" in error["message"]
+    assert code != 0 and "locked" in error["message"]
+    assert reads
 
 
-def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsys, monkeypatch) -> None:
-    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+def test_cx_alias_launches_with_read_only_extra_root(tmp_path: Path, monkeypatch) -> None:
     from peerhub.cli.app import main
     from peerhub.core.models import Peer
     from peerhub.core.store import CoreStore
@@ -146,15 +132,25 @@ def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsy
     CoreStore(db).register_peer(Peer(peer_id="review-lane", adapter_ref="cx"))
     monkeypatch.setattr(ask, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
         kind, workspace, command=[sys.executable, FAKE], timeout_s=120,
-        env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}))
-    workspace = git_worktree(tmp_path / "ws")  # a read-only ask needs an unchanging Git worktree
+        add_dirs=options.get("add_dirs", ()),
+        env_extra={"FAKE_KIND": kind, "FAKE_LOG": str(log)}))
+    workspace = git_worktree(tmp_path / "ws")
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
     args = ["--db", str(db), "ask", "review-lane", "review this", "-p", "cx.standard", "--class", "review",
             "--workspace", str(workspace), "--json"]
-    assert main([*args, "--add-dir", str(tmp_path)]) == INVALID_ARGUMENTS_EXIT
-    assert json.loads(capsys.readouterr().out)["error"]["message"] == CX_READ_ONLY_ADD_DIR_ERROR
-    assert not log.exists()
-    assert main(args) == 0
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    assert main([*args, "--add-dir", str(inputs)]) == 0
+    [launch] = log.read_text(encoding="utf-8").splitlines()
+    from peerhub.extensions.adapters.cx import CxSpec
+
+    logged = json.loads(launch)
+    assert CxSpec().enforces_read_only(logged["argv"])
+    prefix = "Additional read-only input directories: "
+    assert logged["prompt"].startswith(prefix)
+    assert json.loads(logged["prompt"].splitlines()[0].removeprefix(prefix)) == [str(inputs.resolve())]
+    with closing(sqlite3.connect(db)) as conn:
+        metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt'").fetchone()[0])
+    assert metadata["add_dirs"] == [str(inputs.resolve())]
 
 
 def test_cx_review_warns_on_unreadable_venv_base_but_continues(tmp_path: Path, capsys, monkeypatch) -> None:

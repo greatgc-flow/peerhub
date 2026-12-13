@@ -1,0 +1,8 @@
+usage: peerhub sandbox grant-read [-h] [--json] DIR
+
+positional arguments:
+  DIR         Absolute path to the directory to grant
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

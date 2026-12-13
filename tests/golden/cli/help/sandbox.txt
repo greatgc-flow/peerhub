@@ -1,0 +1,9 @@
+usage: peerhub sandbox [-h] [--json] {grant-read} ...
+
+positional arguments:
+  {grant-read}
+    grant-read  Grant inheritable read and execute access on a local directory
+
+options:
+  -h, --help    show this help message and exit
+  --json        Machine-readable JSON output

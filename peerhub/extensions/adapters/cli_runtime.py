@@ -94,8 +94,6 @@ class CliRuntimeTarget:
         options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
                                                 task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
-        if roots and not writable and self._spec.read_only_add_dir_error:
-            raise ValueError(self._spec.read_only_add_dir_error)
         self._launch_options = options if roots else options - {"add_dir"}
         self._allow_add_dir = "add_dir" in options
         missing = [d for d in roots if not Path(d).is_dir()]
@@ -196,6 +194,12 @@ class CliRuntimeTarget:
     @property
     def workspace_writable(self) -> bool:
         return self._writable
+
+    @property
+    def read_only_input_roots(self) -> tuple[str, ...]:
+        if not self._writable and self._spec.read_only_isolation == "os_sandbox":
+            return self.add_dirs
+        return ()
 
     def bind_account_env(self, snapshot: AccountSnapshot) -> None:
         from peerhub.extensions.accounts import ROOT_VARS, scrub_names
@@ -512,13 +516,15 @@ class CliRuntimeTarget:
                 raise PrespawnError(self._san.with_prompt(original_prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
         if decision is not None:
             stream = decision.transport == "stream"
-        web_note = WEB_NOTE if web else ""
-        prompt = web_note + prompt
+        prefix = WEB_NOTE if web else ""
+        if input_roots := self.read_only_input_roots:
+            prefix += "Additional read-only input directories: " + json.dumps(input_roots, ensure_ascii=False) + "\n\n"
+        prompt = prefix + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
         if n_bytes > limit and continuation is None:
-            prompt = web_note + common.render_prompt(record, catch_up, limit=limit - len(web_note.encode("utf-8")),
-                                                     tools=tools)
+            prompt = prefix + common.render_prompt(record, catch_up, limit=limit - len(prefix.encode("utf-8")),
+                                                   tools=tools)
             n_bytes = len(prompt.encode("utf-8"))
         if n_bytes > limit:
             raise PrespawnError(f"prompt is {n_bytes} bytes, exceeding the {self.runtime_kind} inline limit of {limit} bytes "
@@ -605,8 +611,8 @@ class CliRuntimeTarget:
                     roots = (*roots, str(scratch.path))
             if scratch is not None:
                 scratch_tools = self._spec.brief_tools_for(writable=True)
-                prompt = web_note + common.render_prompt(prompt_record, catch_up, tools=scratch_tools, scratch=scratch.path,
-                                                         limit=limit - len(web_note.encode("utf-8")))
+                prompt = prefix + common.render_prompt(prompt_record, catch_up, tools=scratch_tools, scratch=scratch.path,
+                                                       limit=limit - len(prefix.encode("utf-8")))
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch directory")
                 san = san.with_prompt(prompt)

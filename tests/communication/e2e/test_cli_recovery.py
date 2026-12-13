@@ -442,98 +442,107 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
 }
 
 
-# Policy failures are rendered directly by the ask CLI with the exception's own code.
-DISPATCH_CLI_ERRORS = {"DispatchExcluded": "dispatch_excluded", "DispatchConfigError": "profile_config_error"}
+# The CLI renders these exceptions directly with their documented error codes.
+DIRECT_CLI_ERRORS = {
+    "DispatchExcluded": "dispatch_excluded",
+    "DispatchConfigError": "profile_config_error",
+    "NotADirectoryError": "invalid_arguments",  # sandbox grant-read translates a failed path lookup to ValueError.
+}
 
 
-def _standalone_validation_error_codes() -> set[str]:
+def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     """Exercise direct CLI errors through their real emission boundaries."""
     import io
-    import tempfile
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
     from peerhub.cli.app import main
+    from tests.communication.adapters.test_cx_read_grants import mock_windows_acl
     from tests.communication.harness.bridge import BridgeHarness
 
     codes: set[str] = set()
-    with tempfile.TemporaryDirectory(prefix="peerhub-recovery-") as scratch:
-        h = BridgeHarness(Path(scratch) / "registry")
-        db = str(h.db_path)
-        missing = str(Path(scratch) / "absent.db")
+    h = BridgeHarness(scratch / "registry")
+    db = str(h.db_path)
+    missing = str(scratch / "absent.db")
 
-        def check(argv, expected):
-            output, errors = io.StringIO(), io.StringIO()
-            with redirect_stdout(output), redirect_stderr(errors):
-                try:
-                    code = main(argv)
-                except SystemExit as exc:
-                    code = exc.code
-            assert code != 0, argv
-            assert f"[{expected}]" in errors.getvalue(), (argv, errors.getvalue())
-            codes.add(expected)
+    def check(argv, expected):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            try:
+                code = main(argv)
+            except SystemExit as exc:
+                code = exc.code
+        assert code != 0, argv
+        assert f"[{expected}]" in errors.getvalue(), (argv, errors.getvalue())
+        codes.add(expected)
+        return code
 
-        for argv, expected in (
-            (["batch", "run", "absent.json", "--batch-id", "proof", "--max-parallel", "0", "--dry-run", "--json"], "invalid_manifest"),
-            (["account", "bind", "--peer", "proof", "--provider", "ag", "--alias", "work", "--root", scratch, "--json"], "account_invalid"),
-            (["peer", "list", "--limit", "201"], "invalid_arguments"),
-            (["peer", "get", "--peer", "absent"], "peer_not_found"),
-            (["stream", "show", "--stream", "absent"], "stream_not_found"),
-            (["session", "show", "sess_0000000000000000"], "session_not_found"),
-            (["monitor", "open", "000000000000"], "ask_not_found"),
-            (["monitor", "inspect-efficiency", "invalid-ref"], "monitor_efficiency_unavailable"),
-            (["diag", "health", "--observation-db", missing], "diag_unavailable"),
-        ):
-            check(["--db", db, *argv], expected)
-        check(["--db", missing, "peer", "list"], "store_missing")
-        assert not Path(missing).exists()
+    for argv, expected in (
+        (["batch", "run", "absent.json", "--batch-id", "proof", "--max-parallel", "0", "--dry-run", "--json"], "invalid_manifest"),
+        (["account", "bind", "--peer", "proof", "--provider", "ag", "--alias", "work", "--root", str(scratch), "--json"], "account_invalid"),
+        (["peer", "list", "--limit", "201"], "invalid_arguments"),
+        (["peer", "get", "--peer", "absent"], "peer_not_found"),
+        (["stream", "show", "--stream", "absent"], "stream_not_found"),
+        (["session", "show", "sess_0000000000000000"], "session_not_found"),
+        (["monitor", "open", "000000000000"], "ask_not_found"),
+        (["monitor", "inspect-efficiency", "invalid-ref"], "monitor_efficiency_unavailable"),
+        (["diag", "health", "--observation-db", missing], "diag_unavailable"),
+    ):
+        check(["--db", db, *argv], expected)
+    check(["--db", missing, "peer", "list"], "store_missing")
+    assert not Path(missing).exists()
 
-        review = Path(scratch) / "review.txt"
-        review.write_text("VERDICT: AGREE\nSCORE: 95/100\nREPORT\nSAFETY: none\nPRE-EXISTING: none\nEDGE: none\nEND REPORT\n",
-                          encoding="utf-8")
-        check(["review", "summary", str(review), "--expect-sha", "a" * 40], "review_sha_unverified")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        calls = mock_windows_acl(monkeypatch)
+        assert check(["sandbox", "grant-read", r"C:\tools\replaced-parent"], DIRECT_CLI_ERRORS["NotADirectoryError"]) == 2
+        assert not calls
 
-        # A missing model reaches the profile check error renderer.
-        with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({"other-model": None}, None)), \
-                patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):
-            check(["--db", db, "profile", "check", "--workspace", scratch], "profile_check_failed")
+    review = scratch / "review.txt"
+    review.write_text("VERDICT: AGREE\nSCORE: 95/100\nREPORT\nSAFETY: none\nPRE-EXISTING: none\nEDGE: none\nEND REPORT\n",
+                      encoding="utf-8")
+    check(["review", "summary", str(review), "--expect-sha", "a" * 40], "review_sha_unverified")
 
-        config = Path(scratch) / ".peerhub" / "config" / "models.toml"
-        config.parent.mkdir(parents=True)
-        config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
-        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "dispatch_excluded")
-        config.write_text('[dispatch]\nexclude_peers = "cx"\n', encoding="utf-8")
-        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "profile_config_error")
-        config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
-        check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
+    # A missing model reaches the profile check error renderer.
+    with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({"other-model": None}, None)), \
+            patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):
+        check(["--db", db, "profile", "check", "--workspace", str(scratch)], "profile_check_failed")
 
-        # A locked store while the batch checks dispatch policy (#533): the batch command's own preflight code.
-        import sqlite3
-        from peerhub.extensions import batch as batch_mod
+    config = scratch / ".peerhub" / "config" / "models.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
+    check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "dispatch_excluded")
+    config.write_text('[dispatch]\nexclude_peers = "cx"\n', encoding="utf-8")
+    check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "profile_config_error")
+    config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
+    check(["profile", "show", "cx.effort", "--workspace", str(scratch), "--json"], "profile_config_error")
 
-        busy = sqlite3.OperationalError("store read failed")
-        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY  # type: ignore[attr-defined]
-        task = batch_mod.Task("proof", "cx", "hello", None, None, False, 30)
-        with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
-                patch.object(batch_mod, "load_manifest", return_value=[task]), \
-                patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
-            check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy", "--verbose"], "storage_busy")
+    # A locked store while the batch checks dispatch policy (#533): the batch command's own preflight code.
+    import sqlite3
+    from peerhub.extensions import batch as batch_mod
 
-        # Inject storage/dispatch faults at the command boundary, keeping the
-        # real top-level exception translation and stderr renderer under test.
-        for exc, expected in (
-            (StorageCorruptError("corrupt store"), "storage_corrupt"),
-            (SchemaVersionError("unsupported schema"), "schema_version_error"),
-            (IdempotencyConflictError("conflicting key"), "idempotency_conflict"),
-            (CasMismatchError("stale revision"), "cas_conflict"),
-            (RuntimeError("dispatch failed"), "delivery_failed"),
-        ):
-            with patch("peerhub.cli.core_cmd._run_core_cli", side_effect=exc):
-                check(["--db", db, "peer", "list"], expected)
+    busy = sqlite3.OperationalError("store read failed")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY  # type: ignore[attr-defined]
+    task = batch_mod.Task("proof", "cx", "hello", None, None, False, 30)
+    with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
+            patch.object(batch_mod, "load_manifest", return_value=[task]), \
+            patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
+        check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy", "--verbose"], "storage_busy")
+
+    # Inject storage/dispatch faults at the command boundary, keeping the
+    # real top-level exception translation and stderr renderer under test.
+    for exc, expected in (
+        (StorageCorruptError("corrupt store"), "storage_corrupt"),
+        (SchemaVersionError("unsupported schema"), "schema_version_error"),
+        (IdempotencyConflictError("conflicting key"), "idempotency_conflict"),
+        (CasMismatchError("stale revision"), "cas_conflict"),
+        (RuntimeError("dispatch failed"), "delivery_failed"),
+    ):
+        with patch("peerhub.cli.core_cmd._run_core_cli", side_effect=exc):
+            check(["--db", db, "peer", "list"], expected)
     return codes
 
 
 
-def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
+def test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path):
     """Independent AST scan inventories ask-path emission boundaries; every emitted outcome must map to REGISTRY."""
     inventoried_statuses, inventoried_exceptions = _inventory_ask_path_emission_boundaries()
 
@@ -551,7 +560,7 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     )
 
     exercised_exceptions = set(EXCEPTION_SCENARIOS.keys())
-    accounted_exceptions = (exercised_exceptions | DISPATCH_CLI_ERRORS.keys() | EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()
+    accounted_exceptions = (exercised_exceptions | DIRECT_CLI_ERRORS.keys() | EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()
                             | EXCEPTION_FALLBACK_ALLOWLIST.keys())
     assert inventoried_exceptions == accounted_exceptions, (
         f"Inventoried exceptions do not match accounted exceptions. "
@@ -602,8 +611,8 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     emitted_codes.add(code)
 
     emitted_codes.update(_followup_reason_codes())
-    direct_codes = _standalone_validation_error_codes()
-    assert set(DISPATCH_CLI_ERRORS.values()) <= direct_codes
+    direct_codes = _standalone_validation_error_codes(tmp_path)
+    assert set(DIRECT_CLI_ERRORS.values()) <= direct_codes
     emitted_codes.update(direct_codes)
 
     # Every code in the registry must be covered by actual driven emission boundaries
@@ -614,7 +623,7 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     ("unhandled_mutation_status_xyz", None),
     (None, "UnhandledMutationExceptionXYZ"),
 ])
-def test_mutation_unhandled_emitted_outcome_fails_coverage(monkeypatch, fake_status, fake_exception):
+def test_mutation_unhandled_emitted_outcome_fails_coverage(monkeypatch, tmp_path, fake_status, fake_exception):
     """Mutating the inventory with a fake unhandled status or exception must fail coverage."""
     real_statuses, real_exceptions = _inventory_ask_path_emission_boundaries()
     mutated_statuses = real_statuses | ({fake_status} if fake_status else set())
@@ -626,7 +635,7 @@ def test_mutation_unhandled_emitted_outcome_fails_coverage(monkeypatch, fake_sta
     )
     expected_token = fake_status or fake_exception
     with pytest.raises(AssertionError, match=expected_token):
-        test_inventory_driven_ask_path_outcomes_cover_entire_registry()
+        test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path)
 
 
 
