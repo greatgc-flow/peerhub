@@ -199,10 +199,10 @@ def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return decision_payload(payload, profiles)
 
 
-def _human_payload(payload: dict[str, Any], *, view: str, links: bool, nearest_store: str | None = None) -> dict[str, Any]:
+def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
     """The snapshot with the workspace facts every human layout reads (profiles, policy, store note, usable rows)."""
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
-    from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note, select_store
+    from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note
     selection = payload.get("store_selection", {})
     store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
     workspace = store_path.parent.parent if store_path.parent.name == ".peerhub" else store_path.parent
@@ -216,14 +216,11 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool, nearest_s
                             if (url := urls.get(profile.get("_definition_layer") or ""))}
     except (OSError, ValueError):
         profiles = []
-    nearest = select_store(DEFAULT_DB_PATH, use_env=False) if nearest_store is None else None
     try:
         policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
     except (OSError, ValueError) as exc:
         policy = f"profile_config_error: {exc}"
     return {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
-            "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
-                                    else nearest_store),
             "_store_note": env_override_note(str(store_path), selection.get("source")),
             "_usable_rows": _usable_rows(store_path)}
 
@@ -235,13 +232,12 @@ def _stream_text(view: str) -> tuple[bool, str | None]:
 
 def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
                         height: int | None, color: bool, expand: bool = False, adaptive: bool = False,
-                        links: bool = False,
-                        nearest_store: str | None = None) -> str:
+                        links: bool = False) -> str:
     from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
     from peerhub.cli.monitor_view import render_grouped_frame
 
     unicode_ok, text_encoding = _stream_text(view)
-    payload = _human_payload(payload, view=view, links=links, nearest_store=nearest_store)
+    payload = _human_payload(payload, view=view, links=links)
     return render_grouped_frame(payload, view="plain" if view == "plain" else "rich",
                                 color=color, unicode=unicode_ok, width=width,
                                 height=None if height is None else height + FRAME_TRAILING_ROWS,
@@ -376,17 +372,6 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     is_explicit = db_source in ("explicit", "env")
     if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
         return 5
-    nearest_store: str | None = None
-    nearest_store_resolved = False
-
-    def get_nearest_store() -> str | None:
-        nonlocal nearest_store, nearest_store_resolved
-        if not nearest_store_resolved:
-            from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
-            nearest = select_store(DEFAULT_DB_PATH, use_env=False, allow_process=False)
-            nearest_store = nearest.path if nearest.source == "discovered" else None
-            nearest_store_resolved = True
-        return nearest_store
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from peerhub.extensions.monitor_alerts import merge_activity_frame
     from peerhub.extensions.monitor_system import GpuWatchSampler, system_group
@@ -454,8 +439,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             return
         output.write(_render_human_frame(payload, view=effective_view, width=width,
                                          height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                         color=color, expand=expand, adaptive=adaptive, links=links,
-                                         nearest_store=get_nearest_store()))
+                                         color=color, expand=expand, adaptive=adaptive, links=links))
 
     shown: dict[str, Any] = {}  # the read the viewport windows, and the geometry it was built for
 
@@ -507,7 +491,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         if old_scope != new_scope:
             retained.clear()
             focus.reset_pages()
-        prepared = _human_payload(payload, view=effective_view, links=links, nearest_store=get_nearest_store())
+        prepared = _human_payload(payload, view=effective_view, links=links)
         shown.update(payload=prepared, width=width, rows=rows)
         focus.update(build_rows(focus.folds), height=rows)
         repainted = output.write(focus.paint())

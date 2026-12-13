@@ -110,7 +110,7 @@ def frame() -> dict[str, Any]:
     return {"schema_version": "2.0", "status": "OK", "read_at": NOW,
             "selected_groups": ["activity", "peers", "capacity"],
             "store_selection": {"path": "/w/.peerhub/core.db", "source": "env"},
-            "_nearest_store_path": "/w/.peerhub/core.db", "configured_profiles": profiles,
+            "configured_profiles": profiles,
             "groups": {"activity": {"status": "OK", "data": activity_data(asks)},
                        "peers": {"status": "OK", "data": {"peers": [{"peer_id": p} for p in ("ag", "cc", "cx")]}},
                        "capacity": {"status": "OK", "data": {"observations": observations, "accounts": [

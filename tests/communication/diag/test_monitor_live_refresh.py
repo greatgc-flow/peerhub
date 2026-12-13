@@ -624,19 +624,104 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     assert captured.err == ""
 
 
-def test_human_monitor_render_caches_nearest_store_selection(monkeypatch):
+@pytest.mark.parametrize("source", ["env", "explicit", "discovered", "missing"])
+def test_monitor_preserves_store_selection(monkeypatch, capsys, source):
+    from peerhub.cli import store_select
+
+    caller = Path.cwd()
+    configured = caller / "env-store" / store_select.DEFAULT_DB_PATH
+    explicit = caller / "explicit-store" / store_select.DEFAULT_DB_PATH
+    main_checkout = caller / "main-checkout"
+    discovered = main_checkout / store_select.DEFAULT_DB_PATH
+    selected = {"env": configured, "explicit": explicit, "discovered": discovered, "missing": explicit}[source]
+    if source in ("env", "explicit"):
+        monkeypatch.setenv("PEERHUB_DB", str(configured))
+    else:
+        monkeypatch.delenv("PEERHUB_DB", raising=False)
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: (
+        source != "missing" and path == selected if path.name == "core.db" else is_file(path)
+    ))
+    git_lookups = []
+    monkeypatch.setattr(store_select, "_main_worktree", lambda cwd: git_lookups.append(cwd) or main_checkout)
+    monkeypatch.setattr(store_select, "main_worktree_from_files", lambda _: None)
+    monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 240))
+    reads = []
+
+    def read(db, *args, **kwargs):
+        reads.append(db)
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {}}
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    db_args = ["--db", str(explicit)] if source in ("explicit", "missing") else []
+    mode = ["--cycles", "0"] if source == "missing" else ["--snapshot"]
+    code = main([*db_args, "monitor", *mode, "--group", "capacity", "--view", "plain", "--expand"])
+    captured = capsys.readouterr()
+    if source == "missing":
+        assert code == 5 and not reads and captured.out == ""
+        assert f"database not found: {explicit} (source: explicit)" in captured.err
+        return
+
+    assert code == 0 and reads == [str(selected)] and captured.err == ""
+    assert f"DB {source} ok" in captured.out
+    assert str(selected) in captured.out
+    note = f"note: reading --db {explicit}; PEERHUB_DB points to {configured} (ignored)"
+    if source == "explicit":
+        assert note in " ".join(line.strip() for line in captured.out.splitlines())
+    else:
+        assert "PEERHUB_DB points to" not in captured.out
+    if source == "discovered":
+        assert git_lookups[0] == caller
+
+
+@pytest.mark.parametrize("mode", ["snapshot", "watch-no-keys", "watch-keys"])
+def test_human_monitor_render_skips_store_discovery(monkeypatch, mode):
     from peerhub.cli import store_select
 
     calls: list[object] = []
+    db = str(Path(__file__).resolve())
     monkeypatch.setattr(store_select, "select_store", lambda *a, **kw: (
-        calls.append((a, kw)) or SimpleNamespace(source="discovered", path=Path("/w/.peerhub/core.db"))))
+        calls.append((a, kw)) or store_select.StoreSelection(store_select.DEFAULT_DB_PATH, "default")))
+    monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
     monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
-    payload = {"store_selection": {"path": "/w/.peerhub/core.db", "source": "discovered"}, "groups": {}}
-    first = monitor._render_human_frame(payload, view="plain", width=100, height=None, color=False,
-                                        nearest_store="/w/.peerhub/core.db")
-    second = monitor._render_human_frame(payload, view="plain", width=100, height=None, color=False,
-                                         nearest_store="/w/.peerhub/core.db")
-    assert first == second
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.delenv("PEERHUB_DB", raising=False)
+    payload = {"schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
+               "store_selection": {"path": db, "source": "explicit"}}
+    if mode == "snapshot":
+        first = monitor._render_human_frame(payload, view="plain", width=100, height=None, color=False)
+        second = monitor._render_human_frame(payload, view="plain", width=100, height=None, color=False)
+        assert first == second and "DB explicit ok" in first
+    else:
+        now = 0.0
+        frames = []
+
+        def tick(seconds):
+            nonlocal now
+            now += seconds
+            if now == 3:
+                raise KeyboardInterrupt
+            return []
+
+        keys = SimpleNamespace(wait=tick, close=lambda: None) if mode == "watch-keys" else None
+        monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr(_console, "enable_vt", lambda: False)
+        monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 30)))
+        monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: frames.append(frame) or True)
+        monkeypatch.setattr(monitor, "_open_keys", lambda _: keys)
+        monkeypatch.setattr(monitor, "sleep", tick)
+        monkeypatch.setattr(monitor, "monotonic", lambda: now)
+        monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: dict(payload))
+        assert main(["--db", db, "monitor", "--cycles", "0", "--group", "capacity", "--view", "plain",
+                     "--no-probe"]) == 0
+        assert len(frames) == 3 and all("DB explicit ok" in frame for frame in frames)
     assert calls == []
 
 
@@ -1118,6 +1203,7 @@ def test_real_watch_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keyb
     assert [second for second, kind, _ in replay.redraws if kind == "activity"] == [
         second for second in range(5, 120, 5) if second != 60
     ]
+    assert all(name != "discovery" for _, name, _ in replay.operations)
     assert [second for second, name, _ in replay.operations if name == "token_aggregation"] == [
         0, 33 if token_failure else 32, 92,
     ]
