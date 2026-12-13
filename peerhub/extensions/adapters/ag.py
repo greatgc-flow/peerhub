@@ -272,7 +272,7 @@ _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 _WEB_RULES = ("read_url(*)", "search_web(*)")
 _READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
 READ_ONLY_PROBE = "read_only_tools"
-READ_ONLY_POLICY_VERSION = 10  # #1042/#1049: verified request-review init before the prompt; two-control isolated home and deny-isolated write probe.
+READ_ONLY_POLICY_VERSION = 10  # #1049: verified request-review init before the prompt and two-control isolated-home verification.
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -334,14 +334,13 @@ def _user_deny_rules(path: Path) -> list[str]:
 
 
 def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (),
-                     shadowed: frozenset[str] = frozenset(), scratch: Path | None = None,
-                     user_settings_path: Path | None = None) -> str:
+                     shadowed: frozenset[str] = frozenset(), scratch: Path | None = None) -> str:
     """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
     agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
     rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
     permissions: dict[str, object] = {"allow": allow}
-    deny = list(_user_deny_rules(_user_settings_path() if user_settings_path is None else user_settings_path))
+    deny = list(_user_deny_rules(_user_settings_path()))
     if not writable:
         permissions["default"] = "deny"
         allow[:0] = _READ_ONLY_TOOLS
@@ -456,12 +455,10 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
-                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None,
-                      user_settings_path: Path | None = None) -> Path:
+                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
     content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else (),
-                               shadowed=shadowed_checks(workspace), scratch=scratch,
-                               user_settings_path=user_settings_path)
+                               shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
         if scratch is not None:

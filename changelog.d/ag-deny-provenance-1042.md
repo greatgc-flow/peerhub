@@ -1,1 +1,0 @@
-- `ag.read_only_tools` now runs its deny checks under an isolated agy home with ambient user deny rules cleared and verified absent for the probe target, bumping `READ_ONLY_POLICY_VERSION` to 10 so stale PASS rows are refused (#1042).
