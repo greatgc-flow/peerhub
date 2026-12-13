@@ -680,8 +680,8 @@ class CliRuntimeTarget:
                                   silence_timeout_s=self._silence_timeout_s,
                                   on_stdout=None if stream else parser.feed,
                                   on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None,
-                                  # #1043: a read-only prompt goes out only after agy's init shows the pinned mode
-                                  stdin_gate=FirstLineGate(ag.init_allows_prompt) if is_ag and stream and not self._writable else None)
+                                  # #1043/#1048: a stream prompt goes out only after agy's init shows the pinned mode
+                                  stdin_gate=FirstLineGate(ag.init_allows_prompt) if is_ag and stream else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:

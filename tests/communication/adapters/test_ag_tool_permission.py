@@ -43,7 +43,7 @@ def test_read_only_settings_pin_request_review(monkeypatch, session):
         for argv in (AgSpec().argv(None, None, "task", writable=writable, vendor_session_id=session),
                      AgSpec.stream_argv(None, None, writable=writable, vendor_session_id=session)):
             settings = json.loads(argv[argv.index("--settings") + 1])
-            assert settings.get("toolPermission") == (None if writable else "request-review")
+            assert settings.get("toolPermission") == "request-review"
 
 
 def test_pinned_refusal_is_delivered_with_its_denial():
@@ -64,8 +64,14 @@ def test_read_only_reply_is_withheld_without_the_verified_pin(stdout, shown):
         _deliver(stdout)
 
 
-def test_writable_turns_do_not_require_the_pin():
-    assert json.loads(_deliver(ALWAYS, writable=True))["response"].startswith("Ran `python -c")
+def test_writable_reply_is_withheld_without_the_verified_pin():
+    with pytest.raises(RuntimeTargetError, match=r"ag writable toolPermission not verified \(always-proceed, expected request-review\)"):
+        _deliver(ALWAYS, writable=True)
+
+
+def test_writable_pinned_turn_delivers_with_verified_init():
+    flat = json.loads(_deliver(_with_mode(ALWAYS, "request-review"), writable=True))
+    assert flat["response"].startswith("Ran `python -c")
 
 
 def test_read_only_argv_transport_is_refused_before_launch():
@@ -107,15 +113,16 @@ def test_a_silent_child_never_gets_the_prompt(tmp_path):
     assert proc.start().wait().stdin_state == "withheld" and not marker.exists()
 
 
+@pytest.mark.parametrize("writable", [False, True])
 @pytest.mark.parametrize("second", [{"permission_mode": "always-proceed"}, {}, {"permission_mode": "request-review"}])
-def test_a_second_init_is_rejected(second):
-    """#1043 review: a later init could contradict the verified first one; any duplicate init fails closed."""
+def test_a_second_init_is_rejected(second, writable):
+    """#1043/#1048 review: a later init could contradict the verified first one; any duplicate init fails closed."""
     lines = REFUSED.splitlines()
     duplicate = json.dumps({"event": "init", "conversation_id": json.loads(lines[0])["conversation_id"], "init": second})
     stdout = "\n".join([lines[0], duplicate, *lines[1:]]) + "\n"
     assert ag.terminal_result(stdout.encode())["tool_permission"] != "request-review"
     with pytest.raises(RuntimeTargetError, match=r"toolPermission not verified \(duplicate init"):
-        _deliver(stdout)
+        _deliver(stdout, writable=writable)
 
 
 def test_a_withheld_prompt_reports_the_unverified_mode():

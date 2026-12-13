@@ -1,0 +1,1 @@
+- Writable ag asks now also pin agy's `toolPermission` to `request-review` in per-ask settings and verify `init.permission_mode` on stream turns, preventing a user `always-proceed` from running out-of-grant commands (#1048).

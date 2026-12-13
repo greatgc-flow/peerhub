@@ -666,10 +666,13 @@ def test_11_short_parent_write_next_to_a_valid_success_stream(kit, bridge_h, mon
     assert kit.launches == 1
 
 
-@pytest.mark.parametrize("stdout,reason", [("", "no_output"), (_nd(_events()[:1]), "missing_result")])
-def test_12_eof_without_result_exit_0_is_uncertain(kit, bridge_h, stdout, reason):
+@pytest.mark.parametrize("stdout,expected_error", [
+    ("", "ag writable toolPermission not verified (missing, expected request-review); prompt not sent (exit 0); stderr: "),
+    (_nd(_events()[:1]), "ag stream incomplete (missing_result) (exit 0); stderr: "),
+], ids=["no_output", "missing_result"])
+def test_12_eof_without_result_exit_0_is_uncertain(kit, bridge_h, stdout, expected_error):
     result = _cycle(bridge_h, kit.replay(stdout))
-    assert (result.status, _error(result)) == ("uncertain", f"ag stream incomplete ({reason}) (exit 0); stderr: ")
+    assert (result.status, _error(result)) == ("uncertain", expected_error)
 
 
 def test_13_interrupted_is_uncertain_without_provider_limit(kit, bridge_h):
@@ -1260,8 +1263,8 @@ def test_d_g_an_unfinished_known_step_with_success_is_delivered(kit, bridge_h):
     assert _cycle(bridge_h, kit.replay(stream)).status == "delivered"
 
 
-@pytest.mark.parametrize("extra", [{"event": "future_event", "payload": {"secret": "sentinel"}}, _events()[0]],
-                         ids=["unknown_event_type", "second_init_same_id"])
+@pytest.mark.parametrize("extra", [{"event": "future_event", "payload": {"secret": "sentinel"}}],
+                         ids=["unknown_event_type"])
 def test_d_i_unknown_top_level_event_is_delivered_with_unknown_usage(kit, bridge_h, extra):
     # Decision D1 judges only the framing and the terminal; the validator's `unknown_event` is telemetry only (D3).
     stream = _with_steps(extra)
