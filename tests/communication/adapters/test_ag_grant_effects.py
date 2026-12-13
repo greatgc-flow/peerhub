@@ -70,11 +70,14 @@ def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
     drivers = git_filter_drivers(str(repo), env)
     assert drivers == ()
     assert git_submodule_names(str(repo), env) == ("module",)
+    (repo / ".gitmodules").unlink()  # Git then reads the tracked copy; the names must still be found
+    assert git_submodule_names(str(repo), env) == ("module",)
     env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers, git_submodule_names(str(repo), env)))
     status = _git(repo, "status", "--short", env=env)
-    assert (status.returncode, status.stdout) == (0, ""), status.stderr
-    unpinned = {**_ag_env(base), **read_only_check_env(env, str(tmp_path / "bt"), drivers)}  # negative control
-    assert _git(repo, "status", "--short", env=unpinned).stdout.strip() == "m module"
+    assert (status.returncode, status.stdout) == (0, " D .gitmodules\n"), status.stderr  # no submodule line
+    fresh = _ag_env(base)  # negative control: global suppression only, no per-submodule pin
+    unpinned = {**fresh, **read_only_check_env(fresh, str(tmp_path / "bt"), drivers)}
+    assert "m module" in _git(repo, "status", "--short", env=unpinned).stdout
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

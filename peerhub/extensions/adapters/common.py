@@ -94,7 +94,18 @@ def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ..
     would override the global suppression; None on failure."""
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     names: dict[str, None] = {}
-    for source in ([], ["-f", ".gitmodules"]):
+    for source in ([], ["-f", ".gitmodules"], ["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]):
+        if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
+            try:
+                present = subprocess.run(["git", "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,
+                                         capture_output=True, timeout=30, check=False,
+                                         stdin=subprocess.DEVNULL).returncode == 0
+            except FileNotFoundError:
+                return ()
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if not present:
+                continue
         try:
             done = subprocess.run(["git", "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
                                   cwd=workspace, env=probe_env, capture_output=True, timeout=30, check=False,
