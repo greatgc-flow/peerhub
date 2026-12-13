@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import ExitStack, closing, nullcontext
@@ -765,6 +767,96 @@ def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Pat
     snap = tree.snapshot()
     assert not snap["partial"]
     assert ".git/objects/pack/pack-overcap.pack" in snap["entries"]
+
+
+@pytest.fixture
+def packed_repo(repo: Path) -> tuple[workspace_changes.ReadOnlyWorkspace, Path, str]:
+    _git(repo, "repack", "-ad")
+    (pack,) = (repo / ".git" / "objects" / "pack").glob("*.pack")
+    pack.chmod(pack.stat().st_mode | stat.S_IWRITE)
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    return tree, pack, pack.relative_to(repo).as_posix()
+
+
+def test_read_only_workspace_detects_pack_rewrite_with_same_stat(packed_repo) -> None:
+    tree, pack, label = packed_repo
+    original = pack.stat()
+    before = tree.snapshot()
+    with pack.open("r+b") as handle:
+        handle.seek(-1, os.SEEK_END)
+        last_byte = handle.read(1)
+        handle.seek(-1, os.SEEK_END)
+        handle.write(bytes([last_byte[0] ^ 1]))
+    os.utime(pack, ns=(original.st_atime_ns, original.st_mtime_ns))
+    after = tree.snapshot()
+    current = pack.stat()
+    fields = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns")
+    assert all(getattr(original, field) == getattr(current, field) for field in fields)
+    assert not before["partial"] and not after["partial"]
+    changes = workspace_changes.changed_paths(before, after)
+    assert changes == {label: "modified"}, changes
+
+
+def test_read_only_workspace_marks_over_budget_pack_partial(packed_repo, monkeypatch) -> None:
+    tree, pack, label = packed_repo
+    before = tree.snapshot()
+    monkeypatch.setattr(workspace_changes, "MAX_TOTAL_PACK_HASH_BYTES", pack.stat().st_size - 1, raising=False)
+    after = tree.snapshot()
+    assert after["partial"], "over-budget pack did not mark the snapshot partial"
+    assert after["paths_complete"]
+    assert after["entries"][label][1:3] == (None, True)
+    assert workspace_changes.changed_paths(before, after) == {}
+
+
+def test_read_only_workspace_unchanged_pack_is_complete(packed_repo) -> None:
+    tree, _, _ = packed_repo
+    before, after = tree.snapshot(), tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {}
+
+
+@pytest.mark.parametrize("limit", ["none", "hash", "paths"])
+def test_read_only_snapshot_keeps_evidence_from_every_root(repo: Path, monkeypatch, limit: str) -> None:
+    from peerhub.extensions.ask import _WorkspaceEvidence
+
+    middle = repo.parent / "middle"
+    later = repo.parent / "later"
+    for root in (middle, later):
+        shutil.copytree(repo, root)
+    primary_tree, middle_tree, later_tree = (
+        workspace_changes.ReadOnlyWorkspace.discover(root) for root in (repo, middle, later)
+    )
+    assert primary_tree is not None and middle_tree is not None and later_tree is not None
+    trees = [primary_tree, middle_tree, later_tree]
+    evidence = _WorkspaceEvidence(None, None, SimpleNamespace(env={}), writable=False)
+    before = evidence._read_only_snapshot(trees, baseline=True)
+    assert not before["partial"]
+    (later / "kept.txt").write_text("later edit\n", encoding="utf-8")
+    if limit == "hash":
+        monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 16 * 1024)
+        (middle / "large.bin").write_bytes(b"x" * (32 * 1024))
+        (later / "removed.txt").unlink()
+    elif limit == "paths":
+        entry_count = len(middle_tree.snapshot()["entries"])
+        monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", entry_count)
+        for i in range(entry_count):
+            (middle / f"added-{i}").touch()
+
+    after = evidence._read_only_snapshot(trees)
+    assert after["partial"] == (limit != "none")
+    expected = {"kept.txt", "../add-dir-1/.", "../add-dir-2/kept.txt"}
+    assert not (missing := expected - after["entries"].keys()), missing
+    assert after.get("paths_complete", not after["partial"]) == (limit != "paths")
+    changes = workspace_changes.changed_paths(before, after)
+    assert changes["../add-dir-2/kept.txt"] == "modified"
+    if limit == "hash":
+        assert changes == {"../add-dir-1/large.bin": "added", "../add-dir-2/kept.txt": "modified",
+                           "../add-dir-2/removed.txt": "deleted"}
+    elif limit == "paths":
+        assert "deleted" not in changes.values()
+    else:
+        assert changes == {"../add-dir-2/kept.txt": "modified"}
 
 
 def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred_deletions(
