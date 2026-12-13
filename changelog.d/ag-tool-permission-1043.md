@@ -1,1 +1,0 @@
-- Read-only ag asks pin agy's `toolPermission` to `request-review` and send the prompt only after agy's init confirms it, so a user `always-proceed` can no longer run commands outside the grant; read-only asks now refuse the argv transport, and the `ag.read_only_tools` probe (policy 9) accepts agy 1.5.29's real refusal and must be rerun (#1043).
