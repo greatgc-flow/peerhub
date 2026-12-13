@@ -314,26 +314,19 @@ def _bounded_digest(path: Path, allowance: int, *, deadline: float | None = None
     return digest.hexdigest(), size
 
 
-def _pack_header_trailer_digest(path: Path, size: int, allowance: int, *, deadline: float) -> tuple[str | None, int]:
-    """Hash a Git pack's header and trailer within allowance/deadline without reading multi-GiB pack payloads."""
-    to_read = min(max(size, 0), 128)
-    if size < 0 or allowance < to_read or time.monotonic() >= deadline:
-        return None, 0
-    read_bytes = 0
+def _symlink_within_monitored_roots(
+    path: Path,
+    link_target: str,
+    monitored_roots: tuple[Path, ...],
+    ignored: Callable[[Path], bool] | None,
+) -> bool:
     try:
-        with path.open("rb") as handle:
-            head = handle.read(64)
-            read_bytes += len(head)
-            tail = b""
-            if size > 64:
-                handle.seek(max(64, size - 64))
-                tail = handle.read(64)
-                read_bytes += len(tail)
-    except OSError:
-        return None, read_bytes
-    if time.monotonic() >= deadline:
-        return None, read_bytes
-    return hashlib.sha256(b"pack-ht:" + head + b":" + tail).hexdigest(), read_bytes
+        dest = (path.parent / link_target).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if ignored is not None and ignored(dest):
+        return False
+    return any(dest.is_relative_to(root) for root in monitored_roots)
 
 
 def snapshot(workspace: str | Path) -> Snapshot | None:
@@ -545,6 +538,7 @@ class ReadOnlyWorkspace:
         venv_entries = 0
         budget = 0
         pack_budget = 0
+        monitored_roots = tuple(path for _, path in self.paths)
         partial = any((d / "objects" / "info" / "alternates").is_file() for d in self.git_dirs)
         paths_complete = True
 
@@ -597,8 +591,9 @@ class ReadOnlyWorkspace:
 
             count_entry(venv=bool(packages))
             if stat.S_ISLNK(mode):
-                entries[entry_path] = ("?", "link:" + os.readlink(path), False)
-                if not packages:
+                link_target = os.readlink(path)
+                entries[entry_path] = ("?", "link:" + link_target, False)
+                if not (packages and _symlink_within_monitored_roots(path, link_target, monitored_roots, self.ignored)):
                     partial = True  # a write through an alias can escape the inventory
                     paths_complete = False
             elif is_reparse:
@@ -608,10 +603,7 @@ class ReadOnlyWorkspace:
                 if path.parent in self.pack_dirs:
                     allowance = MAX_TOTAL_PACK_HASH_BYTES - pack_budget
                     digest = None
-                    if path.suffix.lower() == ".pack":
-                        digest, size = _pack_header_trailer_digest(path, info.st_size, allowance, deadline=deadline)
-                        pack_budget += size
-                    elif 0 <= info.st_size <= allowance:
+                    if 0 <= info.st_size <= allowance:
                         digest, size = _bounded_digest(path, allowance, deadline=deadline)
                         pack_budget += size
                     if digest is None:

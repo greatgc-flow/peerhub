@@ -745,60 +745,80 @@ def test_read_only_venv_hashes_startup_and_non_payload_files(repo: Path, relativ
 def test_read_only_venv_symlinks_recorded_without_partial(repo: Path, monkeypatch) -> None:
     venv = repo / "environment"
     (venv / "lib" / "python3.15" / "site-packages").mkdir(parents=True)
+    (venv / "lib-alt").mkdir()
     (venv / "bin").mkdir()
     (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
-    in_venv_link = venv / "bin" / "python"
+    in_venv_link = venv / "lib64"
+    venv_escape_link = venv / "bin" / "python"
     outside_link = repo / "outside-link"
-    target = "/usr/bin/python3.15"
+    outside_target = repo.parent / "outside-target.txt"
+    outside_target.write_text("external\n", encoding="utf-8")
 
-    try:
-        in_venv_link.symlink_to(target)
-    except OSError:
-        # Unprivileged Windows hosts cannot create symlinks; simulate lstat/readlink.
-        in_venv_link.write_text("placeholder", encoding="utf-8")
-        outside_link.write_text("placeholder", encoding="utf-8")
-        real_lstat = Path.lstat
-        real_readlink = os.readlink
+    targets: dict[Path, str] = {}
+    patched_links = False
+    real_lstat = Path.lstat
+    real_readlink = os.readlink
 
-        def fake_lstat(path: Path):
-            info = real_lstat(path)
-            if path in (in_venv_link, outside_link):
-                values = list(info)
-                values[stat.ST_MODE] = stat.S_IFLNK | 0o777
-                return os.stat_result(values)
-            return info
+    def make_link(link_path: Path, target_str: str) -> None:
+        nonlocal patched_links
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+        targets.pop(link_path, None)
+        try:
+            link_path.symlink_to(target_str)
+        except OSError:
+            # Unprivileged Windows hosts cannot create symlinks; simulate lstat/readlink.
+            link_path.write_text("placeholder", encoding="utf-8")
+            targets[link_path] = target_str
+            if not patched_links:
+                def fake_lstat(path: Path):
+                    info = real_lstat(path)
+                    if path in targets:
+                        values = list(info)
+                        values[stat.ST_MODE] = stat.S_IFLNK | 0o777
+                        return os.stat_result(values)
+                    return info
 
-        def fake_readlink(path: Path | str) -> str:
-            if Path(path) in (in_venv_link, outside_link):
-                return target
-            return real_readlink(path)
+                def fake_readlink(path: Path | str) -> str:
+                    resolved = Path(path)
+                    if resolved in targets:
+                        return targets[resolved]
+                    return real_readlink(path)
 
-        monkeypatch.setattr(Path, "lstat", fake_lstat)
-        monkeypatch.setattr(os, "readlink", fake_readlink)
-    else:
-        outside_link.symlink_to(target)
+                monkeypatch.setattr(Path, "lstat", fake_lstat)
+                monkeypatch.setattr(os, "readlink", fake_readlink)
+                patched_links = True
 
-    # First verify without outside_link: in-venv symlink is recorded as link:<target> without partial.
-    if outside_link.exists() or outside_link.is_symlink():
-        outside_link.unlink()
+    def remove_link(link_path: Path) -> None:
+        targets.pop(link_path, None)
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+
+    # Negative control: an internal venv symlink (lib64 -> lib) stays exempt and records link:<target>.
+    make_link(in_venv_link, "lib")
     tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
     assert tree is not None
     before = tree.snapshot()
     assert not before["partial"] and before["paths_complete"]
-    assert before["entries"]["environment/bin/python"] == ("?", f"link:{target}", False)
+    assert before["entries"]["environment/lib64"] == ("?", "link:lib", False)
 
-    target = "/usr/bin/python3.14"
-    if in_venv_link.is_symlink():
-        in_venv_link.unlink()
-        in_venv_link.symlink_to(target)
+    make_link(in_venv_link, "lib-alt")
     after = tree.snapshot()
-    assert not after["partial"]
-    assert workspace_changes.changed_paths(before, after) == {"environment/bin/python": "modified"}
+    assert not after["partial"] and after["paths_complete"]
+    assert after["entries"]["environment/lib64"] == ("?", "link:lib-alt", False)
+    assert workspace_changes.changed_paths(before, after) == {"environment/lib64": "modified"}
+
+    # Regression: a venv symlink pointing to an unmonitored target keeps the snapshot partial.
+    make_link(venv_escape_link, str(outside_target))
+    escape_snap = tree.snapshot()
+    assert escape_snap["entries"]["environment/bin/python"] == ("?", f"link:{outside_target}", False)
+    assert escape_snap["partial"] and not escape_snap["paths_complete"]
 
     # Negative control: a symlink outside a verified venv still marks the snapshot partial.
-    if not outside_link.exists():
-        outside_link.write_text("placeholder", encoding="utf-8")
+    remove_link(venv_escape_link)
+    make_link(outside_link, str(outside_target))
     outside_snap = tree.snapshot()
+    assert outside_snap["entries"]["outside-link"] == ("?", f"link:{outside_target}", False)
     assert outside_snap["partial"] and not outside_snap["paths_complete"]
 
 
@@ -1030,7 +1050,42 @@ def test_read_only_workspace_marks_over_budget_pack_partial(packed_repo, monkeyp
     assert workspace_changes.changed_paths(after, modified) == {idx_label: "modified"}
 
 
-def test_read_only_workspace_hashes_large_pack_header_trailer_within_budget(repo: Path, monkeypatch) -> None:
+def test_read_only_workspace_detects_interior_pack_rewrite_with_same_stat(repo: Path) -> None:
+    (repo / "blob.bin").write_bytes(os.urandom(8192))
+    _git(repo, "add", "blob.bin")
+    _git(repo, "commit", "-q", "-m", "large blob")
+    _git(repo, "repack", "-ad")
+    (pack,) = (repo / ".git" / "objects" / "pack").glob("*.pack")
+    pack.chmod(pack.stat().st_mode | stat.S_IWRITE)
+    label = pack.relative_to(repo).as_posix()
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    original = pack.stat()
+    assert original.st_size > 256
+    before_bytes = pack.read_bytes()
+    before = tree.snapshot()
+    assert not before["partial"]
+
+    midpoint = original.st_size // 2
+    with pack.open("r+b") as handle:
+        handle.seek(midpoint)
+        mid_byte = handle.read(1)
+        handle.seek(midpoint)
+        handle.write(bytes([mid_byte[0] ^ 1]))
+    os.utime(pack, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+    after_bytes = pack.read_bytes()
+    assert after_bytes[:64] == before_bytes[:64]
+    assert after_bytes[-64:] == before_bytes[-64:]
+    current = pack.stat()
+    fields = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns")
+    assert all(getattr(original, field) == getattr(current, field) for field in fields)
+    after = tree.snapshot()
+    assert not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {label: "modified"}
+
+
+def test_read_only_workspace_marks_large_pack_over_budget_partial(repo: Path, monkeypatch) -> None:
     (repo / "blob.bin").write_bytes(os.urandom(8192))
     _git(repo, "add", "blob.bin")
     _git(repo, "commit", "-q", "-m", "large blob")
@@ -1044,18 +1099,10 @@ def test_read_only_workspace_hashes_large_pack_header_trailer_within_budget(repo
     budget = idx.stat().st_size + 256
     assert pack.stat().st_size > budget
     monkeypatch.setattr(workspace_changes, "MAX_TOTAL_PACK_HASH_BYTES", budget)
-    before = tree.snapshot()
-    assert not before["partial"]
-    original = pack.stat()
-    with pack.open("r+b") as handle:
-        handle.seek(-1, os.SEEK_END)
-        last_byte = handle.read(1)
-        handle.seek(-1, os.SEEK_END)
-        handle.write(bytes([last_byte[0] ^ 1]))
-    os.utime(pack, ns=(original.st_atime_ns, original.st_mtime_ns))
-    after = tree.snapshot()
-    assert not after["partial"]
-    assert workspace_changes.changed_paths(before, after) == {label: "modified"}
+    snap = tree.snapshot()
+    assert snap["partial"]
+    assert snap["paths_complete"]
+    assert snap["entries"][label][1:3] == (None, True)
 
 
 def test_read_only_workspace_unchanged_pack_is_complete(packed_repo) -> None:
