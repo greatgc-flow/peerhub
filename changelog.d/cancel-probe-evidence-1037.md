@@ -1,1 +1,0 @@
-- Persist read-only probe workspace evidence on `cancelled_before_invoke` and restore it on ask replay (#1037).
