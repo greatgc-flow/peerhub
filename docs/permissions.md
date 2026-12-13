@@ -58,7 +58,7 @@ Windows normally removes it after the ask, once its job object is empty.
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled; always `--ignore-rules` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and pytest grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -118,7 +118,7 @@ loads and written outside the workspace, under `python -I -S`, so checkout edits
 snapshot would land inside the workspace or an added directory (TEMP inside them), PeerHub refuses the launch. Without a
 known workspace there is no gate and no Bash grant. `python -m pytest` and `python -m pyright` are denied while the
 workspace holds a namesake (`pytest.py`, `pytest/`, `_pytest`, `pyright.py`, any module suffix, any case), since `-m`
-would run it; agy rules cannot see files, so ag drops those check rules at launch when a namesake exists. Writable asks add `python -m <workspace package>` and
+would run it; agy rules cannot see files, so ag grants `python -I -B -m pytest` and `python -I -B -m pyright` (Python `-I` / isolated mode keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables such as `PYTHONPATH` and `PYTHONDONTWRITEBYTECODE`, so `-B` is passed explicitly to prevent `__pycache__` writes) and also drops those check rules at launch when a namesake exists. Writable asks add `python -m <workspace package>` and
 `python <relative path>.py`: the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
 extension or bytecode module, no link, junction or hard link, all inside the workspace), requires the package to still
 exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set
@@ -233,7 +233,7 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 ### Ag command grants
 
 Both ag modes pass one `--settings` payload with anchored `command(regex:...)` allow rules for
-`rg`, `git status|diff|log|show|ls-files`, `python -m pytest` and `gh` read: `gh issue|pr|run view|list` and
+`rg`, `git status|diff|log|show|ls-files`, `python -I -B -m pytest` and `gh` read: `gh issue|pr|run view|list` and
 `gh pr diff|checks` (#676). `gh` takes only a number, `--comments`, `--log`, `--log-failed`, `--name-only`, `--patch`,
 `--required`, `--no-color`, `-c`, `--repo|-R OWNER/NAME`, `--state|-s`, `--limit|-L N` and `--json FIELD` (a quoted
 comma list of field names is allowed). Read-only pytest takes only the common closed option set above; writable
@@ -245,7 +245,7 @@ and `pol` are denied too. Git revision expressions such as `main..CON` are not c
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -m pyright` and `python <relative>.py` (#676). Script paths use letters, digits and `_` per segment and
+`python -I -B -m pyright` and `python <relative>.py` (#676, #1080; `-I` keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables so a workspace namesake created at launch or during the turn is never imported, and `-B` prevents `__pycache__` writes). Script paths use letters, digits and `_` per segment and
 exclude device names. Script arguments are bare relative words. ag omits `python -m <workspace package>[.sub]*`
 because agy's launch-time regex rules cannot validate Python's module resolution at execution
 ([#1007](https://github.com/greatgc-flow/peerhub/issues/1007)). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,

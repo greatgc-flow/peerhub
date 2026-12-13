@@ -1,0 +1,1 @@
+- Resolve the repository root with `git rev-parse --show-toplevel` in `git_submodule_names` (stripping only Git's trailing LF on POSIX so root names ending in CR are preserved) so read-only asks from a subdirectory workspace still pin off unstaged `.gitmodules` submodule entries, and fail closed on root probe errors, filesystem errors, or linked `.gitmodules` files (#1084).

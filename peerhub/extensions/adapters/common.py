@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -90,11 +92,44 @@ _SUBMODULE_KEYS = re.compile(r"^submodule\.(.+)\.(path|url|ignore)$", re.IGNOREC
 
 
 def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
-    """#1038: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
+    """#1038/#1084: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
     would override the global suppression; None on failure."""
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workspace, env=probe_env,
+                             capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return ()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sources: list[list[str]] = [[]]
+    if top.returncode == 0:
+        raw_root = top.stdout.decode("utf-8", "surrogateescape")
+        if sys.platform == "win32":
+            root = raw_root[:-2] if raw_root.endswith("\r\n") else (raw_root[:-1] if raw_root.endswith("\n") else raw_root)
+        else:
+            root = raw_root[:-1] if raw_root.endswith("\n") else raw_root
+        if not root:
+            return None
+        gitmodules = Path(root) / ".gitmodules"
+        try:
+            st = gitmodules.lstat()
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            return None
+        if st is not None:
+            is_reparse = bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+            if stat.S_ISLNK(st.st_mode) or is_reparse or not stat.S_ISREG(st.st_mode):
+                return None
+            sources.append(["-f", str(gitmodules)])
+    elif top.returncode == 128 and b"not a git repository" in top.stderr.lower():
+        return ()
+    else:
+        return None
+    sources.extend((["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]))
     names: dict[str, None] = {}
-    for source in ([], ["-f", ".gitmodules"], ["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]):
+    for source in sources:
         if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
             try:
                 present = subprocess.run(["git", "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,

@@ -79,6 +79,154 @@ def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
     assert "m module" in _git(repo, "status", "--short", env=unpinned).stdout
 
 
+def test_read_only_git_status_ignores_unstaged_gitmodules_submodule_from_subdir(tmp_path):
+    """#1084: a subdirectory workspace still reads the repository root's unstaged `.gitmodules`."""
+    base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    repo, child = tmp_path / "repo", tmp_path / "child"
+
+    def git(work: Path, *args: str) -> str:
+        result = _git(work, *args, env=base)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    for work in (repo, child):
+        work.mkdir()
+        git(work, "init", "-q")
+    (child / "tracked.txt").write_bytes(b"original\n")
+    git(child, "add", "tracked.txt")
+    git(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", child.as_posix(), "module")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    (repo / "module" / "tracked.txt").write_bytes(b"changed contents\n")
+    (repo / ".gitmodules").write_text(
+        f'[submodule "renamed"]\n\tpath = module\n\turl = {child.as_posix()}\n\tignore = none\n',
+        encoding="utf-8",
+    )
+    sub = repo / "sub"
+    sub.mkdir()
+
+    env = _ag_env(base)
+    drivers = git_filter_drivers(str(sub), env)
+    assert drivers == ()
+    submodules = git_submodule_names(str(sub), env)
+    assert submodules is not None and "renamed" in submodules
+    env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers, submodules))
+    status = _git(sub, "status", "--short", env=env)
+    assert (status.returncode, status.stdout) == (0, " M ../.gitmodules\n"), status.stderr
+
+    fresh = _ag_env(base)  # negative control: without pinning `renamed`, `git status` inspects the submodule
+    unpinned = {**fresh, **read_only_check_env(fresh, str(tmp_path / "bt"), drivers, ("module",))}
+    assert "m ../module" in _git(sub, "status", "--short", env=unpinned).stdout
+
+
+@pytest.mark.parametrize(("returncode", "stdout", "stderr", "expected"), [
+    (128, b"", b"fatal: unsafe repository\n", None),
+    (0, b"\n", b"", None),
+    (0, b"", b"", None),
+    (128, b"", b"fatal: not a git repository (or any of the parent directories): .git\n", ()),
+], ids=["failed-probe", "newline-only-root", "empty-root", "not-a-git-repo"])
+def test_git_submodule_names_root_probe_status(monkeypatch, returncode, stdout, stderr, expected):
+    """#1084: failed or empty root probes fail closed (None); confirmed non-git directories return ()."""
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_submodule_names(str(Path(__file__).parent), {}) is expected
+
+
+def test_git_submodule_names_fails_closed_on_link_and_access_error(monkeypatch, tmp_path):
+    """#1084: linked or unreadable root `.gitmodules` fails closed; confirmed absence returns ()."""
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    gitmodules = repo / ".gitmodules"
+
+    def fake_run(argv, **kwargs):
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, f"{repo}\n".encode("utf-8"), b"")
+        if argv[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return subprocess.CompletedProcess(argv, 1, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # 1. Genuinely absent `.gitmodules` -> confirmed absence, returns ()
+    assert git_submodule_names(str(repo), {}) == ()
+
+    # 2. Access denied on `.gitmodules` -> fails closed (None)
+    orig_lstat = Path.lstat
+
+    def deny_lstat(self):
+        if self == gitmodules:
+            raise PermissionError("access denied")
+        return orig_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_lstat)
+    assert git_submodule_names(str(repo), {}) is None
+
+    # 3. Linked `.gitmodules` (symlink or reparse point) -> fails closed (None)
+    def link_lstat(self):
+        if self == gitmodules:
+            return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=0)
+        return orig_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", link_lstat)
+    assert git_submodule_names(str(repo), {}) is None
+
+
+def test_git_submodule_names_trims_only_lf_on_posix(monkeypatch, tmp_path):
+    """#1084: on POSIX, strip only Git's trailing LF so a root ending in CR is not truncated."""
+    from peerhub.extensions.adapters import common as common_module
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dummy = tmp_path / "gitmodules_file"
+    dummy.write_text("", encoding="utf-8")
+    seen_args: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, f"{repo}\r\n".encode("utf-8"), b"")
+        if argv[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        if argv[:2] == ["git", "config"]:
+            seen_args.append(argv)
+            if "-f" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"submodule.cr_mod.path\0", b"")
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return subprocess.CompletedProcess(argv, 1, b"", b"")
+
+    orig_lstat = Path.lstat
+
+    def fake_lstat(self):
+        if self == Path(f"{repo}\r") / ".gitmodules":
+            return orig_lstat(dummy)
+        return orig_lstat(self)
+
+    monkeypatch.setattr(common_module.sys, "platform", "linux")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    assert git_submodule_names(str(repo), {}) == ("cr_mod",)
+    assert any(f"{repo}\r" in arg for argv in seen_args for arg in argv)
+
+
+def test_git_submodule_names_reads_gitmodules_at_reported_root(tmp_path):
+    """#1084: read .gitmodules at Git's reported root, including a trailing CR in POSIX root names."""
+    repo = tmp_path / ("repo with spaces" if sys.platform == "win32" else "repo\r")
+    repo.mkdir()
+    base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    assert _git(repo, "init", "-q", env=base).returncode == 0
+    (repo / ".gitmodules").write_text(
+        '[submodule "cr_mod"]\n\tpath = cr_mod\n\turl = https://example.invalid/cr_mod.git\n',
+        encoding="utf-8",
+    )
+    assert git_submodule_names(str(repo), _ag_env(base)) == ("cr_mod",)
+
+
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], repo, env)
 

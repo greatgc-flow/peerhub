@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1357,8 +1358,8 @@ def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool,
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
-    ("python -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
-    ("python -m pyright", False, "outside the read-only grant"),
+    ("python -I -B -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
+    ("python -I -B -m pyright", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
@@ -1527,7 +1528,7 @@ def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, s
     scratch_prefix = f"TOOLS: Writable scratch directory: {scratch_path}."
     assert initial_prompt.startswith(scratch_prefix) and prompt.startswith(scratch_prefix)
     assert initial_prompt.endswith("original task") and not prompt.endswith("original task")
-    assert "Approval is unavailable" in prompt and "python -m pytest" in prompt and "git status" in prompt
+    assert "Approval is unavailable" in prompt and "python -I -B -m pytest" in prompt and "git status" in prompt
     assert ("gh issue view 1" if stream else ag.COMMAND_DENIAL_UNKNOWN) in prompt
     payload = events[-1][1]
     assert (payload["response"], payload["denied_actions"]) == (answer, ["command", "read_file"])
@@ -1737,3 +1738,72 @@ def test_resumed_prompt_is_withheld_on_init_session_mismatch(kit, monkeypatch, w
     with pytest.raises(RuntimeTargetError, match=r"init session mismatch; prompt not sent"):
         _drain(target, "hello")
     assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)
+
+
+def test_ag_granted_pytest_ignores_workspace_namesake(tmp_path):
+    """#1080: ag grants `python -I -B -m pytest` and `python -I -B -m pyright` (isolated mode, no bytecode), so a
+    workspace namesake created after settings generation is never imported and no `__pycache__` is written."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    # Settings are generated before any namesake exists in the workspace.
+    rules = json.loads(ag._permission_json(writable=True, web=False))["permissions"]["allow"]
+    patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
+    for ungranted in ("python -m pytest --version", "python -P -m pytest --version", "python -P -m pyright --version",
+                      "python -I -m pytest --version", "python -I -m pyright --version"):
+        assert not any(pattern.fullmatch(ungranted) for pattern in patterns), ungranted
+
+    parent_env = {**os.environ, "PYTHONPATH": str(workspace)}
+    child_env = {**parent_env, **ag.AgSpec().launch_env_for(parent_env)}
+
+    for operand in ("pytest", "pyright"):
+        assert any(pattern.fullmatch(f"python -I -B -m {operand} --version") for pattern in patterns), operand
+        marker = workspace / f"imported_{operand}.txt"
+        (workspace / f"{operand}.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).write_text('shadowed', encoding='utf-8')\n"
+            f"raise RuntimeError('workspace {operand}.py imported')\n",
+            encoding="utf-8",
+        )
+
+        # Positive control: `-I` ignores cwd and PYTHONPATH, so it runs the installed module.
+        granted = subprocess.run([sys.executable, "-I", "-B", "-m", operand, "--version"],
+                                 cwd=workspace, env=child_env, capture_output=True, text=True)
+        assert granted.returncode == 0, granted.stderr
+        assert not marker.exists()
+
+        # Negative control: `-P` still honors PYTHONPATH, so it would import the workspace namesake.
+        if operand == "pytest":
+            with_p = subprocess.run([sys.executable, "-P", "-m", operand, "--version"],
+                                    cwd=workspace, env=child_env, capture_output=True, text=True)
+            assert with_p.returncode != 0
+            assert marker.exists()
+
+    # Bytecode check: `-I` ignores PYTHONDONTWRITEBYTECODE=1, so `-B` is required to write no __pycache__.
+    cache_ws = tmp_path / "cache_ws"
+    cache_ws.mkdir()
+    (cache_ws / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (cache_ws / "test_sample.py").write_text("import helper\ndef test_ok():\n    assert helper.VALUE == 1\n",
+                                            encoding="utf-8")
+    ro_env = {**child_env, **ag.common.read_only_check_env(child_env, str(tmp_path / "bt"), (), ())}
+    no_cache = subprocess.run(
+        [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"],
+        cwd=cache_ws, env=ro_env, capture_output=True, text=True,
+    )
+    assert no_cache.returncode == 0, no_cache.stdout + no_cache.stderr
+    assert not (cache_ws / "__pycache__").exists()
+
+    without_b = subprocess.run(
+        [sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"],
+        cwd=cache_ws, env=ro_env, capture_output=True, text=True,
+    )
+    assert without_b.returncode == 0, without_b.stdout + without_b.stderr
+    assert (cache_ws / "__pycache__").exists()
+
+    # Project import check: `python -I -B -m pytest` still imports peerhub via pyproject.toml pythonpath.
+    repo_root = Path(__file__).resolve().parents[3]
+    project = subprocess.run(
+        [sys.executable, "-I", "-B", "-m", "pytest", "-q", "tests/communication/package/test_tool_routing.py"],
+        cwd=repo_root, capture_output=True, text=True,
+    )
+    assert project.returncode == 0, project.stdout + project.stderr
