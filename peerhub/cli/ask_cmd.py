@@ -608,7 +608,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not args.json and (checkpoint if compact else not (summary and checkpoint)):
+        if not json_output and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
     def show_output(text: str) -> None:
