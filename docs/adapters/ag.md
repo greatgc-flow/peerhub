@@ -3,7 +3,7 @@
 ## Current contract
 
 - Executable: `agy.exe` ([observed version](../../peerhub/config_data/model-defaults.toml))
-- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, it is passed with `-p` (writable asks only; read-only asks refuse argv, #1043)
+- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, the ask is refused before launch, because only the stream `init` event shows the pinned `toolPermission` (#1043, #1048)
 - Output: stream-json events on the stdin transport (the terminal `result.response` is the canonical text); flat JSON (`response`) on the argv transport
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
