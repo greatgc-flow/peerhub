@@ -1,0 +1,1 @@
+- Inventory virtualenvs under the Git root with a separate entry limit during read-only workspace checks. Compare file metadata and hash startup files, including `pyvenv.cfg` and `.pth` files. A virtualenv outside the monitored roots is outside the inventory.

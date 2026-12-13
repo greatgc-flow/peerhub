@@ -660,6 +660,87 @@ def test_read_only_workspace_reports_sibling_path_from_subdirectory(repo: Path) 
     assert result["files"] == [{"path": "kept.txt", "change": "modified"}]
 
 
+def test_read_only_workspace_reports_repo_root_conftest_from_subdirectory(repo: Path) -> None:
+    lane = repo / "lane"
+    lane.mkdir()
+    conftest = repo / "conftest.py"
+    conftest.write_text("value = 1\n", encoding="utf-8")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(lane)
+    assert tree is not None
+    before = tree.snapshot()
+    assert workspace_changes.changed_paths(before, tree.snapshot()) == {}
+    conftest.write_text("value = 2\n", encoding="utf-8")
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {"conftest.py": "modified"}
+
+
+@pytest.mark.parametrize("limit", ["ordinary", "venv", "neither"])
+def test_read_only_venv_entry_budget_and_ag_preflight(repo: Path, monkeypatch, limit: str) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    clean = tree.snapshot()
+    assert not clean["partial"]
+    ordinary_cap = len(clean["entries"])
+    monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", ordinary_cap)
+    packages = repo / "environment" / "Lib" / "site-packages"
+    packages.mkdir(parents=True)
+    for i in range(ordinary_cap + 1):
+        (packages / f"pkg{i}.py").write_text("# package\n", encoding="utf-8")
+    if limit != "ordinary":
+        (repo / "environment" / "pyvenv.cfg").write_text("home = python\n", encoding="utf-8")
+    if limit == "venv":
+        monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 2 * ordinary_cap + 10)
+        monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_VENV_ENTRIES", ordinary_cap, raising=False)
+
+    snapshot = tree.snapshot()
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    target = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    bridge = SimpleNamespace(claims=SimpleNamespace(db_path=str(repo.parent / "core.db")))
+    collector = ask_mod._WorkspaceEvidence(bridge, None, target, writable=False)
+    if limit == "neither":
+        collector.begin("delivery", 1)
+        assert target.workspace_contain_tree
+        assert not snapshot["partial"] and snapshot["paths_complete"]
+        unchanged = tree.snapshot()
+        assert not unchanged["partial"] and workspace_changes.changed_paths(snapshot, unchanged) == {}
+        added = packages / "added.py"
+        added.write_text("# added\n", encoding="utf-8")
+        after = tree.snapshot()
+        assert not after["partial"]
+        assert workspace_changes.changed_paths(snapshot, after)[added.relative_to(repo).as_posix()] == "added"
+    else:
+        with pytest.raises(PrespawnError, match="baseline exceeds its limits"):
+            collector.begin("delivery", 1)
+        assert snapshot["partial"] and not snapshot["paths_complete"]
+
+
+@pytest.mark.parametrize("relative_path", [
+    "pyvenv.cfg", "Lib/site-packages/start.pth", "Lib/site-packages/sitecustomize.py",
+    "Lib/site-packages/usercustomize.py", "Scripts/python.exe", "bin/python", ".git/config",
+])
+def test_read_only_venv_at_git_root_hashes_startup_files(repo: Path, relative_path: str) -> None:
+    config = repo / "pyvenv.cfg"
+    config.write_bytes(b"home = python\n")
+    path = repo / relative_path
+    if path != config and relative_path != ".git/config":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"before\n")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    original = path.stat()
+    data = path.read_bytes()
+    path.write_bytes(data.replace(data[:1], b"#", 1))
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {relative_path: "modified"}
+
+
 def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) -> None:
     linked = repo.parent / "linked"
     _git(repo, "worktree", "add", "-qb", "linked", str(linked))

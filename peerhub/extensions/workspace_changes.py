@@ -27,6 +27,7 @@ from peerhub.core.text import clean_text
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
 MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
 MAX_READ_ONLY_ENTRIES = 10_000  # the read-only inventory includes clean paths and directories
+MAX_READ_ONLY_VENV_ENTRIES = 200_000  # shared by detected virtualenvs in one workspace snapshot
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
 MAX_TOTAL_PACK_HASH_BYTES = 1024 * 1024 * 1024  # separate per-snapshot budget for objects/pack
@@ -405,6 +406,7 @@ class ReadOnlyWorkspace:
     ignored: Callable[[Path], bool] | None = None
     ref_parents: frozenset[Path] = frozenset()
     verify_head: Callable[[], bool] | None = None
+    git_dirs: frozenset[Path] = frozenset()
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -446,7 +448,8 @@ class ReadOnlyWorkspace:
         def verify_head() -> bool:
             return _head_ref_chain(ws, git_dir, common_dir) == head_chain
 
-        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents, verify_head)
+        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents, verify_head,
+                   git_dirs=frozenset({git_dir, common_dir}))
 
     def baseline_snapshot(self) -> Snapshot:
         current = self.snapshot()
@@ -457,21 +460,50 @@ class ReadOnlyWorkspace:
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
         entries: dict[str, Entry] = {}
+        regular_entries = 0
+        venv_entries = 0
         budget = 0
         pack_budget = 0
         partial = False
         paths_complete = True
 
-        def visit(path: Path, label: str, *, own_git_dir: bool) -> None:
-            nonlocal budget, pack_budget, partial, paths_complete
-            if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
+        def visit(path: Path, label: str, *, own_git_dir: bool, inside_git: bool = False,
+                  venv: Path | None = None) -> None:
+            nonlocal regular_entries, venv_entries, budget, pack_budget, partial, paths_complete
+            if time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
             if not own_git_dir and self.ignored is not None and self.ignored(path):
                 return
             info = path.lstat()
             entry_path = label or "."
             mode = info.st_mode
+            is_directory = stat.S_ISDIR(mode)
             is_reparse = bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            record_directory = own_git_dir or path not in self.ref_parents
+            # Preserve Git metadata coverage when the repository root itself is a virtualenv.
+            inside_git = inside_git or path in self.git_dirs
+            if inside_git:
+                venv = None
+            elif is_directory and not is_reparse:
+                try:
+                    marker = (path / "pyvenv.cfg").lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if stat.S_ISREG(marker.st_mode):
+                        venv = path
+            if venv is None:
+                if regular_entries >= MAX_READ_ONLY_ENTRIES:
+                    raise TimeoutError("read-only workspace entry limit")
+                if not is_directory or record_directory:
+                    regular_entries += 1
+            else:
+                if venv_entries >= MAX_READ_ONLY_VENV_ENTRIES:
+                    raise TimeoutError("read-only virtualenv entry limit")
+                venv_entries += 1
+            fingerprint = f"{mode}:{info.st_dev}:{info.st_ino}"
+            if venv is not None:
+                fingerprint += f":{info.st_size}:{info.st_mtime_ns}"
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
@@ -479,13 +511,13 @@ class ReadOnlyWorkspace:
             elif is_reparse:
                 partial = True
                 paths_complete = False
-            elif stat.S_ISDIR(mode):
-                if own_git_dir or path not in self.ref_parents:
-                    entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
+            elif is_directory:
+                if record_directory:
+                    entries[entry_path] = ("?", fingerprint, False)
                 with os.scandir(path) as children:
                     for child in children:
                         visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
-                              own_git_dir=own_git_dir)
+                              own_git_dir=own_git_dir, inside_git=inside_git, venv=venv)
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
                     allowance = MAX_TOTAL_PACK_HASH_BYTES - pack_budget
@@ -501,17 +533,23 @@ class ReadOnlyWorkspace:
                         digest is None,
                         f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
                     )
+                elif venv is not None and (
+                    path.name.lower() not in {"pyvenv.cfg", "sitecustomize.py", "usercustomize.py"}
+                    and path.suffix.lower() != ".pth"
+                    and not (path.parent.parent == venv and path.parent.name.lower() in {"scripts", "bin"})
+                ):
+                    entries[entry_path] = ("?", fingerprint, False)
                 else:
                     allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
                     digest = None
                     if 0 <= info.st_size <= allowance:
-                        digest, size = _bounded_digest(path, allowance)
+                        digest, size = _bounded_digest(path, allowance, deadline=deadline if venv is not None else None)
                         budget += size
                     if digest is None:
                         partial = True
                     entries[entry_path] = (
                         "?",
-                        f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{digest}",
+                        f"{fingerprint}:{info.st_mtime_ns}:{digest}" if venv is None else f"{fingerprint}:{digest}",
                         digest is None,
                     )
             else:
