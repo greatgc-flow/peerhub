@@ -337,16 +337,18 @@ their nullable `session` objects. The sibling `leads_read` reports `read`,
 the number of Claude folders looked in. A caller entry needs a session ID to
 join to a discovered Claude session.
 
-Each workspace may set its own `CLAUDE_CONFIG_DIR`. Every validated
-`peerhub ask`, `batch` or `run` records its Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) in
+Each workspace may set its own `CLAUDE_CONFIG_DIR`. Every completed
+`peerhub ask` (each batch ask too, never a dry run) records the real path of its
+Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) in
 `lead-dirs.json` under `PEERHUB_CONFIG_HOME` (default `~/.peerhub/config`). The
 file holds only each folder's path and last-seen time. A folder enters it only
 with a real `sessions` folder, and the file keeps the newest 32 such folders.
 The file is replaced atomically, rewritten at most hourly per folder, and pruned
-of folders that are gone or have lost `sessions`. Monitor, diag, review and
-rejected commands write nothing. The file is staged under a new random name.
-Only a plain local absolute path is admitted, never a UNC, device or `//?/`
-path or one with `.` or `..` parts; on POSIX a registry that is not owned by
+of folders that are gone or have lost `sessions`. Every other command, and an
+ask that fails or is rejected, writes nothing. The file is staged under a new random name.
+Only a plain local absolute path that is its own real path is admitted:
+never a UNC, device or `//?/` path, a network drive, `.` or `..` parts, or a
+link or junction anywhere in the path; on POSIX a registry that is not owned by
 the user or is group- or world-writable is ignored. LEADS reads its own folder,
 then `PEERHUB_LEAD_DIRS`, then the registered folders, newest first. So a monitor
 in one workspace finds the leads of every workspace where an ask has run. A

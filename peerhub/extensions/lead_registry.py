@@ -10,6 +10,7 @@ import json
 import math
 import os
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Mapping
@@ -39,18 +40,32 @@ def _admissible(path: str) -> bool:
             and not path.replace("\\", "/").startswith("//") and os.path.normpath(path) == path)
 
 
+def _remote_drive(path: str) -> bool:
+    """Windows: the path's drive is a network (mapped) drive, asked without touching the path itself."""
+    if sys.platform != "win32":
+        return False
+    drive = os.path.splitdrive(path)[0]
+    if not drive:
+        return False
+    import ctypes
+    return int(ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")) == 4  # DRIVE_REMOTE
+
+
 def has_sessions(folder: str) -> bool:
-    """A real folder with a real `sessions` folder below it (no link or junction at either level)."""
+    """A real folder with a real `sessions` folder below it, named by its own real path: no link or junction anywhere
+    in the path (so a retargeted ancestor never redirects a registered entry) and never a network drive."""
     if not _admissible(folder):
         return False
     try:
+        if _remote_drive(folder):
+            return False
         for path in (folder, os.path.join(folder, "sessions")):
             info = os.lstat(path)
             if not stat.S_ISDIR(info.st_mode) or _is_link(path, info):
                 return False
+        return os.path.normcase(os.path.realpath(folder)) == os.path.normcase(folder)
     except (OSError, ValueError):
         return False
-    return True
 
 
 def _is_link(path: str, info: os.stat_result) -> bool:
@@ -111,6 +126,9 @@ def record(env: Mapping[str, str], *, now: float | None = None) -> bool:
     """Remember the current Claude folder; True when the file was written. Never raises."""
     try:
         folder = current_dir(env)
+        if not _admissible(folder) or _remote_drive(folder):
+            return False
+        folder = os.path.realpath(folder)  # stored by its real path: a later retargeted link in the spelling is moot
         if not has_sessions(folder):
             return False
         at = time.time() if now is None else now

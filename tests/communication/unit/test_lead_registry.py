@@ -9,6 +9,7 @@ import pytest
 
 from peerhub.extensions import lead_registry as lr
 from peerhub.extensions.lead_registry import record as real_record  # bound before the autouse fixture patches it
+from peerhub.extensions.lead_sessions import lead_dirs as real_lead_dirs  # likewise
 
 NOW = 1_800_000_000.0
 
@@ -116,9 +117,23 @@ def test_overflowing_infinite_or_deeply_nested_entries_are_an_empty_registry(tmp
     target.parent.mkdir(parents=True)
     for content in ('{"folders": [{"path": %s, "seen": 1%s}]}' % (json.dumps(str(folder)), "0" * 400),
                     '{"folders": [{"path": %s, "seen": Infinity}]}' % json.dumps(str(folder)),
-                    "[" * 50_000 + "]" * 50_000):
+                    "[" * 30_000 + "]" * 30_000):  # under the size cap, so the decoder itself meets the depth
+        assert len(content) <= lr.REGISTRY_MAX_BYTES
         target.write_text(content, encoding="utf-8")
         assert lr.read(env_for(tmp_path, folder)) == []
+
+
+def test_a_decoder_depth_failure_leaves_the_environment_leads(tmp_path: Path, monkeypatch):
+    folder = claude(tmp_path, "a")
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    target.write_text("[" * 30_000 + "]" * 30_000, encoding="utf-8")
+    decoded: list[int] = []
+    real_loads = lr.json.loads
+    monkeypatch.setattr(lr.json, "loads", lambda raw: decoded.append(len(raw)) or real_loads(raw))
+    env = env_for(tmp_path, folder)
+    assert lr.read(env) == [] and decoded == [60_000]
+    assert real_lead_dirs(env, lr.read(env)) == [str(folder)]  # the environment folder is still read
 
 
 def test_the_staging_write_never_opens_a_planted_name(tmp_path: Path):
@@ -143,17 +158,56 @@ def test_a_group_or_world_writable_registry_is_ignored(tmp_path: Path):
     assert lr.read(env_for(tmp_path, folder)) == []
 
 
-@pytest.mark.parametrize(("argv", "registers"), [
-    (["ask", "cx", "hello"], True),
-    (["monitor", "--snapshot"], False),
-    (["diag", "health"], False),
-    (["review", "summary", "x.txt"], False),
+@pytest.mark.parametrize(("argv", "rc", "registers"), [
+    (["ask", "cx", "hello"], 0, True),
+    (["ask", "cx", "hello"], 1, False),
+    (["ask", "cx", "hello", "--dry-run"], 0, False),
+    (["batch", "--help"], None, False),
+    (["run", "inbox"], 0, False),
+    (["monitor", "--snapshot"], 0, False),
+    (["diag", "health"], 0, False),
+    (["review", "summary", "x.txt"], 0, False),
 ])
-def test_only_validated_ask_commands_register_the_folder(argv: list[str], registers: bool, monkeypatch):
+def test_only_a_completed_ask_registers_the_folder(argv: list[str], rc: int | None, registers: bool, monkeypatch):
     from peerhub.cli import app
     calls: list[object] = []
     monkeypatch.setattr(lr, "record", lambda env, **kw: calls.append(env) or True)
     monkeypatch.setattr(app, "_report_command_missing_store", lambda args: False)
-    monkeypatch.setattr(app, "_dispatch_command", lambda args, parser: 0)
-    assert app.main(argv) == 0
+    monkeypatch.setattr(app, "_dispatch_command", lambda args, parser: rc)
+    if rc is None:
+        with pytest.raises(SystemExit):
+            app.main(argv)
+    else:
+        assert app.main(argv) == rc
     assert bool(calls) is registers
+
+
+def _link(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_folder_behind_a_link_is_stored_by_its_real_path_and_a_retargeted_spelling_is_never_read(tmp_path: Path):
+    private, other = claude(tmp_path, "private"), claude(tmp_path, "other")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _link(shared / "claude", private)
+    assert real_record(env_for(tmp_path, shared / "claude"), now=NOW) is True
+    assert stored(tmp_path)["folders"] == [{"path": os.path.realpath(private), "seen": NOW}]
+    (shared / "claude").rmdir() if os.name == "nt" else (shared / "claude").unlink()
+    _link(shared / "claude", other)  # another principal retargets the shared link
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.write_text(json.dumps({"folders": [{"path": str(shared / "claude"), "seen": NOW}]}), encoding="utf-8")
+    assert lr.read(env_for(tmp_path, private)) == []  # a linked spelling is never admitted
+
+
+def test_a_network_drive_is_never_probed(tmp_path: Path, monkeypatch):
+    folder = claude(tmp_path, "a")
+    monkeypatch.setattr(lr, "_remote_drive", lambda path: True)
+    probed: list[str] = []
+    monkeypatch.setattr(lr.os, "lstat", lambda p, *a, **k: probed.append(str(p)) or os.stat(p))
+    assert lr.has_sessions(str(folder)) is False and probed == []
+    assert real_record(env_for(tmp_path, folder), now=NOW) is False and probed == []

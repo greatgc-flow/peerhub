@@ -180,13 +180,10 @@ def _ask_json_requested(argv: list[str]) -> bool:
     return False
 
 
-_LEAD_COMMANDS = frozenset({"ask", "batch", "run"})  # commands that launch asks; read-only views never register
-
-
 def _record_lead_dir() -> None:
     """Best effort: let monitors of other workspaces find this run's Claude folder (#1056). Core-only runs skip it.
 
-    Called only for a validated ask-launching command, so monitor, review, diag and rejected invocations write nothing."""
+    Called only after an ask completed (rc 0, not a dry run), so every other or rejected invocation writes nothing."""
     try:
         from peerhub.extensions import lead_registry
     except ImportError:
@@ -250,9 +247,10 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             args._provided_options = {item.split("=", 1)[0] for item in actual if item.startswith("--")}
         if getattr(args, "obs_db", None):
             args.obs_db = select_store(args.obs_db, use_env=False, discover=False).path
-        if args.subcommand in _LEAD_COMMANDS:
-            _record_lead_dir()
-        return _dispatch_command(args, parser)
+        rc = _dispatch_command(args, parser)
+        if args.subcommand == "ask" and rc == 0 and not getattr(args, "dry_run", False):
+            _record_lead_dir()  # only a completed ask; batch workers are asks, and every other command writes nothing
+        return rc
 
     except (StorageReadOnlyError, StorageFullError, StorageCorruptError) as e:
         error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", 4, getattr(e, "session", None), exception=e)
