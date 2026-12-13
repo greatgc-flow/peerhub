@@ -1,0 +1,1 @@
+- Include the pre-spawn error text as a bounded `reason="..."` field on `ASK-RESULT` lines when `peerhub ask` fails before spawn (#1052).

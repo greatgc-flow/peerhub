@@ -117,6 +117,40 @@ def test_compact_ask_classifies_outcomes(status: str, facts: dict[str, Any], exp
     assert captured.err == ""
 
 
+def test_prespawn_failure_includes_reason_in_ask_result(monkeypatch: pytest.MonkeyPatch,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    cause = "The read-only workspace baseline exceeds its limits or could not be verified."
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: {
+        "status": "failed_not_started", "certainty": "NOT_STARTED",
+        "detail": {"error": cause},
+        "error": {"code": "delivery_failed", "message": cause},
+    })
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--quiet"]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("ASK-RESULT rc=1 class=failed ") and "state=FAILED " in out
+    assert f"reason={json.dumps(cause)} next=" in out
+    assert main(["--db", "unused.db", "ask", "cx", "brief"]) == 1
+    assert f"reason={json.dumps(cause)} " in capsys.readouterr().out
+
+    long_cause = "line one\nline two " + "x" * 250
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: {
+        "status": "failed_not_started", "certainty": "NOT_STARTED",
+        "error": {"code": "delivery_failed", "message": long_cause},
+    })
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--quiet"]) == 1
+    long_out = capsys.readouterr().out
+    expected_truncated = ("line one line two " + "x" * 250)[:197] + "..."
+    assert f"reason={json.dumps(expected_truncated)} " in long_out
+
+    for non_prespawn in (
+        {"status": "failed_not_started", "error": {"code": "delivery_failed", "message": "Execution ended as failed_not_started."}},
+        {"status": "uncertain", "detail": {"error": "timed out"}},
+    ):
+        monkeypatch.setattr(ask_module, "ask", lambda *a, payload=non_prespawn, **kw: dict(payload))
+        assert main(["--db", "unused.db", "ask", "cx", "brief", "--quiet"]) == 1
+        assert "reason=" not in capsys.readouterr().out
+
+
 def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     calls: list[tuple[Path, bytes]] = []
     reply = "First line\n" + r"C:\work\a.txt"
