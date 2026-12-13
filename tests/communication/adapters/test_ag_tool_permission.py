@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,3 +125,68 @@ def test_a_withheld_prompt_reports_the_unverified_mode():
     res = ProcessResult(1, 0, init.encode(), b"", False, False, 0.1, stdin_state="withheld")
     with pytest.raises(RuntimeTargetError, match=r"not verified \(always-proceed, expected request-review\); prompt not sent"):
         ag.stream_stdout(res, Sanitizer(), 1)
+
+
+@pytest.mark.parametrize("chunk", [b"x" * 11, b"x" * 11 + b"\n"])
+def test_first_line_gate_rejects_over_cap_buffer_before_line_check(chunk):
+    checked = []
+    gate = FirstLineGate(lambda line: checked.append(line) or True, max_bytes=10)
+    gate.feed(chunk)
+    gate.feed(b"\n")
+    assert gate.decided.is_set() and not gate.allowed and not checked
+
+
+def test_first_line_gate_caps_the_first_line_not_later_lines_in_the_same_chunk():
+    checked = []
+    gate = FirstLineGate(lambda line: checked.append(line) or True, max_bytes=10)
+    gate.feed(b"init\n" + b"y" * 50)
+    assert gate.decided.is_set() and gate.allowed and checked == [b"init"]
+
+
+def test_over_cap_partial_stdout_withholds_prompt(tmp_path):
+    marker = tmp_path / "prompt-received"
+    child = (
+        "import sys, pathlib\n"
+        "sys.stdout.buffer.write(b'x' * 20)\n"
+        "sys.stdout.buffer.flush()\n"
+        "if sys.stdin.buffer.read():\n"
+        f"    pathlib.Path({str(marker)!r}).touch()\n"
+    )
+    proc = BoundedProcess([sys.executable, "-c", child], stdin=b"PROMPT\n", cwd=str(tmp_path), env=dict(os.environ),
+                          timeout_s=30, stdin_gate=FirstLineGate(lambda _: True, max_bytes=10))
+    res = proc.start().wait()
+    assert res.returncode == 0 and res.stdin_state == "withheld" and not marker.exists()
+
+
+@pytest.mark.parametrize("reason", ["aborted", "deadline"])
+def test_ready_gate_does_not_write_stdin_after_abort_or_deadline(tmp_path, reason):
+    class _FakeStdin:
+        def __init__(self) -> None:
+            self.written: list[bytes] = []
+            self.closed = False
+
+        @property
+        def raw(self):
+            return self
+
+        def write(self, view) -> int:
+            self.written.append(bytes(view))
+            return len(view)
+
+        def close(self) -> None:
+            self.closed = True
+
+    gate = FirstLineGate(lambda _: True)
+    gate.feed(b"ok\n")
+    assert gate.decided.is_set() and gate.allowed
+
+    proc = BoundedProcess([sys.executable, "-c", "pass"], stdin=b"PROMPT\n", cwd=str(tmp_path),
+                          env=dict(os.environ), timeout_s=1, stdin_gate=gate)
+    proc._t0 = time.monotonic() - (10.0 if reason == "deadline" else 0.0)
+    if reason == "aborted":
+        proc._aborted.set()
+
+    fake_stdin = _FakeStdin()
+    proc._feed(SimpleNamespace(stdin=fake_stdin, poll=lambda: None))
+    assert fake_stdin.written == [] and fake_stdin.closed
+    assert proc._stdin_state == "withheld" and proc._stdin_written == 0 and proc._stdin_done.is_set()
