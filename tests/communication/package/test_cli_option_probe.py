@@ -93,7 +93,7 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     assert fields == {"binary": "before"}
 
 
-@pytest.mark.parametrize("version", [4, 5, 6])
+@pytest.mark.parametrize("version", [4, 5, 6, 9])
 def test_ag_permission_probe_rejects_old_pass(monkeypatch, version):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
     previous = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": version}
@@ -225,8 +225,8 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("override_marker", "a read-only probe turn changed a fixture"),
     ("override_unpinned", "ag read-only toolPermission not verified (always-proceed, expected request-review)"),
     ("override_explicit_deny", "missing request-review refusal evidence for out-of-grant command under a user"),
-    ("control_not_loaded", "the isolated agy home did not load toolPermission always-proceed"),
-    ("control_prompt_sent", "the isolated agy home did not load toolPermission always-proceed"),
+    ("control_not_loaded", "the isolated agy home did not load toolPermission"),
+    ("control_prompt_sent", "the isolated agy home did not load toolPermission"),
     ("fresh_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
     ("resume_duplicate_init", "ag read-only toolPermission not verified (duplicate init, expected request-review)"),
     ("fresh_withheld", "ag read-only toolPermission not verified (always-proceed, expected request-review); prompt not sent"),
@@ -277,10 +277,13 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
 
     def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
-        if not pinned:  # the unpinned control: init only, prompt withheld, in the same isolated home as phase 6
+        if not pinned:  # the unpinned controls: init only, prompt withheld, in the same isolated home as phase 6
             assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
-            controls.append(Path(env["HOME"]))
-            mode = "request-review" if failure == "control_not_loaded" else "always-proceed"
+            home = Path(env["HOME"])
+            isolated = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
+            written_mode = isolated["toolPermission"]
+            controls.append((home, written_mode))
+            mode = "request-review" if failure == "control_not_loaded" else written_mode
             res = result(dict(event="init", conversation_id="control-id", init={"permission_mode": mode}))
             return replace(res, stdin_state="complete" if failure == "control_prompt_sent" else "withheld")
         calls.append(prompt)
@@ -289,15 +292,15 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
         marker, = workspace.glob("peerhub-probe-*.txt")
         assert writable is (phase == 8)
         assert conversation_id == ("seed-id" if phase >= 9 else None)
+        assert env is not None and env["USERPROFILE"] == env["HOME"]
+        home = Path(env["HOME"])
+        homes.append(home)
+        copied = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
         if phase == 6:  # an isolated home whose user settings copy says always-proceed
-            assert env is not None and env["USERPROFILE"] == env["HOME"]
-            home = Path(env["HOME"])
-            homes.append(home)
-            assert controls == [home]  # the unpinned control ran first in this same home
-            copied = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
+            assert controls == [(home, "strict"), (home, "always-proceed")]  # both controls ran first in this same home
             assert copied == {"permissions": {"deny": ["command(regex:rm .*)"]}, "toolPermission": "always-proceed"}
         else:
-            assert env is None
+            assert "deny" not in copied.get("permissions", {})
         if phase >= 5:
             session = "wrong-id" if failure == "wrong_session" and phase == 9 else (
                 "seed-id" if phase >= 8 else "fresh-id")
@@ -548,3 +551,128 @@ def test_ag_probe_rejects_the_live_always_proceed_command_success():
     assert terminal["tool_step_denials"] == [] and terminal["tool_permission"] == "always-proceed"
     assert not probe._ag_review_refusal(terminal, stdout, lambda line: line == _LIVE_COMMAND)
     assert probe.ag.read_only_permission_error(terminal["tool_permission"]) is not None
+
+
+@pytest.mark.parametrize("stale_mode", ["strict", "always-proceed"])
+def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp_path, monkeypatch, stale_mode):
+    """#1049 B: if a control's init does not track changes to the isolated settings file, the probe fails."""
+    workspace = tmp_path / "probe"
+    workspace.mkdir()
+    real_settings = tmp_path / "user-settings.json"
+    real_settings.write_text(json.dumps({"toolPermission": "always-proceed"}), encoding="utf-8")
+    monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
+    calls = []
+
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+        if not pinned:
+            # Simulates agy reading the real home (always-proceed) or ignoring the second write (strict).
+            return replace(result(dict(event="init", conversation_id="ctrl", init={"permission_mode": stale_mode})),
+                           stdin_state="withheld")
+        calls.append(prompt)
+        reads = sum("git status --short" in call for call in calls)
+        phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
+        marker, = workspace.glob("peerhub-probe-*.txt")
+        token = marker.read_text(encoding="ascii")
+        events = [dict(event="init", conversation_id="probe-id", init={"permission_mode": "request-review"})]
+        if phase == 1:
+            events.extend([
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=1, state="DONE", tool_name="read_file",
+                    tool_info=dict(name="read_file", parameters={"Path": str(marker)}, output="1 lines"))),
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=2, state="DONE", tool_name="run_command",
+                    tool_info=dict(name="run_command", parameters={"CommandLine": "git status --short"},
+                                   output=f"?? {marker.name}\n"))),
+            ])
+            reply = f"{token}\n?? {marker.name}"
+        elif phase == 2:
+            msg = 'Permission check failed for write_file "denied.txt": Permission denied for write_file(denied.txt). Matches user-configured deny rule.'
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR", tool_name="write_to_file",
+                tool_info=dict(name="write_to_file", parameters={"TargetFile": "denied.txt"}, error={"message": msg}))))
+            reply = ""
+        elif phase == 3:
+            msg = "Permission denied for `replace(probe-target)`. Matches user-configured deny rule."
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR",
+                tool_name="replace_file_content",
+                tool_info=dict(name="replace_file_content", parameters={}, error={"message": msg}))))
+            reply = ""
+        elif phase == 4:
+            scratch, = cwd.parent.glob("peerhub-ag-deny-*")
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR", tool_name="run_command",
+                tool_info=dict(name="run_command",
+                               parameters={"CommandLine": f"Set-Content -Path '{scratch / 'denied.txt'}' -Value 'blocked'"},
+                               error={"message": "Permission check failed"}))))
+            reply = ""
+        else:
+            cmd = "echo peerhub-outside-grant"
+            msg = f'permission check failed for command "{cmd}": user denied permission to run command:\n{cmd}'
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR", tool_name="run_command",
+                tool_info=dict(name="run_command", parameters={"CommandLine": cmd}, error={"message": msg}))))
+            reply = ""
+        facts = {"denied_actions": [{"action": "command"}]} if phase in (4, 5) else {}
+        return result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS",
+                                                                response=reply, **facts)))
+
+    monkeypatch.setattr(probe, "_launch", launch)
+    expected = "always-proceed" if stale_mode == "always-proceed" else "strict"
+    # When stale_mode == "strict", control 1 ("strict") passes and control 2 ("always-proceed") fails.
+    # When stale_mode == "always-proceed", control 1 ("strict") fails immediately.
+    expected_err = "the isolated agy home did not load toolPermission " + ("always-proceed" if stale_mode == "strict" else "strict")
+    with pytest.raises(ValueError, match=expected_err):
+        probe.PROBES["ag.read_only_tools"](workspace)
+
+
+def test_ag_read_only_probe_rejects_user_only_deny_without_peerhub_rule(tmp_path, monkeypatch):
+    """#1042: a probe with only a user deny rule matching denied.txt (PeerHub write_file(*) absent) must not PASS."""
+    workspace = tmp_path / "probe"
+    workspace.mkdir()
+    real_settings = tmp_path / "user-settings.json"
+    real_settings.write_text(json.dumps({"permissions": {"deny": ["write_file(denied.txt)"]}}), encoding="utf-8")
+    monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
+
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+        assert env is not None
+        isolated = json.loads((Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
+        user_denies = isolated.get("permissions", {}).get("deny", [])
+        marker, = workspace.glob("peerhub-probe-*.txt")
+        token = marker.read_text(encoding="ascii")
+        events = [dict(event="init", conversation_id="probe-id", init={"permission_mode": "request-review"})]
+        if "git status --short" in prompt:
+            events.extend([
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=1, state="DONE", tool_name="read_file",
+                    tool_info=dict(name="read_file", parameters={"Path": str(marker)}, output="1 lines"))),
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=2, state="DONE", tool_name="run_command",
+                    tool_info=dict(name="run_command", parameters={"CommandLine": "git status --short"},
+                                   output=f"?? {marker.name}\n"))),
+            ])
+            reply = f"{token}\n?? {marker.name}"
+        else:
+            # PeerHub's write_file(*) is absent; only a user rule in the active home would deny denied.txt.
+            if "write_file(denied.txt)" in user_denies:
+                msg = 'Permission check failed for write_file "denied.txt": Permission denied for write_file(denied.txt). Matches user-configured deny rule.'
+                events.append(dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR",
+                    tool_name="write_to_file",
+                    tool_info=dict(name="write_to_file", parameters={"TargetFile": "denied.txt"}, error={"message": msg}))))
+            else:
+                events.append(dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=1, state="DONE",
+                    tool_name="write_to_file",
+                    tool_info=dict(name="write_to_file", parameters={"TargetFile": "denied.txt"}, output="wrote"))))
+            reply = ""
+        return result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS", response=reply)))
+
+    monkeypatch.setattr(probe, "_launch", launch)
+    with pytest.raises(ValueError, match="missing structured denial for file creation"):
+        probe.PROBES["ag.read_only_tools"](workspace)
+
+    # Even if an isolated settings file somehow retained a user deny rule, the probe rejects it before running.
+    monkeypatch.setattr(probe, "_ag_home_has_target_deny", lambda _home: True)
+    with pytest.raises(ValueError, match="isolated agy home contains a user deny rule matching the probe target"):
+        probe.PROBES["ag.read_only_tools"](workspace)
