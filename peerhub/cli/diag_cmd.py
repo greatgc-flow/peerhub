@@ -561,7 +561,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if brief_json:
                 fields = {key: data[key] for key in ("schema_version", "status", "read_at", "snapshot", "error", "streams")}
                 if venv_issue is not None:
-                    fields["error"] = {"class": venv_issue["class"], "path": venv_issue["path"]}
+                    fields["venv"] = {"class": venv_issue["class"], "path": venv_issue["path"]}
                 fields["sections"] = {name: section.status for name, section in rep.sections.items()}
                 print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
             else:
