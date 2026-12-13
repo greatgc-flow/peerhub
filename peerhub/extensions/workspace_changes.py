@@ -314,14 +314,6 @@ def _bounded_digest(path: Path, allowance: int, *, deadline: float | None = None
     return digest.hexdigest(), size
 
 
-def _symlink_within_venv(path: Path, link_target: str, venv_root: Path) -> bool:
-    try:
-        dest = (path.parent / link_target).resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    return dest.is_relative_to(venv_root)
-
-
 def snapshot(workspace: str | Path) -> Snapshot | None:
     """The workspace's Git status and file hashes, or None outside a Git work tree or when Git fails."""
     ws = Path(workspace)
@@ -546,8 +538,7 @@ class ReadOnlyWorkspace:
                 regular_entries += int(record)
 
         def visit(path: Path, label: str, *, own_git_dir: bool, tree_root: bool = False,
-                  inside_git: bool = False, packages: tuple[Path, ...] = (),
-                  venv_root: Path | None = None) -> None:
+                  inside_git: bool = False, packages: tuple[Path, ...] = ()) -> None:
             nonlocal budget, pack_budget, partial, paths_complete
             if time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
@@ -559,7 +550,6 @@ class ReadOnlyWorkspace:
             inside_git = inside_git or path in self.git_dirs
             if inside_git:
                 packages = ()
-                venv_root = None
             fingerprint = f"{mode}:{info.st_dev}:{info.st_ino}"
             is_reparse = _is_reparse(info)
             if stat.S_ISDIR(mode) and not is_reparse:
@@ -574,25 +564,20 @@ class ReadOnlyWorkspace:
                             prefix.append(child)
                             if child.name == "pyvenv.cfg":
                                 packages = _venv_site_packages(Path(child.path), deadline)
-                                if packages:
-                                    venv_root = path
                                 break
                     count_entry(venv=bool(packages), record=record_directory)
                     if record_directory:
                         entries[entry_path] = ("?", fingerprint, False)
                     for child in chain(prefix, children):
                         visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
-                              own_git_dir=own_git_dir, inside_git=inside_git, packages=packages,
-                              venv_root=venv_root)
+                              own_git_dir=own_git_dir, inside_git=inside_git, packages=packages)
                 return
 
             count_entry(venv=bool(packages))
             if stat.S_ISLNK(mode):
-                link_target = os.readlink(path)
-                entries[entry_path] = ("?", "link:" + link_target, False)
-                if not (venv_root is not None and _symlink_within_venv(path, link_target, venv_root)):
-                    partial = True  # a write through an alias can escape the inventory
-                    paths_complete = False
+                entries[entry_path] = ("?", "link:" + os.readlink(path), False)
+                partial = True  # a write through an alias can escape the inventory
+                paths_complete = False
             elif is_reparse:
                 partial = True
                 paths_complete = False

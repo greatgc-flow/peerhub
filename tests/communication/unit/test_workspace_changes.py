@@ -786,84 +786,34 @@ def _symlink_helper(monkeypatch):
     return make_link, remove_link, lambda: patched_links
 
 
-def test_read_only_venv_symlinks_recorded_without_partial(repo: Path, monkeypatch) -> None:
+def test_read_only_venv_symlinks_keep_snapshot_partial(repo: Path, monkeypatch) -> None:
     venv = repo / "environment"
     (venv / "lib" / "python3.15" / "site-packages").mkdir(parents=True)
-    (venv / "lib-alt").mkdir()
     (venv / "bin").mkdir()
     (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
     in_venv_link = venv / "lib64"
     venv_escape_link = venv / "bin" / "python"
-    outside_link = repo / "outside-link"
     outside_target = repo.parent / "outside-target.txt"
     outside_target.write_text("external\n", encoding="utf-8")
 
     make_link, remove_link, is_patched = _symlink_helper(monkeypatch)
 
-    # Positive control: an internal venv symlink (lib64 -> lib) stays exempt and records link:<target>.
+    # An internal venv symlink (lib64 -> lib) keeps the snapshot partial.
     make_link(in_venv_link, "lib")
     tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
     assert tree is not None
-    before = tree.snapshot()
-    assert not before["partial"] and before["paths_complete"]
-    assert before["entries"]["environment/lib64"] == ("?", "link:lib", False)
+    internal_snap = tree.snapshot()
+    assert internal_snap["entries"]["environment/lib64"] == ("?", "link:lib", False)
+    assert internal_snap["partial"] and not internal_snap["paths_complete"]
 
-    make_link(in_venv_link, "lib-alt")
-    after = tree.snapshot()
-    assert not after["partial"] and after["paths_complete"]
-    assert after["entries"]["environment/lib64"] == ("?", "link:lib-alt", False)
-    assert workspace_changes.changed_paths(before, after) == {"environment/lib64": "modified"}
-
-    # Regression: a venv symlink pointing to a monitored file outside the venv keeps the snapshot partial.
-    make_link(venv_escape_link, str(repo / "kept.txt"))
-    monitored_escape = tree.snapshot()
-    assert monitored_escape["entries"]["environment/bin/python"] == ("?", f"link:{os.readlink(venv_escape_link)}", False)
-    assert monitored_escape["partial"] and not monitored_escape["paths_complete"]
-
-    # Regression: a venv symlink pointing to an unmonitored target keeps the snapshot partial.
+    # An external venv symlink also keeps the snapshot partial.
+    remove_link(in_venv_link)
     make_link(venv_escape_link, str(outside_target))
     escape_snap = tree.snapshot()
     assert escape_snap["entries"]["environment/bin/python"] == ("?", f"link:{os.readlink(venv_escape_link)}", False)
     if not is_patched():
         assert venv_escape_link.resolve(strict=True) == outside_target.resolve(strict=True)
     assert escape_snap["partial"] and not escape_snap["paths_complete"]
-
-    # Negative control: a symlink outside a verified venv still marks the snapshot partial.
-    remove_link(venv_escape_link)
-    make_link(outside_link, str(outside_target))
-    outside_snap = tree.snapshot()
-    assert outside_snap["entries"]["outside-link"] == ("?", f"link:{os.readlink(outside_link)}", False)
-    if not is_patched():
-        assert outside_link.resolve(strict=True) == outside_target.resolve(strict=True)
-    assert outside_snap["partial"] and not outside_snap["paths_complete"]
-
-
-def test_read_only_venv_symlink_to_shared_git_dir_is_partial(repo: Path, monkeypatch) -> None:
-    linked = repo.parent / "linked"
-    _git(repo, "worktree", "add", "-qb", "linked", str(linked))
-    shared_git = repo / ".git"
-    refs_heads = shared_git / "refs" / "heads"
-    venv = linked / "environment"
-    (venv / "lib" / "python3.15" / "site-packages").mkdir(parents=True)
-    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
-
-    make_link, remove_link, _ = _symlink_helper(monkeypatch)
-    make_link(venv / "lib64", "lib")
-    tree = workspace_changes.ReadOnlyWorkspace.discover(linked)
-    assert tree is not None
-    clean = tree.snapshot()
-    assert not clean["partial"] and clean["paths_complete"]
-    assert clean["entries"]["environment/lib64"] == ("?", "link:lib", False)
-
-    shared_link = venv / "shared-git"
-    make_link(shared_link, str(shared_git))
-    shared_snap = tree.snapshot()
-    assert shared_snap["partial"] and not shared_snap["paths_complete"]
-
-    remove_link(shared_link)
-    make_link(venv / "shared-refs", str(refs_heads))
-    refs_snap = tree.snapshot()
-    assert refs_snap["partial"] and not refs_snap["paths_complete"]
 
 
 def _rewrite_preserving_size_and_mtime(path: Path) -> None:
