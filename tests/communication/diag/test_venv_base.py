@@ -41,3 +41,15 @@ def test_permission_failure_reports_base(monkeypatch, tmp_path):
     assert base_interpreter_issue(env.parent) == {"class": "venv_base_unreadable", "path": str(base)}
 
 
+
+
+def test_oversized_or_relative_config_is_ignored_without_warning(tmp_path):
+    env = tmp_path / "workspace" / ".venv"
+    env.mkdir(parents=True)
+    cfg = env / "pyvenv.cfg"
+    cfg.write_text("home = relative/path\n", encoding="utf-8")
+    assert base_interpreter_issue(env.parent) is None
+    cfg.write_text("#" * 20000 + "\nhome = " + str(tmp_path / "missing") + "\n", encoding="utf-8")
+    assert base_interpreter_issue(env.parent) is None
+    cfg.write_bytes(b"home = \xff\xfe\n")
+    assert base_interpreter_issue(env.parent) is None
