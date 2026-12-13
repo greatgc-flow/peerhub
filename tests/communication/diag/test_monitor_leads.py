@@ -304,7 +304,7 @@ def test_a_cli_snapshot_has_leads_read_from_the_isolated_reader(db, capsys):
     from peerhub.cli.app import main
     code = main(["--db", str(db), "monitor", "--snapshot", "--group", "activity", "--json"])
     payload = json.loads(capsys.readouterr().out)
-    assert code == 0 and payload["groups"]["activity"]["data"]["leads_read"] == READ
+    assert code == 0 and payload["groups"]["activity"]["data"]["leads_read"] == {**READ, "folders": 1}
 
 
 def test_the_cli_watch_passes_the_reader_and_it_reads_the_isolated_folder(db, capsys, monkeypatch):
@@ -312,7 +312,7 @@ def test_the_cli_watch_passes_the_reader_and_it_reads_the_isolated_folder(db, ca
     monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_with_profile_pools", lambda *a, **k: {"status": "OK", "observations": []})
     code = main(["--db", str(db), "monitor", "--json", "--cycles", "1", "--group", "activity"])
     first = json.loads(capsys.readouterr().out.splitlines()[0])
-    assert code == 0 and first["snapshot"]["groups"]["activity"]["data"]["leads_read"] == READ
+    assert code == 0 and first["snapshot"]["groups"]["activity"]["data"]["leads_read"] == {**READ, "folders": 1}
 
 
 def test_both_cli_call_sites_pass_one_reader_that_looks_up_the_lead_module_at_call_time(db, capsys, monkeypatch):

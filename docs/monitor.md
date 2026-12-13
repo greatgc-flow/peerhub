@@ -332,8 +332,15 @@ the section header and leave the verdict alone. Expanded rows include process
 identity, start time, working folder and recent conversation excerpts when
 available. In JSON, see `groups.activity.data.leads[]` for caller entries and
 their nullable `session` objects. The sibling `leads_read` reports `read`,
-`partial` or `error` with the `unreadable` and `not_read` counts. A caller
-entry needs a session ID to join to a discovered Claude session.
+`partial` or `error` with the `unreadable` and `not_read` counts and `folders`,
+the number of Claude folders looked in. A caller entry needs a session ID to
+join to a discovered Claude session.
+
+Sessions under another `CLAUDE_CONFIG_DIR` stay invisible until
+`PEERHUB_LEAD_DIRS` lists that folder. When a full read finds no lead, the
+compact frame keeps one line, `LEADS none in 1 Claude folder | others:
+PEERHUB_LEAD_DIRS`, and the expanded header ends `0 sessions found in 1 Claude
+folder`, so `leads 0/0` is not read as every session on the machine.
 
 `cache r/w` shows cache read and write tokens and `out` shows output tokens from
 the latest measured assistant turn. `start` adds measured input components and

@@ -104,7 +104,9 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
                ticks: Probe = process_ticks, os_name: str = sys.platform,
                host: str | None = None, context_evidence: bool = False,
                include_headless: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read}.
+    """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read, folders}.
+
+    `folders` counts the folders looked in, so a full read of one folder is not mistaken for every lead on the machine.
 
     A folder whose sessions cannot be listed (or that fails unexpectedly) makes the state `error`; the next folder is
     still read. One row per session id: the first kept file, replaced (in its place) by a later file of the same id only
@@ -122,7 +124,7 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
         except Exception:  # _Unreadable for the sessions folder; anything else is a defect that must not stop the frame
             failed = True
     state = "error" if failed else "partial" if counts["unreadable"] + counts["not_read"] else "read"
-    return list(kept.values()), {"state": state, **counts}
+    return list(kept.values()), {"state": state, **counts, "folders": min(len(dirs), LEAD_DIRS_CAP)}
 
 
 def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, int], *, now: float, text_on: bool,

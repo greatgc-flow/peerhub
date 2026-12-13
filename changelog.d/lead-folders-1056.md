@@ -1,0 +1,1 @@
+- Monitor: after a full lead read that finds no lead, the compact frame names how many Claude folders were read (`LEADS none in 1 Claude folder | others: PEERHUB_LEAD_DIRS`), the expanded LEADS header ends with `in N Claude folders`, and `leads_read` and the lead tally carry `folders`. Sessions under another `CLAUDE_CONFIG_DIR` no longer pass for no session at all (#1056).

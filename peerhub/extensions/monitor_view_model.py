@@ -49,7 +49,8 @@ def lead_tally(activity: Mapping[str, Any], running: Mapping[str, bool | None], 
                 and not (unknown or unregistered or missing_caller))
     return {"verified_busy": verified_busy, "verified_live": verified_live,
             "coverage": "complete" if complete else "partial" if read or verified_live or unregistered else "unknown",
-            "discovery": None if read is None else {key: read[key] for key in ("state", "unreadable", "not_read")},
+            "discovery": None if read is None else {key: read[key] for key in ("state", "unreadable", "not_read", "folders")
+                                                    if key in read},
             "unregistered": unregistered, "unknown": unknown, "unknown_callers": missing_caller}
 
 

@@ -91,8 +91,9 @@ def one(dirs: list[Path], **kw: Any) -> dict[str, Any]:
     return sessions[0]
 
 
-def clean_read(unreadable: int = 0, not_read: int = 0, state: str | None = None) -> dict[str, object]:
-    return {"state": state or ("partial" if unreadable + not_read else "read"), "unreadable": unreadable, "not_read": not_read}
+def clean_read(unreadable: int = 0, not_read: int = 0, state: str | None = None, folders: int = 1) -> dict[str, object]:
+    return {"state": state or ("partial" if unreadable + not_read else "read"), "unreadable": unreadable, "not_read": not_read,
+            "folders": folders}
 
 
 # 1. lead_dirs ---------------------------------------------------------------------------------------------------------
@@ -128,8 +129,19 @@ def test_nine_folders_read_eight_and_count_one_not_read(tmp_path: Path):
     write_session(Path(dirs[8]))  # the ninth folder is never opened
     sessions, state = ls.read_leads(dirs, now=NOW, text_on=True, secrets=[], created=lambda pid: STARTED,
                                     ticks=lambda pid: TICKS, os_name="win32", host=HOST)
-    assert sessions == [] and state == clean_read(not_read=1)
+    assert sessions == [] and state == clean_read(not_read=1, folders=8)
     assert ls.LEAD_DIRS_CAP == 8
+
+
+def test_a_full_read_counts_the_folders_it_looked_in(tmp_path: Path):
+    # Each workspace may set its own CLAUDE_CONFIG_DIR: a full read of one empty folder must say it was one folder,
+    # so the monitor can show `none in 1 Claude folder` instead of a bare `leads 0/0` (#1056).
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.joinpath("sessions").mkdir(parents=True)
+    assert read([first]) == ([], clean_read(folders=1))
+    write_session(second)
+    sessions, state = read([first, second])
+    assert len(sessions) == 1 and state == clean_read(folders=2)
 
 
 # 2-3. folders ---------------------------------------------------------------------------------------------------------
@@ -155,7 +167,7 @@ def test_a_listing_error_is_error_and_the_next_folder_is_still_read(tmp_path: Pa
     monkeypatch.setattr(ls, "_listdir", listdir)
     sessions, state = read([bad, good])
     assert [s["pid"] for s in sessions] == [4242]
-    assert state == {"state": "error", "unreadable": 0, "not_read": 0}
+    assert state == {"state": "error", "unreadable": 0, "not_read": 0, "folders": 2}
 
 
 def test_sessions_that_is_a_file_is_error(tmp_path: Path):
@@ -422,7 +434,7 @@ def test_a_link_at_sessions_is_error(tmp_path: Path, monkeypatch: pytest.MonkeyP
     outside = tmp_path.parent / f"{tmp_path.name}-outside"
     write_session(outside)
     monkeypatch.setattr(ls, "_realpath", redirect(tmp_path / "sessions", outside / "sessions"))
-    assert read([tmp_path]) == ([], {"state": "error", "unreadable": 0, "not_read": 0})
+    assert read([tmp_path]) == ([], {"state": "error", "unreadable": 0, "not_read": 0, "folders": 1})
 
 
 def test_a_link_at_a_session_file_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -564,7 +576,7 @@ def test_a_duplicate_session_id_in_a_second_folder_is_excluded(tmp_path: Path):
     write_session(tmp_path / "a", pid=1)
     write_session(tmp_path / "b", pid=2)
     sessions, state = read([tmp_path / "a", tmp_path / "b"])
-    assert [s["pid"] for s in sessions] == [1] and state == clean_read()
+    assert [s["pid"] for s in sessions] == [1] and state == clean_read(folders=2)
 
 
 def test_a_dead_file_does_not_hide_a_live_session_with_the_same_id_in_one_folder(tmp_path: Path):
@@ -580,7 +592,7 @@ def test_a_dead_file_does_not_hide_a_live_session_with_the_same_id_in_a_later_fo
     write_session(tmp_path / "a", pid=1)
     write_session(tmp_path / "b", pid=2)
     sessions, state = read([tmp_path / "a", tmp_path / "b"], created=lambda pid: None if pid == 1 else STARTED - 0.5)
-    assert [s["pid"] for s in sessions] == [2] and state == clean_read()
+    assert [s["pid"] for s in sessions] == [2] and state == clean_read(folders=2)
 
 
 def test_an_old_unknown_file_does_not_hide_a_live_session_with_the_same_id(tmp_path: Path):
@@ -620,7 +632,7 @@ def test_unreadable_transcripts_of_one_id_in_two_folders_are_two_files(tmp_path:
     write_session(tmp_path / "b", pid=2)
     deny(monkeypatch, write_transcript(tmp_path / "a", [assistant()]), write_transcript(tmp_path / "b", [assistant()]))
     sessions, state = read([tmp_path / "a", tmp_path / "b"])
-    assert [s["pid"] for s in sessions] == [2] and state == clean_read(unreadable=2)
+    assert [s["pid"] for s in sessions] == [2] and state == clean_read(unreadable=2, folders=2)
 
 
 @pytest.mark.parametrize("confirmed_first", [False, True])
@@ -651,7 +663,7 @@ def test_a_confirmed_file_in_another_folder_replaces_an_unconfirmed_row_and_none
     old, alone = one([a]), one([b])
     assert old["alive"] is None and old["title"] == "Old title" and old["context_pct"] == 1110 * 100 / 1_000_000
     assert alone["alive"] is True and alone["context_tokens"] is None and alone["title"] is None
-    assert read([b, a] if confirmed_first else [a, b]) == ([alone], clean_read())
+    assert read([b, a] if confirmed_first else [a, b]) == ([alone], clean_read(folders=2))
 
 
 def test_only_a_confirmed_file_replaces_a_row_and_the_replaced_row_keeps_its_place(tmp_path: Path):
@@ -665,7 +677,7 @@ def test_only_a_confirmed_file_replaces_a_row_and_the_replaced_row_keeps_its_pla
     assert [s["pid"] for s in read(folders[:2])[0]] == [1, 7]  # a second unconfirmed file replaces nothing
     sessions, state = read(folders)
     assert [(s["pid"], s["alive"]) for s in sessions] == [(3, True), (7, True)]  # the first confirmed file is final
-    assert state == clean_read()
+    assert state == clean_read(folders=4)
 
 
 def test_more_than_two_thousand_project_names_count_not_read(tmp_path: Path):

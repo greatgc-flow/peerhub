@@ -493,7 +493,7 @@ def test_json_keys_schema_and_the_text_rule_from_files_to_every_output(tmp_path,
     payload = mrm.render_monitor_frame(db, ["activity"], read_at=NOW, lead_reader=reader, process_probe=lambda pid: None)
     data = payload["groups"]["activity"]["data"]
     assert payload["schema_version"] == "2.0"
-    assert data["leads_read"] == READ and set(data["leads_read"]) == {"state", "unreadable", "not_read"}
+    assert data["leads_read"] == {**READ, "folders": 1} and set(data["leads_read"]) == {"state", "unreadable", "not_read", "folders"}
     (only,) = data["leads"]
     assert set(only) == {"label", "tool", "id", "running", "asks_24h", "last_ask_at", "session"}
     assert set(only["session"]) == {"id", "tool", "pid", "alive", "entry", "name", "folder", "cwd", "state", "state_since",
@@ -662,3 +662,21 @@ def test_peer_session_rows_name_their_lead(width):
     assert rows["actor:p4"].endswith(" @solo") and "@" not in rows["actor:p3"]
     assert rows["actor:p2"].endswith(" @ops#aaaa") is (width == 100)
     assert all(cell_width(text) <= width for text in rows.values() if width == 60)
+
+
+@pytest.mark.parametrize("view", ["plain", "rich"])
+@pytest.mark.parametrize("width", [200, 40])
+def test_a_full_read_with_no_lead_names_the_claude_folders_read(frame, view, width):
+    # Each workspace may set its own CLAUDE_CONFIG_DIR: an empty full read of one folder must not look like `0/0` for
+    # the whole machine, so the compact frame names the folder count and the setting that adds the others.
+    with_leads(frame, [], {**READ, "folders": 1})
+    frame["selected_groups"] = ["activity"]
+    compact = render_grouped_frame(frame, view=view, unicode=False, width=width).splitlines()
+    assert all(cell_width(line) <= width for line in compact)
+    if width == 200:
+        assert any("LEADS none in 1 Claude folder | others: PEERHUB_LEAD_DIRS" in line for line in compact)
+    expanded = render_grouped_frame(frame, view=view, expand=True, unicode=False, width=200)
+    head = next(line for line in expanded.splitlines() if _LEADS_HEAD.search(line))
+    assert "LEADS 0 entries | 0 sessions found in 1 Claude folder" in head
+    with_leads(frame, [], {**READ, "folders": 3})
+    assert "none in 3 Claude folders" in render_grouped_frame(frame, view=view, unicode=False, width=200)
