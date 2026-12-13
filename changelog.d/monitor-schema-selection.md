@@ -1,1 +1,0 @@
-- Report which store rejected a human monitor read, including any ignored `PEERHUB_DB` path, after restoring the terminal. Discard earlier token, retained-session, and refresh evidence, and keep a simultaneous AGY token-use stop visible.

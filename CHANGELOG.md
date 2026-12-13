@@ -8,6 +8,31 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-13
+
+- Remove the workspace package `python -m` grant from writable ag asks. Writable cc asks retain it through their runtime gate (#1007).
+- Inventory verified virtualenvs beneath the Git root with a separate entry limit during read-only workspace checks. Hash startup files and files outside site-packages. A same-size rewrite of a non-startup site-packages file with its mtime restored can go undetected. A virtualenv outside the monitored roots is outside the inventory.
+- Hash Git pack contents within a separate byte budget for read-only workspace checks. Keep evidence from every workspace root when one root has a partial snapshot.
+- `peerhub diag --workspace` reports an unreadable project venv base interpreter, and cx implement/review asks warn before dispatch with Windows ACL remediation (#1044).
+- Warn when resuming a stream whose last turn exceeded the input token threshold (default 500,000; override with `PEERHUB_REVIEW_RESUME_INPUT_TOKENS`) and suggest `--fresh`.
+- Carry verified directory and file `(st_dev, st_ino)` identities through lead session listing, file opens, and transcript cache reuse (#1073).
+- Harden the lead folder registry: serialize/merge concurrent `record` writes, bound `lstat` probes at the 32-entry cap, and reject zero-inode folders (#1073).
+- Label `leads_read.folders` as attempted in partial/error monitor headers and align `lead_registry` classification across architecture and continuity gates (#1073).
+- Grant `python -I -B -m pytest` and `python -I -B -m pyright` in `ag` (Python `-I` / isolated mode keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables such as `PYTHONPATH` and `PYTHONDONTWRITEBYTECODE` so workspace namesakes cannot be imported, while `-B` suppresses `__pycache__` writes), and document the granted module operands (`pytest`, `pyright`) in `R-ag-workspace-module-grant` (#1080).
+- Resolve the repository root with `git rev-parse --show-toplevel` in `git_submodule_names` (stripping only Git's trailing LF on POSIX so root names ending in CR are preserved) so read-only asks from a subdirectory workspace still pin off unstaged `.gitmodules` submodule entries, and fail closed on root probe errors, filesystem errors, or linked `.gitmodules` files (#1084).
+- Read-only workspace snapshots now hash top-level `site-packages/__pycache__` startup `.pyc` files, hash `.pack` files and pack metadata within the pack byte budget (marking over-budget packs partial), compare stat fingerprints on hash-skipped pack entries, preserve per-root `paths_complete` so deletions in complete roots are still reported, and mark repositories with `objects/info/alternates` partial (#1086, #1082).
+- `ag.init_allows_prompt` and `FirstLineGate` now verify the `init` event's `conversation_id` against `requested_vendor_session` on resumed/continued `ag` stream turns before writing stdin, and `ag.read_only_tools` now runs two unsent isolated-home controls whose `init` modes must track changes to the isolated settings alone (#1049).
+- Read-only cx asks now accept repeatable `--add-dir` inputs while retaining the Codex read-only sandbox. On Windows, `peerhub sandbox grant-read DIR` applies and reports the inheritable read and execute ACL for a venv base directory (#1044).
+- Cache the latest PeerHub release check for offline diagnostics, default `peerhub update` to `--check`, and accept `ask --final-only --dry-run`.
+- Append scope-safe, non-executable diagnostic guidance lines to the live monitor help pane (`HELP_LINES`) and document the complete scoped diagnostic commands, adverse-evidence caveats, and conditional repair prerequisites and authority requirements in `docs/monitor.md`.
+- Report which store rejected a human monitor read, including any ignored `PEERHUB_DB` path, after restoring the terminal. Discard earlier token, retained-session, and refresh evidence, and keep a simultaneous AGY token-use stop visible.
+- Remove unused store discovery during human monitor rendering so each monitor run performs one application store selection and zero rendering-discovery lookups or subprocesses, while preserving store identity, ignored `PEERHUB_DB` notes, retained-session paging, sampling, and scheduling.
+- Packaged model defaults `2026-12-13.1`: observed versions agy 1.5.30, claude 2.1.346 and Codex 0.177.4. No model or effort changed; all 15 CLI profiles returned exact PONG from the requested model on 2026-12-13. See the [2026-12-13 live check](docs/model-profiles/live-check-2026-12-13.md).
+- Refresh and verify the symbolic HEAD chain for each read-only workspace baseline so a branch switch before dispatch cannot hide changes to the active branch ref.
+- Refuse read-only `peerhub ask` invocations up front with `read_only_workspace_contains_store` when `-w` or `--add-dir` contains the active PeerHub store (#1052).
+- Check for store overlap with Git metadata, quota-refresh scratch and quota-refresh lock targets, including linked paths (#1064).
+- Compare the asked checkout's Git directory and the full symbolic HEAD chain. Ignore sibling bookkeeping in a separate common Git directory while monitoring per-worktree refs (#1062).
+
 ## [0.43.2] - 2026-12-13
 
 - Writable ag asks now also pin agy's `toolPermission` to `request-review` in per-ask settings, gate stdin and verify `init.permission_mode` on stream turns, and fail closed before spawn on the argv transport (including forced `argv` and discovery-timeout fallback) (#1048).

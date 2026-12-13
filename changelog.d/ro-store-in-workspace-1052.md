@@ -1,3 +1,0 @@
-- Refuse read-only `peerhub ask` invocations up front with `read_only_workspace_contains_store` when `-w` or `--add-dir` contains the active PeerHub store (#1052).
-- Check for store overlap with Git metadata, quota-refresh scratch and quota-refresh lock targets, including linked paths (#1064).
-- Compare the asked checkout's Git directory and the full symbolic HEAD chain. Ignore sibling bookkeeping in a separate common Git directory while monitoring per-worktree refs (#1062).
