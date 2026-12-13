@@ -314,9 +314,9 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     from peerhub.extensions.bridge_claims import ClaimHeldError
     from peerhub.extensions.quota_refusal import QuotaBlockedError, reset_in_seconds
     from peerhub.extensions.adapters.common import reset_match
-    from peerhub.extensions.runtime_contract import InvalidWebGrant
+    from peerhub.extensions.runtime_contract import InvalidWebGrant, ReadOnlyWorkspaceStoreError
 
-    if isinstance(exception, InvalidWebGrant):
+    if isinstance(exception, (InvalidWebGrant, ReadOnlyWorkspaceStoreError)):
         return {"class": exception.code}
     if isinstance(exception, QuotaBlockedError):
         return {"class": "quota", "reset_in": exception.reset_in, "pool": exception.pool}
@@ -348,9 +348,9 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
 def _prespawn_reason(result: dict[str, Any], detail_error: str | None = None,
                      exception: BaseException | None = None) -> str | None:
     from peerhub.core.text import one_line_cause
-    from peerhub.extensions.runtime_contract import PrespawnError
+    from peerhub.extensions.runtime_contract import PrespawnError, ReadOnlyWorkspaceStoreError
 
-    if result.get("status") != "failed_not_started" and not isinstance(exception, PrespawnError):
+    if result.get("status") != "failed_not_started" and not isinstance(exception, (PrespawnError, ReadOnlyWorkspaceStoreError)):
         return None
     raw: object = detail_error
     if not raw and isinstance(result.get("detail"), dict):

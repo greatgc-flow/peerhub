@@ -848,3 +848,72 @@ def test_deadline_checkpoint_fires_once_before_total_timeout(finish_at: int | No
         assert notices == [(1740, 60)] and result.timed_out and result.termination_confirmed
     else:
         assert not notices and result.returncode == 0 and result.duration_s == finish_at and not result.timed_out
+
+
+def test_read_only_ask_refuses_store_inside_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import store_select
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    store_dir = repo / ".peerhub"
+    db = store_dir / "core.db"
+    sibling = repo / "sub"
+    repo.mkdir()
+    store_dir.mkdir()
+    sibling.mkdir()
+
+    def stop_at_store(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("reached_store")
+
+    monkeypatch.setattr(ask_module, "Workspace", stop_at_store)
+
+    # 1. Refused when workspace is an ancestor of the store, the store dir itself, or via --add-dir.
+    for peer, ws, extra in (("cx", repo, ()), ("cx", store_dir, ()), ("cc", sibling, (repo,))):
+        with pytest.raises(ReadOnlyWorkspaceStoreError) as exc_info:
+            ask_module.ask(db, peer, "brief", workspace=ws, add_dirs=extra)
+        msg = str(exc_info.value)
+        assert str(db.resolve()) in msg
+        assert "-w" in msg and "--db" in msg
+    assert not db.exists()
+
+    # 2. Not refused for sibling workspace outside the store, or when --writable is set.
+    for ws, writable in ((sibling, False), (repo, True)):
+        with pytest.raises(RuntimeError, match="reached_store"):
+            ask_module.ask(db, "cx", "brief", workspace=ws, writable=writable)
+
+    # 3. CLI surfaces the reason on ASK-RESULT (including --quiet), stderr, --json, and explain.
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
+    base_cmd = ["--db", str(db), "ask", "cx", "brief", "-w", str(repo)]
+    escaped_db = json.dumps(str(db.resolve()))[1:-1]
+
+    assert main(base_cmd) == INVALID_ARGUMENTS_EXIT
+    captured = capsys.readouterr()
+    assert "class=read_only_workspace_contains_store" in captured.out
+    assert "reason=" in captured.out and escaped_db in captured.out
+    assert "[read_only_workspace_contains_store]" in captured.err and str(db.resolve()) in captured.err
+
+    assert main([*base_cmd, "--quiet"]) == INVALID_ARGUMENTS_EXIT
+    quiet_out = capsys.readouterr().out
+    assert "class=read_only_workspace_contains_store" in quiet_out
+    assert "reason=" in quiet_out and escaped_db in quiet_out
+
+    assert main([*base_cmd, "--json"]) == INVALID_ARGUMENTS_EXIT
+    json_cap = capsys.readouterr()
+    payload = json.loads(json_cap.out)
+    assert payload["error"]["code"] == "read_only_workspace_contains_store"
+    assert str(db.resolve()) in payload["error"]["message"]
+    assert payload["guidance"]["code"] == "read_only_workspace_contains_store"
+    assert "[read_only_workspace_contains_store]" in json_cap.err
+
+    assert main(["explain", "read_only_workspace_contains_store"]) == 0
+    assert "read_only_workspace_contains_store" in capsys.readouterr().out
+
+
+def test_path_within_handles_case_insensitivity_on_windows() -> None:
+    if Path("A").resolve() == Path("a").resolve():
+        assert ask_module._path_within(Path(r"C:\Repo\.peerhub\core.db"), Path(r"c:\repo"))
+    else:
+        assert ask_module._path_within(Path("/repo/.peerhub/core.db"), Path("/repo"))
+    assert not ask_module._path_within(Path("repo/.peerhub/core.db"), Path("repo/sub"))

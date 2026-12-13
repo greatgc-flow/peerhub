@@ -1,0 +1,1 @@
+- Refuse read-only `peerhub ask` invocations up front with `read_only_workspace_contains_store` when `-w` or `--add-dir` contains the active PeerHub store (#1052).

@@ -563,6 +563,19 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/permissions.md",
         exits=[{"code": 2, "context": "Ask requested --web with incompatible options or an unsupported peer."}],
     ),
+    "read_only_workspace_contains_store": GuidanceEntry(
+        code="read_only_workspace_contains_store",
+        meaning="A read-only ask was refused because its workspace contains the active PeerHub store.",
+        why="The active store changes during an ask, so a read-only workspace baseline comparison can never pass when the store lives inside -w or --add-dir.",
+        recover=[{
+            "argv": ["peerhub", "explain", "read_only_workspace_contains_store"],
+            "purpose": "Point -w at a directory that does not contain the store, or move the store with --db / PEERHUB_DB.",
+            "prereqs": "None.",
+        }],
+        avoid="Do not run a read-only ask with the active store inside its workspace.",
+        docs="docs/config-hierarchy.md#store",
+        exits=[{"code": INVALID_ARGUMENTS_EXIT, "context": "Read-only ask workspace contains the active PeerHub store."}],
+    ),
     "request_rejected": GuidanceEntry(
         code="request_rejected",
         meaning="An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent.",

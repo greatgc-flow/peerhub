@@ -67,7 +67,7 @@ def test_profile_stats_filters_by_task_class(tmp_path: Path, monkeypatch, capsys
     ask_mod = _fake_cx(monkeypatch)
     db = tmp_path / "store" / "core.db"
     for rid, task_class in (("v1", "vote"), ("v2", "vote"), ("i1", "implement"), ("n1", None)):
-        ask_mod.ask(db, "cx", "go", workspace=tmp_path, task_class=task_class, request_id=rid, stream_id=f"s-{rid}",
+        ask_mod.ask(db, "cx", "go", workspace=tmp_path / "ws", task_class=task_class, request_id=rid, stream_id=f"s-{rid}",
                     profile="cx.standard")
     assert main(["--db", str(db), "profile", "stats", "--json", "--class", "vote"]) == 0
     payload = json.loads(capsys.readouterr().out)

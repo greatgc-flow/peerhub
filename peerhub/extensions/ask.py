@@ -37,7 +37,7 @@ from peerhub._reply_completeness import (
     linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
 )
 from peerhub.extensions.runtime_contract import (REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError,
-                                                 RuntimeTarget, RuntimeTargetError, reply_verification)
+                                                 ReadOnlyWorkspaceStoreError, RuntimeTarget, RuntimeTargetError, reply_verification)
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
@@ -1002,6 +1002,13 @@ class _WorkspaceEvidence:
                 pass  # A retained registration conservatively suppresses later comparisons.
 
 
+def _path_within(path: Path, root: Path) -> bool:
+    """True when ``path`` is ``root`` itself or inside ``root``, resolving links and case on Windows."""
+    resolved_path = Path(os.path.normcase(str(path.resolve())))
+    resolved_root = Path(os.path.normcase(str(root.resolve())))
+    return resolved_path.is_relative_to(resolved_root)
+
+
 @storage_wait_budget(STORAGE_ADMISSION_SECONDS)
 def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None = None,
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
@@ -1348,6 +1355,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
     if before_claim is not None:
         before_claim(db)
+    if not writable and isinstance(target, adapters.CliRuntimeTarget):
+        roots = (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ())))
+        if any(_path_within(db, root) for root in roots):
+            raise ReadOnlyWorkspaceStoreError(
+                f"Read-only workspace contains the active store ({db}). "
+                "Point -w at a directory that does not contain the store, or move the store with --db / PEERHUB_DB."
+            )
     limits = None
     if on_stream_budget is not None and not fresh and not getattr(target, "stateless", False):
         from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget
