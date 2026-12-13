@@ -12,7 +12,7 @@ from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_R
 from peerhub.extensions.quota_projection import (
     PaceValue, ProjectionState, exact_difference, limit_by_parent, observation_projection,
 )
-from peerhub.extensions.quota_windows import quota_reset_at
+from peerhub.extensions.quota_windows import parse_window, pool_family, quota_reset_at
 
 PoolState = Literal["n/a", "?", "reset", "out", "blocked", "low", "fast", "aged", "ok"]
 PaceBand = Literal["spend", "ok", "rest"]
@@ -187,15 +187,34 @@ def pool_health(reading: Reading, parent_reading: Reading | None, frame_time: fl
     return limit_pool_health(own, _reading_health(parent_reading, frame_time), parent_reading.get("resource_pool_ref"))
 
 
+def _pace_gap_baseline(healths: Mapping[str, PoolHealth]) -> tuple[str | None, float | None]:
+    """Fresh measured cx baseline: X-7D when present, else the longest fresh measured X-* window."""
+    def usable_pace(name: str) -> float | None:
+        facts = healths.get(name)
+        return facts["pace_pt"] if facts is not None and facts["measured"] and not facts["stale"] else None
+
+    if (pace := usable_pace(PACE_GAP_BASELINE)) is not None:
+        return PACE_GAP_BASELINE, pace
+    fallback = [
+        (parse_window(name)[0], name, pace)
+        for name in healths
+        if pool_family(name) == "X" and (pace := usable_pace(name)) is not None
+    ]
+    if not fallback:
+        return None, None
+    _, name, pace = max(fallback, key=lambda item: (item[0], item[1]))
+    return name, pace
+
+
 def pace_gaps(healths: Mapping[str, PoolHealth]) -> PaceGaps:
     """Compare unrounded, fresh measured weekly paces by pool name."""
     def usable_pace(name: str) -> float | None:
         facts = healths.get(name)
         return facts["pace_pt"] if facts is not None and facts["measured"] and not facts["stale"] else None
 
-    baseline = usable_pace(PACE_GAP_BASELINE)
+    baseline_name, baseline = _pace_gap_baseline(healths)
     gaps: dict[str, float | None] = {}
     for name in PACE_GAP_POOLS:
         pace = usable_pace(name)
         gaps[name] = None if baseline is None or pace is None else exact_difference(pace, baseline)
-    return {"baseline": None if baseline is None else PACE_GAP_BASELINE, "pools": gaps}
+    return {"baseline": baseline_name, "pools": gaps}

@@ -36,7 +36,7 @@ from peerhub.extensions.observation_model import (
 from peerhub.extensions.quota_projection import project_quota_payload, quota_used_fraction
 from peerhub.extensions.quota_restarts import early_restarts_from_sql, latest_early_restarts
 from peerhub.extensions.quota_read_model import LastKnown, pool_states as pool_states
-from peerhub.extensions.quota_windows import quota_reset_at
+from peerhub.extensions.quota_windows import pool_family, quota_reset_at
 
 
 def mapped_quota(configured_pools: list[str], peer_observations: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -69,6 +69,25 @@ def mapped_quota(configured_pools: list[str], peer_observations: list[dict[str, 
         if best_matching.get("state") != "MEASURED" or not is_valid:
             return _incomplete_quota()
         mapped_measured.append((float(cast(float, rem_val)), best_matching))
+    if not mapped_measured and not_reported_pools and all(pool_family(p) == "X" for p in configured_pools):
+        fallback_by_pool: dict[str, dict[str, Any]] = {}
+        for obs in peer_observations:
+            pool = str(obs.get("pool_ref") or obs.get("pool_kind") or "").split(":")[-1]
+            if pool_family(pool) != "X" or pool in configured_pools:
+                continue
+            prev = fallback_by_pool.get(pool)
+            if prev is None or int(obs.get("effective_at_us") or 0) > int(prev.get("effective_at_us") or 0):
+                fallback_by_pool[pool] = obs
+        for obs in fallback_by_pool.values():
+            raw_m_val = obs.get("measurements")
+            q_m_dict = cast(dict[str, Any], raw_m_val) if isinstance(raw_m_val, dict) else {}
+            rem_val = q_m_dict.get("remaining_fraction")
+            is_valid = (
+                isinstance(rem_val, (int, float)) and not isinstance(rem_val, bool)
+                and math.isfinite(float(rem_val)) and 0.0 <= float(rem_val) <= 1.0
+            )
+            if obs.get("state") == "MEASURED" and is_valid:
+                mapped_measured.append((float(cast(float, rem_val)), obs))
     if mapped_measured:
         lowest_rem, best_obs = min(mapped_measured, key=lambda x: (x[0], str(x[1].get("pool_ref") or "")))
         return {
