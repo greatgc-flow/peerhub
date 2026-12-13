@@ -201,3 +201,138 @@ def test_pre_pr_archives_five_timed_gate_runs_and_untimed_evidence(
     assert report["summary"]["p50_ms"] == (8 if mode == "actual" else 7)
     assert report["rows"][0]["collected_nodes"] == [["expected::node"]]
     assert report["rows"][0]["generated_sha256"] == {"generated.json": "hash"}
+
+
+def test_host_watch_sample_serializes_real_watch_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.communication.diag import test_monitor_live_refresh as live
+
+    redraws = [
+        (sec, "full" if sec in (0, 60) else ("activity" if sec % 5 == 0 else "ordinary"), (sec + 1) * 1_000_000)
+        for sec in range(live.REAL_WATCH_SECONDS)
+    ]
+    seen: list[tuple[Path, bool]] = []
+
+    def fake_replay(_monkeypatch: pytest.MonkeyPatch, root: Path, *, keyboard: bool) -> live.RealWatchReplay:
+        seen.append((root, keyboard))
+        return live.RealWatchReplay(exit_code=0, redraws=list(redraws))
+
+    monkeypatch.setattr(live, "replay_real_watch", fake_replay)
+    timings = m0.host_watch_sample("watch-root", True)
+    assert seen == [(Path("watch-root"), True)]
+    assert timings["first_frame_ms"] == 1.0
+    assert len(timings["ordinary_ms"]) == 96
+    assert len(timings["activity_ms"]) == 22
+    assert timings["full_ms"] == [61.0]
+
+    monkeypatch.setattr(
+        live, "replay_real_watch",
+        lambda _mp, _root, *, keyboard: live.RealWatchReplay(exit_code=5, redraws=[]),
+    )
+    with pytest.raises(ValueError, match="exited 5"):
+        m0.host_watch_sample("watch-root", False)
+
+    monkeypatch.setattr(
+        live, "replay_real_watch",
+        lambda _mp, _root, *, keyboard: live.RealWatchReplay(exit_code=0, redraws=redraws[:-1]),
+    )
+    with pytest.raises(ValueError, match="schedule changed"):
+        m0.host_watch_sample("watch-root", False)
+
+
+def test_watch_producer_emits_paired_ab_ba_rows_accepted_by_compare(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    baseline = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+    watch_root = tmp_path / "watch-fixture"
+    baseline.mkdir()
+    candidate.mkdir()
+    seeds: list[tuple[Path, str]] = []
+    calls: list[tuple[Path, str]] = []
+
+    def fake_execute(
+        root: Path, argv: list[str], _env: dict[str, str], *, capture: bool = True, timeout: int = 120,
+    ) -> tuple[float, bytes, bytes]:
+        if "host_watch_seed" in argv[1]:
+            seeds.append((root, argv[2]))
+            return 5.0, b"", b""
+        assert "host_watch_sample" in argv[1]
+        assert argv[2] == str(watch_root)
+        mode = argv[3]
+        calls.append((root, mode))
+        scale = 0.75 if root == candidate else 1.0
+        base = 20.0 if mode == "1" else 16.0
+        payload = {
+            "first_frame_ms": base * scale,
+            "ordinary_ms": [4.0 * scale] * 96,
+            "activity_ms": [8.0 * scale] * 22,
+            "full_ms": [12.0 * scale],
+        }
+        return 50.0 * scale, (m0.MARKER + json.dumps(["watch", payload]) + "\n").encode(), b""
+
+    monkeypatch.setattr(m0, "execute", fake_execute)
+    report = m0.benchmark(baseline, candidate, ["watch_keyboard", "watch_no_keyboard"], watch_root=watch_root)
+    assert seeds == [(baseline, str(watch_root))]
+    for case in ("watch_keyboard", "watch_no_keyboard"):
+        case_rows = [row for row in report["rows"] if row["case"] == case]
+        assert [(row["block"], row["slot"], row["side"]) for row in case_rows[:4]] == [
+            (0, 0, "baseline"), (0, 0, "candidate"), (0, 1, "candidate"), (0, 1, "baseline"),
+        ]
+        assert isinstance(case_rows[0]["first_frame_ms"], float)
+        assert isinstance(case_rows[0]["ordinary_ms"], list)
+        assert report["summary"]["baseline"][case]["first_frame_ms"]["n"] == m0.BLOCKS * m0.SLOTS
+        assert report["summary"]["baseline"][case]["ordinary_ms"]["p50_ms"] == 4.0
+
+    registration = {"seed": 42, "comparisons": [
+        {"case": "watch_keyboard", "metric": "first_frame_ms", "quantile": 0.5, "limit": 0.80},
+        {"case": "watch_keyboard", "metric": "ordinary_ms", "quantile": 0.5, "limit": 0.80, "per_watch_median": True},
+        {"case": "watch_keyboard", "metric": "activity_ms", "quantile": 0.95, "limit": 1.05, "per_watch_median": True},
+        {"case": "watch_no_keyboard", "metric": "first_frame_ms", "quantile": 0.5, "limit": 0.80},
+        {"case": "watch_no_keyboard", "metric": "full_ms", "quantile": 0.95, "limit": 1.05, "per_watch_median": True},
+    ]}
+    admission = m0.compare(registration, [report])
+    assert admission["status"] == "PASS"
+    assert len(calls) == 2 * 2 + 2 * 2 * m0.BLOCKS * m0.SLOTS
+
+
+def test_architecture_collects_current_module_nodes_and_rejects_mismatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    baseline = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+    baseline.mkdir()
+    candidate.mkdir()
+    six_nodes = [f"{m0.ARCH}::test_case_{i}" for i in range(6)]
+    candidate_nodes = list(six_nodes)
+
+    def make_phase_transcript(nodes: list[str]) -> bytes:
+        events: list[list[Any]] = [["nodes", nodes]]
+        for node in nodes:
+            events.append(["phase", node, "setup", 0.002, "passed"])
+            events.append(["phase", node, "call", 0.003, "passed"])
+            events.append(["phase", node, "teardown", 0.001, "passed"])
+        return "\n".join(m0.MARKER + json.dumps(event) for event in events).encode()
+
+    def fake_execute(
+        root: Path, argv: list[str], _env: dict[str, str], *, capture: bool = True, timeout: int = 120,
+    ) -> tuple[float, bytes, bytes]:
+        nodes = six_nodes if root == baseline else candidate_nodes
+        if "--collect-only" in argv:
+            return 1.0, (m0.MARKER + json.dumps(["nodes", nodes]) + "\n").encode(), b""
+        assert argv == ["-m", "pytest", "-q", "--tb=line", m0.ARCH]
+        return 10.0, make_phase_transcript(nodes), b""
+
+    monkeypatch.setattr(m0, "execute", fake_execute)
+    assert not hasattr(m0, "ARCH_ALL")
+    assert m0.NODES["architecture"] == (m0.ARCH,)
+
+    report = m0.benchmark(baseline, candidate, ["architecture"])
+    assert report["summary"]["baseline"]["architecture"]["phase_ms"]["p50_ms"] == pytest.approx(30.0)
+    assert report["summary"]["candidate"]["architecture"]["phase_ms"]["p50_ms"] == pytest.approx(30.0)
+
+    candidate_nodes = [*six_nodes, f"{m0.ARCH}::test_extra"]
+    with pytest.raises(ValueError, match="differ from baseline"):
+        m0.benchmark(baseline, candidate, ["architecture"])
+
+    with pytest.raises(ValueError, match="collected nodes changed"):
+        m0.phase_sample((m0.MARKER + json.dumps(["nodes", []]) + "\n").encode(), None, "architecture")

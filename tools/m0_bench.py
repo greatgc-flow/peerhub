@@ -33,7 +33,10 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -51,14 +54,14 @@ ARCH_SCAN = (
     "test_m2_m3_extensions_do_not_depend_on_each_other_across_slices",
     "test_the_allowlist_has_no_dead_entries",
 )
-ARCH_ALL = ("test_the_graph_scan_sees_relative_imports_and_package_internals", *ARCH_SCAN)
 NODES = {
     "ask": ("tests/communication/package/test_ask_refactor_contract.py::test_render_after_settlement",),
     "diag": ("tests/communication/diag/test_diag_plan_339.py::test_cli_plan_json_is_read_only",),
-    "architecture": tuple(f"{ARCH}::{name}" for name in ARCH_ALL),
+    "architecture": (ARCH,),
     "architecture_scan": tuple(f"{ARCH}::{name}" for name in ARCH_SCAN),
 }
 CLI = {"bare": (), "help": ("--help",), "imports": ("--help",)}
+WATCH = {"watch_keyboard": True, "watch_no_keyboard": False}
 MARKER = "M0 "
 IMPORT = re.compile(rb"^import time:\s*\d+\s*\|\s*(\d+)\s*\|\s+peerhub\.cli\s*$", re.M)
 _TERMINAL: TerminalReporter
@@ -127,9 +130,35 @@ def records(stdout: bytes) -> list[list[Any]]:
             for line in stdout.splitlines() if MARKER.encode() in line]
 
 
-def phase_sample(stdout: bytes, expected: tuple[str, ...], case: str) -> dict[str, float]:
+def collected_nodes(stdout: bytes, case: str) -> tuple[str, ...]:
+    lists = [data[0] for kind, *data in records(stdout) if kind == "nodes"]
+    if len(lists) != 1 or not isinstance(lists[0], list) or not lists[0]:
+        raise ValueError(f"{case}: collected nodes changed")
+    nodes = tuple(lists[0])
+    if len(set(nodes)) != len(nodes):
+        raise ValueError(f"{case}: duplicate collected nodes")
+    return nodes
+
+
+def collect_nodes(root: Path, target: str, case: str) -> tuple[str, ...]:
+    env = with_pytest_plugin(environment())
+    _, stdout, _ = execute(root, ["-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", target], env)
+    return collected_nodes(stdout, case)
+
+
+def resolve_architecture_nodes(roots: dict[str, Path]) -> dict[str, tuple[str, ...]]:
+    collected = {side: collect_nodes(checkout, ARCH, "architecture") for side, checkout in roots.items()}
+    baseline = set(collected["baseline"])
+    for side, nodes in collected.items():
+        if set(nodes) != baseline:
+            raise ValueError(f"architecture: {side} collected nodes differ from baseline")
+    return collected
+
+
+def phase_sample(stdout: bytes, expected: tuple[str, ...] | None, case: str) -> dict[str, float]:
     events = records(stdout)
-    if [data for kind, *data in events if kind == "nodes"] != [[list(expected)]]:
+    nodes = collected_nodes(stdout, case)
+    if expected is not None and nodes != expected:
         raise ValueError(f"{case}: collected nodes changed")
     phases: dict[tuple[str, str], float] = {}
     for kind, *data in events:
@@ -141,19 +170,97 @@ def phase_sample(stdout: bytes, expected: tuple[str, ...], case: str) -> dict[st
         if not math.isfinite(seconds) or seconds < 0:
             raise ValueError(f"{case}: invalid phase duration")
         phases[node, phase] = seconds * 1000
-    if set(phases) != {(node, phase) for node in expected for phase in ("setup", "call", "teardown")}:
+    if set(phases) != {(node, phase) for node in nodes for phase in ("setup", "call", "teardown")}:
         raise ValueError(f"{case}: incomplete phase reports")
     measured = ("setup", "call") if case.startswith("architecture") else ("call",)
-    return {"phase_ms": sum(phases[node, phase] for node in expected for phase in measured)}
+    return {"phase_ms": sum(phases[node, phase] for node in nodes for phase in measured)}
 
 
-def sample(root: Path, case: str, *, dry: bool = False) -> dict[str, float]:
+def host_watch_seed(root_path: str) -> None:
+    from tests.communication.diag.test_monitor_live_refresh import seed_real_watch
+
+    seed_real_watch(Path(root_path))
+
+
+def host_watch_sample(root_path: str, keyboard: bool) -> dict[str, Any]:
+    import pytest
+    from tests.communication.diag.test_monitor_live_refresh import REAL_WATCH_SECONDS, replay_real_watch
+
+    replay = replay_real_watch(pytest.MonkeyPatch(), Path(root_path), keyboard=keyboard)
+    if replay.exit_code != 0:
+        raise ValueError(f"watch replay exited {replay.exit_code}")
+    if [second for second, _, _ in replay.redraws] != list(range(REAL_WATCH_SECONDS)):
+        raise ValueError("watch replay redraw schedule changed")
+    first_second, first_kind, first_ns = replay.redraws[0]
+    if first_second != 0 or first_kind != "full":
+        raise ValueError("watch replay missing initial full frame")
+    classes: dict[str, list[float]] = {"ordinary_ms": [], "activity_ms": [], "full_ms": []}
+    for _second, kind, ns in replay.redraws[1:]:
+        key = f"{kind}_ms"
+        if key not in classes:
+            raise ValueError(f"unexpected watch redraw kind: {kind}")
+        classes[key].append(ns / 1e6)
+    if not all(classes.values()):
+        raise ValueError("watch replay missing redraw class timings")
+    return {"first_frame_ms": first_ns / 1e6, **classes}
+
+
+def watch_sample(stdout: bytes, case: str) -> dict[str, Any]:
+    payloads = [data[0] for kind, *data in records(stdout) if kind == "watch"]
+    if len(payloads) != 1 or not isinstance(payloads[0], dict):
+        raise ValueError(f"{case}: missing watch timing record")
+    timings = payloads[0]
+    result: dict[str, Any] = {"first_frame_ms": positive(timings["first_frame_ms"])}
+    for key in ("ordinary_ms", "activity_ms", "full_ms"):
+        values = timings[key]
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"{case}: missing {key} timings")
+        result[key] = [positive(frame) for frame in values]
+    return result
+
+
+def seed_watch_fixture(root: Path, watch_root: Path) -> None:
+    env = with_pytest_plugin(environment())
+    execute(root, ["-c", "import m0_bench,sys; m0_bench.host_watch_seed(sys.argv[1])", str(watch_root)], env)
+
+
+@contextmanager
+def watch_fixture(root: Path, watch_root: Path | None) -> Iterator[Path]:
+    if watch_root is not None:
+        watch_root.mkdir(parents=True, exist_ok=True)
+        if not (watch_root / "selected" / ".peerhub" / "core.db").exists():
+            seed_watch_fixture(root, watch_root)
+        yield watch_root
+        return
+    with tempfile.TemporaryDirectory(prefix="peerhub-m0-watch-") as tmpdir:
+        path = Path(tmpdir).resolve()
+        seed_watch_fixture(root, path)
+        yield path
+
+
+def sample(
+    root: Path, case: str, *, dry: bool = False,
+    expected: tuple[str, ...] | None = None, watch_root: Path | None = None,
+) -> dict[str, Any]:
     if case in NODES:
-        expected = NODES[case]
-        paths = (ARCH,) if case == "architecture" else expected
+        paths = NODES[case]
+        expected_nodes = expected if case == "architecture" else paths
         env = with_pytest_plugin(environment(measure_phases=True))
         wall, stdout, _ = execute(root, ["-m", "pytest", "-q", "--tb=line", *paths], env)
-        return {"wall_ms": wall, **phase_sample(stdout, expected, case)}
+        return {"wall_ms": wall, **phase_sample(stdout, expected_nodes, case)}
+    if case in WATCH:
+        if watch_root is None:
+            raise ValueError(f"{case}: watch fixture root is required")
+        env = with_pytest_plugin(environment())
+        argv = [
+            "-c",
+            "import json,m0_bench,sys; "
+            "print(m0_bench.MARKER + json.dumps(['watch', m0_bench.host_watch_sample(sys.argv[1], sys.argv[2] == '1')]))",
+            str(watch_root),
+            "1" if WATCH[case] else "0",
+        ]
+        wall, stdout, _ = execute(root, argv, env)
+        return {"wall_ms": wall, **watch_sample(stdout, case)}
     argv = ["-m", "peerhub", *CLI[case]]
     if case == "imports":
         argv = ["-X", "importtime", *argv]
@@ -189,39 +296,55 @@ def side_order(block: int, slot: int, paired: bool) -> tuple[str, ...]:
     return ("baseline", "candidate") if (block + slot) % 2 == 0 else ("candidate", "baseline")
 
 
-def benchmark(root: Path, candidate: Path | None, cases: list[str]) -> dict[str, Any]:
+def summarize_metric(observations: list[dict[str, Any]], key: str) -> dict[str, float]:
+    return spread([
+        quantile(row[key], 0.5) if isinstance(row[key], list) else row[key]
+        for row in observations
+    ])
+
+
+def benchmark(
+    root: Path, candidate: Path | None, cases: list[str], *, watch_root: Path | None = None,
+) -> dict[str, Any]:
     roots = {"baseline": root}
     if candidate is not None:
         roots["candidate"] = candidate
+    arch_nodes = resolve_architecture_nodes(roots) if "architecture" in cases else {}
     rows: list[dict[str, Any]] = []
-    for side, checkout in roots.items():
-        for case in cases:
-            print(f"Dry run {side} {case}", file=sys.stderr, flush=True)
-            sample(checkout, case, dry=True)
-        for case in ("bare", "help"):
-            if case in cases:
-                for _ in range(5):
-                    sample(checkout, case)
-    if "imports" in cases:
-        for slot in range(10):
-            for side in side_order(0, slot, candidate is not None):
-                rows.append({"case": "imports", "block": 0, "slot": slot, "side": side,
-                             **sample(roots[side], "imports")})
-    timed = [case for case in cases if case != "imports"]
-    for block in range(BLOCKS) if timed else ():
-        print(f"Block {block + 1}/{BLOCKS}: {', '.join(timed)}", file=sys.stderr, flush=True)
-        for slot in range(SLOTS):
-            order = timed if (block + slot) % 2 == 0 else reversed(timed)
-            for case in order:
-                for side in side_order(block, slot, candidate is not None):
-                    rows.append({"case": case, "block": block, "slot": slot, "side": side,
-                                 **sample(roots[side], case)})
+    fixture_cm = watch_fixture(root, watch_root) if any(case in WATCH for case in cases) else nullcontext(None)
+    with fixture_cm as fixture_root:
+        for side, checkout in roots.items():
+            for case in cases:
+                print(f"Dry run {side} {case}", file=sys.stderr, flush=True)
+                sample(checkout, case, dry=True,
+                       expected=arch_nodes.get(side) if case == "architecture" else None,
+                       watch_root=fixture_root)
+            for case in ("bare", "help"):
+                if case in cases:
+                    for _ in range(5):
+                        sample(checkout, case)
+        if "imports" in cases:
+            for slot in range(10):
+                for side in side_order(0, slot, candidate is not None):
+                    rows.append({"case": "imports", "block": 0, "slot": slot, "side": side,
+                                 **sample(roots[side], "imports")})
+        timed = [case for case in cases if case != "imports"]
+        for block in range(BLOCKS) if timed else ():
+            print(f"Block {block + 1}/{BLOCKS}: {', '.join(timed)}", file=sys.stderr, flush=True)
+            for slot in range(SLOTS):
+                order = timed if (block + slot) % 2 == 0 else reversed(timed)
+                for case in order:
+                    for side in side_order(block, slot, candidate is not None):
+                        rows.append({"case": case, "block": block, "slot": slot, "side": side,
+                                     **sample(roots[side], case,
+                                              expected=arch_nodes.get(side) if case == "architecture" else None,
+                                              watch_root=fixture_root)})
     summary: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     for side in roots:
         summary[side] = {}
         for case in cases:
             observations = [row for row in rows if row["case"] == case and row["side"] == side]
-            summary[side][case] = {key: spread([row[key] for row in observations])
+            summary[side][case] = {key: summarize_metric(observations, key)
                                    for key in observations[0] if key.endswith("_ms")}
     return {"run_id": uuid4().hex, "rows": rows, "summary": summary}
 
@@ -420,8 +543,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="collect local proxies or AB/BA pairs")
-    run.add_argument("--cases", nargs="+", choices=(*NODES, *CLI), required=True)
+    run.add_argument("--cases", nargs="+", choices=(*NODES, *CLI, *WATCH), required=True)
     run.add_argument("--candidate", type=Path, help="prepared checkout paired with the current checkout")
+    run.add_argument("--watch-root", type=Path, help="external scratch directory for the seeded real watch fixture")
     run.add_argument("--dry-run", action="store_true", help="run one transcript check per selected case")
     run.add_argument("--output", type=Path)
     admission = commands.add_parser("compare", help="evaluate mandatory endpoints from a preregistered JSON family")
@@ -440,12 +564,18 @@ def main() -> int:
     root = Path.cwd().resolve()
     roots = [root]
     try:
+        watch_root: Path | None = None
         if args.command == "run":
             candidate = args.candidate.resolve(strict=True) if args.candidate is not None else None
             if candidate == root or len(set(args.cases)) != len(args.cases):
                 raise ValueError("use distinct checkouts and select each case once")
             if candidate is not None:
                 roots.append(candidate)
+            if args.watch_root is not None:
+                watch_root = args.watch_root.resolve()
+                if any(watch_root.is_relative_to(checkout) or checkout.is_relative_to(watch_root)
+                       for checkout in roots):
+                    raise ValueError("watch fixture root must be outside the checkouts")
         elif args.command == "pre-pr":
             roots.extend(path.resolve(strict=True) for path in args.checkouts)
             if any(a.is_relative_to(b) for i, a in enumerate(roots) for j, b in enumerate(roots) if i != j):
@@ -459,10 +589,22 @@ def main() -> int:
 
         if args.command == "run":
             if args.dry_run:
-                report = {"dry_run": {case: [sample(checkout, case, dry=True) for checkout in roots]
-                                      for case in args.cases}}
+                roots_map = {"baseline": root, **({"candidate": candidate} if candidate is not None else {})}
+                arch_nodes = resolve_architecture_nodes(roots_map) if "architecture" in args.cases else {}
+                fixture_cm = (watch_fixture(root, watch_root)
+                              if any(case in WATCH for case in args.cases) else nullcontext(None))
+                with fixture_cm as fixture_root:
+                    report = {"dry_run": {
+                        case: [
+                            sample(checkout, case, dry=True,
+                                   expected=arch_nodes.get(side) if case == "architecture" else None,
+                                   watch_root=fixture_root)
+                            for side, checkout in roots_map.items()
+                        ]
+                        for case in args.cases
+                    }}
             else:
-                report = benchmark(root, candidate, args.cases)
+                report = benchmark(root, candidate, args.cases, watch_root=watch_root)
         elif args.command == "compare":
             report = compare(read_json(args.registration), [read_json(path) for path in args.attempt])
         elif args.command == "freeze":
