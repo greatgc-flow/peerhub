@@ -155,3 +155,29 @@ def test_cx_alias_add_dir_denial_and_no_extra_root_control(tmp_path: Path, capsy
     assert not log.exists()
     assert main(args) == 0
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_cx_review_warns_on_unreadable_venv_base_but_continues(tmp_path: Path, capsys, monkeypatch) -> None:
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask
+    from peerhub.cli.app import main
+
+    db = tmp_path / "core.db"
+    CoreStore(db).register_peer(Peer(peer_id="review-lane", adapter_ref="cx"))
+    workspace = git_worktree(tmp_path / "ws")
+    base = tmp_path / "private-python"
+    venv = workspace / ".venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
+    log = tmp_path / "launch.jsonl"
+    monkeypatch.setattr("peerhub.cli.ask_cmd.resolve_peer_kind", lambda *a, **k: "cx")
+    monkeypatch.setattr(ask, "build_ask_target", lambda kind, root, **options: CliRuntimeTarget(
+        kind, root, command=[sys.executable, FAKE], timeout_s=120,
+        env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}))
+
+    assert main(["--db", str(db), "ask", "review-lane", "review this", "--class", "review",
+                 "--workspace", str(workspace), "--json"]) == 0
+    from peerhub.extensions.venv_base import base_interpreter_issue
+    assert base_interpreter_issue(workspace) == {"class": "venv_base_unreadable", "path": str(base)}
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1

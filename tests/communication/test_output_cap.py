@@ -1035,6 +1035,7 @@ def test_blocking_display_callback_does_not_mask_later_error(monkeypatch):
         stderr=io.BytesIO(), stdin=io.BufferedWriter(io.BytesIO()),
     )
     monkeypatch.setattr(common, "git_filter_drivers", lambda *_: ())
+    monkeypatch.setattr(common, "git_submodule_names", lambda *_: ())
     monkeypatch.setattr(process.subprocess, "Popen", lambda *args, **kwargs: child)
     target = CliRuntimeTarget(
         "cc",

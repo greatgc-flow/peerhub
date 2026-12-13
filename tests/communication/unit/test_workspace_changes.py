@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sqlite3
 import subprocess
@@ -204,9 +203,7 @@ def test_read_only_terminal_workspace_policy(evidence, reason) -> None:
 
 
 @pytest.mark.parametrize("temp_root", ["added", "metadata"])
-def test_read_only_pytest_refuses_temp_in_monitored_root(monkeypatch, temp_root) -> None:
-    from contextlib import ExitStack, nullcontext
-
+def test_read_only_temp_paths_refuse_monitored_root(monkeypatch, temp_root) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import cli_runtime
     from peerhub.extensions.runtime_contract import PrespawnError
@@ -219,21 +216,22 @@ def test_read_only_pytest_refuses_temp_in_monitored_root(monkeypatch, temp_root)
     target = cli_runtime.CliRuntimeTarget("cc", workspace, add_dirs=[added], command=["fake-claude"])
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", lambda _: {"entries": {}, "partial": False})
-    monkeypatch.setattr(cli_runtime.common, "git_filter_drivers", lambda workspace, env: ())
-    monkeypatch.setenv("TEMP", str(parent))
-    monkeypatch.setattr(cli_runtime.tempfile, "gettempdir", lambda: os.environ["TEMP"])
-    allocations = []
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(parent))
 
-    def allocate(**kwargs):
-        allocations.append(kwargs)
-        return nullcontext(str(parent / "peerhub-pytest"))
+    def unexpected_temp_call(*args, **kwargs):
+        pytest.fail("monitored temp parent was probed or used for an allocation")
 
-    monkeypatch.setattr(cli_runtime.tempfile, "TemporaryDirectory", allocate)
+    monkeypatch.setattr(cli_runtime.tempfile, "gettempdir", unexpected_temp_call)
+    monkeypatch.setattr(cli_runtime.tempfile, "mkdtemp", unexpected_temp_call)
     collector = ask_mod._WorkspaceEvidence(SimpleNamespace(claims=SimpleNamespace(db_path="core.db")), None, target, writable=False)
     collector.begin("delivery", 1)
-    with ExitStack() as invocation, pytest.raises(PrespawnError, match="system temp directory"):
-        target._read_only_check_env(invocation, {})
-    assert not allocations
+    argv = ["fake-claude", "-p", "-"]
+    with ExitStack() as invocation:
+        with pytest.raises(PrespawnError, match="inside a monitored workspace path"):
+            target._read_only_check_env(invocation, target._env)
+        assert target._attach_schema(invocation, argv[:1], argv) == (argv, False)
+    assert target.evidence[-1]["event"] == "structured_verdict_skipped"
 
 
 def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -> None:
@@ -1105,3 +1103,14 @@ def test_editing_an_unresolved_conflict_is_a_change(repo: Path) -> None:
     (repo / "edited.txt").write_text("resolved by hand, not yet staged\n", encoding="utf-8")
     result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
     assert result["files"] == [{"path": "edited.txt", "change": "modified"}]
+
+
+def test_temp_parent_skips_missing_variable_without_writing(monkeypatch, tmp_path) -> None:
+    from peerhub.extensions.adapters import ask_scratch
+    from peerhub.extensions.adapters.ask_scratch import temp_parent_without_probe
+
+    monkeypatch.setattr(ask_scratch.sys, "platform", "linux")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    assert temp_parent_without_probe() == tmp_path
+    assert list(tmp_path.iterdir()) == []

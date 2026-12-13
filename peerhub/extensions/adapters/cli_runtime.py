@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, S
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
-from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
+from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, FirstLineGate,
@@ -246,7 +246,8 @@ class CliRuntimeTarget:
     def _attach_schema(self, invocation: ExitStack, base: list[str], argv: list[str]) -> tuple[list[str], bool]:
         """#979: argv with the verdict schema from a per-ask directory; unchanged (text parsing) when it cannot pass."""
         try:
-            directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-",
+            parent = None if self._writable else self._checked_temp_parent()  # writable asks keep tempfile's fallback
+            directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-", dir=parent,
                                                                             ignore_cleanup_errors=True))
             candidate = [*base, *self._spec.structured_turn(argv[len(base):], write_schema(Path(directory)))]
             check_argv(candidate)  # a .cmd wrapper cannot carry the inline cc schema
@@ -419,19 +420,35 @@ class CliRuntimeTarget:
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
+    def _checked_temp_parent(self) -> Path:
+        parent = temp_parent_without_probe()
+        if not parent.is_absolute():
+            raise ValueError("the system temp directory must be absolute")
+        parent = parent.resolve(strict=True)
+        paths = self.read_only_workspace_paths
+        if not paths and not self._writable:
+            paths = tuple(Path(root).resolve() for root in (self._workspace, *self.add_dirs))
+        if any(parent.is_relative_to(path) for path in paths):
+            raise ValueError("the system temp directory is inside a monitored workspace path")
+        return parent
+
     def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
         """#1025: a per-ask pytest basetemp outside the checkout and the configured Git filters pinned off."""
         drivers = common.git_filter_drivers(self._workspace, env)
         if drivers is None:
             raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
-        parent = Path(tempfile.gettempdir()).resolve()
-        paths = self.read_only_workspace_paths or tuple(Path(root).resolve() for root in (self._workspace, *self.add_dirs))
-        if any(parent.is_relative_to(path) for path in paths):
-            raise PrespawnError("the system temp directory is inside a monitored workspace path; read-only pytest needs one outside")
-        basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-",
-                                                                        dir=parent,
-                                                                        ignore_cleanup_errors=True))
-        return common.read_only_check_env(env, basetemp, drivers)
+        submodules = common.git_submodule_names(self._workspace, env)
+        if submodules is None:
+            raise PrespawnError("cannot list the Git submodules to ignore for this read-only ask")
+        try:
+            parent = self._checked_temp_parent()
+            basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-", dir=parent,
+                                                                            ignore_cleanup_errors=True))
+        except ValueError as e:
+            raise PrespawnError(str(e)) from e
+        except OSError as e:
+            raise PrespawnError("cannot allocate a system temp directory for read-only pytest") from e
+        return common.read_only_check_env(env, basetemp, drivers, submodules)
 
     def _probe_workspace(self, base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str,
                          timeout_s: float, max_bytes: int) -> ProcessResult:

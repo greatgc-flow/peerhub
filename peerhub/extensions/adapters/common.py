@@ -86,12 +86,53 @@ def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...
     return tuple(drivers)
 
 
-def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...]) -> dict[str, str]:
-    """#1025: read-only pytest writes no cache, bytecode or temp files in the checkout, and Git display runs no
-    configured clean, smudge or process filter. Pairs follow the env's GIT_CONFIG_* pairs (`git_display_env`)."""
+_SUBMODULE_KEYS = re.compile(r"^submodule\.(.+)\.(path|url|ignore)$", re.IGNORECASE)
+
+
+def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """#1038: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
+    would override the global suppression; None on failure."""
+    probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
+    names: dict[str, None] = {}
+    for source in ([], ["-f", ".gitmodules"], ["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]):
+        if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
+            try:
+                present = subprocess.run(["git", "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,
+                                         capture_output=True, timeout=30, check=False,
+                                         stdin=subprocess.DEVNULL).returncode == 0
+            except FileNotFoundError:
+                return ()
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if not present:
+                continue
+        try:
+            done = subprocess.run(["git", "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
+                                  cwd=workspace, env=probe_env, capture_output=True, timeout=30, check=False,
+                                  stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            return ()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode == 1 and not done.stdout:
+            continue
+        if done.returncode != 0 or not done.stdout.endswith(b"\0"):
+            return None
+        for key in done.stdout[:-1].decode("utf-8", "surrogateescape").split("\0"):
+            match = _SUBMODULE_KEYS.fullmatch(key)
+            if match is not None:
+                names[match.group(1)] = None
+    return tuple(names)
+
+
+def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...],
+                        submodules: tuple[str, ...] = ()) -> dict[str, str]:
+    """Keep pytest writes outside the checkout, pin launch-repo filters off, and suppress submodule inspection."""
     count = env.get("GIT_CONFIG_COUNT", "0")
     start = int(count) if count.isdigit() else 0
-    pins = [(f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process")]
+    pins = [("diff.ignoreSubmodules", "all"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
+    pins.extend((f"submodule.{name}.ignore", "all") for name in submodules)
+    pins.extend((f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process"))
     pins.extend((f"filter.{name}.required", "false") for name in drivers)
     out = {"PYTEST_ADDOPTS": f"-p no:cacheprovider {shlex.quote('--basetemp=' + basetemp)}",
            "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": str(start + len(pins))}
@@ -235,6 +276,7 @@ class ProviderSpec:
     nonpersistent_option: str | None = None
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     read_only_add_dir_error: str | None = None
+    checks_venv_base = False  # #1044: warn before dispatch when the project venv base interpreter is unreadable
     supports_web = False
     contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
 
