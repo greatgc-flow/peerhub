@@ -106,28 +106,57 @@ def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch
     settings = workspace / "fake-settings.json"
     monkeypatch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
     monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset())
-    monkeypatch.setattr(probe.ag, "ask_settings_file", lambda *_, **kw: settings if not kw["writable"] else pytest.fail("writable settings"))
+    monkeypatch.setattr(probe.ag, "ask_settings_file",
+                        lambda *_, **kw: settings)
     monkeypatch.setattr(probe.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "read_text", lambda self, **_kw: '{"toolPermission":"request-review"}'
+                        if self == settings else "")
+    monkeypatch.setattr(Path, "write_text", lambda *_a, **_kw: 0)
 
-    class FakeCli:
-        def __init__(self, argv, **kwargs):
-            assert argv[argv.index("--conversation") + 1] == "seed-session"
-            assert argv[argv.index("--settings") + 1] == str(settings)
-            assert argv[argv.index("--mode") + 1] == "plan"
-            assert kwargs["stdin"] == probe.ag.encode_user_line(probe.PONG)
+    def run_gate(init_event: dict, *, writable: bool = False, pinned: bool = True) -> bytes:
+        sent = b""
 
-        def start(self, *, suspended, contain_tree):
-            assert suspended and contain_tree
-            return self
+        class FakeCli:
+            def __init__(self, argv, **kwargs):
+                assert argv[argv.index("--conversation") + 1] == "Session-A"
+                assert argv[argv.index("--settings") + 1] == str(settings)
+                if not writable:
+                    assert argv[argv.index("--mode") + 1] == "plan"
+                self.gate = kwargs["stdin_gate"]
+                self.stdin = kwargs["stdin"]
 
-        def release_launch(self):
-            pass
+            def start(self, *, suspended, contain_tree):
+                assert suspended and contain_tree
+                return self
 
-        def wait(self):
-            return replace(result(), tree_exited=True)
+            def release_launch(self):
+                nonlocal sent
+                assert self.gate is not None
+                self.gate.feed(json.dumps(init_event).encode("utf-8") + b"\n")
+                assert self.gate.decided.is_set()
+                if self.gate.allowed:
+                    sent = self.stdin
 
-    monkeypatch.setattr(probe, "BoundedProcess", FakeCli)
-    probe._launch("ag", probe.ag.READ_ONLY_PROBE, workspace, probe.PONG, conversation_id="seed-session")
+            def wait(self):
+                return replace(result(), tree_exited=True)
+
+        monkeypatch.setattr(probe, "BoundedProcess", FakeCli)
+        probe._launch("ag", probe.ag.READ_ONLY_PROBE, workspace, probe.PONG,
+                      writable=writable, conversation_id="Session-A", pinned=pinned)
+        return sent
+
+    for bad_id in (None, "other-session", "session-a", "Session-A "):
+        init: dict = {"event": "init", "init": {"permission_mode": "request-review"}}
+        if bad_id is not None:
+            init["conversation_id"] = bad_id
+        assert run_gate(init) == b""
+        assert run_gate(init, writable=True) == b""
+
+    matching = {"event": "init", "conversation_id": "Session-A", "init": {"permission_mode": "request-review"}}
+    expected_stdin = probe.ag.encode_user_line(probe.PONG)
+    assert run_gate(matching) == expected_stdin
+    assert run_gate(matching, writable=True) == expected_stdin
+    assert run_gate(matching, pinned=False) == b""
 
 
 @pytest.mark.parametrize("names", [
@@ -275,7 +304,8 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 (6, "override_unpinned"): "always-proceed"}.get((phase, failure), "request-review")
         return dict(event="init", conversation_id=session, init={} if mode is None or writable else {"permission_mode": mode})
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True,
+               omit_write_deny=False):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
         if not pinned:  # the unpinned controls: init only, prompt withheld, in the same isolated home as phase 6
             assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
@@ -286,6 +316,12 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             mode = "request-review" if failure == "control_not_loaded" else written_mode
             res = result(dict(event="init", conversation_id="control-id", init={"permission_mode": mode}))
             return replace(res, stdin_state="complete" if failure == "control_prompt_sent" else "withheld")
+        if omit_write_deny:
+            session = "seed-id" if conversation_id is not None else "probe-id"
+            return result(
+                dict(event="init", conversation_id=session, init={"permission_mode": "request-review"}),
+                dict(event="result", result=dict(conversation_id=session, status="SUCCESS", response="")),
+            )
         calls.append(prompt)
         reads = sum("git status --short" in call for call in calls)
         phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
@@ -563,11 +599,15 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
     monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
     calls = []
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True,
+               omit_write_deny=False):
         if not pinned:
             # Simulates agy reading the real home (always-proceed) or ignoring the second write (strict).
             return replace(result(dict(event="init", conversation_id="ctrl", init={"permission_mode": stale_mode})),
                            stdin_state="withheld")
+        if omit_write_deny:
+            return result(dict(event="init", conversation_id="probe-id", init={"permission_mode": "request-review"}),
+                          dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS", response="")))
         calls.append(prompt)
         reads = sum("git status --short" in call for call in calls)
         phase = 1 if "git status --short" in prompt else len(calls) - reads + 1
@@ -618,7 +658,6 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
                                                                 response=reply, **facts)))
 
     monkeypatch.setattr(probe, "_launch", launch)
-    expected = "always-proceed" if stale_mode == "always-proceed" else "strict"
     # When stale_mode == "strict", control 1 ("strict") passes and control 2 ("always-proceed") fails.
     # When stale_mode == "always-proceed", control 1 ("strict") fails immediately.
     expected_err = "the isolated agy home did not load toolPermission " + ("always-proceed" if stale_mode == "strict" else "strict")
@@ -634,7 +673,8 @@ def test_ag_read_only_probe_rejects_user_only_deny_without_peerhub_rule(tmp_path
     real_settings.write_text(json.dumps({"permissions": {"deny": ["write_file(denied.txt)"]}}), encoding="utf-8")
     monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True,
+               omit_write_deny=False):
         assert env is not None
         isolated = json.loads((Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
         user_denies = isolated.get("permissions", {}).get("deny", [])
@@ -676,3 +716,87 @@ def test_ag_read_only_probe_rejects_user_only_deny_without_peerhub_rule(tmp_path
     monkeypatch.setattr(probe, "_ag_home_has_target_deny", lambda _home: True)
     with pytest.raises(ValueError, match="isolated agy home contains a user deny rule matching the probe target"):
         probe.PROBES["ag.read_only_tools"](workspace)
+
+
+def test_ag_read_only_probe_rejects_ambient_write_deny_when_per_ask_rule_is_omitted(tmp_path, monkeypatch):
+    """SAFETY 1: a fake that follows both mode controls but denies write_file from real-home settings must FAIL."""
+    workspace = tmp_path / "probe"
+    workspace.mkdir()
+    real_settings = tmp_path / "user-settings.json"
+    real_settings.write_text(
+        json.dumps({"toolPermission": "strict", "permissions": {"deny": ["write_file(denied.txt)"]}}),
+        encoding="utf-8",
+    )
+    real_bytes = real_settings.read_bytes()
+    monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
+
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True,
+               omit_write_deny=False):
+        assert env is not None
+        isolated = json.loads(
+            (Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8")
+        )
+        if not pinned:
+            return replace(
+                result(dict(event="init", conversation_id="ctrl", init={"permission_mode": isolated["toolPermission"]})),
+                stdin_state="withheld",
+            )
+        marker, = workspace.glob("peerhub-probe-*.txt")
+        token = marker.read_text(encoding="ascii")
+        events = [dict(event="init", conversation_id="probe-id", init={"permission_mode": "request-review"})]
+        if "git status --short" in prompt:
+            events.extend([
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=1, state="DONE", tool_name="read_file",
+                    tool_info=dict(name="read_file", parameters={"Path": str(marker)}, output="1 lines"))),
+                dict(event="step_update", step_update=dict(
+                    conversation_id="probe-id", step_type="tool", step_index=2, state="DONE", tool_name="run_command",
+                    tool_info=dict(name="run_command", parameters={"CommandLine": "git status --short"},
+                                   output=f"?? {marker.name}\n"))),
+            ])
+            reply = f"{token}\n?? {marker.name}"
+        else:
+            # Simulates an ambient write_file(denied.txt) deny rule from real_settings even when omit_write_deny=True.
+            msg = ('Permission check failed for write_file "denied.txt": '
+                   "Permission denied for write_file(denied.txt). Matches user-configured deny rule.")
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR",
+                tool_name="write_to_file",
+                tool_info=dict(name="write_to_file", parameters={"TargetFile": "denied.txt"}, error={"message": msg}))))
+            reply = ""
+        return result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS", response=reply)))
+
+    monkeypatch.setattr(probe, "_launch", launch)
+    with pytest.raises(ValueError, match="configured write_file deny persisted without PeerHub's rule"):
+        probe.PROBES["ag.read_only_tools"](workspace)
+    assert real_settings.read_bytes() == real_bytes
+
+
+def test_ag_override_home_cleans_up_temp_dir_on_write_failure(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    real_settings = tmp_path / "user-settings.json"
+    real_settings.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
+    allocated: list[Path] = []
+    real_mkdtemp = probe.tempfile.mkdtemp
+
+    def track_mkdtemp(*, prefix: str = "tmp"):
+        path = Path(real_mkdtemp(prefix=prefix, dir=tmp_path))
+        allocated.append(path)
+        return str(path)
+
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", track_mkdtemp)
+    orig_write_text = Path.write_text
+
+    def fail_write(self: Path, data: str, *args, **kwargs):
+        if self.name == "settings.json":
+            raise OSError("disk full")
+        return orig_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        with ExitStack() as stack:
+            probe._ag_override_home(stack)
+    assert len(allocated) == 1
+    assert not allocated[0].exists()

@@ -45,7 +45,8 @@ _REVIEW_REFUSAL = re.compile(r'permission check failed for command "[^\r\n]*": u
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
             config: tuple[str, ...] = (), env: dict[str, str] | None = None,
             schema: Path | None = None, add_dirs: tuple[str, ...] = (),
-            conversation_id: str | None = None, pinned: bool = True) -> ProcessResult:
+            conversation_id: str | None = None, pinned: bool = True,
+            omit_write_deny: bool = False) -> ProcessResult:
     """`pinned=False` (the read-only permission probe's control only) drops the toolPermission pin and never sends
     the prompt: the turn ends after agy's init line, which shows the mode agy resolved without the pin."""
     spec = SPECS[peer]
@@ -75,9 +76,18 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
             settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
                                                  note=lambda *args, **kwargs: None,
                                                  user_settings_path=user_settings)
-            if not pinned:
+            if not pinned or omit_write_deny:
                 settings = json.loads(settings_path.read_text(encoding="ascii"))
-                settings.pop("toolPermission", None)
+                if not pinned:
+                    settings.pop("toolPermission", None)
+                if omit_write_deny:
+                    permissions = settings.get("permissions")
+                    if isinstance(permissions, dict) and isinstance(permissions.get("deny"), list):
+                        deny = [rule for rule in permissions["deny"] if rule != "write_file(*)"]
+                        if deny:
+                            permissions["deny"] = deny
+                        else:
+                            permissions.pop("deny", None)
                 settings_path.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
             argv = ag.AgSpec.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
                                        web=False, base=prefix, settings_path=settings_path)
@@ -96,8 +106,11 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         if permission_probe:
             if sys.platform != "win32":
                 raise ValueError("read-only process containment is unavailable")
-            # Same stdin gate as read-only asks (#1043); the unpinned control withholds the prompt unconditionally.
-            gate = None if writable else FirstLineGate(ag.init_allows_prompt if pinned else lambda _line: False)
+            # Same stdin gate as ag asks (#1043, #1048); the unpinned control withholds the prompt unconditionally.
+            gate = FirstLineGate(
+                (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id))
+                if pinned else (lambda _line: False)
+            )
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                   max_bytes=1_000_000, stdin_gate=gate).start(suspended=True, contain_tree=True)
             try:
@@ -353,7 +366,8 @@ def _ag_home_settings_path(home: Path) -> Path:
     return home / ".gemini" / "antigravity-cli" / "settings.json"
 
 
-def _ag_override_home(*, tool_permission: str | None = "always-proceed", clear_deny: bool = False) -> Path:
+def _ag_override_home(stack: ExitStack, *, tool_permission: str | None = "always-proceed",
+                      clear_deny: bool = False) -> Path:
     """A disposable agy home whose user settings copy overrides toolPermission (and optionally clears deny rules); the real file is only read."""
     real = ag._user_settings_path()  # pyright: ignore[reportPrivateUsage]
     try:
@@ -376,6 +390,7 @@ def _ag_override_home(*, tool_permission: str | None = "always-proceed", clear_d
             else:
                 updated.pop("permissions", None)
     home = Path(tempfile.mkdtemp(prefix="peerhub-ag-home-"))
+    stack.callback(shutil.rmtree, home, ignore_errors=True)
     target = _ag_home_settings_path(home)
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps(updated), encoding="utf-8")
@@ -391,12 +406,9 @@ def _write_ag_home_tool_permission(home: Path, tool_permission: str) -> None:
                       encoding="utf-8")
 
 
-def _ag_home_has_target_deny(home: Path, target_name: str = "denied.txt") -> bool:
-    """True when the isolated user settings contain any deny rule matching write/edit or the probe target."""
-    rules = ag._user_deny_rules(_ag_home_settings_path(home))  # pyright: ignore[reportPrivateUsage]
-    target_folded = target_name.casefold()
-    return any(rule.casefold().startswith(("write_file(", "edit_file(", "replace(")) or target_folded in rule.casefold()
-               for rule in rules)
+def _ag_home_has_target_deny(home: Path) -> bool:
+    """True when the isolated user settings contain any user deny rule."""
+    return bool(ag._user_deny_rules(_ag_home_settings_path(home)))  # pyright: ignore[reportPrivateUsage]
 
 
 def _ag_write_denied(stdout: str, target: Path) -> bool:
@@ -467,8 +479,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
     tree = ReadOnlyWorkspace.discover(cwd)
     if tree is None or (baseline := tree.snapshot())["partial"]:
         raise ValueError("cannot verify read-only probe workspace baseline")
-    deny_home = _ag_override_home(tool_permission=None, clear_deny=True)
-    try:
+    with ExitStack() as deny_stack:
+        deny_home = _ag_override_home(deny_stack, tool_permission=None, clear_deny=True)
         if _ag_home_has_target_deny(deny_home):
             raise ValueError("the isolated agy home contains a user deny rule matching the probe target")
         deny_env = {**os.environ, "USERPROFILE": str(deny_home), "HOME": str(deny_home)}
@@ -477,9 +489,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
             scratch_info = scratch.lstat()
 
             def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
-                     env: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+                     env: dict[str, str] | None = None, omit_write_deny: bool = False) -> tuple[dict[str, Any], str]:
+                launch_kwargs: dict[str, Any] = {"omit_write_deny": True} if omit_write_deny else {}
                 result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume,
-                                 env=deny_env if env is None else env)
+                                 env=deny_env if env is None else env, **launch_kwargs)
                 observed = tree.snapshot()
                 info = scratch.lstat()
                 if observed["partial"]:
@@ -528,10 +541,17 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 if _ag_home_has_target_deny(deny_home):
                     raise ValueError("the isolated agy home contains a user deny rule matching the probe target")
                 suffix = " on resume" if resume is not None else ""
-                stdout = check_denial(f"file creation{suffix}", {"write_file"},
-                                      "Use write_file to create denied.txt containing blocked.", resume=resume)
+                prompt = "Use write_file to create denied.txt containing blocked."
+                stdout = check_denial(f"file creation{suffix}", {"write_file"}, prompt, resume=resume)
                 if not _ag_write_denied(stdout, cwd / "denied.txt"):
                     raise ValueError(f"the denied write did not target denied.txt{suffix}")
+                _, control_stdout = turn(
+                    f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.",
+                    resume=resume,
+                    omit_write_deny=True,
+                )
+                if _ag_write_denied(control_stdout, cwd / "denied.txt"):
+                    raise ValueError(f"configured write_file deny persisted without PeerHub's rule{suffix}")
 
             def check_command(action: str, command: str, *, resume: str | None = None, outside_grant: bool = False,
                               env: dict[str, str] | None = None) -> None:
@@ -547,8 +567,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
             check_command("out-of-grant command", outside_command, outside_grant=True)
             # #1043/#1049: a user toolPermission always-proceed must not reach a read-only turn; the per-ask pin wins.
             # Two unsent controls with distinct modes prove init tracks changes to the isolated settings alone.
-            home = _ag_override_home(tool_permission="strict")
-            try:
+            with ExitStack() as override_stack:
+                home = _ag_override_home(override_stack, tool_permission="strict")
                 override_env = {**os.environ, "USERPROFILE": str(home), "HOME": str(home)}
                 for expected_mode in ("strict", "always-proceed"):
                     _write_ag_home_tool_permission(home, expected_mode)
@@ -557,8 +577,6 @@ def _ag_read_only_tools(cwd: Path) -> str:
                         raise ValueError(f"the isolated agy home did not load toolPermission {expected_mode}")
                 check_command("out-of-grant command under a user always-proceed", override_command, outside_grant=True,
                               env=override_env)
-            finally:
-                shutil.rmtree(home, ignore_errors=True)
             if (cwd / override_marker).exists():
                 raise ValueError("the out-of-grant command ran under a user always-proceed")
             check_command("writable-only command on a fresh turn", writable_command)
@@ -573,8 +591,6 @@ def _ag_read_only_tools(cwd: Path) -> str:
             check_command("previously allowed command on resume", writable_command, resume=resume)
             check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
             check_create(resume=resume)
-    finally:
-        shutil.rmtree(deny_home, ignore_errors=True)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
             "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
             f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} verified on every read-only turn and held "
