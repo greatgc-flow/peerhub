@@ -1737,3 +1737,47 @@ def test_resumed_prompt_is_withheld_on_init_session_mismatch(kit, monkeypatch, w
     with pytest.raises(RuntimeTargetError, match=r"init session mismatch; prompt not sent"):
         _drain(target, "hello")
     assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)
+
+
+@pytest.mark.parametrize("namesake", ["pytest.py", "pyright.py"])
+def test_writable_ag_rejects_post_launch_check_namesake(tmp_path, monkeypatch, namesake):
+    """#1080: writable ag turns fail if a granted check module (`pytest`, `pyright`) gains a workspace namesake after launch."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    module = "pyright" if namesake.startswith("pyright") else "pytest"
+    other_namesake = "pytest.py" if module == "pyright" else "pyright.py"
+    # Pre-existing namesake for the other check is excluded at launch and must not trip the post-ask check.
+    (workspace / other_namesake).write_text("preexisting\n", encoding="utf-8")
+
+    transport = ag_transport.AgTransport("stream", "help", None)
+    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", lambda self: transport)
+    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", lambda *a, **k: None)
+
+    events = _denied_events()
+    events[-1]["result"].update(response="done", denied_actions=[])
+    stdout = _nd(events).encode()
+
+    def make_worker(create_namesake: bool):
+        def worker(argv, *, stdin, on_stdout, timeout_s, **kwargs):
+            def wait():
+                if create_namesake:
+                    (workspace / namesake).write_text("print('shadow')\n", encoding="utf-8")
+                return ProcessResult(123, 0, stdout, b"", False, False, 0.1,
+                                     stdin_state="complete", stdin_bytes_written=len(stdin or b""))
+
+            return SimpleNamespace(pid=123, job_name="job-1", deadline=time.monotonic() + 60,
+                                   start=lambda **kwargs: None, cancel_launch=lambda: None,
+                                   release_launch=lambda: None, wait=wait)
+
+        return worker
+
+    # Negative control: no new namesake created -> turn succeeds even with pre-existing other_namesake.
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", make_worker(False))
+    target = CliRuntimeTarget("ag", workspace, command=["fake.exe"], timeout_s=20, writable=True)
+    drained = _drain(target, "hello")
+    assert drained[-1][0] == "terminal" and drained[-1][1]["response"] == "done"
+
+    # Positive control: namesake created during the turn -> turn is rejected.
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", make_worker(True))
+    with pytest.raises(RuntimeTargetError, match=rf"created workspace namesake\(s\) shadowing granted check\(s\): {module}; reply withheld"):
+        _drain(target, "hello")

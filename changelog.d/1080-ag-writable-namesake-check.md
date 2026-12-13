@@ -1,0 +1,1 @@
+- Reject writable ag turns whose workspace gained a `pytest` or `pyright` namesake after launch, and document the granted module operands (`pytest`, `pyright`) in `R-ag-workspace-module-grant` (#1080).

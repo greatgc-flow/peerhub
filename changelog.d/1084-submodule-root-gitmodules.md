@@ -1,0 +1,1 @@
+- Resolve the repository root with `git rev-parse --show-toplevel` in `git_submodule_names` so read-only asks from a subdirectory workspace still pin off unstaged `.gitmodules` submodule entries (#1084).

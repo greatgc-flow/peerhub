@@ -90,11 +90,26 @@ _SUBMODULE_KEYS = re.compile(r"^submodule\.(.+)\.(path|url|ignore)$", re.IGNOREC
 
 
 def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
-    """#1038: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
+    """#1038/#1084: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
     would override the global suppression; None on failure."""
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workspace, env=probe_env,
+                             capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return ()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sources: list[list[str]] = [[]]
+    if top.returncode == 0:
+        root = top.stdout.decode("utf-8", "surrogateescape").rstrip("\r\n")
+        if root:
+            gitmodules = Path(root) / ".gitmodules"
+            if gitmodules.is_file():
+                sources.append(["-f", str(gitmodules)])
+    sources.extend((["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]))
     names: dict[str, None] = {}
-    for source in ([], ["-f", ".gitmodules"], ["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]):
+    for source in sources:
         if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
             try:
                 present = subprocess.run(["git", "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,

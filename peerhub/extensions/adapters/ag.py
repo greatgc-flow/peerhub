@@ -475,6 +475,40 @@ def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[st
                         "outside the ask workspace and all added roots")
 
 
+def granted_checks(settings_path: Path) -> frozenset[str]:
+    """Check module operands (`pytest`, `pyright`) granted by an agy settings file."""
+    all_checks = frozenset(command.rpartition(" ")[2] for command in _CHECK_COMMANDS)
+    try:
+        data: object = json.loads(settings_path.read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return all_checks
+    if not isinstance(data, dict):
+        return all_checks
+    permissions = cast(dict[str, object], data).get("permissions")
+    if not isinstance(permissions, dict):
+        return all_checks
+    allow = cast(dict[str, object], permissions).get("allow")
+    if not isinstance(allow, list):
+        return all_checks
+    allow_list = cast(list[object], allow)
+    granted: set[str] = set()
+    for command in _CHECK_COMMANDS:
+        module = command.rpartition(" ")[2]
+        prefix = f"command(regex:^{command}"
+        if any(isinstance(rule, str) and rule.startswith(prefix) for rule in allow_list):
+            granted.add(module)
+    return frozenset(granted)
+
+
+def post_ask_namesake_error(workspace: str | Path, settings_path: Path) -> str | None:
+    """#1080: reject a writable ag turn if a granted check (`pytest`, `pyright`) gained a workspace namesake after launch."""
+    newly_shadowed = sorted(granted_checks(settings_path) & shadowed_checks(workspace))
+    if not newly_shadowed:
+        return None
+    names = ", ".join(newly_shadowed)
+    return f"ag writable turn created workspace namesake(s) shadowing granted check(s): {names}; reply withheld"
+
+
 def check_windows_argv(argv: list[str]) -> None:
     if sys.platform != "win32":
         return

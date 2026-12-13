@@ -79,6 +79,48 @@ def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
     assert "m module" in _git(repo, "status", "--short", env=unpinned).stdout
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+def test_read_only_git_status_ignores_unstaged_gitmodules_submodule_from_subdir(tmp_path):
+    """#1084: a subdirectory workspace still reads the repository root's unstaged `.gitmodules`."""
+    base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    repo, child = tmp_path / "repo", tmp_path / "child"
+
+    def git(work: Path, *args: str) -> str:
+        result = _git(work, *args, env=base)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    for work in (repo, child):
+        work.mkdir()
+        git(work, "init", "-q")
+    (child / "tracked.txt").write_bytes(b"original\n")
+    git(child, "add", "tracked.txt")
+    git(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", child.as_posix(), "module")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    (repo / "module" / "tracked.txt").write_bytes(b"changed contents\n")
+    (repo / ".gitmodules").write_text(
+        f'[submodule "renamed"]\n\tpath = module\n\turl = {child.as_posix()}\n\tignore = none\n',
+        encoding="utf-8",
+    )
+    sub = repo / "sub"
+    sub.mkdir()
+
+    env = _ag_env(base)
+    drivers = git_filter_drivers(str(sub), env)
+    assert drivers == ()
+    submodules = git_submodule_names(str(sub), env)
+    assert submodules is not None and "renamed" in submodules
+    env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers, submodules))
+    status = _git(sub, "status", "--short", env=env)
+    assert (status.returncode, status.stdout) == (0, " M ../.gitmodules\n"), status.stderr
+
+    fresh = _ag_env(base)  # negative control: without pinning `renamed`, `git status` inspects the submodule
+    unpinned = {**fresh, **read_only_check_env(fresh, str(tmp_path / "bt"), drivers, ("module",))}
+    assert "m ../module" in _git(sub, "status", "--short", env=unpinned).stdout
+
+
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], repo, env)
 
