@@ -2,7 +2,36 @@
   "commands": {
     "": {
       "env_vars": [],
-      "flags": {},
+      "flags": {
+        "--add-dir": null,
+        "--agent": null,
+        "--continue": null,
+        "--conversation": null,
+        "--dangerously-skip-permissions": null,
+        "--disable-slash-commands": null,
+        "--effort": null,
+        "--input-format": null,
+        "--json-schema": null,
+        "--log-file": null,
+        "--mode": null,
+        "--model": null,
+        "--new-project": null,
+        "--output-format": null,
+        "--print": null,
+        "--print-timeout": null,
+        "--project": null,
+        "--prompt": null,
+        "--prompt-interactive": null,
+        "--remote-agent": null,
+        "--remote-control": null,
+        "--resume": null,
+        "--sandbox": null,
+        "--settings": null,
+        "-c": null,
+        "-i": null,
+        "-p": null,
+        "-r": null
+      },
       "help_sha256": "3b021e6e021b0694af2202493e7d8e1ba880806293e1e3666da6c7fca709830c"
     },
     "acp": {
