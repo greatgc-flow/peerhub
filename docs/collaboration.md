@@ -175,6 +175,29 @@ issue bodies as files.
 
 For restricted Windows cx writers, use the canonical [shell guidance](../CONTRIBUTING.md#restricted-windows-shell-guidance).
 
+## Defect work
+
+Work on one bounded defect family at a time (owner, 2026-12-13).
+
+- **Reconcile first.** Record the main SHA, target PR, published and installed PeerHub, provider CLI versions and
+  effective settings. Classify each finding as regression, pre-existing, upstream/environment, unshipped or
+  uninstalled fix, enhancement or UNKNOWN. Keep origin separate from severity.
+- **Freeze the case.** Name the reproduction, the violated invariant, the affected producers, consumers and sibling
+  paths, and the DONE-WHEN checks. Prove the failure on the base and the fix on the candidate. An unreproduced
+  report is investigated or deferred, never resolved.
+- **Test real contracts.** Use real storage and launch contracts. Label captured provider output apart from
+  synthetic fixtures, and make fakes honor new gates and options.
+- **Integrate once.** Keep one owner per overlapping component and one integrator ([writing lanes](#writing-lanes)).
+  On the integrated tree, verify the relevant fresh, resume, cancel, takeover and shared-state paths. Preserve known
+  evidence. Record unavailable Windows or provider checks as NOT RUN and limit completion claims to what ran.
+- **Stay in scope.** Give each unrelated discovery a linked disposition, such as an issue, without expanding the
+  task. Update existing canonical docs only.
+- **Close out.** Reconcile every acceptance row and residual before closing a parent. Report the tested, reviewed
+  and integrated SHAs, actual scenario results, fix, merge, release and install state, and remaining risks.
+  Existing owner decisions and approval boundaries stand.
+
+Reviews follow [reviews and votes](#reviews-and-votes).
+
 ## Writing lanes
 
 - One writer per file set. Give writing lanes disjoint files or workspaces (`batch` refuses overlapping writable
@@ -247,8 +270,13 @@ can run the missing check.
 - Freeze the item first (commit, file list, content hash). Review one item at a time.
 - Each vote is AGREE or OBJECT on that hash. It carries its findings and one negative test: an input that would break
   the item, and whether it fails safely.
-- Follow the review-round limit and confirmation scope in the [reviewer role](roles/reviewer.md#gate-review-or-vote). Only SAFETY blocks; defer EDGE findings
-  and rethink the approach if a SAFETY finding remains open.
+- Run one independent scoped review, then one confirmation of the corrected delta. Only SAFETY blocks; defer EDGE
+  findings. If a SAFETY finding remains open, redesign the scope or approach: the round budget never waives a
+  blocker (owner, 2026-12-13).
+- Point every review brief at the exact [review frame](roles/reviewer.md#scoring-review). Run `peerhub review summary`
+  only on the reviewer's original reply, never on an edited or derived copy. If the reply does not parse, get a
+  re-answer in the frame or keep the PR open. A passing summary proves format and SHA, not approval: read each
+  verdict and open blocker. Scores summarize evidence; they do not define completion.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
 
