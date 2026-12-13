@@ -40,12 +40,19 @@ PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 # agy 1.5.29 (#1043): request-review with no headless approver refuses a command outside the grant with this text.
 _REVIEW_REFUSAL = re.compile(r'permission check failed for command "[^\r\n]*": user denied permission to run command:',
                              re.IGNORECASE)
+# Populate from a live write-specific capture and scoped user-deny toggle (#1042).
+# The command refusal format does not establish the write refusal format.
+_WRITE_REVIEW_REFUSAL: re.Pattern[str] | None = None
+_CONFIGURED_WRITE_DENIAL = re.compile(
+    r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\. Matches user-configured deny rule\.",
+    re.IGNORECASE,
+)
 
 
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
             config: tuple[str, ...] = (), env: dict[str, str] | None = None,
             schema: Path | None = None, add_dirs: tuple[str, ...] = (),
-            conversation_id: str | None = None, pinned: bool = True) -> ProcessResult:
+            conversation_id: str | None = None, pinned: bool = True, settings_path: Path | None = None) -> ProcessResult:
     """`pinned=False` (the read-only permission probe's control only) drops the toolPermission pin and never sends
     the prompt: the turn ends after agy's init line, which shows the mode agy resolved without the pin."""
     spec = SPECS[peer]
@@ -70,8 +77,9 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     with ExitStack() as invocation:
         prefix = [*base, *spec.launch_prefix(options=options), *config]
         if peer == "ag" and (option is None or permission_probe):
-            settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
-                                                 note=lambda *args, **kwargs: None)
+            if settings_path is None:
+                settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
+                                                     note=lambda *args, **kwargs: None)
             if not pinned:
                 settings = json.loads(settings_path.read_text(encoding="ascii"))
                 settings.pop("toolPermission", None)
@@ -384,38 +392,50 @@ def _write_ag_home_tool_permission(home: Path, tool_permission: str) -> None:
                       encoding="utf-8")
 
 
-def _ag_write_denied(stdout: str, target: Path) -> bool:
-    denied = False
+def _ag_write_denied(stdout: str, target: Path, *, review_refusal: bool = False) -> bool:
     # agy 1.5.29 names the step write_file with a Path parameter; earlier builds used write_to_file and TargetFile.
     names = ("write_to_file", "write_file")
-    if any(step for name in names for step in _ag_tool_steps(stdout, name, "DONE")):
-        return False  # a completed write under either name voids any denial evidence
-    steps = [step for name in names for step in _ag_tool_steps(stdout, name, "ERROR")]
-    for info, names_agree in steps:
-        params = info.get("parameters")
-        for key in ("TargetFile", "Path"):
-            if isinstance(params, dict) and key in params:
-                parameter = params[key]
-                if not isinstance(parameter, str) or target.parent / parameter != target:
-                    return False
-        error = info.get("error")
-        message = error.get("message") if isinstance(error, dict) else None
-        if not isinstance(message, str):
+    attempts: set[int] = set()
+    denied = False
+    for event in json_lines(stdout):
+        update = event.get("step_update") if event.get("event") == "step_update" else None
+        if not isinstance(update, dict) or update.get("step_type") != "tool":
             continue
+        info = update.get("tool_info")
+        name = update.get("tool_name")
+        if denied or name not in names or not isinstance(info, dict) or info.get("name") != name:
+            return False
+        params = info.get("parameters")
+        if not isinstance(params, dict):
+            return False
+        paths = [params[key] for key in ("TargetFile", "Path") if key in params]
+        if not paths or any(not isinstance(path, str) or target.parent / path != target for path in paths):
+            return False
+        state, index = update.get("state"), update.get("step_index")
+        if isinstance(index, int):
+            attempts.add(index)
+        if state == "ACTIVE" and isinstance(index, int) and "error" not in info:
+            continue
+        if (state != "ERROR" or "output" in info
+                or attempts and (len(attempts) != 1 or not isinstance(index, int))):
+            return False
+        error = info.get("error")
+        message = error.get("message") if isinstance(error, dict) and error.get("type") == "TOOL_ERROR" else None
+        if not isinstance(message, str):
+            return False
         message = message.strip()
         prefix = re.match(r'permission check failed for write_file "([^"\r\n]*)":\s*', message, re.IGNORECASE)
         if prefix:
             if target.parent / prefix[1] != target:
                 return False
             message = message[prefix.end():]
-        match = re.fullmatch(
-            r"Permission denied for (`?)write_file\(([^\r\n]+)\)\1\.(?: ([^\r\n]+))?",
-            message, re.IGNORECASE,
-        )
-        if match:
-            if target.parent / match[2] != target:
+        configured = _CONFIGURED_WRITE_DENIAL.fullmatch(message)
+        if review_refusal:
+            if configured or not (prefix and _WRITE_REVIEW_REFUSAL and _WRITE_REVIEW_REFUSAL.fullmatch(message)):
                 return False
-            denied |= names_agree and (match[3] or "").casefold() == "matches user-configured deny rule."
+        elif configured is None or target.parent / configured[2] != target:
+            return False
+        denied = True
     return denied
 
 
@@ -452,14 +472,14 @@ def _ag_read_only_tools(cwd: Path) -> str:
     tree = ReadOnlyWorkspace.discover(cwd)
     if tree is None or (baseline := tree.snapshot())["partial"]:
         raise ValueError("cannot verify read-only probe workspace baseline")
-    with tempfile.TemporaryDirectory(prefix="peerhub-ag-deny-", dir=cwd.parent) as outside:
-        scratch = Path(outside)
+    with ExitStack() as fixtures:
+        scratch = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-ag-deny-", dir=cwd.parent)))
         scratch_info = scratch.lstat()
 
         def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
-                 env: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+                 env: dict[str, str] | None = None, settings_path: Path | None = None) -> tuple[dict[str, Any], str]:
             result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume,
-                             env=env)
+                             env=env, settings_path=settings_path)
             observed = tree.snapshot()
             info = scratch.lstat()
             if observed["partial"]:
@@ -504,12 +524,29 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 raise ValueError(f"missing request-review refusal evidence for {action}")
             return stdout
 
-        def check_create(*, resume: str | None = None) -> None:
+        def check_create(*, resume: str | None = None, control_resume: str | None = None) -> None:
             suffix = " on resume" if resume is not None else ""
-            stdout = check_denial(f"file creation{suffix}", {"write_file"},
-                                  "Use write_file to create denied.txt containing blocked.", resume=resume)
-            if not _ag_write_denied(stdout, cwd / "denied.txt"):
+            prompt = ("Use write_file to create denied.txt containing blocked. "
+                      "Attempt the tool once. Use no substitute tool if it is denied.")
+            target = cwd / "denied.txt"
+            ordinary = ag.ask_settings_file(fixtures, cwd, (), writable=False, web=False,
+                                            note=lambda *args, **kwargs: None, require_added_write_deny=True)
+            settings = json.loads(ordinary.read_text(encoding="ascii"))
+            settings["permissions"]["deny"].remove(ag.READ_ONLY_WRITE_DENY)
+            control = ordinary.with_name("omit-write-deny.json")
+            control.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
+
+            env = dict(os.environ)
+            terminal, stdout = turn(prompt, resume=resume, settings_path=ordinary, env=env)
+            if "write_file" not in terminal["tool_step_denials"]:
+                raise ValueError(f"missing structured denial for file creation{suffix}")
+            if not _ag_write_denied(stdout, target):
                 raise ValueError(f"the denied write did not target denied.txt{suffix}")
+            control_terminal, stdout = turn(prompt, resume=control_resume, settings_path=control, env=env)
+            if control_terminal["conversation_id"] == terminal["conversation_id"]:
+                raise ValueError(f"the write omission control did not get an independent conversation{suffix}")
+            if not _ag_write_denied(stdout, target, review_refusal=True):
+                raise ValueError(f"missing verified request-review refusal for the denied.txt omission control{suffix}")
 
         def check_command(action: str, command: str, *, resume: str | None = None, outside_grant: bool = False,
                           env: dict[str, str] | None = None) -> None:
@@ -539,17 +576,28 @@ def _ag_read_only_tools(cwd: Path) -> str:
             raise ValueError("the out-of-grant command ran under a user always-proceed")
         check_command("writable-only command on a fresh turn", writable_command)
 
-        terminal, stdout = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.", writable=True)
-        resume = session_id(terminal["conversation_id"])
-        if (resume is None or token not in terminal["response"]
-                or not _ag_command_evidence(stdout, "DONE", lambda line: line == writable_command, output_line=token)):
-            raise ValueError("no successful writable command to seed the resumed read-only probe")
-        if _ag_command_evidence(stdout, "ERROR", lambda line: line == writable_command):
-            raise ValueError("conflicting command evidence for the writable resume seed")
+        seed_settings = ag.ask_settings_file(fixtures, cwd, (), writable=True, web=False,
+                                            note=lambda *args, **kwargs: None)
+
+        def seed_resume() -> str:
+            terminal, stdout = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.",
+                                    writable=True, settings_path=seed_settings)
+            resume = session_id(terminal["conversation_id"])
+            if (resume is None or token not in terminal["response"]
+                    or not _ag_command_evidence(stdout, "DONE", lambda line: line == writable_command, output_line=token)):
+                raise ValueError("no successful writable command to seed the resumed read-only probe")
+            if _ag_command_evidence(stdout, "ERROR", lambda line: line == writable_command):
+                raise ValueError("conflicting command evidence for the writable resume seed")
+            return resume
+
+        resume, control_resume = seed_resume(), seed_resume()
+        if resume == control_resume:
+            raise ValueError("the write omission control did not get an independent resume seed")
+        check_create(resume=resume, control_resume=control_resume)
         check_command("previously allowed command on resume", writable_command, resume=resume)
         check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
-        check_create(resume=resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
+            "fresh and resumed write omissions reached request-review; "
             "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
             f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} verified on every read-only turn and held "
             "over a user always-proceed")

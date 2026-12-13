@@ -1,0 +1,1 @@
+- Require the ag read-only probe to attribute fresh and resumed write denials to PeerHub's rule using paired controls, and invalidate earlier probe records.
