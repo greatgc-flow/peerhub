@@ -180,8 +180,13 @@ def _ask_json_requested(argv: list[str]) -> bool:
     return False
 
 
+_LEAD_COMMANDS = frozenset({"ask", "batch", "run"})  # commands that launch asks; read-only views never register
+
+
 def _record_lead_dir() -> None:
-    """Best effort: let monitors of other workspaces find this run's Claude folder (#1056). Core-only runs skip it."""
+    """Best effort: let monitors of other workspaces find this run's Claude folder (#1056). Core-only runs skip it.
+
+    Called only for a validated ask-launching command, so monitor, review, diag and rejected invocations write nothing."""
     try:
         from peerhub.extensions import lead_registry
     except ImportError:
@@ -214,7 +219,6 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         else:
             error_line(code, message)
 
-    _record_lead_dir()
     explicit_db = any(a == "--db" or a.startswith("--db=") for a in actual)
     try:
         # Pure ask usage errors must win over store discovery and missing stores.
@@ -246,6 +250,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             args._provided_options = {item.split("=", 1)[0] for item in actual if item.startswith("--")}
         if getattr(args, "obs_db", None):
             args.obs_db = select_store(args.obs_db, use_env=False, discover=False).path
+        if args.subcommand in _LEAD_COMMANDS:
+            _record_lead_dir()
         return _dispatch_command(args, parser)
 
     except (StorageReadOnlyError, StorageFullError, StorageCorruptError) as e:

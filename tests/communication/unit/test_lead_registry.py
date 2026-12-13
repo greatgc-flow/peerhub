@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from peerhub.extensions import lead_registry as lr
 from peerhub.extensions.lead_registry import record as real_record  # bound before the autouse fixture patches it
 
@@ -91,3 +93,67 @@ def test_a_write_failure_never_raises(tmp_path: Path):
     blocker = tmp_path / "cfg"
     blocker.write_text("a file where the config folder should be", encoding="utf-8")
     assert real_record(env_for(tmp_path, folder), now=NOW) is False
+
+
+def test_network_device_and_dotted_paths_are_never_probed(tmp_path: Path, monkeypatch):
+    folder = claude(tmp_path, "a")
+    hostile = ["\\\\host\\share\\claude", "//host/share/claude", "\\\\?\\C:\\claude", "\\\\.\\C:\\claude",
+               str(folder / ".." / "a"), str(folder) + "\0x"]
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"folders": [{"path": p, "seen": NOW} for p in hostile]}), encoding="utf-8")
+    probed: list[str] = []
+    real_lstat = os.lstat
+    monkeypatch.setattr(lr.os, "lstat", lambda p, *a, **k: probed.append(str(p)) or real_lstat(p, *a, **k))
+    assert lr.read(env_for(tmp_path, folder)) == []
+    assert probed == [str(target)]  # only the registry file itself
+    assert real_record({**env_for(tmp_path, folder), "CLAUDE_CONFIG_DIR": "\\\\host\\share\\claude"}, now=NOW) is False
+
+
+def test_overflowing_infinite_or_deeply_nested_entries_are_an_empty_registry(tmp_path: Path):
+    folder = claude(tmp_path, "a")
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    for content in ('{"folders": [{"path": %s, "seen": 1%s}]}' % (json.dumps(str(folder)), "0" * 400),
+                    '{"folders": [{"path": %s, "seen": Infinity}]}' % json.dumps(str(folder)),
+                    "[" * 50_000 + "]" * 50_000):
+        target.write_text(content, encoding="utf-8")
+        assert lr.read(env_for(tmp_path, folder)) == []
+
+
+def test_the_staging_write_never_opens_a_planted_name(tmp_path: Path):
+    folder = claude(tmp_path, "a")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    planted = cfg / f"{lr.REGISTRY_NAME}.{os.getpid()}.tmp"  # the old predictable name, aliased to the sentinel
+    os.link(sentinel, planted)
+    assert real_record(env_for(tmp_path, folder), now=NOW) is True
+    assert sentinel.read_text(encoding="utf-8") == "keep" and planted.exists()
+    assert sorted(p.name for p in cfg.iterdir()) == sorted([lr.REGISTRY_NAME, planted.name])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and mode bits")
+def test_a_group_or_world_writable_registry_is_ignored(tmp_path: Path):
+    folder = claude(tmp_path, "a")
+    assert real_record(env_for(tmp_path, folder), now=NOW) is True
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.chmod(0o666)
+    assert lr.read(env_for(tmp_path, folder)) == []
+
+
+@pytest.mark.parametrize(("argv", "registers"), [
+    (["ask", "cx", "hello"], True),
+    (["monitor", "--snapshot"], False),
+    (["diag", "health"], False),
+    (["review", "summary", "x.txt"], False),
+])
+def test_only_validated_ask_commands_register_the_folder(argv: list[str], registers: bool, monkeypatch):
+    from peerhub.cli import app
+    calls: list[object] = []
+    monkeypatch.setattr(lr, "record", lambda env, **kw: calls.append(env) or True)
+    monkeypatch.setattr(app, "_report_command_missing_store", lambda args: False)
+    monkeypatch.setattr(app, "_dispatch_command", lambda args, parser: 0)
+    assert app.main(argv) == 0
+    assert bool(calls) is registers

@@ -7,8 +7,10 @@ writing are best effort: a damaged or missing file is an empty registry and neve
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
+import tempfile
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -31,8 +33,16 @@ def current_dir(env: Mapping[str, str]) -> str:
     return os.path.abspath(os.path.expanduser(env.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
 
 
+def _admissible(path: str) -> bool:
+    """A plain local absolute path: no UNC, device or `//?/` namespace (never a network probe), no `.` or `..` parts."""
+    return (bool(path) and len(path) <= PATH_MAX_CHARS and os.path.isabs(path) and "\0" not in path
+            and not path.replace("\\", "/").startswith("//") and os.path.normpath(path) == path)
+
+
 def has_sessions(folder: str) -> bool:
     """A real folder with a real `sessions` folder below it (no link or junction at either level)."""
+    if not _admissible(folder):
+        return False
     try:
         for path in (folder, os.path.join(folder, "sessions")):
             info = os.lstat(path)
@@ -52,22 +62,34 @@ def _valid(item: object) -> tuple[str, float] | None:
         return None
     entry = cast(dict[str, object], item)
     path, seen = entry.get("path"), entry.get("seen")
-    if (not isinstance(path, str) or not path or len(path) > PATH_MAX_CHARS or not os.path.isabs(path)
-            or isinstance(seen, bool) or not isinstance(seen, (int, float)) or not seen == seen):
+    if not isinstance(path, str) or not _admissible(path) or isinstance(seen, bool) or not isinstance(seen, (int, float)):
         return None
-    return path, float(seen)
+    try:
+        when = float(seen)
+    except OverflowError:
+        return None
+    return (path, when) if math.isfinite(when) else None
 
 
 def _load(path: Path) -> list[tuple[str, float]]:
     try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or _is_link(str(path), info) or not _private(info):
+            return []
         with open(path, "rb") as handle:
             raw = handle.read(REGISTRY_MAX_BYTES + 1)
         data: Any = json.loads(raw) if len(raw) <= REGISTRY_MAX_BYTES else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     items: object = cast(dict[str, object], data).get("folders") if isinstance(data, dict) else None
     listed = cast(list[object], items) if isinstance(items, list) else []
     return [entry for entry in map(_valid, listed) if entry is not None]
+
+
+def _private(info: os.stat_result) -> bool:
+    """POSIX: owned by this user and not writable by group or others. Windows relies on the profile folder's ACL."""
+    getuid = getattr(os, "getuid", None)
+    return getuid is None or (info.st_uid == getuid() and not info.st_mode & 0o022)
 
 
 def _prune(entries: list[tuple[str, float]]) -> list[tuple[str, float]]:
@@ -89,7 +111,7 @@ def record(env: Mapping[str, str], *, now: float | None = None) -> bool:
     """Remember the current Claude folder; True when the file was written. Never raises."""
     try:
         folder = current_dir(env)
-        if len(folder) > PATH_MAX_CHARS or not has_sessions(folder):
+        if not has_sessions(folder):
             return False
         at = time.time() if now is None else now
         target = registry_path(env)
@@ -99,15 +121,16 @@ def record(env: Mapping[str, str], *, now: float | None = None) -> bool:
             return False
         pruned = _prune([(folder, at), *entries])
         target.parent.mkdir(parents=True, exist_ok=True)
-        staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
         payload = {"version": 1, "folders": [{"path": path, "seen": seen} for path, seen in pruned]}
+        # A new, randomly named file created exclusively (O_EXCL, mode 0600): a planted link or name is never opened.
+        fd, staged = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".tmp", dir=target.parent)
         try:
-            with open(staged, "w", encoding="utf-8", newline="\n") as handle:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 json.dump(payload, handle, ensure_ascii=False, indent=1)
             os.replace(staged, target)  # atomic: readers see the old or the new registry
         finally:
-            if staged.exists():
-                staged.unlink()
+            if os.path.lexists(staged):
+                os.unlink(staged)
         return True
     except Exception:  # noqa: BLE001 - the registry is a convenience; it must never fail a command
         return False
