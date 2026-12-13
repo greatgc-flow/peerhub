@@ -1726,3 +1726,14 @@ def test_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, writable, s
     with pytest.raises(RuntimeTargetError, match=rf"not verified \({shown}, expected request-review\); prompt not sent"):
         _drain(target, "hello")
     assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)
+
+
+@pytest.mark.parametrize("writable", [False, True], ids=["read_only", "writable"])
+def test_resumed_prompt_is_withheld_on_init_session_mismatch(kit, monkeypatch, writable):
+    """#1049: a pinned init for a different conversation must not release a resumed prompt."""
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    target = kit.target(writable=writable)  # the fake prints a request-review init for conversation c1
+    assert target.resume_session("ext-1", vendor_session_id="c2") == "ok"
+    with pytest.raises(RuntimeTargetError, match=r"init session mismatch; prompt not sent"):
+        _drain(target, "hello")
+    assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)

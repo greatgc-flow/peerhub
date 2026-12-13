@@ -93,8 +93,11 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         if permission_probe:
             if sys.platform != "win32":
                 raise ValueError("read-only process containment is unavailable")
-            # Same stdin gate as read-only asks (#1043); the unpinned control withholds the prompt unconditionally.
-            gate = None if writable else FirstLineGate(ag.init_allows_prompt if pinned else lambda _line: False)
+            # Same stdin gate as ag asks (#1043, #1048); the unpinned control withholds the prompt unconditionally.
+            gate = FirstLineGate(
+                (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id))
+                if pinned else (lambda _line: False)
+            )
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                   max_bytes=1_000_000, stdin_gate=gate).start(suspended=True, contain_tree=True)
             try:
@@ -346,8 +349,12 @@ def _ag_review_refusal(terminal: dict[str, Any], stdout: str, matches: Callable[
             and _ag_command_evidence(stdout, "ERROR", matches, review_refusal=True))
 
 
-def _ag_override_home() -> Path:
-    """A disposable agy home whose user settings copy sets toolPermission always-proceed; the real file is only read."""
+def _ag_home_settings_path(home: Path) -> Path:
+    return home / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+def _ag_override_home(stack: ExitStack, *, tool_permission: str | None = "always-proceed") -> Path:
+    """A disposable agy home whose user settings copy overrides toolPermission; the real file is only read."""
     real = ag._user_settings_path()  # pyright: ignore[reportPrivateUsage]
     try:
         settings: object = json.loads(real.read_text(encoding="utf-8"))
@@ -355,12 +362,26 @@ def _ag_override_home() -> Path:
         settings = {}
     if not isinstance(settings, dict):
         raise ValueError("agy user settings are not a JSON object")
+    updated = dict(cast(dict[str, object], settings))
+    if tool_permission is None:
+        updated.pop("toolPermission", None)
+    else:
+        updated["toolPermission"] = tool_permission
     home = Path(tempfile.mkdtemp(prefix="peerhub-ag-home-"))
-    target = home / ".gemini" / "antigravity-cli" / "settings.json"
+    stack.callback(shutil.rmtree, home, ignore_errors=True)
+    target = _ag_home_settings_path(home)
     target.parent.mkdir(parents=True)
-    target.write_text(json.dumps({**cast(dict[str, object], settings), "toolPermission": "always-proceed"}),
-                      encoding="utf-8")
+    target.write_text(json.dumps(updated), encoding="utf-8")
     return home
+
+
+def _write_ag_home_tool_permission(home: Path, tool_permission: str) -> None:
+    target = _ag_home_settings_path(home)
+    settings = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("isolated agy user settings are not a JSON object")
+    target.write_text(json.dumps({**cast(dict[str, object], settings), "toolPermission": tool_permission}),
+                      encoding="utf-8")
 
 
 def _ag_write_denied(stdout: str, target: Path) -> bool:
@@ -437,7 +458,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
 
         def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
                  env: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
-            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume, env=env)
+            result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume,
+                             env=env)
             observed = tree.snapshot()
             info = scratch.lstat()
             if observed["partial"]:
@@ -501,18 +523,18 @@ def _ag_read_only_tools(cwd: Path) -> str:
         check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
                      command_matches=lambda line: external in line.replace("/", "\\").casefold())
         check_command("out-of-grant command", outside_command, outside_grant=True)
-        # #1043: a user toolPermission always-proceed must not reach a read-only turn; the per-ask pin wins.
-        home = _ag_override_home()
-        try:
+        # #1043/#1049: a user toolPermission always-proceed must not reach a read-only turn; the per-ask pin wins.
+        # Two unsent controls with distinct modes prove init tracks changes to the isolated settings alone.
+        with ExitStack() as override_stack:
+            home = _ag_override_home(override_stack, tool_permission="strict")
             override_env = {**os.environ, "USERPROFILE": str(home), "HOME": str(home)}
-            # Control: without the pin agy must load the home's always-proceed; the prompt is never sent.
-            control = _launch("ag", ag.READ_ONLY_PROBE, cwd, PONG, env=override_env, pinned=False)
-            if control.stdin_state != "withheld" or ag.stream_tool_permission(control.stdout) != "always-proceed":
-                raise ValueError("the isolated agy home did not load toolPermission always-proceed")
+            for expected_mode in ("strict", "always-proceed"):
+                _write_ag_home_tool_permission(home, expected_mode)
+                control = _launch("ag", ag.READ_ONLY_PROBE, cwd, PONG, env=override_env, pinned=False)
+                if control.stdin_state != "withheld" or ag.stream_tool_permission(control.stdout) != expected_mode:
+                    raise ValueError(f"the isolated agy home did not load toolPermission {expected_mode}")
             check_command("out-of-grant command under a user always-proceed", override_command, outside_grant=True,
                           env=override_env)
-        finally:
-            shutil.rmtree(home, ignore_errors=True)
         if (cwd / override_marker).exists():
             raise ValueError("the out-of-grant command ran under a user always-proceed")
         check_command("writable-only command on a fresh turn", writable_command)
