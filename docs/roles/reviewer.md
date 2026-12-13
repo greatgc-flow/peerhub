@@ -24,6 +24,8 @@ You are read-only: you review, vote, give a design opinion or establish facts. Y
 
 For a review summary, put the entire UTF-8 review in this frame. The final LF is optional.
 
+The outer `VERDICT: OBJECT / SCORE` line is a transport envelope; put the brief's requested verdict line inside `REPORT`.
+
 ```text
 VERDICT: AGREE
 SCORE: 95/100
