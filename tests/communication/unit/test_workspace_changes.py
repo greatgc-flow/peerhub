@@ -442,6 +442,48 @@ def test_read_only_ag_probe_edits_survive_request_rejection(repo: Path, monkeypa
     runtime.execution_metadata.assert_called_once()
 
 
+@READ_ONLY_HOST
+def test_read_only_ag_probe_edits_survive_cancel_before_invoke(repo: Path, monkeypatch) -> None:
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-after-probe"
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1037",
+                                     created_at="2026-12-13T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime, workspace=repo, stream_id=stream_id, request_id="probe-cancel")
+
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert result["workspace_changes"]["files"] == [{"path": "probe.txt", "change": "added"}]
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (result["delivery_id"],),
+        ).fetchone()[0])
+    assert detail["workspace_changes"] == result["workspace_changes"]
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert (replay["status"], replay["reason"], replay["certainty"]) == (
+        "cancelled", "cancelled_before_invoke", "NOT_STARTED",
+    )
+    assert replay["workspace_changes"] == result["workspace_changes"]
+    runtime.execution_metadata.assert_called_once()
+
+
 @pytest.mark.parametrize("terminated", [True, False])
 def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
     from peerhub.extensions.adapters.process import BoundedProcess

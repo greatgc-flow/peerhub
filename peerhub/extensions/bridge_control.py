@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from peerhub.core.models import Record
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
@@ -46,6 +46,7 @@ class BridgeControl(ABC):
     claims: ClaimStore
     store: CoreStore
     lease_sec: float
+    check_workspace_terminal: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     @staticmethod
     @abstractmethod
@@ -281,20 +282,31 @@ class BridgeControl(ABC):
         return hit[0] if hit else None
 
     def _cancel_attempt(self, token: ClaimToken, rec: Record, did: str, cancel_id: str) -> None:
-        """Record cancellation, then atomically acknowledge its attempt and advance its offset."""
+        """Record cancellation, then atomically acknowledge its attempt and advance its offset.
+
+        #1037: a metadata probe may already have changed the workspace; compare it outside the write transaction
+        (the comparison writes its own evidence) and keep the observed changes with the cancellation evidence."""
+        open_sql = ("SELECT acked FROM bridge_deliveries WHERE delivery_id=? AND stream_id=? AND peer_id=? AND record_id=? "
+                    "AND certainty=? AND result_json IS NULL AND result_digest IS NULL")
+        open_args = (did, token.stream_id, token.peer_id, rec.record_id, NOT_STARTED)
+        has_cancel_sql = "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'"
+        detail: dict[str, Any] = {"record_id": rec.record_id, "cancel_record_id": cancel_id}
+        if self.check_workspace_terminal is not None:
+            with self.claims.fenced(token) as conn:
+                row = conn.execute(open_sql, open_args).fetchone()
+                pending = row is not None and not row["acked"] and conn.execute(has_cancel_sql, (did,)).fetchone() is None
+            if pending:
+                changes = self.check_workspace_terminal(did, {"reason": "cancelled_before_invoke"}).get("workspace_changes")
+                if isinstance(changes, dict):
+                    ws = cast(dict[str, Any], changes)
+                    if ws.get("count", 0) or ws.get("head_changed") or ws.get("partial") or ws.get("status") != "observed":
+                        detail["workspace_changes"] = ws
         with self.claims.fenced(token) as conn:
-            open_row = conn.execute(
-                "SELECT acked FROM bridge_deliveries WHERE delivery_id=? AND stream_id=? AND peer_id=? AND record_id=? "
-                "AND certainty=? AND result_json IS NULL AND result_digest IS NULL",
-                (did, token.stream_id, token.peer_id, rec.record_id, NOT_STARTED),
-            ).fetchone()
+            open_row = conn.execute(open_sql, open_args).fetchone()
             if open_row is None:
                 return
-            if not open_row["acked"] and conn.execute(
-                "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'", (did,),
-            ).fetchone() is None:
-                self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None,
-                               record_id=rec.record_id, cancel_record_id=cancel_id)
+            if not open_row["acked"] and conn.execute(has_cancel_sql, (did,)).fetchone() is None:
+                self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None, **detail)
         self._fire("bridge.cancel_skip_before_ack")
         with self.claims.fenced(token) as conn:
             settled = conn.execute(

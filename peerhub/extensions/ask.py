@@ -94,7 +94,7 @@ def _request_record(conn: sqlite3.Connection, stream: str, author: str, key: str
                         (stream, author, key)).fetchone()
 
 
-def _cancel_record_id(conn: sqlite3.Connection, delivery: sqlite3.Row) -> str | None:
+def _cancel_evidence(conn: sqlite3.Connection, delivery: sqlite3.Row) -> dict[str, Any] | None:
     if (not delivery["acked"] or delivery["certainty"] != NOT_STARTED
             or delivery["result_json"] is not None or delivery["result_digest"] is not None):
         return None
@@ -106,8 +106,13 @@ def _cancel_record_id(conn: sqlite3.Connection, delivery: sqlite3.Row) -> str | 
             evidence = _evidence_detail(detail)
             cancel_id = evidence.get("cancel_record_id")
             if evidence.get("record_id") == delivery["record_id"] and isinstance(cancel_id, str) and cancel_id:
-                return cancel_id
+                return evidence
     return None
+
+
+def _cancel_record_id(conn: sqlite3.Connection, delivery: sqlite3.Row) -> str | None:
+    evidence = _cancel_evidence(conn, delivery)
+    return evidence["cancel_record_id"] if evidence is not None else None
 
 
 def _settled_delivery(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
@@ -169,10 +174,13 @@ def _mark_reply_verification(result: dict[str, Any]) -> None:
 
 def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
                           kind: str | None = None) -> dict[str, Any]:
-    if delivery["result_json"] is None and (cancel_id := _cancel_record_id(conn, delivery)) is not None:
+    if delivery["result_json"] is None and (cancel_ev := _cancel_evidence(conn, delivery)) is not None:
+        cancel_id = cancel_ev["cancel_record_id"]
         result = asdict(CycleResult("cancelled", delivery["record_id"], delivery["delivery_id"], NOT_STARTED,
                                     session_generation=delivery["session_generation"], detail={"cancel_record_id": cancel_id}))
         result.update(reason="cancelled_before_invoke", response=None)
+        if isinstance(ws_changes := cancel_ev.get("workspace_changes"), dict):
+            result["workspace_changes"] = ws_changes
         result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
         if phase_usage := read_phase_usage(conn, delivery["delivery_id"]):
             result["phase_usage"] = phase_usage
