@@ -132,6 +132,7 @@ def test_first_line_gate_rejects_over_cap_buffer_before_line_check(chunk):
     checked = []
     gate = FirstLineGate(lambda line: checked.append(line) or True, max_bytes=10)
     gate.feed(chunk)
+    assert gate.decided.is_set() and not gate.allowed and not checked
     gate.feed(b"\n")
     assert gate.decided.is_set() and not gate.allowed and not checked
 
@@ -158,24 +159,30 @@ def test_over_cap_partial_stdout_withholds_prompt(tmp_path):
     assert res.returncode == 0 and res.stdin_state == "withheld" and not marker.exists()
 
 
+class _FakeStdin:
+    def __init__(self, *, max_chunk: int | None = None, on_write=None) -> None:
+        self.written: list[bytes] = []
+        self.closed = False
+        self._max_chunk = max_chunk
+        self._on_write = on_write
+
+    @property
+    def raw(self):
+        return self
+
+    def write(self, view) -> int:
+        chunk = bytes(view if self._max_chunk is None else view[:self._max_chunk])
+        self.written.append(chunk)
+        if self._on_write is not None:
+            self._on_write(self)
+        return len(chunk)
+
+    def close(self) -> None:
+        self.closed = True
+
+
 @pytest.mark.parametrize("reason", ["aborted", "deadline"])
 def test_ready_gate_does_not_write_stdin_after_abort_or_deadline(tmp_path, reason):
-    class _FakeStdin:
-        def __init__(self) -> None:
-            self.written: list[bytes] = []
-            self.closed = False
-
-        @property
-        def raw(self):
-            return self
-
-        def write(self, view) -> int:
-            self.written.append(bytes(view))
-            return len(view)
-
-        def close(self) -> None:
-            self.closed = True
-
     gate = FirstLineGate(lambda _: True)
     gate.feed(b"ok\n")
     assert gate.decided.is_set() and gate.allowed
@@ -188,5 +195,44 @@ def test_ready_gate_does_not_write_stdin_after_abort_or_deadline(tmp_path, reaso
 
     fake_stdin = _FakeStdin()
     proc._feed(SimpleNamespace(stdin=fake_stdin, poll=lambda: None))
+    assert fake_stdin.written == [] and fake_stdin.closed
+    assert proc._stdin_state == "withheld" and proc._stdin_written == 0 and proc._stdin_done.is_set()
+
+
+@pytest.mark.parametrize("reason", ["aborted", "deadline"])
+def test_gated_stdin_stops_before_second_chunk_on_abort_or_deadline(reason):
+    gate = FirstLineGate(lambda _: True)
+    gate.feed(b"ok\n")
+    proc = BoundedProcess([sys.executable, "-c", "pass"], stdin=b"PROMPT\n", cwd=".",
+                          env=dict(os.environ), timeout_s=1, stdin_gate=gate)
+    proc._t0 = time.monotonic()
+
+    def _interrupt(_stdin) -> None:
+        if reason == "aborted":
+            proc._aborted.set()
+        else:
+            proc._t0 -= 10.0
+
+    fake_stdin = _FakeStdin(max_chunk=3, on_write=_interrupt)
+    proc._feed(SimpleNamespace(stdin=fake_stdin, poll=lambda: None))
+    assert fake_stdin.written == [b"PRO"] and fake_stdin.closed
+    assert proc._stdin_state == "short" and proc._stdin_written == 3 and proc._stdin_done.is_set()
+
+
+@pytest.mark.parametrize("ready_before_poll", [False, True])
+def test_gated_stdin_withholds_when_process_already_exited(ready_before_poll):
+    gate = FirstLineGate(lambda _: True)
+    if ready_before_poll:
+        gate.feed(b"ok\n")
+    proc = BoundedProcess([sys.executable, "-c", "pass"], stdin=b"PROMPT\n", cwd=".",
+                          env=dict(os.environ), timeout_s=5, stdin_gate=gate)
+    proc._t0 = time.monotonic()
+
+    def _poll() -> int:
+        gate.feed(b"ok\n")
+        return 0
+
+    fake_stdin = _FakeStdin()
+    proc._feed(SimpleNamespace(stdin=fake_stdin, poll=_poll))
     assert fake_stdin.written == [] and fake_stdin.closed
     assert proc._stdin_state == "withheld" and proc._stdin_written == 0 and proc._stdin_done.is_set()

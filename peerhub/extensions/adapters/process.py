@@ -585,7 +585,8 @@ class BoundedProcess:
                 while (not gate.decided.wait(0.05) and p.poll() is None
                        and not self._aborted.is_set() and time.monotonic() < self.deadline):
                     pass
-            if gate is not None and (not gate.allowed or self._aborted.is_set()
+            if gate is not None and (not gate.decided.is_set() or not gate.allowed
+                                     or p.poll() is not None or self._aborted.is_set()
                                      or time.monotonic() >= self.deadline):
                 # never send the prompt; EOF lets the child end without a turn
                 try:
@@ -598,6 +599,10 @@ class BoundedProcess:
             state = "complete"
             try:
                 while self._stdin_written < len(payload):
+                    if gate is not None and (p.poll() is not None or self._aborted.is_set()
+                                             or time.monotonic() >= self.deadline):
+                        state = "short"
+                        break
                     n = _write_some(stdin, payload[self._stdin_written:self._stdin_written + STDIN_CHUNK])
                     if not n:
                         state = "short"
