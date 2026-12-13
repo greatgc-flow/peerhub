@@ -1,0 +1,1 @@
+- `ag.init_allows_prompt` and `FirstLineGate` now verify the `init` event's `conversation_id` against `requested_vendor_session` on resumed/continued `ag` stream turns before writing stdin, and `ag.read_only_tools` now runs two unsent isolated-home controls whose `init` modes must track changes to the isolated settings alone (#1049).

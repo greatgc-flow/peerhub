@@ -296,3 +296,5 @@ handoff checklist. The ask proceeds with the selected session. The former `promp
 key is ignored: a peer CLI's per-ask prompt total sums every model call of the turn, so it
 does not measure the context size. Keeping a session keeps its prompt cache, and a fresh
 stream rereads its context uncached.
+
+Set `PEERHUB_REVIEW_RESUME_INPUT_TOKENS` to change the input-token threshold (default 500000) above which `ask` and `diag` report `resume_costly` and suggest `--fresh`.

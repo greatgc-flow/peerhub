@@ -257,3 +257,29 @@ def test_gated_stdin_withholds_when_process_already_exited(ready_before_poll):
     proc._feed(SimpleNamespace(stdin=fake_stdin, poll=_poll))
     assert fake_stdin.written == [] and fake_stdin.closed
     assert proc._stdin_state == "withheld" and proc._stdin_written == 0 and proc._stdin_done.is_set()
+
+
+@pytest.mark.parametrize(("expected", "actual", "allowed"), [
+    (None, "any-id", True),
+    ("c1", "c1", True),
+    ("c1", "c2", False),
+    ("c1", None, False),
+])
+def test_init_allows_prompt_validates_expected_session(expected, actual, allowed):
+    event = {"event": "init", "init": {"permission_mode": "request-review"}}
+    if actual is not None:
+        event["conversation_id"] = actual
+    assert ag.init_allows_prompt(json.dumps(event).encode(), expected_session=expected) is allowed
+
+
+def test_the_stdin_gate_withholds_the_prompt_on_init_session_mismatch(tmp_path):
+    marker = tmp_path / "prompt-received"
+    first_line = json.dumps({"event": "init", "conversation_id": "wrong-sid",
+                             "init": {"permission_mode": "request-review"}})
+    gate = FirstLineGate(lambda line: ag.init_allows_prompt(line, expected_session="expected-sid"))
+    proc = BoundedProcess([sys.executable, "-c", _CHILD, first_line, str(marker)], stdin=b"PROMPT\n",
+                          cwd=str(tmp_path), env=dict(os.environ), timeout_s=30, stdin_gate=gate)
+    res = proc.start().wait()
+    assert res.returncode == 0 and res.stdin_state == "withheld" and not marker.exists()
+    with pytest.raises(RuntimeTargetError, match=r"init session mismatch; prompt not sent"):
+        ag.stream_stdout(res, Sanitizer(), 7, expected_session="expected-sid")

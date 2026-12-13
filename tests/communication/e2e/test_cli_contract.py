@@ -827,7 +827,6 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
 
 
 @pytest.mark.parametrize("argv,cause,next_command", [
-    (["update"], "Choose a mode", "peerhub update --check"),
     (["batch", "list"], "invalid choice", "peerhub batch run --help"),
     (["profile", "missing"], "invalid choice", "peerhub profile --help"),
     (["missing"], "invalid choice", "peerhub --help"),

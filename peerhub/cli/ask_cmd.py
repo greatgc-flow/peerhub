@@ -124,8 +124,6 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         if isinstance(parser, ArgumentParser):
             parser.error(f"ask requires exactly one of prompt or {opts}", hint=hint)
         parser.error(f"ask requires exactly one of prompt or {opts}")
-    if args.final_only and args.dry_run:
-        parser.error("ask --final-only applies to execution; remove --dry-run to use it")
     if args.role_file is not None and not args.query_file:
         parser.error("ask --role-file requires query files")
     if args.receipt_only and (args.dry_run or args.final_only or args.json or args.quiet or args.response_out):
@@ -667,7 +665,7 @@ def run_ask(args: argparse.Namespace) -> int:
                 if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].read_only_add_dir_error):
                     raise
         spec = SPECS.get(kind) if kind else None
-        if kind == "cx" and args.task_class in ("implement", "review"):
+        if spec is not None and spec.checks_venv_base and args.task_class in ("implement", "review"):
             from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
             if (venv_issue := base_interpreter_issue(workspace)) is not None:
                 warning = "WARNING " + format_issue(venv_issue)
@@ -902,8 +900,12 @@ def run_ask(args: argparse.Namespace) -> int:
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
         show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused
     if not args.json and not args.final_only and (cost := result.get("peer_resume_budget")):
-        print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
-              "Check stream health before resuming.", file=sys.stderr)
+        if cost.get("resume_costly"):
+            print(f"Advisory: resume_costly: last turn used {cost['last_turn_input_tokens']} input tokens; "
+                  "consider --fresh.", file=sys.stderr)
+        elif cost.get("review_resume_advised"):
+            print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
+                  "Check stream health before resuming.", file=sys.stderr)
     breach: object = result.get("scope_breach")
     if not (args.json or args.final_only or summary) and isinstance(breach, dict):
         breach = cast(dict[str, Any], breach)

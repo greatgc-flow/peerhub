@@ -683,8 +683,9 @@ class CliRuntimeTarget:
                                   silence_timeout_s=self._silence_timeout_s,
                                   on_stdout=None if stream else parser.feed,
                                   on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None,
-                                  # #1043/#1048: a stream prompt goes out only after agy's init shows the pinned mode
-                                  stdin_gate=FirstLineGate(ag.init_allows_prompt) if is_ag and stream else None)
+                                  # #1043/#1048/#1049: a stream prompt goes out only after agy's init shows the pinned mode
+                                  # and, for resumed/continued turns, the requested session
+                                  stdin_gate=FirstLineGate(lambda line: ag.init_allows_prompt(line, expected_session=requested_vendor_session)) if is_ag and stream else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:
@@ -858,7 +859,8 @@ class CliRuntimeTarget:
         stdout_text, stream_validation = raw_text, None
         if refusal is None and stream:
             try:
-                stdout_text, stream_validation = ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable)
+                stdout_text, stream_validation = ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable,
+                                                                  expected_session=requested_vendor_session)
             except RuntimeTargetError as e:
                 e.worker_exit = worker_exit
                 if res.stdout_truncated:
