@@ -16,6 +16,7 @@ import subprocess
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, cast
 
@@ -27,6 +28,7 @@ from peerhub.core.text import clean_text
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
 MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
 MAX_READ_ONLY_ENTRIES = 10_000  # the read-only inventory includes clean paths and directories
+# A same-size rewrite of a non-startup site-packages file with its mtime restored can go undetected.
 MAX_READ_ONLY_VENV_ENTRIES = 200_000  # shared by detected virtualenvs in one workspace snapshot
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
@@ -397,6 +399,59 @@ def _head_ref_chain(ws: Path, git_dir: Path, common_dir: Path) -> list[tuple[str
         chain.append((ref, path))
 
 
+def _is_reparse(info: os.stat_result) -> bool:
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
+    def real_directory(path: Path) -> bool:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISDIR(info.st_mode) and not _is_reparse(info)
+
+    info = marker.lstat()
+    if not stat.S_ISREG(info.st_mode) or _is_reparse(info):
+        return ()
+    with marker.open("rb") as stream:
+        config = stream.read(16 * 1024 + 1)
+    if len(config) > 16 * 1024:
+        return ()
+    try:
+        lines = config.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return ()
+    if not any(key.strip().lower() == "home" and value.strip()
+               for key, _, value in (line.partition("=") for line in lines)):
+        return ()
+
+    root = marker.parent
+    try:
+        (root / ".git").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        return ()
+    packages = []
+    windows_lib = root / "Lib"
+    windows_packages = windows_lib / "site-packages"
+    if real_directory(windows_lib) and real_directory(windows_packages):
+        packages.append(windows_packages)
+    posix_lib = root / "lib"
+    if real_directory(posix_lib):
+        with os.scandir(posix_lib) as children:
+            for index, child in enumerate(children):
+                if time.monotonic() >= deadline or index >= MAX_READ_ONLY_VENV_ENTRIES:
+                    raise TimeoutError("read-only virtualenv layout limit")
+                if child.name.startswith("python"):
+                    version = Path(child.path)
+                    candidate = version / "site-packages"
+                    if real_directory(version) and real_directory(candidate):
+                        packages.append(candidate)
+    return tuple(packages)
+
+
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
     """A Git inventory scope resolved for one baseline and its exit comparison."""
@@ -467,9 +522,20 @@ class ReadOnlyWorkspace:
         partial = False
         paths_complete = True
 
-        def visit(path: Path, label: str, *, own_git_dir: bool, inside_git: bool = False,
-                  venv: Path | None = None) -> None:
-            nonlocal regular_entries, venv_entries, budget, pack_budget, partial, paths_complete
+        def count_entry(*, venv: bool, record: bool = True) -> None:
+            nonlocal regular_entries, venv_entries
+            if venv:
+                if venv_entries >= MAX_READ_ONLY_VENV_ENTRIES:
+                    raise TimeoutError("read-only virtualenv entry limit")
+                venv_entries += 1
+            else:
+                if regular_entries >= MAX_READ_ONLY_ENTRIES:
+                    raise TimeoutError("read-only workspace entry limit")
+                regular_entries += int(record)
+
+        def visit(path: Path, label: str, *, own_git_dir: bool, tree_root: bool = False,
+                  inside_git: bool = False, packages: tuple[Path, ...] = ()) -> None:
+            nonlocal budget, pack_budget, partial, paths_complete
             if time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
             if not own_git_dir and self.ignored is not None and self.ignored(path):
@@ -477,33 +543,33 @@ class ReadOnlyWorkspace:
             info = path.lstat()
             entry_path = label or "."
             mode = info.st_mode
-            is_directory = stat.S_ISDIR(mode)
-            is_reparse = bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-            record_directory = own_git_dir or path not in self.ref_parents
-            # Preserve Git metadata coverage when the repository root itself is a virtualenv.
             inside_git = inside_git or path in self.git_dirs
             if inside_git:
-                venv = None
-            elif is_directory and not is_reparse:
-                try:
-                    marker = (path / "pyvenv.cfg").lstat()
-                except FileNotFoundError:
-                    pass
-                else:
-                    if stat.S_ISREG(marker.st_mode):
-                        venv = path
-            if venv is None:
-                if regular_entries >= MAX_READ_ONLY_ENTRIES:
-                    raise TimeoutError("read-only workspace entry limit")
-                if not is_directory or record_directory:
-                    regular_entries += 1
-            else:
-                if venv_entries >= MAX_READ_ONLY_VENV_ENTRIES:
-                    raise TimeoutError("read-only virtualenv entry limit")
-                venv_entries += 1
+                packages = ()
             fingerprint = f"{mode}:{info.st_dev}:{info.st_ino}"
-            if venv is not None:
-                fingerprint += f":{info.st_size}:{info.st_mtime_ns}"
+            is_reparse = _is_reparse(info)
+            if stat.S_ISDIR(mode) and not is_reparse:
+                record_directory = own_git_dir or path not in self.ref_parents
+                with os.scandir(path) as children:
+                    prefix: list[os.DirEntry[str]] = []
+                    if not (tree_root or inside_git or packages):
+                        for child in children:
+                            if (time.monotonic() >= deadline
+                                    or len(prefix) >= MAX_READ_ONLY_ENTRIES + MAX_READ_ONLY_VENV_ENTRIES):
+                                raise TimeoutError("read-only workspace directory limit")
+                            prefix.append(child)
+                            if child.name == "pyvenv.cfg":
+                                packages = _venv_site_packages(Path(child.path), deadline)
+                                break
+                    count_entry(venv=bool(packages), record=record_directory)
+                    if record_directory:
+                        entries[entry_path] = ("?", fingerprint, False)
+                    for child in chain(prefix, children):
+                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
+                              own_git_dir=own_git_dir, inside_git=inside_git, packages=packages)
+                return
+
+            count_entry(venv=bool(packages))
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
@@ -511,13 +577,6 @@ class ReadOnlyWorkspace:
             elif is_reparse:
                 partial = True
                 paths_complete = False
-            elif is_directory:
-                if record_directory:
-                    entries[entry_path] = ("?", fingerprint, False)
-                with os.scandir(path) as children:
-                    for child in children:
-                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
-                              own_git_dir=own_git_dir, inside_git=inside_git, venv=venv)
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
                     allowance = MAX_TOTAL_PACK_HASH_BYTES - pack_budget
@@ -533,23 +592,25 @@ class ReadOnlyWorkspace:
                         digest is None,
                         f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
                     )
-                elif venv is not None and (
+                elif packages and (
                     path.name.lower() not in {"pyvenv.cfg", "sitecustomize.py", "usercustomize.py"}
                     and path.suffix.lower() != ".pth"
-                    and not (path.parent.parent == venv and path.parent.name.lower() in {"scripts", "bin"})
+                    and any(path.is_relative_to(root)
+                            and not (path.parent == root and path.suffix.lower() == ".py")
+                            and not path.is_relative_to(root / "_distutils_hack") for root in packages)
                 ):
-                    entries[entry_path] = ("?", fingerprint, False)
+                    entries[entry_path] = ("?", f"{fingerprint}:{info.st_size}:{info.st_mtime_ns}", False)
                 else:
                     allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
                     digest = None
                     if 0 <= info.st_size <= allowance:
-                        digest, size = _bounded_digest(path, allowance, deadline=deadline if venv is not None else None)
+                        digest, size = _bounded_digest(path, allowance, deadline=deadline)
                         budget += size
                     if digest is None:
                         partial = True
                     entries[entry_path] = (
                         "?",
-                        f"{fingerprint}:{info.st_mtime_ns}:{digest}" if venv is None else f"{fingerprint}:{digest}",
+                        f"{fingerprint}:{info.st_mtime_ns}:{digest}",
                         digest is None,
                     )
             else:
@@ -562,7 +623,7 @@ class ReadOnlyWorkspace:
                     partial = True
                     paths_complete = False
                     continue
-                visit(path, label, own_git_dir=label == ".git/")
+                visit(path, label, own_git_dir=label == ".git/", tree_root=True)
         except (OSError, RuntimeError):
             partial = True
             paths_complete = False

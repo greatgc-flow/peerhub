@@ -720,25 +720,96 @@ def test_read_only_venv_entry_budget_and_ag_preflight(repo: Path, monkeypatch, l
 
 @pytest.mark.parametrize("relative_path", [
     "pyvenv.cfg", "Lib/site-packages/start.pth", "Lib/site-packages/sitecustomize.py",
-    "Lib/site-packages/usercustomize.py", "Scripts/python.exe", "bin/python", ".git/config",
+    "Lib/site-packages/usercustomize.py", "Scripts/python.exe", "bin/python",
+    "Lib/site-packages/_virtualenv.py", "Lib/site-packages/_distutils_hack/override.py", "src/app.py",
 ])
-def test_read_only_venv_at_git_root_hashes_startup_files(repo: Path, relative_path: str) -> None:
-    config = repo / "pyvenv.cfg"
+def test_read_only_venv_hashes_startup_and_non_payload_files(repo: Path, relative_path: str) -> None:
+    venv = repo / "environment"
+    (venv / "Lib/site-packages").mkdir(parents=True)
+    config = venv / "pyvenv.cfg"
     config.write_bytes(b"home = python\n")
-    path = repo / relative_path
-    if path != config and relative_path != ".git/config":
+    path = venv / relative_path
+    if path != config:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"before\n")
     tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
     assert tree is not None
     before = tree.snapshot()
+    _rewrite_preserving_size_and_mtime(path)
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {f"environment/{relative_path}": "modified"}
+
+
+def _rewrite_preserving_size_and_mtime(path: Path) -> None:
     original = path.stat()
     data = path.read_bytes()
     path.write_bytes(data.replace(data[:1], b"#", 1))
     os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+
+@pytest.mark.parametrize("layout", ["repo-root", "fixture", "missing-home"])
+def test_read_only_venv_marker_does_not_disable_source_hashing(repo: Path, layout: str) -> None:
+    root = repo if layout == "repo-root" else repo / "fixture"
+    app = root / "src/app.py"
+    app.parent.mkdir(parents=True)
+    app.write_bytes(b"before\n")
+    marker = b"version = 3.15\n" if layout == "missing-home" else b"home = python\n"
+    (root / "pyvenv.cfg").write_bytes(marker)
+    if layout != "fixture":
+        (root / "Lib/site-packages").mkdir(parents=True)
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+    assert not before["partial"] and workspace_changes.changed_paths(before, tree.snapshot()) == {}
+    _rewrite_preserving_size_and_mtime(app)
     after = tree.snapshot()
-    assert not before["partial"] and not after["partial"]
-    assert workspace_changes.changed_paths(before, after) == {relative_path: "modified"}
+    assert not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {app.relative_to(repo).as_posix(): "modified"}
+
+
+@pytest.mark.parametrize("layout", ["Lib/site-packages", "lib/python3.15/site-packages"])
+def test_read_only_venv_payload_compares_by_stat(repo: Path, layout: str) -> None:
+    venv = repo / "environment"
+    module = venv / layout / "package/mod.py"
+    module.parent.mkdir(parents=True)
+    module.write_bytes(b"before\n")
+    marker = venv / "pyvenv.cfg"
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    unmarked = tree.snapshot()
+    marker.write_bytes(b"home = python\n")
+    before = tree.snapshot()
+    cfg_path = marker.relative_to(repo).as_posix()
+    assert workspace_changes.changed_paths(unmarked, before)[cfg_path] == "added"
+    _rewrite_preserving_size_and_mtime(module)
+    same_stat = tree.snapshot()
+    assert not before["partial"] and not same_stat["partial"]
+    assert workspace_changes.changed_paths(before, same_stat) == {}
+    module.write_bytes(b"changed size\n")
+    resized = tree.snapshot()
+    assert not resized["partial"]
+    assert workspace_changes.changed_paths(same_stat, resized) == {module.relative_to(repo).as_posix(): "modified"}
+    marker.unlink()
+    unmarked = tree.snapshot()
+    assert not unmarked["partial"]
+    assert workspace_changes.changed_paths(resized, unmarked)[cfg_path] == "deleted"
+
+
+def test_read_only_snapshot_passes_deadline_to_regular_digest(repo: Path, monkeypatch) -> None:
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    real = workspace_changes._bounded_digest
+    deadlines: set[float] = set()
+
+    def digest(path: Path, allowance: int, *, deadline: float | None = None) -> tuple[str | None, int]:
+        assert deadline is not None
+        deadlines.add(deadline)
+        return real(path, allowance, deadline=deadline)
+
+    monkeypatch.setattr(workspace_changes, "_bounded_digest", digest)
+    assert not tree.snapshot()["partial"]
+    assert len(deadlines) == 1
 
 
 def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) -> None:
