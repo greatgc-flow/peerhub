@@ -646,7 +646,7 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         turns = reuse_count(conn, handle)
         if result.get("certainty") == "TERMINAL" and result.get("record_id") == result.get("requested_record_id"):
             cost = last_turn_cost(conn, result.get("delivery_id"))
-            if cost["review_resume_advised"]:
+            if cost["review_resume_advised"] or cost["resume_costly"]:
                 result["peer_resume_budget"] = cost
     if turns is not None and turns >= budget:
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
