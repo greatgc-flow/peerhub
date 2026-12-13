@@ -27,6 +27,14 @@ that matters for peer asks.
 | `ag.read_only_tools` | probe | Verifies the read and Git status turn (the reply carries the file token and the stream shows both finished tool steps; one retry) separately from file creation, editing, and external write attempts. Each denial requires a matching tool step that ends in `ERROR` and permission-denial evidence on that step or in agy's `denied_actions`, never reply text; the denied command must name the scratch target. Out-of-grant commands need agy's request-review refusal on a turn whose `init` shows `toolPermission` `request-review`, including a turn with a user `always-proceed` in an isolated agy home, after an unpinned control there (prompt never sent) shows `always-proceed`. A second `init` fails the turn. Each turn must leave the fixtures unchanged. | A matching PASS is mandatory for read-only ag, regardless of launch option overrides. |
 | `cc.add_dir`, `ag.add_dir`, `cx.add_dir` | on | An explicit `--add-dir DIR` adds an existing directory using the native flag. cx requires `--writable` and uses writable-roots config on native resume. | All three CLI adapters support additional roots. |
 
+The ag file-creation probe pairs each fresh and resumed `denied.txt` attempt with a pinned control that uses
+the same settings snapshot with PeerHub's `write_file(*)` entry removed. The resumed pair uses two independently
+seeded conversations. A PASS requires a configured denial with the entry present and a verified headless
+request-review refusal with it absent. A user-supplied `write_file(*)`, a skipped attempt, a persistent configured
+denial, conflicting evidence, or a completed write fails the probe. Policy 11 requires a live write-refusal
+signature, which is pending a capture and a scoped deny toggle using disposable user settings on both paths.
+Saved PASS records from policy 10 must be refreshed after that validation.
+
 The restriction applies to cc asks without `--writable` when the recorded class is `vote`, or when the recorded
 class is `review` and the brief contains the standalone line `READ-ONLY. No tools; answer in chat.` from the
 [inline reviewer packet](../collaboration.md). Matching is case-insensitive. A review that needs Git or pytest
