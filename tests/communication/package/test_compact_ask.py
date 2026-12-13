@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from contextlib import closing, nullcontext
 from io import BytesIO
 from pathlib import Path
@@ -924,9 +927,9 @@ def test_path_within_uses_filesystem_identity(tmp_path: Path) -> None:
         assert ask_module._path_within(db, alias)
 
 
-def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(tmp_path: Path) -> None:
-    import subprocess
-
+def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
 
     repo = tmp_path / "repo"
@@ -935,9 +938,19 @@ def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(tmp_path: P
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     db = repo / ".peerhub" / "core.db"
     called: list[Path] = []
-    for options in ({}, {"dry_run": True}, {"before_claim": called.append}):
+    for options in ({}, {"before_claim": called.append}):
         with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
             ask_module.ask(db, "cx", "brief", workspace=sub, **options)
+
+    def forbid_spawn(*args: object, **kwargs: object) -> None:
+        pytest.fail("ask --dry-run must not spawn")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", forbid_spawn)
+        with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+            ask_module.ask(db, "cx", "brief", workspace=sub, dry_run=True)
+        preview = ask_module.ask(tmp_path / "outside.db", "cx", "brief", workspace=sub, dry_run=True)
+        assert preview["store_exists"] is False
     assert not called and not db.exists() and not db.parent.exists()
 
     scratch_parent = tmp_path / "parent"
@@ -945,3 +958,65 @@ def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(tmp_path: P
     with pytest.raises(ReadOnlyWorkspaceStoreError):
         ask_module.ask(scratch_parent / "core.db", "cx", "brief", workspace=scratch_parent / ".peerhub")
     assert not (scratch_parent / "core.db").exists()
+
+
+def _directory_alias(link: Path, destination: Path) -> None:
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(destination)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(destination, target_is_directory=True)
+
+
+@pytest.mark.parametrize("layout", ["external-commondir", "empty-nested-dotgit", "gitdir-whitespace"])
+def test_read_only_store_guard_uses_git_roots(tmp_path: Path, layout: str) -> None:
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    dotgit = repo / ".git"
+    metadata = tmp_path / "metadata"
+    workspace = repo
+    if layout == "external-commondir":
+        dotgit.rename(metadata)
+        dotgit.mkdir()
+        shutil.copyfile(metadata / "HEAD", dotgit / "HEAD")
+        (dotgit / "commondir").write_bytes(b"../../metadata\n")
+        db = metadata / "core.db"
+    elif layout == "empty-nested-dotgit":
+        workspace = repo / "sub"
+        (workspace / ".git").mkdir(parents=True)
+        db = repo / "core.db"
+    else:
+        dotgit.rename(metadata)
+        _directory_alias(repo / " metadata", metadata)
+        dotgit.write_bytes(b"gitdir:  metadata\n")
+        db = metadata / "core.db"
+
+    assert subprocess.check_output(["git", "rev-parse", "--is-inside-work-tree"], cwd=workspace).strip() == b"true"
+    with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+        ask_module.ask(db, "cx", "brief", workspace=workspace)
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("root_kind", ["above", "equal", "inside", "alias-add-dir"])
+def test_read_only_store_guard_checks_scratch_overlap(tmp_path: Path, root_kind: str) -> None:
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    db = tmp_path / "store" / "core.db"
+    scratch = db.parent / ".peerhub" / "tmp"
+    inside = scratch / "nested"
+    inside.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=scratch, check=True)
+    workspace = {"above": scratch.parent, "equal": scratch, "inside": inside}.get(root_kind, tmp_path / "other")
+    add_dirs: tuple[Path, ...] = ()
+    if root_kind == "alias-add-dir":
+        workspace.mkdir()
+        alias = tmp_path / "alias"
+        _directory_alias(alias, scratch)
+        add_dirs = (alias / "nested",)
+
+    with pytest.raises(ReadOnlyWorkspaceStoreError):
+        ask_module.ask(db, "cc", "brief", workspace=workspace, add_dirs=add_dirs)
+    assert not db.exists()

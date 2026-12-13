@@ -482,8 +482,8 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     _git(repo, "branch", "extra")
     after = tree.snapshot()
     assert not before["partial"] and not after["partial"]
-    assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} >= {
-        "ignored.txt", ".git/config", ".git/hooks/pre-commit", ".git/refs/heads/extra"}
+    assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} == {
+        "ignored.txt", ".git/config", ".git/hooks/pre-commit"}
     monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 1)
     assert tree.snapshot()["partial"]
 
@@ -520,6 +520,52 @@ def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) 
     result = workspace_changes.changes(before, tree.snapshot())
     assert not result["partial"]
     assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["main", "linked"])
+def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeypatch, linked: bool) -> None:
+    sibling = repo.parent / "sibling"
+    _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
+    asked = repo
+    if linked:
+        asked = repo.parent / "asked"
+        _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+
+    # Recreate an existing commit so the sibling advances its ref without adding a Git object.
+    for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(name, "2000-01-01T00:00:00+00:00")
+    commit = ("-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "sibling commit")
+    _git(sibling, *commit)
+    _git(sibling, "reset", "-q", "--hard", "HEAD^")
+
+    # Fetch the local bundle once so its pack is already present in the baseline.
+    bundle = str(repo.parent / "fetch.bundle")
+    _git(repo, "bundle", "create", bundle, "HEAD")
+    fetch = ("fetch", "-q", "--no-tags", "--no-auto-maintenance")
+    _git(repo, *fetch, "--no-write-fetch-head", bundle, "HEAD:refs/remotes/test/warmup")
+
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    _git(repo, "worktree", "add", "-qb", "new-sibling", str(repo.parent / "new-sibling"))
+    _git(repo, *fetch, bundle, "HEAD:refs/remotes/test/fetched")
+    # A commit can refresh an existing loose object's mtime. Keep that write outside the inventory.
+    objects = shutil.copytree(repo / ".git" / "objects", repo.parent / "sibling-objects")
+    with monkeypatch.context() as patch:
+        patch.setenv("GIT_OBJECT_DIRECTORY", str(objects))
+        _git(sibling, *commit)
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {}
+
+    own_branch = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=asked, text=True).strip()
+    _git(asked, "update-ref", own_branch, "sibling")
+    common_label = "../.git-common/" if linked else ".git/"
+    assert workspace_changes.changed_paths(after, tree.snapshot())[common_label + own_branch] == "modified"
+
+    after = tree.snapshot()
+    _git(asked, "symbolic-ref", "HEAD", "refs/heads/new-sibling")
+    assert workspace_changes.changed_paths(after, tree.snapshot())[".git/HEAD"] == "modified"
 
 
 def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Path, monkeypatch) -> None:

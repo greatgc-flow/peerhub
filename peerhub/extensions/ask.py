@@ -1004,11 +1004,13 @@ class _WorkspaceEvidence:
 
 def _path_within(path: Path, root: Path) -> bool:
     """True when ``path`` is ``root`` itself or inside it, by filesystem identity (links, case aliases, short names)."""
+    resolved = path.resolve()
+    if resolved.is_relative_to(root.resolve()):
+        return True
     try:
         root_stat = os.stat(root)
     except OSError:
         return False
-    resolved = path.resolve()
     for ancestor in (resolved, *resolved.parents):
         try:
             if os.path.samestat(os.stat(ancestor), root_stat):
@@ -1018,46 +1020,49 @@ def _path_within(path: Path, root: Path) -> bool:
     return False
 
 
-def _git_roots(given: Path) -> list[Path]:
-    """The enclosing Git worktree root and its metadata directories, found without starting Git (dry runs spawn nothing)."""
-    try:
-        start = given.resolve(strict=True)
-    except OSError:
-        return []
-    for ancestor in (start, *start.parents):
-        dotgit = ancestor / ".git"
-        if dotgit.is_dir():
-            return [ancestor, dotgit]
-        if dotgit.is_file():
-            roots = [ancestor]
-            try:
-                text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
-                if text.startswith("gitdir:"):
-                    git_dir = ancestor / text[len("gitdir:"):].strip()
-                    roots.append(git_dir)
-                    common = git_dir / "commondir"
-                    if common.is_file():
-                        roots.append(git_dir / common.read_text(encoding="utf-8", errors="replace").strip())
-            except OSError:
-                pass  # the worktree root itself is still checked
-            return roots
-    return []
-
-
-def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget) -> None:
+def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, dry_run: bool = False) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
-    roots: list[Path] = []
-    for given in (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ()))):
-        roots.extend((given, *_git_roots(given)))
     from peerhub.core.workspace import store_scratch_dir
 
-    owned = (db, store_scratch_dir(db).parent)  # the store and its scratch tree (tmp, work, locks)
-    for root in roots:
+    scratch = store_scratch_dir(db)
+    owned = (db, scratch.parent, scratch)
+
+    def check(root: Path) -> None:
         if any(_path_within(path, root) for path in owned):
-            raise ReadOnlyWorkspaceStoreError(
-                f"The active store {db} is inside the read-only workspace root {root}. Point -w and --add-dir "
-                "outside that root, or select a store outside it with --db / PEERHUB_DB."
-            )
+            reason = f"The active store {db} is inside the read-only workspace root {root}."
+        elif _path_within(root, scratch):
+            reason = f"The read-only workspace root {root} is inside scratch for the active store {db}."
+        else:
+            return
+        raise ReadOnlyWorkspaceStoreError(
+            f"{reason} Point -w and --add-dir outside that root, "
+            "or select a store outside it with --db / PEERHUB_DB."
+        )
+
+    for given in (target.workspace, *getattr(target, "add_dirs", ())):
+        start = Path(given).resolve()
+        check(start)
+        candidates = []
+        for ancestor in (start, *start.parents):
+            dotgit = ancestor / ".git"
+            try:
+                dotgit.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                pass  # An inaccessible entry cannot rule out a repository.
+            candidates.extend((ancestor, dotgit))
+        if not candidates:
+            continue
+        # Dry runs spawn nothing, so they use the same path checks as unavailable Git.
+        roots = None
+        if not dry_run:
+            try:
+                roots = workspace_changes.read_only_git_roots(start)
+            except (OSError, RuntimeError, ValueError):
+                pass  # Git did not return resolvable directories.
+        for root in roots or candidates:
+            check(root)
 
 
 @storage_wait_budget(STORAGE_ADMISSION_SECONDS)
@@ -1193,7 +1198,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
         if isinstance(target, adapters.CliRuntimeTarget) and not target.workspace_writable:
-            _refuse_store_in_read_only_workspace(db, target)  # before replays, dry runs and callbacks
+            _refuse_store_in_read_only_workspace(db, target, dry_run=dry_run)  # before replays and callbacks
         chain_attempt: str | None = None
         if _chain_binding is not None:
             try:
