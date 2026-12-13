@@ -41,7 +41,6 @@ def _ag_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return launch_environment(AgSpec(), dict(os.environ) if base is None else base, model_turn=True)
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
     base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)

@@ -953,10 +953,11 @@ def test_editing_an_unresolved_conflict_is_a_change(repo: Path) -> None:
     assert result["files"] == [{"path": "edited.txt", "change": "modified"}]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX temp variable order")
 def test_temp_parent_skips_missing_variable_without_writing(monkeypatch, tmp_path) -> None:
+    from peerhub.extensions.adapters import ask_scratch
     from peerhub.extensions.adapters.ask_scratch import temp_parent_without_probe
 
+    monkeypatch.setattr(ask_scratch.sys, "platform", "linux")
     monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
     monkeypatch.setenv("TEMP", str(tmp_path))
     assert temp_parent_without_probe() == tmp_path
