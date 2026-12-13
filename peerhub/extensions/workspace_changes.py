@@ -348,7 +348,7 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
                 if hashed >= MAX_HASHED_FILES or allowance <= 0 or full.stat().st_size > allowance:
                     skipped = partial = True  # never opened: the count or byte budget is spent
                 else:
-                    digest, size = _bounded_digest(full, allowance)
+                    digest, size = _bounded_digest(full, allowance, deadline=deadline)
                     budget += size  # every byte read counts, also for a file that grew past the allowance
                     if digest is None:
                         skipped = partial = True
@@ -400,7 +400,7 @@ def _head_ref_chain(ws: Path, git_dir: Path, common_dir: Path) -> list[tuple[str
 
 
 def _is_reparse(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return bool((getattr(info, "st_file_attributes", 0) or 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
@@ -454,7 +454,11 @@ def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
 
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
-    """A Git inventory scope resolved for one baseline and its exit comparison."""
+    """A Git inventory scope resolved for one baseline and its exit comparison.
+
+    Ignored common-dir refs and external `objects/info/alternates` stores are outside the inventory;
+    an `alternates` file marks the snapshot partial.
+    """
 
     paths: tuple[tuple[str, Path], ...]
     pack_dirs: frozenset[Path] = frozenset()
@@ -519,7 +523,7 @@ class ReadOnlyWorkspace:
         venv_entries = 0
         budget = 0
         pack_budget = 0
-        partial = False
+        partial = any((d / "objects" / "info" / "alternates").is_file() for d in self.git_dirs)
         paths_complete = True
 
         def count_entry(*, venv: bool, record: bool = True) -> None:
@@ -597,6 +601,7 @@ class ReadOnlyWorkspace:
                     and path.suffix.lower() != ".pth"
                     and any(path.is_relative_to(root)
                             and not (path.parent == root and path.suffix.lower() == ".py")
+                            and not path.is_relative_to(root / "__pycache__")
                             and not path.is_relative_to(root / "_distutils_hack") for root in packages)
                 ):
                     entries[entry_path] = ("?", f"{fingerprint}:{info.st_size}:{info.st_mtime_ns}", False)
@@ -648,18 +653,28 @@ def _change(before: Entry | None, after: Entry | None) -> str:
 def _differs(before: Entry | None, after: Entry | None) -> bool:
     if before is None or after is None:
         return before != after
-    if before[2] or after[2]:  # a hash skipped by a limit: compare the status only
+    if before[2] or after[2]:  # a hash skipped by a limit: compare status, plus stat fingerprint when both have it
+        if len(before) > 3 and len(after) > 3:
+            return before[0] != after[0] or before[3] != after[3]
         return before[0] != after[0]
     return before != after
 
 
+def _path_complete(path: str, after: Snapshot) -> bool:
+    incomplete = after.get("incomplete_prefixes")
+    if incomplete is None:
+        return bool(after.get("paths_complete", not after.get("partial")))
+    if path.startswith("../add-dir-"):
+        return not any(path.startswith(prefix) for prefix in incomplete if prefix)
+    return "" not in incomplete
+
+
 def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
     old, new = before["entries"], after["entries"]
-    paths_complete = after.get("paths_complete", not after.get("partial"))
     return {
         path: _change(old.get(path), new.get(path))
         for path in set(old) | set(new)
-        if (paths_complete or path in new) and _differs(old.get(path), new.get(path))
+        if (_path_complete(path, after) or path in new) and _differs(old.get(path), new.get(path))
     }
 
 

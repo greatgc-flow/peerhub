@@ -906,13 +906,20 @@ class _WorkspaceEvidence:
                             baseline: bool = False) -> workspace_changes.Snapshot:
         entries: dict[str, workspace_changes.Entry] = {}
         partial = False
-        paths_complete = True
+        incomplete_prefixes: list[str] = []
         for prefix, tree in self._read_only_roots(trees):
             current = tree.baseline_snapshot() if baseline else tree.snapshot()
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
             partial = partial or current["partial"]
-            paths_complete = paths_complete and current.get("paths_complete", not current["partial"])
-        return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete}
+            if not current.get("paths_complete", not current["partial"]):
+                incomplete_prefixes.append(prefix)
+        return {
+            "head": None,
+            "entries": entries,
+            "partial": partial,
+            "paths_complete": not incomplete_prefixes,
+            "incomplete_prefixes": tuple(incomplete_prefixes),
+        }
 
     def _try_read_only_snapshot(self, trees: Sequence[workspace_changes.ReadOnlyWorkspace], *,
                                 baseline: bool = False) -> workspace_changes.Snapshot | None:
