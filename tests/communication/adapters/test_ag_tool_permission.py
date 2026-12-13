@@ -16,6 +16,14 @@ from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, P
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
 
+REAL_WRITABLE_GUARD = ag.require_writable_stream  # captured before the communication conftest lifts it
+
+
+@pytest.fixture(autouse=True)
+def _real_writable_guard(monkeypatch):
+    monkeypatch.setattr(ag, "require_writable_stream", REAL_WRITABLE_GUARD)
+
+
 TELEMETRY = Path(__file__).parents[1] / "fixtures" / "telemetry"
 # agy 1.5.29 live (2026-12-13), paths and tool lists shortened: the pinned turn refused an out-of-grant command;
 # the user always-proceed turn ran it.

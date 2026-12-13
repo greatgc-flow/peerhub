@@ -37,12 +37,14 @@ CID = "vendor-session-sentinel-DO-NOT-PERSIST"
 QUOTA_LINE = Q_STDERR.splitlines()[0]  # error: Individual quota reached. ... Resets in 20h9m47s.
 QUOTA = {"reason": "quota_exhausted", "reset_time": "20h9m47s"}
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
+REAL_WRITABLE_GUARD = ag.require_writable_stream  # captured before the communication conftest lifts it
 UNICODE = "漢字 😀 שלום é  |  a\r\nb\rc\x00 end"
 
 
 @pytest.fixture(autouse=True)
 def _real_detection(monkeypatch):
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
+    monkeypatch.setattr(ag, "require_writable_stream", REAL_WRITABLE_GUARD)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
 
 
