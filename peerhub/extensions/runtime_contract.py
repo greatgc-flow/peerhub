@@ -55,6 +55,10 @@ class InvalidWebGrant(ValueError):
             raise cls("--web requires a read-only ask. Remove --writable for research or remove --web for edits.")
 
 
+class ReadOnlyWorkspaceStoreError(ValueError):
+    code = "read_only_workspace_contains_store"
+
+
 class ContextLostError(PrespawnError):
     """Adapter reports context/session loss (compaction, context limit) before the run began: safe NOT_STARTED retry on a fresh generation."""
 

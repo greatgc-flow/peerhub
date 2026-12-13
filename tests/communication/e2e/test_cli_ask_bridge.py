@@ -96,12 +96,14 @@ def test_settled_ask_replays_after_packaged_cx_binding_changes(tmp_path, monkeyp
     from peerhub.extensions.adapters import profiles
 
     db = tmp_path / "core.db"
+    ws = tmp_path / "ws"  # #1052: a read-only workspace must not contain the store
+    (ws / "nested").mkdir(parents=True)
     settings = {"selection_mode": "pinned", "model": "gpt-6.1-sol", "reasoning_effort": "high"}
     local: dict = {}
     monkeypatch.setattr(profiles, "_load_layers", lambda ws: [
         ("packaged", {"profiles": {"cx.effort": settings, "cx.standard": settings}}), ("workspace", local),
     ])
-    previous = CliRuntimeTarget("cx", tmp_path, profile="cx.effort")
+    previous = CliRuntimeTarget("cx", ws, profile="cx.effort")
     runtime = FakeRuntimeTarget(fingerprint=previous.fingerprint(), binding=previous.binding())
     runtime.runtime_kind = "cx"
     runtime.script_deliver(("started", "exec-1"), ("terminal", {"response": "original answer"}))
@@ -116,14 +118,14 @@ def test_settled_ask_replays_after_packaged_cx_binding_changes(tmp_path, monkeyp
 
     monkeypatch.setattr(CliRuntimeTarget, "create_session", no_delivery)
     monkeypatch.setattr(CliRuntimeTarget, "deliver", no_delivery)
-    options = dict(request_id="req", profile="cx.effort", workspace=tmp_path)
+    options = dict(request_id="req", profile="cx.effort", workspace=ws)
     replay = ask(db, "cx", "question", **options)
     assert replay["status"] == "recovered_terminal"
     for field in ("response", "requested_record_id", "response_record_id", "session"):
         assert replay[field] == first[field]
 
     for changed in (dict(fresh=True), dict(model="other"), dict(effort="low"),
-                    dict(writable=True), dict(profile="cx.standard"), dict(workspace=Path(tmp_path).parent)):
+                    dict(writable=True), dict(profile="cx.standard"), dict(workspace=ws / "nested")):
         with pytest.raises(IdempotencyConflictError):
             ask(db, "cx", "question", **(options | changed))
     with pytest.raises(IdempotencyConflictError):

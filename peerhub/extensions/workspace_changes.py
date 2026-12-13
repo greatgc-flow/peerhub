@@ -70,8 +70,7 @@ class Worktree:
         git = _git(ws, "rev-parse", "--absolute-git-dir")
         if top is None or git is None:
             return None
-        root, git_dir = (Path(os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
-                         for raw in (top, git))
+        root, git_dir = (_git_path(raw) for raw in (top, git))
         identity = repr(tuple((os.path.normcase(str(path)), _directory_identity(path)) for path in (root, git_dir)))
         return cls(root, git_dir, hashlib.sha256(os.fsencode(identity)).hexdigest())
 
@@ -122,14 +121,31 @@ class Worktree:
             conn.execute("DELETE FROM active_writers WHERE worktree=? AND writer=?", (self.identity, writer))
 
 
-def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S) -> bytes | None:
+def _git_path(raw: bytes) -> Path:
+    newline = b"\r\n" if os.name == "nt" and raw.endswith(b"\r\n") else b"\n"
+    path = Path(os.fsdecode(raw.removesuffix(newline)))
+    if not path.is_absolute():
+        raise ValueError("Git did not return an absolute workspace path")
+    return path.resolve(strict=True)
+
+
+def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S,
+         ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
     try:
         done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
                               timeout=timeout_s, check=False,
                               env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout if done.returncode == 0 else None
+    return done.stdout if done.returncode in ok_codes else None
+
+
+def read_only_git_roots(workspace: Path) -> tuple[Path, Path, Path] | None:
+    tree = Worktree.discover(workspace)
+    if tree is None:
+        return None
+    common = _git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return (tree.root, tree.git_dir, _git_path(common)) if common else None
 
 
 def _status_paths(raw: bytes) -> list[tuple[str, str]]:
@@ -335,28 +351,99 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
             "entries": entries, "partial": partial, "paths_complete": True}
 
 
+def _head_ref_chain(ws: Path, git_dir: Path, common_dir: Path) -> list[tuple[str, Path]] | None:
+    deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+
+    def git(*args: str, ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        return _git(ws, *args, timeout_s=min(GIT_TIMEOUT_S, remaining), ok_codes=ok_codes)
+
+    seen = {"HEAD"}
+    ref = "HEAD"
+    chain: list[tuple[str, Path]] = []
+    while True:
+        raw = git("symbolic-ref", "--quiet", "--no-recurse", "--", ref, ok_codes=(0, 1))
+        if raw is None:
+            return None
+        if not raw:  # Detached HEAD or a final ref, which may be packed or unborn.
+            return chain
+        ref = os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))
+        if ref in seen:
+            return None
+        seen.add(ref)
+        if ref.startswith("main-worktree/"):
+            path = common_dir / ref.removeprefix("main-worktree/")
+        else:
+            location = git("rev-parse", "--git-path", ref)
+            if not location:
+                return None
+            path = ws / os.fsdecode(location.removesuffix(b"\n").removesuffix(b"\r"))
+        # Keep the lexical path so a filesystem symlink at the ref is still inventoried.
+        path = Path(os.path.abspath(path))
+        if not (path.is_relative_to(git_dir) or path.is_relative_to(common_dir)):
+            return None
+        chain.append((ref, path))
+
+
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
-    """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
+    """A Git inventory scope resolved for one baseline and its exit comparison."""
 
     paths: tuple[tuple[str, Path], ...]
     pack_dirs: frozenset[Path] = frozenset()
+    ignored: Callable[[Path], bool] | None = None
+    ref_parents: frozenset[Path] = frozenset()
+    verify_head: Callable[[], bool] | None = None
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
         ws = Path(workspace).resolve(strict=True)
-        tree = Worktree.discover(ws)
-        common = _git(ws, "rev-parse", "--path-format=absolute", "--git-common-dir") if tree else None
-        if tree is None or common is None or not ws.is_relative_to(tree.root):
+        roots = read_only_git_roots(ws)
+        if roots is None:
             return None
-        common_dir = Path(os.fsdecode(common.removesuffix(b"\n").removesuffix(b"\r"))).resolve(strict=True)
-        paths = [("", tree.root)]
-        if not tree.git_dir.is_relative_to(tree.root):
-            paths.append((".git/", tree.git_dir))
-        if common_dir != tree.git_dir and not common_dir.is_relative_to(tree.root):
+        root, git_dir, common_dir = roots
+        head_chain = _head_ref_chain(ws, git_dir, common_dir)
+        if head_chain is None or not ws.is_relative_to(root):
+            return None
+        head_refs = {path for _, path in head_chain}
+        refs = common_dir / "refs"
+        worktree_refs = refs / "worktree"
+        common_ignored = tuple(common_dir / name for name in ("refs", "worktrees", "logs", "FETCH_HEAD", "ORIG_HEAD"))
+        ref_parents = frozenset(
+            parent
+            for ref in head_refs | {worktree_refs}
+            if not ref.is_relative_to(git_dir)
+            for parent in ref.parents
+            if any(parent.is_relative_to(ignored_root) for ignored_root in common_ignored)
+            and not parent.is_relative_to(worktree_refs)
+        )
+
+        def ignored(path: Path) -> bool:
+            return (
+                any(path.is_relative_to(ignored_root) for ignored_root in common_ignored)
+                and not path.is_relative_to(worktree_refs)
+                and path not in head_refs
+                and path not in ref_parents
+            )
+
+        paths = [("", root)]
+        if not git_dir.is_relative_to(root) or git_dir.is_relative_to(common_dir / "worktrees"):
+            paths.append((".git/", git_dir))
+        if common_dir != git_dir and not common_dir.is_relative_to(root):
             paths.append(("../.git-common/", common_dir))
-        pack_dirs = frozenset({tree.git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
-        return cls(tuple(paths), pack_dirs)
+        pack_dirs = frozenset({git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
+        def verify_head() -> bool:
+            return _head_ref_chain(ws, git_dir, common_dir) == head_chain
+
+        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents, verify_head)
+
+    def baseline_snapshot(self) -> Snapshot:
+        current = self.snapshot()
+        if self.verify_head is not None and not self.verify_head():
+            current.update(partial=True, paths_complete=False)
+        return current
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
@@ -365,10 +452,12 @@ class ReadOnlyWorkspace:
         partial = False
         paths_complete = True
 
-        def visit(path: Path, label: str) -> None:
+        def visit(path: Path, label: str, *, own_git_dir: bool) -> None:
             nonlocal budget, partial, paths_complete
             if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
+            if not own_git_dir and self.ignored is not None and self.ignored(path):
+                return
             info = path.lstat()
             entry_path = label or "."
             mode = info.st_mode
@@ -381,10 +470,12 @@ class ReadOnlyWorkspace:
                 partial = True
                 paths_complete = False
             elif stat.S_ISDIR(mode):
-                entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
+                if own_git_dir or path not in self.ref_parents:
+                    entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
                 with os.scandir(path) as children:
                     for child in children:
-                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
+                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
+                              own_git_dir=own_git_dir)
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
                     entries[entry_path] = (
@@ -415,7 +506,7 @@ class ReadOnlyWorkspace:
                     partial = True
                     paths_complete = False
                     continue
-                visit(path, label)
+                visit(path, label, own_git_dir=label == ".git/")
         except (OSError, RuntimeError):
             partial = True
             paths_complete = False

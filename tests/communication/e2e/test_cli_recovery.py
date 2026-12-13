@@ -32,7 +32,7 @@ from peerhub.extensions.bridge_errors import (
     SessionWorkspaceMismatchError,
 )
 from peerhub.extensions.recovery_classification import select_guidance_code
-from peerhub.extensions.runtime_contract import InvalidWebGrant, PrespawnError
+from peerhub.extensions.runtime_contract import InvalidWebGrant, PrespawnError, ReadOnlyWorkspaceStoreError
 from peerhub.extensions.ask import DownstreamReservationError, LegacySelectorUnsupported, PeerNotFoundError, StreamPeerMismatchError
 from peerhub.core.store import (
     CasMismatchError,
@@ -370,6 +370,9 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "InvalidWebGrant": [
         (InvalidWebGrant("--web requires a read-only CLI peer"), "invalid_web_grant"),
+    ],
+    "ReadOnlyWorkspaceStoreError": [
+        (ReadOnlyWorkspaceStoreError("Read-only workspace contains the active store."), "read_only_workspace_contains_store"),
     ],
     "StreamHeavyError": [
         (StreamHeavyError("session has 12/12 resumed turns"), "stream_heavy"),  # sync P1

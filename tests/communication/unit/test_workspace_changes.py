@@ -157,6 +157,12 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
     monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     db = (repo / ".peerhub" if store_in_checkout else repo.parent / "store") / "core.db"
     options = dict(workspace=repo, request_id="r1")
+    if store_in_checkout:  # #1052: refused up front; a real store defeats the read-only comparison
+        from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+        with pytest.raises(ReadOnlyWorkspaceStoreError):
+            ask_mod.ask(db, peer, "look", **options)
+        assert not db.parent.exists()
+        return
     result = ask_mod.ask(db, peer, "look", **options)
     evidence = result["workspace_changes"]
     assert evidence["status"] == "observed"
@@ -234,7 +240,7 @@ def test_read_only_workspace_baseline_survives_another_invocation(monkeypatch) -
     old = {"head": None, "entries": {}, "partial": False}
     new = {"head": None, "entries": {"ignored.txt": ("?", "added", False)}, "partial": False}
     samples = iter((old, new))
-    tree = SimpleNamespace(paths=(), snapshot=lambda: next(samples))
+    tree = SimpleNamespace(paths=(), baseline_snapshot=lambda: next(samples), snapshot=lambda: next(samples))
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
     target = SimpleNamespace(workspace=".", add_dirs=(), env={}, workspace_before_release=None)
@@ -410,6 +416,67 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     assert payload["response"] == (None if changed else "answer")
 
 
+def test_read_only_dispatch_tracks_branch_selected_after_probe(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    _git(asked, "branch", "alternate")
+    _git(asked, "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "next")
+    branches = repo / ".git" / "refs" / "heads"
+
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    bridge = _workspace_delivery()
+    bridge.caller = {}
+    bridge.claims.db_path = str(repo.parent / "core.db")
+    runtime = CliRuntimeTarget("ag", asked, command=[sys.executable, "mock-provider"])
+    token = SimpleNamespace(peer_id="ag", stream_id="stream")
+    ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
+    assert runtime.workspace_probe_scope is not None
+    with runtime.workspace_probe_scope():
+        pass
+    _git(asked, "checkout", "-q", "alternate")
+
+    def supervised(_session, _record, _catch_up, publish):
+        publish({})
+        yield ("started", "exec")
+        (branches / "alternate").write_bytes((branches / "asked").read_bytes())
+        runtime.workspace_tree_exited = True
+        assert runtime.workspace_after_exit is not None
+        runtime.workspace_after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime, "deliver_supervised", supervised)
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, token, runtime, SimpleNamespace(record_id="record"),
+                                    "delivery", "session", 1, [], None, cleanup)
+
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["response"] is None
+    assert payload["workspace_changes"]["files"] == [
+        {"path": "../.git-common/refs/heads/alternate", "change": "modified"},
+    ]
+
+
+def test_read_only_baseline_is_partial_when_head_chain_changes_during_capture(monkeypatch) -> None:
+    root = Path.cwd()
+    git_dir = root / ".git"
+    head_chain = [("refs/heads/asked", git_dir / "refs" / "heads" / "asked")]
+    monkeypatch.setattr(workspace_changes, "read_only_git_roots", lambda _: (root, git_dir, git_dir))
+    monkeypatch.setattr(workspace_changes, "_head_ref_chain", lambda *_: head_chain.copy())
+    tree = workspace_changes.ReadOnlyWorkspace.discover(root)
+    assert tree is not None
+
+    def snapshot(_):
+        head_chain.clear()
+        return {"head": None, "entries": {}, "partial": False, "paths_complete": True}
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    result = tree.baseline_snapshot()
+    assert result["partial"] and not result["paths_complete"]
+
+
 @READ_ONLY_HOST
 def test_read_only_ag_probe_edits_survive_request_rejection(repo: Path, monkeypatch) -> None:
     from peerhub.extensions import ask as ask_mod
@@ -560,10 +627,10 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     (repo / "ignored.txt").write_text("new\n", encoding="utf-8")
     (repo / ".git" / "hooks" / "pre-commit").write_text("changed\n", encoding="utf-8")
     _git(repo, "config", "core.hooksPath", ".git/hooks")
-    _git(repo, "branch", "extra")
+    _git(repo, "-c", "core.logAllRefUpdates=false", "branch", "extra")
     after = tree.snapshot()
     assert not before["partial"] and not after["partial"]
-    assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} >= {
+    assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} == {
         "ignored.txt", ".git/config", ".git/hooks/pre-commit", ".git/refs/heads/extra"}
     monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 1)
     assert tree.snapshot()["partial"]
@@ -601,6 +668,91 @@ def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) 
     result = workspace_changes.changes(before, tree.snapshot())
     assert not result["partial"]
     assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
+
+
+def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeypatch) -> None:
+    sibling = repo.parent / "sibling"
+    _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+
+    # Recreate an existing commit so the sibling advances its ref without adding a Git object.
+    for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(name, "2000-01-01T00:00:00+00:00")
+    commit = ("-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "sibling commit")
+    _git(sibling, *commit)
+    _git(sibling, "reset", "-q", "--hard", "HEAD^")
+
+    # Fetch the local bundle once so its pack is already present in the baseline.
+    bundle = str(repo.parent / "fetch.bundle")
+    _git(repo, "bundle", "create", bundle, "HEAD")
+    fetch = ("fetch", "-q", "--no-tags", "--no-auto-maintenance")
+    _git(repo, *fetch, "--no-write-fetch-head", bundle, "HEAD:refs/remotes/test/warmup")
+
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    _git(repo, "worktree", "add", "-qb", "new-sibling", str(repo.parent / "new-sibling"))
+    _git(repo, *fetch, bundle, "HEAD:refs/remotes/test/fetched")
+    # A commit can refresh an existing loose object's mtime. Keep that write outside the inventory.
+    objects = shutil.copytree(repo / ".git" / "objects", repo.parent / "sibling-objects")
+    with monkeypatch.context() as patch:
+        patch.setenv("GIT_OBJECT_DIRECTORY", str(objects))
+        _git(sibling, *commit)
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {}
+
+    own_branch = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=asked, text=True).strip()
+    _git(asked, "update-ref", own_branch, "sibling")
+    assert workspace_changes.changed_paths(after, tree.snapshot())["../.git-common/" + own_branch] == "modified"
+
+    after = tree.snapshot()
+    _git(asked, "symbolic-ref", "HEAD", "refs/heads/new-sibling")
+    assert workspace_changes.changed_paths(after, tree.snapshot())[".git/HEAD"] == "modified"
+
+
+def test_read_only_workspace_tracks_symbolic_head_chain(repo: Path) -> None:
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    _git(asked, "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "next")
+    _git(asked, "branch", "alternate", "HEAD^")
+    _git(asked, "symbolic-ref", "refs/heads/current", "refs/heads/asked")
+    _git(asked, "symbolic-ref", "refs/heads/alias", "refs/heads/current")
+    _git(asked, "symbolic-ref", "HEAD", "refs/heads/alias")
+    old_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=asked)
+
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    assert {
+        ".git/HEAD",
+        "../.git-common/refs/heads/alias",
+        "../.git-common/refs/heads/current",
+        "../.git-common/refs/heads/asked",
+    } <= before["entries"].keys()
+    (repo / ".git" / "refs" / "heads" / "current").write_bytes(b"ref: refs/heads/alternate\n")
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=asked) != old_head
+
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {"../.git-common/refs/heads/current": "modified"}
+
+
+@pytest.mark.parametrize("path", ["logs/HEAD", "ORIG_HEAD", "refs/worktree/state"])
+def test_read_only_workspace_tracks_main_worktree_metadata(repo: Path, path: str) -> None:
+    metadata = repo / ".git" / path
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_bytes(b"before\n")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+
+    metadata.write_bytes(b"after\n")
+
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {f".git/{path}": "modified"}
 
 
 def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Path, monkeypatch) -> None:

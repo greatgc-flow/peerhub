@@ -1,4 +1,6 @@
 """`peerhub batch run`: flat bounded-parallel asks (spec: batch B1-B10). Workers are fakes; no provider is called."""
+import tempfile
+from uuid import uuid4
 import errno
 import hashlib
 import json
@@ -251,7 +253,7 @@ def test_chain_worker_refuses_binding_drift_before_store_mutation(monkeypatch, d
 
     workspace = Path.cwd()
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace / "no-global"))
-    db = workspace / "unused-chain-binding-test.db"
+    db = Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "unused-chain-binding-test.db"  # #1052: outside the workspace
     target = build_ask_target("cx", workspace, profile="cx.standard")
     binding = json.dumps([target.read_only_chain_binding(), hashlib.sha256(b"Original").hexdigest(), "a" * 32],
                          ensure_ascii=True, separators=(",", ":"))

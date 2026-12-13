@@ -2,6 +2,7 @@
 import json
 import shlex
 import sqlite3
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from importlib import import_module
@@ -189,7 +190,8 @@ def blocked_ask(hold: OrphanTape, monkeypatch: pytest.MonkeyPatch):
     store = Mock()
     monkeypatch.setattr(ask_module, "CoreStore", Mock(return_value=store))
     monkeypatch.setattr(bridge_schema, "initialize", Mock())
-    runtime = CliRuntimeTarget("cx", ".", command=["provider-must-not-start"])
+    # #1052: the tape store lives in the current directory, so the read-only workspace must be elsewhere.
+    runtime = CliRuntimeTarget("cx", tempfile.gettempdir(), command=["provider-must-not-start"])
     provider = Mock(side_effect=AssertionError("unexpected provider start"))
     monkeypatch.setattr(runtime, "deliver_supervised", provider)
     metadata = dict(runtime_kind=runtime.runtime_kind, binding=runtime.binding(), session_selector="latest",

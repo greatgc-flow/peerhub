@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from contextlib import closing, nullcontext
 from io import BytesIO
 from pathlib import Path
@@ -659,11 +662,11 @@ def test_expected_directory_covers_only_its_descendants() -> None:
     assert scope_breach(changes, [r"tests\unit", "docs/*.md"])["files"] == ["tests/units/unrelated.py", "other/old.md"]
 
 
-def test_writable_effort_timeout_fits_fifteen_minutes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_writable_effort_timeout_fits_fifteen_minutes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr("peerhub.extensions.dispatch_policy.stale_pool_warning", lambda *a: None)
     monkeypatch.setattr("peerhub._model_config.profile_config_paths", lambda _: [])
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.profile_config_paths", lambda *_: [])
-    prefix = ["--db", "unused.db", "ask", "cx", "brief", "-p", "effort", "--dry-run", "--json"]
+    prefix = ["--db", str(tmp_path / "unused.db"), "ask", "cx", "brief", "-p", "effort", "--dry-run", "--json"]
     for options, expected in [([], 600), (["--writable"], 1800), (["--writable", "--timeout-seconds", "901"], 901)]:
         assert main([*prefix, *options]) == 0
         payload = json.loads(capsys.readouterr().out)
@@ -777,7 +780,7 @@ def test_quota_preflight_uses_fresh_plan_exhaustion(monkeypatch: pytest.MonkeyPa
     quota_refusal.refuse_blocked_pool("unused.db", "ag", ["3P-7D"])
 
 
-def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cached_quota_receipt_and_probe_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     from peerhub.extensions import quota_refusal
 
     reached: list[Path] = []
@@ -792,7 +795,7 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
     real_ask = ask_module.ask
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: real_ask(*a, before_claim=before_claim, **kw))
     monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", block)
-    args = ["--db", "unused.db", "ask", "cx", "brief", "--request-id", "q1"]
+    args = ["--db", str(tmp_path / "unused.db"), "ask", "cx", "brief", "--request-id", "q1"]
     assert main(args) == 2 and not reached
     captured = capsys.readouterr()
     assert re.fullmatch(r"ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m "
@@ -848,3 +851,203 @@ def test_deadline_checkpoint_fires_once_before_total_timeout(finish_at: int | No
         assert notices == [(1740, 60)] and result.timed_out and result.termination_confirmed
     else:
         assert not notices and result.returncode == 0 and result.duration_s == finish_at and not result.timed_out
+
+
+def test_read_only_ask_refuses_store_inside_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+    from peerhub.cli import store_select
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    store_dir = repo / ".peerhub"
+    db = store_dir / "core.db"
+    sibling = repo / "sub"
+    repo.mkdir()
+    store_dir.mkdir()
+    sibling.mkdir()
+
+    def stop_at_store(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("reached_store")
+
+    monkeypatch.setattr(ask_module, "Workspace", stop_at_store)
+
+    # 1. Refused when workspace is an ancestor of the store, the store dir itself, or via --add-dir.
+    for peer, ws, extra in (("cx", repo, ()), ("cx", store_dir, ()), ("cc", sibling, (repo,))):
+        with pytest.raises(ReadOnlyWorkspaceStoreError) as exc_info:
+            ask_module.ask(db, peer, "brief", workspace=ws, add_dirs=extra)
+        msg = str(exc_info.value)
+        assert str(db.resolve()) in msg
+        assert "-w" in msg and "--db" in msg
+    assert not db.exists()
+
+    # 2. Not refused for sibling workspace outside the store, or when --writable is set.
+    for ws, writable in ((sibling, False), (repo, True)):
+        with pytest.raises(RuntimeError, match="reached_store"):
+            ask_module.ask(db, "cx", "brief", workspace=ws, writable=writable)
+
+    # 3. CLI surfaces the reason on ASK-RESULT (including --quiet), stderr, --json, and explain.
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
+    base_cmd = ["--db", str(db), "ask", "cx", "brief", "-w", str(repo)]
+    escaped_db = json.dumps(str(db.resolve()))[1:-1]
+
+    assert main(base_cmd) == INVALID_ARGUMENTS_EXIT
+    captured = capsys.readouterr()
+    assert "class=read_only_workspace_contains_store" in captured.out
+    assert "reason=" in captured.out and escaped_db in captured.out
+    assert "[read_only_workspace_contains_store]" in captured.err and str(db.resolve()) in captured.err
+
+    assert main([*base_cmd, "--quiet"]) == INVALID_ARGUMENTS_EXIT
+    quiet_out = capsys.readouterr().out
+    assert "class=read_only_workspace_contains_store" in quiet_out
+    assert "reason=" in quiet_out and escaped_db in quiet_out
+
+    assert main([*base_cmd, "--json"]) == INVALID_ARGUMENTS_EXIT
+    json_cap = capsys.readouterr()
+    payload = json.loads(json_cap.out)
+    assert payload["error"]["code"] == "read_only_workspace_contains_store"
+    assert str(db.resolve()) in payload["error"]["message"]
+    assert payload["guidance"]["code"] == "read_only_workspace_contains_store"
+    assert "[read_only_workspace_contains_store]" in json_cap.err
+
+    assert main(["explain", "read_only_workspace_contains_store"]) == 0
+    assert "read_only_workspace_contains_store" in capsys.readouterr().out
+
+
+def test_path_within_uses_filesystem_identity(tmp_path: Path) -> None:
+    repo, other = tmp_path / "Repo", tmp_path / "other"
+    repo.mkdir()
+    other.mkdir()
+    db = repo / ".peerhub" / "core.db"  # not created yet: its existing ancestors decide
+    assert ask_module._path_within(db, repo)
+    assert not ask_module._path_within(db, other)
+    assert not ask_module._path_within(db, tmp_path / "missing")
+    alias = tmp_path / "repo"
+    if alias.exists():  # case-insensitive host: a case alias is the same directory
+        assert ask_module._path_within(db, alias)
+
+
+def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    db = repo / ".peerhub" / "core.db"
+    called: list[Path] = []
+    for options in ({}, {"before_claim": called.append}):
+        with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+            ask_module.ask(db, "cx", "brief", workspace=sub, **options)
+
+    def forbid_spawn(*args: object, **kwargs: object) -> None:
+        pytest.fail("ask --dry-run must not spawn")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", forbid_spawn)
+        with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+            ask_module.ask(db, "cx", "brief", workspace=sub, dry_run=True)
+        preview = ask_module.ask(tmp_path / "outside.db", "cx", "brief", workspace=sub, dry_run=True)
+        assert preview["store_exists"] is False
+    assert not called and not db.exists() and not db.parent.exists()
+
+    scratch_parent = tmp_path / "parent"
+    (scratch_parent / ".peerhub").mkdir(parents=True)  # scratch beside a store that sits outside the workspace
+    with pytest.raises(ReadOnlyWorkspaceStoreError):
+        ask_module.ask(scratch_parent / "core.db", "cx", "brief", workspace=scratch_parent / ".peerhub")
+    assert not (scratch_parent / "core.db").exists()
+
+
+def _directory_alias(link: Path, destination: Path) -> None:
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(destination)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(destination, target_is_directory=True)
+
+
+@pytest.mark.parametrize("layout", ["external-commondir", "empty-nested-dotgit", "gitdir-whitespace"])
+def test_read_only_store_guard_uses_git_roots(tmp_path: Path, layout: str) -> None:
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    dotgit = repo / ".git"
+    metadata = tmp_path / "metadata"
+    workspace = repo
+    if layout == "external-commondir":
+        dotgit.rename(metadata)
+        dotgit.mkdir()
+        shutil.copyfile(metadata / "HEAD", dotgit / "HEAD")
+        (dotgit / "commondir").write_bytes(b"../../metadata\n")
+        db = metadata / "core.db"
+    elif layout == "empty-nested-dotgit":
+        workspace = repo / "sub"
+        (workspace / ".git").mkdir(parents=True)
+        db = repo / "core.db"
+    else:
+        dotgit.rename(metadata)
+        _directory_alias(repo / " metadata", metadata)
+        dotgit.write_bytes(b"gitdir:  metadata\n")
+        db = metadata / "core.db"
+
+    assert subprocess.check_output(["git", "rev-parse", "--is-inside-work-tree"], cwd=workspace).strip() == b"true"
+    with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+        ask_module.ask(db, "cx", "brief", workspace=workspace)
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("root_kind", ["above", "equal", "inside", "alias-add-dir"])
+def test_read_only_store_guard_checks_scratch_overlap(tmp_path: Path, root_kind: str) -> None:
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    db = tmp_path / "store" / "core.db"
+    scratch = db.parent / ".peerhub" / "tmp"
+    inside = scratch / "nested"
+    inside.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=scratch, check=True)
+    workspace = {"above": scratch.parent, "equal": scratch, "inside": inside}.get(root_kind, tmp_path / "other")
+    add_dirs: tuple[Path, ...] = ()
+    if root_kind == "alias-add-dir":
+        workspace.mkdir()
+        alias = tmp_path / "alias"
+        _directory_alias(alias, scratch)
+        add_dirs = (alias / "nested",)
+
+    with pytest.raises(ReadOnlyWorkspaceStoreError):
+        ask_module.ask(db, "cc", "brief", workspace=workspace, add_dirs=add_dirs)
+    assert not db.exists()
+
+
+def test_read_only_store_guard_refuses_quota_lock_symlink(tmp_path: Path) -> None:
+    from peerhub.core.workspace import quota_refresh_lock_path
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    target = repo / "protected.txt"
+    target.write_bytes(b"preserve this file\n")
+    db = tmp_path / "store" / "core.db"
+    lock = quota_refresh_lock_path(db)
+    lock.parent.mkdir(parents=True)
+    try:
+        lock.symlink_to(target)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("file symlinks need privileges on this host")
+
+    def unexpected_callback(*args: object) -> None:
+        pytest.fail("store overlap must be refused before callbacks")
+
+    with pytest.raises(ReadOnlyWorkspaceStoreError, match="quota refresh lock"):
+        ask_module.ask(db, "cx", "brief", workspace=sub, before_claim=unexpected_callback,
+                       before_dispatch=unexpected_callback)
+
+    assert not db.exists()
+    assert target.read_bytes() == b"preserve this file\n"

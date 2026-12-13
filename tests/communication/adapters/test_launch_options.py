@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from uuid import uuid4
 
 from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, profiles
 from peerhub.extensions.adapters.ag import AgSpec
@@ -218,7 +220,7 @@ def test_batch_vote_argv_reaches_the_ask_with_ephemeral_enabled(monkeypatch, cap
     monkeypatch.setattr(profiles, "read_launch_probe_results",
                         lambda: {"cx": {"ephemeral": {"status": "PASS", "evidence": "verified"}}})
     task = batch.Task("vote", "cx", "p", WORKSPACE, None, False, 10, "vote")
-    db = WORKSPACE / "unused-launch-option-store.db"
+    db = Path(tempfile.gettempdir()) / f"peerhub-{uuid4().hex}" / "unused-launch-option-store.db"  # #1052: outside the workspace
     argv = batch.default_argv_builder(task, stream="test", request_id="test", db=str(db), query_file=Path(__file__))
     targets = []
     original = ask_module.build_ask_target
