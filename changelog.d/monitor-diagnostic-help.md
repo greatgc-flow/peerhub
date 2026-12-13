@@ -1,0 +1,1 @@
+- Append scope-safe, non-executable diagnostic guidance lines to the live monitor help pane (`HELP_LINES`) and document the complete scoped diagnostic commands, adverse-evidence caveats, and conditional repair prerequisites and authority requirements in `docs/monitor.md`.

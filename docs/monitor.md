@@ -257,24 +257,68 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
 
 ### Recover an interrupted ask
 
-1. Use the same store as the interrupted caller. Check `peerhub diag running`
-   and `peerhub diag health --stream STREAM`. If a provider is still running
-   or its identity cannot be verified, leave its claim in place. An overdue
-   lease alone cannot prove the process has stopped.
-2. The [stored total deadline](config-hierarchy.md#ask-timeouts) can trigger
-   cleanup after caller exit. Use `peerhub monitor repair` to reconcile a
-   stranded local claim when the detached reaper has not settled it. Recheck
-   stream health and read the durable result or blocker. An expired deadline
-   leaves possible provider effects uncertain and holds the offset.
-3. A committed reply replays with the identical request ID and inputs. For
+1. Independently verify the exact absolute database path (`PATH`), nonempty original
+   stream (`STREAM`) and peer (`PEER`), caller identity, and workspace generation
+   before running any diagnostic command. Display labels may collapse repeated
+   spaces, so verify the original path rather than relying on a normalized label,
+   and apply shell-appropriate quoting to every argument.
+
+   ```text
+   peerhub --db PATH diag running
+   peerhub --db PATH diag health --stream=STREAM --peer=PEER
+   peerhub --db PATH followup list -- STREAM
+   peerhub --db PATH followup list --after N -- STREAM
+   ```
+
+   - `diag running` is a cross-caller, cross-stream lease sample, normally limited
+     to 20 rows. Absence, truncation and expiry cannot prove provider termination.
+     If a provider is still running or its identity cannot be verified, leave its
+     claim in place.
+   - `diag health` selects the latest session for that stream and peer.
+     Independently correlate the interrupted delivery and session before drawing
+     recovery conclusions. Superseded or unmatched evidence leaves the original
+     outcome unresolved.
+   - Queue evidence is scoped by caller, generation and stream. Passing
+     `--db PATH` selects the database only and leaves caller identity
+     unchanged; listings and continuations must run under the verified original
+     caller and workspace generation. Default listings cover pending, claimed
+     and held entries. Missing annotations or tables establish neither
+     eligibility nor emptiness. Reconstruct continuations with the verified
+     database and returned cursor.
+   - Printed worker, show and continuation hints are advisory. Never run the
+     worker as diagnosis or recovery preparation. It can launch providers and
+     deliver across streams.
+2. **Recovery remains conditional.** The
+   [stored total deadline](config-hierarchy.md#ask-timeouts) can trigger cleanup
+   after caller exit. When the detached reaper has not settled a stranded local
+   claim, explicit repair uses:
+
+   ```text
+   peerhub --db PATH monitor repair
+   ```
+
+   An active or unverifiable affected provider, uncertain scope or insufficient
+   authority means stop. Explicit repair requires independent authority for all
+   three effects: generation-wide claim recovery, possible deadline enforcement
+   against other eligible orphan process trees and database-wide projection
+   reconstruction. After every authorized repair, perform a subsequent scoped
+   recheck of stream health and read the durable result or blocker. An expired
+   deadline leaves possible provider effects uncertain and holds the offset.
+3. Carry the verified scope (exact absolute `--db PATH`, original `--stream`
+   and `--peer`, verified original caller and workspace generation) through
+   [the linked recovery guidance](guidance-reference.md#ask_uncertain), replay,
+   `monitor abandon` preview and apply, and downstream work, even when linked
+   examples or printed hints omit `--db` or `--peer`. A committed reply replays
+   with the identical request ID and inputs on the verified store and scope. For
    uncertain execution, inspect the affected workspace and review
    [the recovery guidance](guidance-reference.md#ask_uncertain). If health
    offers a `monitor abandon` preview, inspect its recorded changes and
-   queued prompts before deciding whether to apply it. After the old
-   invocation is confirmed stopped and its effects are reconciled, use a
-   new stream and a new request ID for follow-up work. Include any needed
-   committed context in the new prompt. Follow health's downstream hint
-   when it offers one.
+   queued prompts before deciding whether to apply it under the verified store
+   and scope. After the old invocation is confirmed stopped and its effects are
+   reconciled, use a new stream and a new request ID on the verified store for
+   follow-up work. Include any needed committed context in the new prompt.
+   Follow health's downstream hint when it offers one, keeping the verified
+   `--db PATH` and scope explicit.
 
 ## ALERTS
 
@@ -304,11 +348,20 @@ use that identity as their caller evidence. A live orphan keeps its `a2` alert e
 claim. Other hosts retain their lease-based behavior.
 
 Recovery can run at the next `peerhub ask` start, `peerhub batch run`, or
-explicit `peerhub monitor repair`. Verified cleanup permits claim expiry.
-When exit is the only evidence after possible invocation, recovery records
-`processes_dead` and keeps the result uncertain. A pre-invocation wrapper
-exit can expire the claim with delivery certainty intact. Monitor snapshots
-and diagnostics only report the evidence.
+explicit `peerhub --db PATH monitor repair` when the detached reaper has not
+settled a stranded local claim. First complete the absolute-path, stream, peer,
+caller and generation verification in
+[Recover an interrupted ask](#recover-an-interrupted-ask). An active or
+unverifiable affected provider, uncertain scope or insufficient authority means
+stop. Explicit repair requires independent authority for all three effects:
+generation-wide claim recovery, possible deadline enforcement against other
+eligible orphan process trees and database-wide projection reconstruction.
+After every authorized repair, perform a subsequent scoped recheck of stream
+health and read the durable result or blocker. Verified cleanup permits claim
+expiry. When exit is the only evidence after possible invocation, recovery
+records `processes_dead` and keeps the result uncertain. A pre-invocation
+wrapper exit can expire the claim with delivery certainty intact. Monitor
+snapshots and diagnostics only report the evidence.
 
 After the alerts, `--expand` lists every source that was not read completely (`source quota: stale`, then a `hint:`).
 `0 alerts?` or `ATTN n?` on line 1 means such a source exists.
@@ -484,7 +537,7 @@ finite watch, snapshots and dumb terminals read nothing. Every action is read-on
 | Tab, Shift-Tab | next or previous group heading, wrapping |
 | Right, Enter, Space | open the focused fold, detail or action; Left collapses the block |
 | `e` | expand or collapse all folds |
-| `?` | help pane with the keys and the pool glossary; Esc closes it and focus returns to the same row |
+| `?` | help pane with the keys, pool glossary and diagnostic guidance; Esc closes it and focus returns to the same row |
 | `q`, Ctrl-C | exit and restore the terminal |
 
 The focused row is reversed and carries a `>` marker in a reserved column. Keys repaint at once from the last frame

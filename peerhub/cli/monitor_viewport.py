@@ -30,7 +30,15 @@ LEGEND_HELP = ("Pool legend",
                "States: active (a process works now), idle (live, quiet up to 300 s), retained (stored, no live process)",
                "leads busy/total: leads with a running ask over all leads of the workspace;",
                "  +N? = N callers without a registered session, +? = lead discovery read only in part")
-HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP)
+DIAGNOSTIC_HELP = ("Diagnostic guidance",
+                   "Verify original DB and stream.",
+                   "Verify original peer.",
+                   "Same caller and generation.",
+                   "Match the original session.",
+                   "Labels may lose spaces.",
+                   "If unsure, stop.",
+                   "See docs/monitor.md.")
+HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP, "", *DIAGNOSTIC_HELP)
 _FOCUSABLE = {"heading", "row", "fold", "action"}
 
 
