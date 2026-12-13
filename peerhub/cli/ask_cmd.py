@@ -897,8 +897,12 @@ def run_ask(args: argparse.Namespace) -> int:
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
         show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused
     if not args.json and not args.final_only and (cost := result.get("peer_resume_budget")):
-        print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
-              "Check stream health before resuming.", file=sys.stderr)
+        if cost.get("resume_costly"):
+            print(f"Advisory: resume_costly: last turn used {cost['last_turn_input_tokens']} input tokens; "
+                  "consider --fresh.", file=sys.stderr)
+        elif cost.get("review_resume_advised"):
+            print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
+                  "Check stream health before resuming.", file=sys.stderr)
     breach: object = result.get("scope_breach")
     if not (args.json or args.final_only or summary) and isinstance(breach, dict):
         breach = cast(dict[str, Any], breach)
