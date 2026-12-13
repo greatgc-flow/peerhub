@@ -24,6 +24,8 @@ TIMEOUT_S = 20
 
 ANSI = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 HEADING = re.compile(r"[A-Za-z][A-Za-z /-]*:")
+# Go's flag package lists top-level flags under "Usage of <binary>:" (agy).
+GO_USAGE = re.compile(r"Usage of \S+:")
 COMMAND_HEADINGS = {"commands", "available commands", "subcommands", "available subcommands", "sub-commands"}
 OPTION_HEADINGS = {"options", "global options", "flags", "global flags", "optional arguments"}
 COMMAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -59,7 +61,10 @@ def _sections(help_text: str) -> dict[str, list[str]]:
     for line in help_text.expandtabs().splitlines():
         stripped = line.strip()
         indent = len(line) - len(line.lstrip())
-        if HEADING.fullmatch(stripped) and (not rows or indent <= heading_indent):
+        if GO_USAGE.fullmatch(stripped) and indent == 0:
+            rows = sections.setdefault("options", [])
+            heading_indent = indent
+        elif HEADING.fullmatch(stripped) and (not rows or indent <= heading_indent):
             rows = sections.setdefault(stripped[:-1].lower(), [])
             heading_indent = indent
         elif stripped and line[:1].isspace():
