@@ -14,7 +14,7 @@ import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.cc import CcSpec
-from peerhub.extensions.adapters.common import git_filter_drivers, launch_environment, read_only_check_env
+from peerhub.extensions.adapters.common import git_filter_drivers, git_submodule_names, launch_environment, read_only_check_env
 from tests.communication.adapters.test_tool_grants import _ag_command_patterns
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
@@ -64,12 +64,17 @@ def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
 
     assert _granted("git status --short")
     assert git(repo, "status", "--short").strip() == "m module"
+    git(repo, "config", "submodule.module.ignore", "none")  # per-submodule setting beats diff.ignoreSubmodules
+    assert git(repo, "status", "--short").strip() == "m module"
     env = _ag_env(base)
     drivers = git_filter_drivers(str(repo), env)
     assert drivers == ()
-    env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers))
+    assert git_submodule_names(str(repo), env) == ("module",)
+    env.update(read_only_check_env(env, str(tmp_path / "bt"), drivers, git_submodule_names(str(repo), env)))
     status = _git(repo, "status", "--short", env=env)
     assert (status.returncode, status.stdout) == (0, ""), status.stderr
+    unpinned = {**_ag_env(base), **read_only_check_env(env, str(tmp_path / "bt"), drivers)}  # negative control
+    assert _git(repo, "status", "--short", env=unpinned).stdout.strip() == "m module"
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

@@ -246,7 +246,7 @@ class CliRuntimeTarget:
     def _attach_schema(self, invocation: ExitStack, base: list[str], argv: list[str]) -> tuple[list[str], bool]:
         """#979: argv with the verdict schema from a per-ask directory; unchanged (text parsing) when it cannot pass."""
         try:
-            parent = self._checked_temp_parent()
+            parent = None if self._writable else self._checked_temp_parent()  # writable asks keep tempfile's fallback
             directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-", dir=parent,
                                                                             ignore_cleanup_errors=True))
             candidate = [*base, *self._spec.structured_turn(argv[len(base):], write_schema(Path(directory)))]
@@ -437,6 +437,9 @@ class CliRuntimeTarget:
         drivers = common.git_filter_drivers(self._workspace, env)
         if drivers is None:
             raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
+        submodules = common.git_submodule_names(self._workspace, env)
+        if submodules is None:
+            raise PrespawnError("cannot list the Git submodules to ignore for this read-only ask")
         try:
             parent = self._checked_temp_parent()
             basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-", dir=parent,
@@ -445,7 +448,7 @@ class CliRuntimeTarget:
             raise PrespawnError(str(e)) from e
         except OSError as e:
             raise PrespawnError("cannot allocate a system temp directory for read-only pytest") from e
-        return common.read_only_check_env(env, basetemp, drivers)
+        return common.read_only_check_env(env, basetemp, drivers, submodules)
 
     def _probe_workspace(self, base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str,
                          timeout_s: float, max_bytes: int) -> ProcessResult:
