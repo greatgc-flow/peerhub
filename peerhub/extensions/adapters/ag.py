@@ -178,8 +178,8 @@ _GIT_ARGS = (
 _GIT_COMMANDS = ("status", "log", "ls-files")
 _GIT_PATCH_COMMANDS = ("diff", "show")
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
-_PYTEST_COMMAND = "python -P -m pytest"  # #676: granted in both modes, like cc; #1080: -P keeps cwd off sys.path
-_WRITABLE_CHECK_COMMANDS = ("python -P -m pyright",)  # writable only
+_PYTEST_COMMAND = "python -I -m pytest"  # #676: granted in both modes, like cc; #1080: -I isolates sys.path and ignores PYTHON*
+_WRITABLE_CHECK_COMMANDS = ("python -I -m pyright",)  # writable only
 _CHECK_COMMANDS = (_PYTEST_COMMAND, *_WRITABLE_CHECK_COMMANDS)
 # #676 review: read-only pytest takes a closed option set, common to cc and ag (cc.py _PYTEST_READ_ONLY_OPTIONS).
 # Out: -p MODULE (imports a plugin), -c, --rootdir, --confcutdir, -o/--override-ini (pythonpath, addopts), @argfile,

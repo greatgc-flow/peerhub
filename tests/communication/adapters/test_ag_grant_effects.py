@@ -121,6 +121,63 @@ def test_read_only_git_status_ignores_unstaged_gitmodules_submodule_from_subdir(
     assert "m ../module" in _git(sub, "status", "--short", env=unpinned).stdout
 
 
+@pytest.mark.parametrize(("returncode", "stdout", "stderr", "expected"), [
+    (128, b"", b"fatal: unsafe repository\n", None),
+    (0, b"\n", b"", None),
+    (0, b"", b"", None),
+    (128, b"", b"fatal: not a git repository (or any of the parent directories): .git\n", ()),
+], ids=["failed-probe", "newline-only-root", "empty-root", "not-a-git-repo"])
+def test_git_submodule_names_root_probe_status(monkeypatch, returncode, stdout, stderr, expected):
+    """#1084: failed or empty root probes fail closed (None); confirmed non-git directories return ()."""
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_submodule_names(str(Path(__file__).parent), {}) is expected
+
+
+def test_git_submodule_names_fails_closed_on_link_and_access_error(monkeypatch, tmp_path):
+    """#1084: linked or unreadable root `.gitmodules` fails closed; confirmed absence returns ()."""
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    gitmodules = repo / ".gitmodules"
+
+    def fake_run(argv, **kwargs):
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, f"{repo}\n".encode("utf-8"), b"")
+        if argv[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return subprocess.CompletedProcess(argv, 1, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # 1. Genuinely absent `.gitmodules` -> confirmed absence, returns ()
+    assert git_submodule_names(str(repo), {}) == ()
+
+    # 2. Access denied on `.gitmodules` -> fails closed (None)
+    orig_lstat = Path.lstat
+
+    def deny_lstat(self):
+        if self == gitmodules:
+            raise PermissionError("access denied")
+        return orig_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_lstat)
+    assert git_submodule_names(str(repo), {}) is None
+
+    # 3. Linked `.gitmodules` (symlink or reparse point) -> fails closed (None)
+    def link_lstat(self):
+        if self == gitmodules:
+            return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=0)
+        return orig_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", link_lstat)
+    assert git_submodule_names(str(repo), {}) is None
+
+
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], repo, env)
 

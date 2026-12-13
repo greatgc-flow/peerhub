@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import tempfile
 import time
@@ -102,11 +103,26 @@ def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ..
         return None
     sources: list[list[str]] = [[]]
     if top.returncode == 0:
-        root = top.stdout.decode("utf-8", "surrogateescape").rstrip("\r\n")
-        if root:
-            gitmodules = Path(root) / ".gitmodules"
-            if gitmodules.is_file():
-                sources.append(["-f", str(gitmodules)])
+        raw_root = top.stdout.decode("utf-8", "surrogateescape")
+        root = raw_root[:-2] if raw_root.endswith("\r\n") else (raw_root[:-1] if raw_root.endswith("\n") else raw_root)
+        if not root:
+            return None
+        gitmodules = Path(root) / ".gitmodules"
+        try:
+            st = gitmodules.lstat()
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            return None
+        if st is not None:
+            is_reparse = bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+            if stat.S_ISLNK(st.st_mode) or is_reparse or not stat.S_ISREG(st.st_mode):
+                return None
+            sources.append(["-f", str(gitmodules)])
+    elif top.returncode == 128 and b"not a git repository" in top.stderr.lower():
+        return ()
+    else:
+        return None
     sources.extend((["--blob", "HEAD:.gitmodules"], ["--blob", ":.gitmodules"]))
     names: dict[str, None] = {}
     for source in sources:

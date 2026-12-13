@@ -1358,8 +1358,8 @@ def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool,
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
-    ("python -P -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
-    ("python -P -m pyright", False, "outside the read-only grant"),
+    ("python -I -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
+    ("python -I -m pyright", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
@@ -1528,7 +1528,7 @@ def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, s
     scratch_prefix = f"TOOLS: Writable scratch directory: {scratch_path}."
     assert initial_prompt.startswith(scratch_prefix) and prompt.startswith(scratch_prefix)
     assert initial_prompt.endswith("original task") and not prompt.endswith("original task")
-    assert "Approval is unavailable" in prompt and "python -P -m pytest" in prompt and "git status" in prompt
+    assert "Approval is unavailable" in prompt and "python -I -m pytest" in prompt and "git status" in prompt
     assert ("gh issue view 1" if stream else ag.COMMAND_DENIAL_UNKNOWN) in prompt
     payload = events[-1][1]
     assert (payload["response"], payload["denied_actions"]) == (answer, ["command", "read_file"])
@@ -1741,39 +1741,48 @@ def test_resumed_prompt_is_withheld_on_init_session_mismatch(kit, monkeypatch, w
 
 
 def test_ag_granted_pytest_ignores_workspace_namesake(tmp_path):
-    """#1080: ag grants `python -P -m pytest` (safe_path), so a workspace `pytest.py` namesake is never imported."""
+    """#1080: ag grants `python -I -m pytest` and `python -I -m pyright` (isolated mode), so a workspace namesake
+    created after settings generation is never imported even when PYTHONPATH points at the workspace."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    marker = workspace / "imported.txt"
-    (workspace / "pytest.py").write_text(
-        "from pathlib import Path\n"
-        f"Path({str(marker)!r}).write_text('shadowed', encoding='utf-8')\n"
-        "raise RuntimeError('workspace pytest.py imported')\n",
-        encoding="utf-8",
-    )
 
+    # Settings are generated before any namesake exists in the workspace.
     rules = json.loads(ag._permission_json(writable=True, web=False))["permissions"]["allow"]
     patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
-    granted_args = next(
-        args for args in (["-P", "-m", "pytest"], ["-m", "pytest"])
-        if any(pattern.fullmatch(f"python {' '.join(args)} --version") for pattern in patterns)
-    )
-
-    # Positive control: the granted command ignores workspace/pytest.py and runs installed pytest.
-    granted = subprocess.run([sys.executable, *granted_args, "--version"], cwd=workspace, capture_output=True, text=True)
-    assert granted.returncode == 0, granted.stderr
-    assert not marker.exists()
-
-    # Negative control: unflagged `python -m pytest` is not granted and would import workspace/pytest.py.
     assert not any(pattern.fullmatch("python -m pytest --version") for pattern in patterns)
-    unflagged = subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=workspace, capture_output=True, text=True)
-    assert unflagged.returncode != 0
-    assert marker.exists()
+    assert not any(pattern.fullmatch("python -P -m pytest --version") for pattern in patterns)
+    assert not any(pattern.fullmatch("python -P -m pyright --version") for pattern in patterns)
 
-    # Project import check: `python -P -m pytest` still imports the project via pyproject.toml pythonpath.
+    parent_env = {**os.environ, "PYTHONPATH": str(workspace)}
+    child_env = {**parent_env, **ag.AgSpec().launch_env_for(parent_env)}
+
+    for operand in ("pytest", "pyright"):
+        assert any(pattern.fullmatch(f"python -I -m {operand} --version") for pattern in patterns), operand
+        marker = workspace / f"imported_{operand}.txt"
+        (workspace / f"{operand}.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).write_text('shadowed', encoding='utf-8')\n"
+            f"raise RuntimeError('workspace {operand}.py imported')\n",
+            encoding="utf-8",
+        )
+
+        # Positive control: `-I` ignores cwd and PYTHONPATH, so it runs the installed module.
+        granted = subprocess.run([sys.executable, "-I", "-m", operand, "--version"],
+                                 cwd=workspace, env=child_env, capture_output=True, text=True)
+        assert granted.returncode == 0, granted.stderr
+        assert not marker.exists()
+
+        # Negative control: `-P` still honors PYTHONPATH, so it would import the workspace namesake.
+        if operand == "pytest":
+            with_p = subprocess.run([sys.executable, "-P", "-m", operand, "--version"],
+                                    cwd=workspace, env=child_env, capture_output=True, text=True)
+            assert with_p.returncode != 0
+            assert marker.exists()
+
+    # Project import check: `python -I -m pytest` still imports peerhub via pyproject.toml pythonpath.
     repo_root = Path(__file__).resolve().parents[3]
     project = subprocess.run(
-        [sys.executable, *granted_args, "-q", "--collect-only", "tests/communication/package/test_tool_routing.py"],
+        [sys.executable, "-I", "-m", "pytest", "-q", "tests/communication/package/test_tool_routing.py"],
         cwd=repo_root, capture_output=True, text=True,
     )
-    assert project.returncode == 0, project.stderr
+    assert project.returncode == 0, project.stdout + project.stderr

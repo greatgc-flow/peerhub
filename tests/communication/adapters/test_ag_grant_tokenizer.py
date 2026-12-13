@@ -59,7 +59,7 @@ DENIED = (
     "rg x; calc", "rg x && calc", "rg x | calc", "rg x > out", "rg $(calc)", "rg `calc`", "(rg x)", "FOO=1 rg x",
     "rg %COMSPEC%", "rg !V!", "rg x ^& calc", 'rg "a" "|" b"', "rg \"$(whoami)\"", "git -c core.fsmonitor=x status",
     "git diff --output=out", "git diff --ext-diff", "git diff -- ../x", "git show HEAD:../x", "git log C:/x",
-    "git diff -- C:x", "python -P -m pyright", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
+    "git diff -- C:x", "python -I -m pyright", "rg #x", "rg -e #x", "rg -gx.md x", "rg --glob=x.md x", "rg -ex.y",
     # MSYS grep globbing: --include ".*" becomes `. .. .git`, "*" lists links as paths, ".*" makes `..` a path
     'grep -rn -e needle --include ".*"', 'grep -rn -e x --include "*"', 'grep -rn ".*"',
     # #832: diff and show without the leading guard flags; all-untracked status
@@ -72,30 +72,30 @@ DENIED = (
 )
 # Writable check commands: a POSIX shell reads an escaped quote where the matcher saw a closing one.
 DENIED_WRITABLE = (
-    'python -P -m pytest "x\\" "; calc; "', 'python -P -m pytest \\"; calc; "', "python -P -m pytest *", "python -P -m pytest ~",
-    "python -P -m pytest a,b", "python -P -m pytest #x", "python -P -m pytest x; calc", "python -P -m pytest $(calc)",
-    'python -P -m pytest "$(calc)"', "python -c pass", "python -m pip install x",
+    'python -I -m pytest "x\\" "; calc; "', 'python -I -m pytest \\"; calc; "', "python -I -m pytest *", "python -I -m pytest ~",
+    "python -I -m pytest a,b", "python -I -m pytest #x", "python -I -m pytest x; calc", "python -I -m pytest $(calc)",
+    'python -I -m pytest "$(calc)"', "python -c pass", "python -m pip install x",
     # #815: Windows device names as a path, option value or quoted name (reading one can hang)
-    "python -P -m pytest CON", "python -P -m pytest con.txt", "python -P -m pytest sub/Nul", "python -P -m pytest COM1.log",
-    r"python -P -m pytest tests\CON", "python -P -m pytest -c CON", "python -P -m pytest --rootdir=nul", "python -P -m pytest CON/.",
-    'python -P -m pytest "x/CON "', 'python -P -m pytest "CON .txt"', 'python -P -m pytest "LPT\u00b2"', 'python -P -m pyright "aux"',
+    "python -I -m pytest CON", "python -I -m pytest con.txt", "python -I -m pytest sub/Nul", "python -I -m pytest COM1.log",
+    r"python -I -m pytest tests\CON", "python -I -m pytest -c CON", "python -I -m pytest --rootdir=nul", "python -I -m pytest CON/.",
+    'python -I -m pytest "x/CON "', 'python -I -m pytest "CON .txt"', 'python -I -m pytest "LPT\u00b2"', 'python -I -m pyright "aux"',
     # #815 review: an argument file, a device file before a pytest `::`, an attached config or project file, and the
     # Windows device namespace
-    'python -P -m pytest "@CON"', "python -P -m pytest CON.py::test_a", "python -P -m pytest tests/nul.py::t",
-    "python -P -m pytest -cCON", "python -P -m pytest -cnul", "python -P -m pytest -qcnul", 'python -P -m pytest "-cCON"',
-    "python -P -m pyright -pCON", r"python -P -m pytest \\.\COM10", r'python -P -m pytest "\\.\pipe\x"',
-    "python -P -m pytest //./COM10", "python -P -m pytest --rootdir=//./COM10", r"python -P -m pytest --rootdir=\\.\COM10",
-    r'python -P -m pytest "--basetemp=\\.\pipe\x"', 'python -P -m pytest "--rootdir=@x"', "python -P -m pytest --rootdir=x/nul",
-    "python -P -m pytest -o cache_dir=//./x", "python -P -m pytest -c CON:.ini", "python -P -m pytest con:.py",
-    "python -P -m pytest --rootdir=CON:.x", "python -P -m pyright -p CON:.json", "python -P -m pytest C:/x/y.py",
+    'python -I -m pytest "@CON"', "python -I -m pytest CON.py::test_a", "python -I -m pytest tests/nul.py::t",
+    "python -I -m pytest -cCON", "python -I -m pytest -cnul", "python -I -m pytest -qcnul", 'python -I -m pytest "-cCON"',
+    "python -I -m pyright -pCON", r"python -I -m pytest \\.\COM10", r'python -I -m pytest "\\.\pipe\x"',
+    "python -I -m pytest //./COM10", "python -I -m pytest --rootdir=//./COM10", r"python -I -m pytest --rootdir=\\.\COM10",
+    r'python -I -m pytest "--basetemp=\\.\pipe\x"', 'python -I -m pytest "--rootdir=@x"', "python -I -m pytest --rootdir=x/nul",
+    "python -I -m pytest -o cache_dir=//./x", "python -I -m pytest -c CON:.ini", "python -I -m pytest con:.py",
+    "python -I -m pytest --rootdir=CON:.x", "python -I -m pyright -p CON:.json", "python -I -m pytest C:/x/y.py",
 )
 GRANTED_WRITABLE = (
-    "python -P -m pytest console.py", "python -P -m pytest CONTRIBUTING.md", "python -P -m pytest nullable/",
-    "python -P -m pytest -q --tb=line tests/x.py", 'python -P -m pytest -k "not slow"', r"python -P -m pytest tests\unit\x.py",
-    'python -P -m pytest "tests/x.py::test_a[b-c]" -q', "python -P -m pytest -p no:cacheprovider", "python -P -m pytest .",
-    "python -P -m pytest -c pytest.ini", "python -P -m pytest -qc x.ini", "python -P -m pytest tests/x.py::CON",
-    "python -P -m pytest -rsxX", "python -P -m pytest -W error::DeprecationWarning", "python -P -m pytest /x/y.py",
-    "python -P -m pytest --",
+    "python -I -m pytest console.py", "python -I -m pytest CONTRIBUTING.md", "python -I -m pytest nullable/",
+    "python -I -m pytest -q --tb=line tests/x.py", 'python -I -m pytest -k "not slow"', r"python -I -m pytest tests\unit\x.py",
+    'python -I -m pytest "tests/x.py::test_a[b-c]" -q', "python -I -m pytest -p no:cacheprovider", "python -I -m pytest .",
+    "python -I -m pytest -c pytest.ini", "python -I -m pytest -qc x.ini", "python -I -m pytest tests/x.py::CON",
+    "python -I -m pytest -rsxX", "python -I -m pytest -W error::DeprecationWarning", "python -I -m pytest /x/y.py",
+    "python -I -m pytest --",
     # #676: relative scripts
     "python tools/probe.py", "python x.py -q", "python tests/helpers/run_it.py arg", "python ./x.py", "python pkg/console.py",
 )
@@ -140,7 +140,7 @@ def test_every_canonical_device_name_is_denied_by_ag_and_the_classifier(name):
     """One device set: ag's static `_SAFE_RUN` and the classifier deny every name in `python_grant.DEVICE_NAMES`."""
     for spelling in (name, name.upper()):
         for command in (f"python {spelling}.py", f"python x/{spelling}.py", f"python x.py {spelling}",
-                        f"python x.py {spelling}.txt", f"python -m peerhub.{spelling}", f"python -P -m pytest {spelling}"):
+                        f"python x.py {spelling}.txt", f"python -m peerhub.{spelling}", f"python -I -m pytest {spelling}"):
             assert not _regex_allows(command, True) and not oracle_allows(command, True), command
 
 
@@ -160,10 +160,10 @@ def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
 
     for writable in (False, True):
         rules = [re.compile(rule[len("command(regex:"):-1]) for rule in allowed(writable)]
-        assert not any(rule.fullmatch(f"python -P -m {module} -q") for rule in rules), (namesake, writable)
+        assert not any(rule.fullmatch(f"python -I -m {module} -q") for rule in rules), (namesake, writable)
         assert any(rule.fullmatch("git status") for rule in rules)
     other = "pytest" if module == "pyright" else "pyright"
-    assert any(re.fullmatch(rule[len("command(regex:"):-1], f"python -P -m {other} -q") for rule in allowed(True))
+    assert any(re.fullmatch(rule[len("command(regex:"):-1], f"python -I -m {other} -q") for rule in allowed(True))
 
 
 def test_python_script_grant_is_writable_only():
@@ -180,7 +180,7 @@ def test_ag_writable_settings_exclude_workspace_modules(command):
         rules = json.loads(path.read_text(encoding="ascii"))["permissions"]["allow"]
     patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
 
-    for granted in ("python -P -m pytest -q", "python -P -m pyright peerhub", "python tools/traceability.py"):
+    for granted in ("python -I -m pytest -q", "python -I -m pyright peerhub", "python tools/traceability.py"):
         assert any(pattern.fullmatch(granted) for pattern in patterns), granted
     for unflagged in ("python -m pytest -q", "python -m pyright peerhub"):
         assert not any(pattern.fullmatch(unflagged) for pattern in patterns), unflagged
@@ -190,41 +190,41 @@ def test_ag_writable_settings_exclude_workspace_modules(command):
 
 # #676: the read-only grant has pytest and gh read, the same capability as cc and cx; pyright stays writable-only.
 GRANTED_READ_ONLY_CHECKS = (
-    "python -P -m pytest", "python -P -m pytest -q -p no:cacheprovider tests/x.py", "python -P -m pytest -k slow -q",
-    'python -P -m pytest "tests/x.py::test_a[b-c]"', "python -P -m pytest console.py",
+    "python -I -m pytest", "python -I -m pytest -q -p no:cacheprovider tests/x.py", "python -I -m pytest -k slow -q",
+    'python -I -m pytest "tests/x.py::test_a[b-c]"', "python -I -m pytest console.py",
     "gh issue view 676", "gh issue list", "gh issue list --state all --limit 20", "gh pr view 12 --comments",
     "gh pr list -R owner/repo -s open", "gh pr diff 12", "gh pr diff 12 --name-only --patch", "gh pr checks 12 --required",
     "gh run view 99 --log", "gh run view 99 --log-failed", "gh run list -L 5 --json status",
     'gh pr view 12 --json "title,state"', "gh --version", 'gh pr view 12 --json "title"',
-    "python -P -m pytest --version", "python -P -m pytest --collect-only -q", "python -P -m pytest -x --maxfail=2 --tb=short",
-    "python -P -m pytest -m serial tests", "python -P -m pytest -s -v tests/x.py::TestA::test_b",
-    "python -P -m pytest -p no:cacheprovider -p no:randomly .", "python -P -m pytest -k test_a -m slow ./tests",
+    "python -I -m pytest --version", "python -I -m pytest --collect-only -q", "python -I -m pytest -x --maxfail=2 --tb=short",
+    "python -I -m pytest -m serial tests", "python -I -m pytest -s -v tests/x.py::TestA::test_b",
+    "python -I -m pytest -p no:cacheprovider -p no:randomly .", "python -I -m pytest -k test_a -m slow ./tests",
 )
 # #676 review: options outside the closed read-only pytest set: plugin and config loading, file writes, argument files.
 DENIED_READ_ONLY_PYTEST = (
-    "python -P -m pytest -p xdist", "python -P -m pytest -p pytest_cov", "python -P -m pytest -p no", "python -P -m pytest -pxdist",
-    "python -P -m pytest -p nox", "python -P -m pytest -c pytest.ini", "python -P -m pytest -c x.ini tests",
-    "python -P -m pytest -qc x.ini", "python -P -m pytest --rootdir=x", "python -P -m pytest --rootdir x",
-    "python -P -m pytest --confcutdir=x", "python -P -m pytest -o addopts=-x", "python -P -m pytest -o pythonpath=x",
-    "python -P -m pytest --override-ini=pythonpath=x", "python -P -m pytest -o cache_dir=x", "python -P -m pytest @args.txt",
-    'python -P -m pytest "@args.txt"', "python -P -m pytest --basetemp=x", "python -P -m pytest --basetemp x",
-    "python -P -m pytest --junitxml=x.xml", "python -P -m pytest --junit-xml=x.xml", "python -P -m pytest --log-file=x",
-    "python -P -m pytest --log-file x", "python -P -m pytest -qx", "python -P -m pytest -rsxX", "python -P -m pytest -W error",
-    "python -P -m pytest --import-mode=append", "python -P -m pytest --pyargs x", "python -P -m pytest -p n",
-    "python -P -m pytest -p n -q", "python -P -m pytest -kx", "python -P -m pytest ../x.py", "python -P -m pytest /x/y.py",
-    r"python -P -m pytest tests\x.py", "python -P -m pytest C:/x.py", 'python -P -m pytest "x.py[a]::b"', "python -P -m pytest --cov=peerhub", "python -P -m pytest --version=x",
-    "python -P -m pytest --collect-onlyx", "python -P -m pytest --co-x", "python -P -m pytest ---version",
+    "python -I -m pytest -p xdist", "python -I -m pytest -p pytest_cov", "python -I -m pytest -p no", "python -I -m pytest -pxdist",
+    "python -I -m pytest -p nox", "python -I -m pytest -c pytest.ini", "python -I -m pytest -c x.ini tests",
+    "python -I -m pytest -qc x.ini", "python -I -m pytest --rootdir=x", "python -I -m pytest --rootdir x",
+    "python -I -m pytest --confcutdir=x", "python -I -m pytest -o addopts=-x", "python -I -m pytest -o pythonpath=x",
+    "python -I -m pytest --override-ini=pythonpath=x", "python -I -m pytest -o cache_dir=x", "python -I -m pytest @args.txt",
+    'python -I -m pytest "@args.txt"', "python -I -m pytest --basetemp=x", "python -I -m pytest --basetemp x",
+    "python -I -m pytest --junitxml=x.xml", "python -I -m pytest --junit-xml=x.xml", "python -I -m pytest --log-file=x",
+    "python -I -m pytest --log-file x", "python -I -m pytest -qx", "python -I -m pytest -rsxX", "python -I -m pytest -W error",
+    "python -I -m pytest --import-mode=append", "python -I -m pytest --pyargs x", "python -I -m pytest -p n",
+    "python -I -m pytest -p n -q", "python -I -m pytest -kx", "python -I -m pytest ../x.py", "python -I -m pytest /x/y.py",
+    r"python -I -m pytest tests\x.py", "python -I -m pytest C:/x.py", 'python -I -m pytest "x.py[a]::b"', "python -I -m pytest --cov=peerhub", "python -I -m pytest --version=x",
+    "python -I -m pytest --collect-onlyx", "python -I -m pytest --co-x", "python -I -m pytest ---version",
     # Round 2: -k and -m take bare words only; Bash quoting rebuilds options from pieces (cc denies every quote).
-    'python -P -m pytest -k "not slow"', 'python -P -m pytest -m "not slow"', "python -P -m pytest -k 'a or b'",
-    'python -P -m pytest "--basetemp=x"', "python -P -m pytest '--basetemp=x'", 'python -P -m pytest "--rootdir=x"',
-    'python -P -m pytest "-c" x', "python -P -m pytest '-c' x", 'python -P -m pytest "-p" evil', "python -P -m pytest '-p' evil",
-    'python -P -m pytest "@argfile"', "python -P -m pytest '@argfile'", 'python -P -m pytest -p "evil"',
-    "python -P -m pytest -p 'evil'", 'python -P -m pytest -q"o" cache_dir=x', "python -P -m pytest -q'o' cache_dir=x",
-    'python -P -m pytest --"basetemp=x"', r"python -P -m pytest \-c x", "python -P -m pytest -p $X", "python -P -m pytest -p `x`",
+    'python -I -m pytest -k "not slow"', 'python -I -m pytest -m "not slow"', "python -I -m pytest -k 'a or b'",
+    'python -I -m pytest "--basetemp=x"', "python -I -m pytest '--basetemp=x'", 'python -I -m pytest "--rootdir=x"',
+    'python -I -m pytest "-c" x', "python -I -m pytest '-c' x", 'python -I -m pytest "-p" evil', "python -I -m pytest '-p' evil",
+    'python -I -m pytest "@argfile"', "python -I -m pytest '@argfile'", 'python -I -m pytest -p "evil"',
+    "python -I -m pytest -p 'evil'", 'python -I -m pytest -q"o" cache_dir=x', "python -I -m pytest -q'o' cache_dir=x",
+    'python -I -m pytest --"basetemp=x"', r"python -I -m pytest \-c x", "python -I -m pytest -p $X", "python -I -m pytest -p `x`",
 )
 DENIED_READ_ONLY_CHECKS = (
-    "python -P -m pyright", "python -P -m pyright peerhub", "python -P -m pytest CON", "python -P -m pytest -cnul",
-    'python -P -m pytest "x\\" "; calc; "', "python -P -m pytest *", "python -P -m pytest; calc", "python -c pass",
+    "python -I -m pyright", "python -I -m pyright peerhub", "python -I -m pytest CON", "python -I -m pytest -cnul",
+    'python -I -m pytest "x\\" "; calc; "', "python -I -m pytest *", "python -I -m pytest; calc", "python -c pass",
     "python -m pip install x", "python -m http.server",
     "gh pr view 12 --web", "gh pr view 12 -w", "gh issue view 1 --web", "gh run view 1 --web", "gh pr checks 1 --watch",
     "gh run watch 1", "gh pr view 1 --jq .title", "gh pr view 1 --template x", "gh api repos/o/r", "gh pr create",
@@ -261,10 +261,10 @@ def test_read_only_pytest_options_are_a_closed_set(command):
 
 
 @pytest.mark.parametrize("command", [command for command in GRANTED_READ_ONLY_CHECKS
-                                     if command.startswith("python -P -m pytest") and '"' not in command])
+                                     if command.startswith("python -I -m pytest") and '"' not in command])
 def test_cc_read_only_grants_the_common_pytest_set(command):
-    """cc denies every quote, so only the unquoted forms are shared (cc grants `python -m pytest`, ag grants `python -P -m pytest`)."""
-    assert _cc_grant_allows(command.replace("python -P -m ", "python -m ", 1), writable=False), command
+    """cc denies every quote, so only the unquoted forms are shared (cc grants `python -m pytest`, ag grants `python -I -m pytest`)."""
+    assert _cc_grant_allows(command.replace("python -I -m ", "python -m ", 1), writable=False), command
 
 
 @pytest.mark.parametrize("command", DENIED)
@@ -277,10 +277,10 @@ def test_check_command_bypasses_are_outside_the_writable_grant(command):
     assert not _regex_allows(command, True) and not oracle_allows(command, True), command
 
 
-_HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -P -m pytest",
+_HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -I -m pytest",
           "python -m pytest", "python tools/x.py", "python x.py", "python -m peerhub", "python -m peerhub.cli",
           "python -m tools.x", "python", "python -m", "python -c", "python ../x.py", "python -m os",
-          "python -P -m pyright", "python -m pyright", "gh pr view", "gh issue list", "gh run view", "gh pr diff",
+          "python -I -m pyright", "python -m pyright", "gh pr view", "gh issue list", "gh run view", "gh pr diff",
           "gh pr checks", "git diff --no-ext-diff --no-textconv", "git show --no-ext-diff --no-textconv")
 _FRAGMENTS = (
     "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",

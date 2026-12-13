@@ -530,6 +530,17 @@ def test_read_only_ask_refuses_when_git_filters_cannot_be_listed(monkeypatch):
         _deliver_env(monkeypatch, Path(__file__).parent, writable=False)
 
 
+def test_read_only_ask_refuses_when_git_submodules_cannot_be_listed(monkeypatch):
+    """#1084: fail closed rather than launch a read-only ask whose submodule suppression is incomplete."""
+    from peerhub.extensions.adapters import common
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ())
+    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env: None)
+    with pytest.raises(PrespawnError, match="Git submodules"):
+        _deliver_env(monkeypatch, Path(__file__).parent, writable=False)
+
+
 def test_probes_never_inherit_the_callers_peer_markers(tmp_path, monkeypatch):
     # #514: only a delivery sets the markers; version and help probes run without them.
     from peerhub.extensions.adapters import CliRuntimeTarget
