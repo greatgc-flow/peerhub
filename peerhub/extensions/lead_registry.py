@@ -12,7 +12,7 @@ import stat
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 REGISTRY_CAP = 32
 REGISTRY_NAME = "lead-dirs.json"
@@ -50,7 +50,8 @@ def _is_link(path: str, info: os.stat_result) -> bool:
 def _valid(item: object) -> tuple[str, float] | None:
     if not isinstance(item, dict):
         return None
-    path, seen = item.get("path"), item.get("seen")
+    entry = cast(dict[str, object], item)
+    path, seen = entry.get("path"), entry.get("seen")
     if (not isinstance(path, str) or not path or len(path) > PATH_MAX_CHARS or not os.path.isabs(path)
             or isinstance(seen, bool) or not isinstance(seen, (int, float)) or not seen == seen):
         return None
@@ -64,8 +65,9 @@ def _load(path: Path) -> list[tuple[str, float]]:
         data: Any = json.loads(raw) if len(raw) <= REGISTRY_MAX_BYTES else None
     except (OSError, ValueError):
         return []
-    items = data.get("folders") if isinstance(data, dict) else None
-    return [entry for entry in map(_valid, items if isinstance(items, list) else []) if entry is not None]
+    items: object = cast(dict[str, object], data).get("folders") if isinstance(data, dict) else None
+    listed = cast(list[object], items) if isinstance(items, list) else []
+    return [entry for entry in map(_valid, listed) if entry is not None]
 
 
 def _prune(entries: list[tuple[str, float]]) -> list[tuple[str, float]]:
