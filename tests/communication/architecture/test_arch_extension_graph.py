@@ -3,11 +3,7 @@ prohibited by default; the composition root is peerhub/cli). A new edge must be 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Mapping
 from pathlib import Path
-from types import MappingProxyType
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
 
@@ -134,46 +130,6 @@ def edges(root: Path = ROOT, namespace: str = "peerhub.extensions") -> dict[str,
     return found
 
 
-FrozenGraph = Mapping[str, frozenset[str]]
-_FIXTURE_SCANS = 0
-
-
-def _freeze_graph(graph: Mapping[str, set[str] | frozenset[str]]) -> FrozenGraph:
-    return MappingProxyType({src: frozenset(dst) for src, dst in graph.items()})
-
-
-def _unexpected_edges(
-    actual: Mapping[str, set[str] | frozenset[str]],
-    allowed: Mapping[str, set[str] | frozenset[str]],
-) -> dict[str, list[str]]:
-    return {
-        src: sorted(dst - allowed.get(src, frozenset()))
-        for src, dst in actual.items()
-        if dst - allowed.get(src, frozenset())
-    }
-
-
-def _dead_allowlist_entries(
-    actual: Mapping[str, set[str] | frozenset[str]],
-    allowed: Mapping[str, set[str] | frozenset[str]],
-) -> dict[str, list[str]]:
-    return {
-        src: sorted(dst - actual.get(src, frozenset()))
-        for src, dst in allowed.items()
-        if dst - actual.get(src, frozenset())
-    }
-
-
-@pytest.fixture(scope="module")
-def extension_graph() -> Iterator[FrozenGraph]:
-    global _FIXTURE_SCANS
-    _FIXTURE_SCANS += 1
-    try:
-        yield _freeze_graph(edges())
-    finally:
-        _FIXTURE_SCANS -= 1
-
-
 def test_the_graph_scan_sees_relative_imports_and_package_internals(tmp_path):
     (tmp_path / "memory.py").write_text("X = 1\n", encoding="utf-8")
     (tmp_path / "eval.py").write_text("def f():\n    from .memory import X\n    return X\n", encoding="utf-8")  # lazy + relative
@@ -186,8 +142,9 @@ def test_the_graph_scan_sees_relative_imports_and_package_internals(tmp_path):
     assert graph == {"eval": {"memory"}, "work": {"memory"}, "adapters": {"memory", "eval"}}
 
 
-def test_extension_import_graph_matches_the_documented_allowlist(extension_graph: FrozenGraph):
-    unexpected = _unexpected_edges(extension_graph, ALLOWED)
+def test_extension_import_graph_matches_the_documented_allowlist():
+    actual = edges()
+    unexpected = {src: sorted(dst - ALLOWED.get(src, set())) for src, dst in actual.items() if dst - ALLOWED.get(src, set())}
     assert unexpected == {}, f"undocumented extension->extension imports (compose in peerhub/cli instead): {unexpected}"
 
 
@@ -210,7 +167,7 @@ def test_cli_adapter_layers_import_only_their_dependencies():
     assert "cli_runtime" not in actual["api"]
 
 
-def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices(extension_graph: FrozenGraph):
+def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
     from tests.continuity.test_m2_m3_exit_gates import M1_MODULES as CONTINUITY_M1_MODULES
 
     m1 = {"ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger", "bridge_recovery",
@@ -230,7 +187,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices(extension_gr
         {"skills", "skill_models", "skill_projection", "skill_source"},
         {"orchestration", "orchestration_deadline", "orchestration_journal", "orchestration_model"},
     )
-    for src, dst in extension_graph.items():
+    for src, dst in edges().items():
         if src in m1:
             continue
         local = next((family for family in families if src in family), set())
@@ -239,37 +196,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices(extension_gr
         assert not unexpected, f"{src} imports {sorted(unexpected)}: M2/M3 slices connect through public ports, not imports"
 
 
-def test_the_allowlist_has_no_dead_entries(extension_graph: FrozenGraph):
-    dead = _dead_allowlist_entries(extension_graph, ALLOWED)
+def test_the_allowlist_has_no_dead_entries():
+    actual = edges()
+    dead = {src: sorted(dst - actual.get(src, set())) for src, dst in ALLOWED.items() if dst - actual.get(src, set())}
     assert dead == {}, f"remove edges that no longer exist so the allowlist stays honest: {dead}"
-
-
-def test_allowlist_checks_pin_forbidden_edges_and_dead_entries():
-    actual = _freeze_graph({"ask": {"bridge", "search"}, "search": {"ask"}})
-    allowed = {"ask": {"bridge", "unused_dep"}}
-    assert _unexpected_edges(actual, allowed) == {"ask": ["search"], "search": ["ask"]}
-    assert _dead_allowlist_entries(actual, allowed) == {"ask": ["unused_dep"]}
-
-
-def test_shared_extension_graph_is_immutable(extension_graph: FrozenGraph):
-    assert isinstance(extension_graph, MappingProxyType)
-    assert extension_graph
-    with pytest.raises(TypeError):
-        extension_graph["__probe__"] = frozenset()  # type: ignore[index]
-    first_src, first_dst = next(iter(extension_graph.items()))
-    assert isinstance(first_dst, frozenset)
-    with pytest.raises(AttributeError):
-        first_dst.add("__probe__")  # type: ignore[attr-defined]
-    assert first_src in extension_graph
-
-
-def test_production_graph_tests_share_one_scan(extension_graph: FrozenGraph, monkeypatch: pytest.MonkeyPatch):
-    assert _FIXTURE_SCANS == 1
-
-    def fail_rescan(*_args: object, **_kwargs: object) -> dict[str, set[str]]:
-        raise AssertionError("production extension graph was rescanned")
-
-    monkeypatch.setattr(__name__ + ".edges", fail_rescan)
-    test_extension_import_graph_matches_the_documented_allowlist(extension_graph)
-    test_m2_m3_extensions_do_not_depend_on_each_other_across_slices(extension_graph)
-    test_the_allowlist_has_no_dead_entries(extension_graph)
