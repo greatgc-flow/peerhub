@@ -3,7 +3,7 @@
 ## Current contract
 
 - Executable: `agy.exe` ([observed version](../../peerhub/config_data/model-defaults.toml))
-- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, it is passed with `-p` (writable asks only; read-only asks refuse argv, #1043)
+- Transport: process pipe; the prompt goes over stdin as one stream-json line when `agy --help` lists `--input-format`; otherwise, or with `PEERHUB_AG_TRANSPORT=argv`, the ask is refused before launch, because only the stream `init` event shows the pinned `toolPermission` (#1043, #1048)
 - Output: stream-json events on the stdin transport (the terminal `result.response` is the canonical text); flat JSON (`response`) on the argv transport
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
@@ -118,13 +118,12 @@ agy 1.5.29 ignores `permissions.default: "deny"` (PeerHub still sends it; it is 
 grant are refused only because `toolPermission` `request-review` has no headless approver:
 `permission check failed for command "X": user denied permission to run command: ...`. A user-level
 `toolPermission: always-proceed` in `~/.gemini/antigravity-cli/settings.json` lets such commands run, even in plan
-mode, and `strict` refuses granted commands too. Read-only per-ask settings therefore pin top-level
+mode, and `strict` refuses granted commands too. Both read-only and writable per-ask settings therefore pin top-level
 `"toolPermission": "request-review"`, which overrides the user value. agy prints its `init` event before it
-reads stdin (fresh and resumed turns), so PeerHub sends a read-only prompt only after that event shows
+reads stdin (fresh and resumed turns), so PeerHub sends the prompt only after that event shows
 `permission_mode` `request-review`; otherwise it closes stdin unsent and fails the ask. The finished stream must
 hold exactly that one `init`, or PeerHub withholds the reply. Only the
-stream transport carries that event, so read-only asks refuse the argv transport before launch. Writable asks keep
-the user's value. [Live checks in issue #1043](https://github.com/greatgc-flow/peerhub/issues/1043)
+stream transport carries that event, so both read-only and writable asks refuse the argv transport (including forced `argv` and discovery-timeout fallback) before launch. [Live checks in issue #1043](https://github.com/greatgc-flow/peerhub/issues/1043)
 PeerHub passes `--settings` a file in a private `peerhub-ag-*` directory outside all workspace roots, trying the system temp directory first and the PeerHub config home second. A cleanup failure records the directory name.
 
 In headless mode agy auto-denies tools needing an interactive permission prompt

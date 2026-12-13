@@ -163,7 +163,7 @@ Quota collection and diagnostics match Codex and Claude readings by the local au
 
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. If neither group has rows, it shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.
 
-Use `diag --plan --json` for scripts. JSON preserves numeric precision.
+Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
 `resets_in_seconds`. A scoped weekly parent can cap quota and shorten the
 effective reset. `limited_by` identifies that parent when it limits the pool.

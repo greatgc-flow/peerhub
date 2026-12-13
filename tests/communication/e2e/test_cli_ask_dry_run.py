@@ -75,6 +75,14 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
     assert not db.parent.exists()
 
 
+def test_final_only_is_ignored_for_dry_run(monkeypatch, capsys, tmp_path):
+    _offline(monkeypatch)
+    db = tmp_path / "unused" / "core.db"
+    assert main(["--db", str(db), "ask", "cx", "hello", "--dry-run", "--final-only", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["peer_id"] == "cx"
+    assert not db.parent.exists()
+
+
 def test_missing_implicit_store_reports_unavailable_without_process(monkeypatch, capsys):
     import os
 

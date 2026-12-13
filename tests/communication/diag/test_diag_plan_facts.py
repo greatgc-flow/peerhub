@@ -609,6 +609,19 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     assert "in-flight n/a pools: G-1D, G-2D" in load
 
 
+def test_plan_host_uses_cached_latest_offline(monkeypatch, tmp_path):
+    import time
+    from peerhub.cli.diag_plan_view import _host
+    from peerhub.cli.update import latest_cache_path
+
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    now = time.time()
+    latest_cache_path().write_text(json.dumps({"latest": "1.2.3", "checked_at": now - 120}), encoding="utf-8")
+    monkeypatch.setattr("peerhub.cli.diag_plan_view.time.time", lambda: now)
+    host = _host(None, "0.1.0")
+    assert host["latest"].startswith("1.2.3 (checked 2m ago)")
+
+
 @pytest.mark.parametrize("overflow", [None, 0, 2])
 def test_load_names_only_mapped_in_flight_na_pools_and_caps_the_list(overflow):
     cap = PLAN_NA_POOLS_LIMIT

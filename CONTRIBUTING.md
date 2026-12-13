@@ -224,10 +224,14 @@ merge. Docs-only work stops at merge. The `main-ci-pass` ruleset requires
 green CI on its exact main SHA.
 
 For a PR that requires review, give the reviewer the frozen full PR head SHA
-and save each framed reply with its `Reviewed-SHA` line. Before merging, run
+and the [reply frame](docs/roles/reviewer.md#scoring-review), and save each
+reply unedited with its `Reviewed-SHA` line. Summarize only the original
+reply; if it does not parse, get a re-answer in the frame or keep the PR open. Before merging, run
 `peerhub review summary --expect-sha SHA PATH [PATH ...]` with the current full
 PR head SHA. If a check fails or the head changes, obtain a review of the
-current head and verify it before merging.
+current head and verify it before merging. The command passes OBJECT verdicts
+too: it proves format and SHA, not approval. Read each verdict and
+open SAFETY finding ([reviews and votes](docs/collaboration.md#reviews-and-votes)).
 
 Follow the [release workflow](docs/release-workflow.md) to prepare, verify,
 publish or resume a cut.

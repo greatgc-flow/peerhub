@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.43.2] - 2026-12-13
+
+- Writable ag asks now also pin agy's `toolPermission` to `request-review` in per-ask settings, gate stdin and verify `init.permission_mode` on stream turns, and fail closed before spawn on the argv transport (including forced `argv` and discovery-timeout fallback) (#1048).
+- Persist read-only probe workspace evidence on `cancelled_before_invoke` and restore it on ask replay (#1037).
+- `FirstLineGate` caps the first stdout line itself, so a first line still missing its newline fails once it is over the cap while later lines in the same chunk no longer void a valid init; gated stdin also rechecks abort and the deadline right before writing the prompt (#1049).
+- Monitor: every completed `peerhub ask` (each batch ask too, never a dry run) records the real path of its Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) in `lead-dirs.json` under the PeerHub config home. The file holds only path, last-seen time and the folder's device and file id (a different folder later found at that path is dropped), keeps the newest 32 folders that have `sessions`, is written atomically through a new random staging name and is pruned. Only a plain local absolute path that is its own real path is admitted (no UNC, device or `//?/` path, network drive, `.` or `..` part, or link anywhere in the path); on POSIX a registry not owned by the user or writable by others is ignored. Every other command, and a failed or rejected ask, writes nothing. LEADS reads its own folder, then `PEERHUB_LEAD_DIRS`, then the registered folders, so a monitor finds leads that run under another workspace's `CLAUDE_CONFIG_DIR` (#1056).
+- Monitor: after a full lead read that finds no lead, the compact frame names how many Claude folders were read (`LEADS none in 1 Claude folder | others: PEERHUB_LEAD_DIRS`). The expanded LEADS header ends with `in N Claude folders`, and `leads_read` and the lead tally carry `folders` (#1056).
+- Include the pre-spawn error text as a bounded `reason="..."` field on `ASK-RESULT` lines when `peerhub ask` fails before spawn (#1052).
+
 ## [0.43.1] - 2026-12-13
 
 - The `ag.read_only_tools` live probe recognizes agy 1.5.29 `write_file` denial steps with a `Path` parameter, so read-only ag asks can record a PASS again.

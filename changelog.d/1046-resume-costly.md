@@ -1,0 +1,1 @@
+- Warn when resuming a stream whose last turn exceeded the input token threshold (default 500,000; override with `PEERHUB_REVIEW_RESUME_INPUT_TOKENS`) and suggest `--fresh`.

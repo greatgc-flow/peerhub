@@ -225,7 +225,7 @@ def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
     assert argv.count("--settings") == 1
     permissions = json.loads(argv[argv.index("--settings") + 1])
     read_only = argv[argv.index("--mode") + 1] == "plan"
-    assert permissions.pop("toolPermission", None) == ("request-review" if read_only else None)  # #1043
+    assert permissions.pop("toolPermission", None) == "request-review"  # #1043, #1048
     assert list(permissions) == ["permissions"]
     assert permissions["permissions"].keys() <= {"allow", "deny", "default"}
     prefix = "command(regex:"

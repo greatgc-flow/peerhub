@@ -50,6 +50,20 @@ Options:
     assert surface["flags"] == {"-m": "[string]", "--model": "[string]", "-j": None, "--json": None}
 
 
+def test_cli_surface_parses_go_flag_usage_and_subcommands() -> None:
+    surface, children = scan._help_surface("""Usage of agy.exe:
+  --add-dir                       Add a directory (repeatable) (default [])
+  -c                              Short alias for --continue
+  --mode                          Set the agent execution mode (accept-edits, auto, plan)
+
+Available subcommands:
+  acp             Start the ACP stdio server
+  help            Show help for subcommands
+""", "agy")
+    assert surface["flags"] == {"--add-dir": None, "-c": None, "--mode": None}
+    assert children == ["acp", "help"]
+
+
 def test_cli_surface_diff_used_by_matches_whole_tokens() -> None:
     def surface(help_text: str) -> scan.Surface:
         root, _ = scan._help_surface(help_text, "codex")

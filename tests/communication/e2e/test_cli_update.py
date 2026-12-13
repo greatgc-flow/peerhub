@@ -33,12 +33,18 @@ def test_update_requires_exactly_one_mode(capsys, monkeypatch):
         pytest.fail("An invalid update invocation must not discover a store")
 
     monkeypatch.setattr("peerhub.cli.app.select_store", unexpected_store)
-    for flags, message in (([], "peerhub update --check or peerhub update --plan"),
-                           (["--check", "--plan"], "not allowed with argument")):
+    for flags, message in ((["--check", "--plan"], "not allowed with argument"),):
         with pytest.raises(SystemExit) as error:
             main(["update", *flags])
         assert error.value.code == 2
         assert message in capsys.readouterr().err
+
+
+def test_update_without_mode_defaults_to_check(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    fake_check(monkeypatch, offline=False)
+    assert main(["update", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["versions"]["peerhub"]["latest"] == "9.0.0"
 
 
 def test_update_help_scopes_exit_1_to_plan(capsys):
@@ -96,7 +102,8 @@ def fake_check(monkeypatch, *, offline):
 
 
 @pytest.mark.parametrize("offline", [True, False])
-def test_check_versions_and_bundled_models(monkeypatch, capsys, offline):
+def test_check_versions_and_bundled_models(monkeypatch, capsys, offline, tmp_path):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
     calls = fake_check(monkeypatch, offline=offline)
     assert main(["update", "--check", "--json"]) == 0
     captured = capsys.readouterr()
@@ -118,6 +125,15 @@ def test_check_versions_and_bundled_models(monkeypatch, capsys, offline):
     assert report["codex_models"]["source"] == "bundled"
     assert set(calls) == {("codex", "--version"), ("claude", "--version"), ("agy", "--version"), ("ant", "--version"),
                           ("codex", "debug", "models", "--bundled")}
+
+
+def test_check_caches_peerhub_latest_for_offline_diagnostics(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    fake_check(monkeypatch, offline=False)
+    assert main(["update", "--check", "--json"]) == 0
+    from peerhub.cli.update import latest_cache_path, read_latest_cache
+    record = read_latest_cache(latest_cache_path())
+    assert record == {"latest": "9.0.0", "checked_at": record["checked_at"]}
 
 
 def seed_plan(conn, cwd, *, active):

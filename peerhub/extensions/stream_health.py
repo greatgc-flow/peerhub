@@ -25,6 +25,16 @@ from peerhub.extensions.workspace_changes import working_tree_paths
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
 _DOWNSTREAM_SUFFIX = re.compile(r"[1-9][0-9]*")
 REVIEW_RESUME_INPUT_TOKENS = 5_000_000
+RESUME_COSTLY_INPUT_TOKENS = 500_000
+
+
+def resume_cost_threshold() -> int:
+    raw = os.environ.get("PEERHUB_REVIEW_RESUME_INPUT_TOKENS")
+    try:
+        value = int(raw) if raw is not None else RESUME_COSTLY_INPUT_TOKENS
+    except ValueError:
+        return RESUME_COSTLY_INPUT_TOKENS
+    return value if value >= 0 else RESUME_COSTLY_INPUT_TOKENS
 
 
 def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, Any]:
@@ -42,7 +52,8 @@ def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None) -> dict[st
     context = raw_context if type(raw_context) is int and raw_context >= 0 else None
     return dict(last_turn_input_tokens=tokens,
                 context_tokens=context, context_source=detail.get("source") if context is not None else None,
-                review_resume_advised=tokens is not None and tokens >= REVIEW_RESUME_INPUT_TOKENS)
+                review_resume_advised=tokens is not None and tokens >= REVIEW_RESUME_INPUT_TOKENS,
+                resume_costly=tokens is not None and tokens > resume_cost_threshold())
 
 
 def valid_downstream_name(old: str, child: str) -> bool:
@@ -289,7 +300,7 @@ def _session_health(conn: sqlite3.Connection, db: Path, stream_id: str, *, peer:
     facts: dict[str, Any] = {"peer_id": peer, "session_handle": None, "generation": None, "resumed_turns": None,
                              "turn_budget": budget, "context_tokens": None, "context_source": None,
                              "head_at_last_turn": None, "head_now": None, "last_turn_input_tokens": None,
-                             "review_resume_advised": False, "last_turn_binding": None}
+                             "review_resume_advised": False, "resume_costly": False, "last_turn_binding": None}
     unknown = {"verdict": "UNKNOWN", "reasons": ["no_session"], "action": "-", "facts": facts}
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     lineage = downstream_lineage(conn, stream_id) if "streams" in tables else None
@@ -391,6 +402,8 @@ def health_line(health: dict[str, Any]) -> str:
         details.append(f"last turn input {facts['last_turn_input_tokens']}")
     if facts.get("review_resume_advised"):
         details.append("review resume cost")
+    if facts.get("resume_costly"):
+        details.append(f"resume costly ({facts.get('last_turn_input_tokens')} input tokens; consider --fresh)")
     inner = f" ({'; '.join(details)})" if details else ""
     line = f"health: {health.get('verdict')}{inner} -> {health.get('action')}"
     downstream = _mapping(health.get("downstream"))
