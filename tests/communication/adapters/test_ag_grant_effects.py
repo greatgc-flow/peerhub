@@ -178,6 +178,60 @@ def test_git_submodule_names_fails_closed_on_link_and_access_error(monkeypatch, 
     assert git_submodule_names(str(repo), {}) is None
 
 
+def test_git_submodule_names_trims_only_lf_on_posix(monkeypatch, tmp_path):
+    """#1084: on POSIX, strip only Git's trailing LF so a root ending in CR is not truncated."""
+    from peerhub.extensions.adapters import common as common_module
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dummy = tmp_path / "gitmodules_file"
+    dummy.write_text("", encoding="utf-8")
+    seen_args: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, f"{repo}\r\n".encode("utf-8"), b"")
+        if argv[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        if argv[:2] == ["git", "config"]:
+            seen_args.append(argv)
+            if "-f" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"submodule.cr_mod.path\0", b"")
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return subprocess.CompletedProcess(argv, 1, b"", b"")
+
+    orig_lstat = Path.lstat
+
+    def fake_lstat(self):
+        if self == Path(f"{repo}\r") / ".gitmodules":
+            return orig_lstat(dummy)
+        return orig_lstat(self)
+
+    monkeypatch.setattr(common_module.sys, "platform", "linux")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    assert git_submodule_names(str(repo), {}) == ("cr_mod",)
+    assert any(f"{repo}\r" in arg for argv in seen_args for arg in argv)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+def test_git_submodule_names_posix_root_ending_in_cr(tmp_path):
+    """#1084: POSIX root names ending in CR keep their CR when Git's trailing LF is stripped."""
+    repo = tmp_path / "repo\r"
+    try:
+        repo.mkdir()
+    except OSError:
+        pytest.skip("filesystem disallows CR in directory names")
+    base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    assert _git(repo, "init", "-q", env=base).returncode == 0
+    (repo / ".gitmodules").write_text(
+        '[submodule "cr_mod"]\n\tpath = cr_mod\n\turl = https://example.invalid/cr_mod.git\n',
+        encoding="utf-8",
+    )
+    assert git_submodule_names(str(repo), _ag_env(base)) == ("cr_mod",)
+
+
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], repo, env)
 

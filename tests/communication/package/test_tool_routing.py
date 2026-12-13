@@ -19,7 +19,7 @@ TASK = "Review the diff and report unavailable checks."
 AG_READ_COMMANDS = (
     "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, "
     "git show --no-ext-diff --no-textconv, gh --version, gh issue view, gh issue list, gh pr view, gh pr list, "
-    "gh pr diff, gh pr checks, gh run view, gh run list, python -I -m pytest"
+    "gh pr diff, gh pr checks, gh run view, gh run list, python -I -B -m pytest"
 )
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
@@ -51,7 +51,7 @@ def test_writable_brief_requires_lf(spec: CxSpec | AgSpec | CcSpec) -> None:
 
 @pytest.mark.parametrize(("writable", "mode", "commands"), [
     (False, "read-only", AG_READ_COMMANDS),
-    (True, "writable", "python -I -m pyright, " + AG_READ_COMMANDS),
+    (True, "writable", "python -I -B -m pyright, " + AG_READ_COMMANDS),
 ])
 def test_ag_brief_literal(writable, mode, commands):
     tools = AgSpec().brief_tools_for(writable=writable)

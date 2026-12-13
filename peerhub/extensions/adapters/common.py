@@ -9,6 +9,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -104,7 +105,10 @@ def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ..
     sources: list[list[str]] = [[]]
     if top.returncode == 0:
         raw_root = top.stdout.decode("utf-8", "surrogateescape")
-        root = raw_root[:-2] if raw_root.endswith("\r\n") else (raw_root[:-1] if raw_root.endswith("\n") else raw_root)
+        if sys.platform == "win32":
+            root = raw_root[:-2] if raw_root.endswith("\r\n") else (raw_root[:-1] if raw_root.endswith("\n") else raw_root)
+        else:
+            root = raw_root[:-1] if raw_root.endswith("\n") else raw_root
         if not root:
             return None
         gitmodules = Path(root) / ".gitmodules"

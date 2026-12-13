@@ -392,8 +392,8 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
     if words[:1] == ["gh"]:
         return _gh_allowed(words[1:])
     # #676: pytest is granted in both modes, with a closed option set when read-only (common to cc and ag); Pyright
-    # when writable, and for cc read-only asks without its file-writing options. #1080: ag passes -I (isolated mode).
-    check_words = words[2:] if words[:2] == ["python", "-I"] else words[1:] if words[:1] == ["python"] else []
+    # when writable, and for cc read-only asks without its file-writing options. #1080: ag passes -I -B (isolated mode, no bytecode).
+    check_words = words[3:] if words[:3] == ["python", "-I", "-B"] else words[1:] if words[:1] == ["python"] else []
     if check_words[:2] == ["-m", "pytest"] and not writable:
         return _pytest_read_only_allowed(check_words[2:])
     if check_words[:2] == ["-m", "pyright"] and not writable:
