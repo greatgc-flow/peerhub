@@ -659,11 +659,11 @@ def test_expected_directory_covers_only_its_descendants() -> None:
     assert scope_breach(changes, [r"tests\unit", "docs/*.md"])["files"] == ["tests/units/unrelated.py", "other/old.md"]
 
 
-def test_writable_effort_timeout_fits_fifteen_minutes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_writable_effort_timeout_fits_fifteen_minutes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr("peerhub.extensions.dispatch_policy.stale_pool_warning", lambda *a: None)
     monkeypatch.setattr("peerhub._model_config.profile_config_paths", lambda _: [])
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.profile_config_paths", lambda *_: [])
-    prefix = ["--db", "unused.db", "ask", "cx", "brief", "-p", "effort", "--dry-run", "--json"]
+    prefix = ["--db", str(tmp_path / "unused.db"), "ask", "cx", "brief", "-p", "effort", "--dry-run", "--json"]
     for options, expected in [([], 600), (["--writable"], 1800), (["--writable", "--timeout-seconds", "901"], 901)]:
         assert main([*prefix, *options]) == 0
         payload = json.loads(capsys.readouterr().out)
@@ -777,7 +777,7 @@ def test_quota_preflight_uses_fresh_plan_exhaustion(monkeypatch: pytest.MonkeyPa
     quota_refusal.refuse_blocked_pool("unused.db", "ag", ["3P-7D"])
 
 
-def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cached_quota_receipt_and_probe_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     from peerhub.extensions import quota_refusal
 
     reached: list[Path] = []
@@ -792,7 +792,7 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
     real_ask = ask_module.ask
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: real_ask(*a, before_claim=before_claim, **kw))
     monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", block)
-    args = ["--db", "unused.db", "ask", "cx", "brief", "--request-id", "q1"]
+    args = ["--db", str(tmp_path / "unused.db"), "ask", "cx", "brief", "--request-id", "q1"]
     assert main(args) == 2 and not reached
     captured = capsys.readouterr()
     assert re.fullmatch(r"ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m "
@@ -911,9 +911,31 @@ def test_read_only_ask_refuses_store_inside_workspace(tmp_path: Path, monkeypatc
     assert "read_only_workspace_contains_store" in capsys.readouterr().out
 
 
-def test_path_within_handles_case_insensitivity_on_windows() -> None:
-    if Path("A").resolve() == Path("a").resolve():
-        assert ask_module._path_within(Path(r"C:\Repo\.peerhub\core.db"), Path(r"c:\repo"))
-    else:
-        assert ask_module._path_within(Path("/repo/.peerhub/core.db"), Path("/repo"))
-    assert not ask_module._path_within(Path("repo/.peerhub/core.db"), Path("repo/sub"))
+def test_path_within_uses_filesystem_identity(tmp_path: Path) -> None:
+    repo, other = tmp_path / "Repo", tmp_path / "other"
+    repo.mkdir()
+    other.mkdir()
+    db = repo / ".peerhub" / "core.db"  # not created yet: its existing ancestors decide
+    assert ask_module._path_within(db, repo)
+    assert not ask_module._path_within(db, other)
+    assert not ask_module._path_within(db, tmp_path / "missing")
+    alias = tmp_path / "repo"
+    if alias.exists():  # case-insensitive host: a case alias is the same directory
+        assert ask_module._path_within(db, alias)
+
+
+def test_read_only_store_guard_covers_git_root_dry_run_and_callbacks(tmp_path: Path) -> None:
+    import subprocess
+
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    db = repo / ".peerhub" / "core.db"
+    called: list[Path] = []
+    for options in ({}, {"dry_run": True}, {"before_claim": called.append}):
+        with pytest.raises(ReadOnlyWorkspaceStoreError, match="is inside the read-only workspace root"):
+            ask_module.ask(db, "cx", "brief", workspace=sub, **options)
+    assert not called and not db.exists() and not db.parent.exists()

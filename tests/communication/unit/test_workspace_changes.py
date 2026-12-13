@@ -158,6 +158,12 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
     monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     db = (repo / ".peerhub" if store_in_checkout else repo.parent / "store") / "core.db"
     options = dict(workspace=repo, request_id="r1")
+    if store_in_checkout:  # #1052: refused up front; a real store defeats the read-only comparison
+        from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+        with pytest.raises(ReadOnlyWorkspaceStoreError):
+            ask_mod.ask(db, peer, "look", **options)
+        assert not db.parent.exists()
+        return
     result = ask_mod.ask(db, peer, "look", **options)
     evidence = result["workspace_changes"]
     assert evidence["status"] == "observed"

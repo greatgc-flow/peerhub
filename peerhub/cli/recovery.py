@@ -569,7 +569,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The active store changes during an ask, so a read-only workspace baseline comparison can never pass when the store lives inside -w or --add-dir.",
         recover=[{
             "argv": ["peerhub", "explain", "read_only_workspace_contains_store"],
-            "purpose": "Point -w at a directory that does not contain the store, or move the store with --db / PEERHUB_DB.",
+            "purpose": "Point -w and --add-dir outside the monitored root (Git worktree and its metadata included), or select a store outside it with --db / PEERHUB_DB.",
             "prereqs": "None.",
         }],
         avoid="Do not run a read-only ask with the active store inside its workspace.",

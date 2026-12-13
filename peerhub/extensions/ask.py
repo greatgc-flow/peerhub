@@ -1003,10 +1003,37 @@ class _WorkspaceEvidence:
 
 
 def _path_within(path: Path, root: Path) -> bool:
-    """True when ``path`` is ``root`` itself or inside ``root``, resolving links and case on Windows."""
-    resolved_path = Path(os.path.normcase(str(path.resolve())))
-    resolved_root = Path(os.path.normcase(str(root.resolve())))
-    return resolved_path.is_relative_to(resolved_root)
+    """True when ``path`` is ``root`` itself or inside it, by filesystem identity (links, case aliases, short names)."""
+    try:
+        root_stat = os.stat(root)
+    except OSError:
+        return False
+    resolved = path.resolve()
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if os.path.samestat(os.stat(ancestor), root_stat):
+                return True
+        except OSError:
+            continue  # a store that does not exist yet: its existing ancestors still decide
+    return False
+
+
+def _refuse_store_in_read_only_workspace(db: Path, target: RuntimeTarget) -> None:
+    """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
+    roots: list[Path] = []
+    for given in (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ()))):
+        roots.append(given)
+        try:
+            tree = workspace_changes.ReadOnlyWorkspace.discover(given)
+        except Exception:
+            tree = None  # the given root is still checked
+        roots.extend(path for _label, path in (tree.paths if tree is not None else ()))
+    for root in roots:
+        if _path_within(db, root):
+            raise ReadOnlyWorkspaceStoreError(
+                f"The active store {db} is inside the read-only workspace root {root}. Point -w and --add-dir "
+                "outside that root, or select a store outside it with --db / PEERHUB_DB."
+            )
 
 
 @storage_wait_budget(STORAGE_ADMISSION_SECONDS)
@@ -1141,6 +1168,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
+        if isinstance(target, adapters.CliRuntimeTarget) and not target.workspace_writable:
+            _refuse_store_in_read_only_workspace(db, target)  # before replays, dry runs and callbacks
         chain_attempt: str | None = None
         if _chain_binding is not None:
             try:
@@ -1355,13 +1384,6 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
     if before_claim is not None:
         before_claim(db)
-    if not writable and isinstance(target, adapters.CliRuntimeTarget):
-        roots = (Path(target.workspace), *(Path(d) for d in getattr(target, "add_dirs", ())))
-        if any(_path_within(db, root) for root in roots):
-            raise ReadOnlyWorkspaceStoreError(
-                f"Read-only workspace contains the active store ({db}). "
-                "Point -w at a directory that does not contain the store, or move the store with --db / PEERHUB_DB."
-            )
     limits = None
     if on_stream_budget is not None and not fresh and not getattr(target, "stateless", False):
         from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget

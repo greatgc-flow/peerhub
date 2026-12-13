@@ -74,7 +74,7 @@ else:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, tmp_path_factory, monkeypatch):
     home, workspace = tmp_path / "home", tmp_path / "workspace"
     home.mkdir()
     git_worktree(workspace)  # a read-only ask needs a Git worktree
@@ -94,7 +94,9 @@ def env(tmp_path, monkeypatch):
                    "OPENAI_API_KEY": "sentinel-openai-secret", "CODEX_API_KEY": "sentinel-codex-secret"}
     for name, value in credentials.items():
         monkeypatch.setenv(name, value)
-    db, log, script = tmp_path / "core.db", tmp_path / "child.jsonl", tmp_path / "fake_account_cli.py"
+    # #1052: the store stays outside every workspace these tests choose, including tmp_path itself.
+    db = tmp_path_factory.mktemp("store") / "core.db"
+    log, script = tmp_path / "child.jsonl", tmp_path / "fake_account_cli.py"
     script.write_text(FAKE_SOURCE, encoding="utf-8", newline="\n")
     CoreStore(db)
     targets = []
