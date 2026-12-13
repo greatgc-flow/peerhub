@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1357,8 +1358,8 @@ def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool,
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
-    ("python -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
-    ("python -m pyright", False, "outside the read-only grant"),
+    ("python -P -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
+    ("python -P -m pyright", False, "outside the read-only grant"),
     ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
@@ -1527,7 +1528,7 @@ def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, s
     scratch_prefix = f"TOOLS: Writable scratch directory: {scratch_path}."
     assert initial_prompt.startswith(scratch_prefix) and prompt.startswith(scratch_prefix)
     assert initial_prompt.endswith("original task") and not prompt.endswith("original task")
-    assert "Approval is unavailable" in prompt and "python -m pytest" in prompt and "git status" in prompt
+    assert "Approval is unavailable" in prompt and "python -P -m pytest" in prompt and "git status" in prompt
     assert ("gh issue view 1" if stream else ag.COMMAND_DENIAL_UNKNOWN) in prompt
     payload = events[-1][1]
     assert (payload["response"], payload["denied_actions"]) == (answer, ["command", "read_file"])
@@ -1739,45 +1740,40 @@ def test_resumed_prompt_is_withheld_on_init_session_mismatch(kit, monkeypatch, w
     assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)
 
 
-@pytest.mark.parametrize("namesake", ["pytest.py", "pyright.py"])
-def test_writable_ag_rejects_post_launch_check_namesake(tmp_path, monkeypatch, namesake):
-    """#1080: writable ag turns fail if a granted check module (`pytest`, `pyright`) gains a workspace namesake after launch."""
+def test_ag_granted_pytest_ignores_workspace_namesake(tmp_path):
+    """#1080: ag grants `python -P -m pytest` (safe_path), so a workspace `pytest.py` namesake is never imported."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    module = "pyright" if namesake.startswith("pyright") else "pytest"
-    other_namesake = "pytest.py" if module == "pyright" else "pyright.py"
-    # Pre-existing namesake for the other check is excluded at launch and must not trip the post-ask check.
-    (workspace / other_namesake).write_text("preexisting\n", encoding="utf-8")
+    marker = workspace / "imported.txt"
+    (workspace / "pytest.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('shadowed', encoding='utf-8')\n"
+        "raise RuntimeError('workspace pytest.py imported')\n",
+        encoding="utf-8",
+    )
 
-    transport = ag_transport.AgTransport("stream", "help", None)
-    monkeypatch.setattr(CliRuntimeTarget, "_ag_transport_decision", lambda self: transport)
-    monkeypatch.setattr(cli_runtime, "allocate_ask_scratch", lambda *a, **k: None)
+    rules = json.loads(ag._permission_json(writable=True, web=False))["permissions"]["allow"]
+    patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
+    granted_args = next(
+        args for args in (["-P", "-m", "pytest"], ["-m", "pytest"])
+        if any(pattern.fullmatch(f"python {' '.join(args)} --version") for pattern in patterns)
+    )
 
-    events = _denied_events()
-    events[-1]["result"].update(response="done", denied_actions=[])
-    stdout = _nd(events).encode()
+    # Positive control: the granted command ignores workspace/pytest.py and runs installed pytest.
+    granted = subprocess.run([sys.executable, *granted_args, "--version"], cwd=workspace, capture_output=True, text=True)
+    assert granted.returncode == 0, granted.stderr
+    assert not marker.exists()
 
-    def make_worker(create_namesake: bool):
-        def worker(argv, *, stdin, on_stdout, timeout_s, **kwargs):
-            def wait():
-                if create_namesake:
-                    (workspace / namesake).write_text("print('shadow')\n", encoding="utf-8")
-                return ProcessResult(123, 0, stdout, b"", False, False, 0.1,
-                                     stdin_state="complete", stdin_bytes_written=len(stdin or b""))
+    # Negative control: unflagged `python -m pytest` is not granted and would import workspace/pytest.py.
+    assert not any(pattern.fullmatch("python -m pytest --version") for pattern in patterns)
+    unflagged = subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=workspace, capture_output=True, text=True)
+    assert unflagged.returncode != 0
+    assert marker.exists()
 
-            return SimpleNamespace(pid=123, job_name="job-1", deadline=time.monotonic() + 60,
-                                   start=lambda **kwargs: None, cancel_launch=lambda: None,
-                                   release_launch=lambda: None, wait=wait)
-
-        return worker
-
-    # Negative control: no new namesake created -> turn succeeds even with pre-existing other_namesake.
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", make_worker(False))
-    target = CliRuntimeTarget("ag", workspace, command=["fake.exe"], timeout_s=20, writable=True)
-    drained = _drain(target, "hello")
-    assert drained[-1][0] == "terminal" and drained[-1][1]["response"] == "done"
-
-    # Positive control: namesake created during the turn -> turn is rejected.
-    monkeypatch.setattr(cli_runtime, "BoundedProcess", make_worker(True))
-    with pytest.raises(RuntimeTargetError, match=rf"created workspace namesake\(s\) shadowing granted check\(s\): {module}; reply withheld"):
-        _drain(target, "hello")
+    # Project import check: `python -P -m pytest` still imports the project via pyproject.toml pythonpath.
+    repo_root = Path(__file__).resolve().parents[3]
+    project = subprocess.run(
+        [sys.executable, *granted_args, "-q", "--collect-only", "tests/communication/package/test_tool_routing.py"],
+        cwd=repo_root, capture_output=True, text=True,
+    )
+    assert project.returncode == 0, project.stderr

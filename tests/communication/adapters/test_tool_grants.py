@@ -125,12 +125,12 @@ def test_ag_writable_command_grant():
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
     # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable
-    commands += ("python -m pytest --version", 'python -m pytest "tests/x.py::test_a[b-c]" -q',
-                 "python -m pytest -q -p no:cacheprovider tests/x.py",
+    commands += ("python -P -m pytest --version", 'python -P -m pytest "tests/x.py::test_a[b-c]" -q',
+                 "python -P -m pytest -q -p no:cacheprovider tests/x.py",
                  "gh issue view 676", "gh issue list --state open --limit 5", "gh pr view 12 --comments",
                  "gh pr list -R owner/repo", "gh pr diff 12 --name-only", "gh pr checks 12", "gh run view 99 --log-failed",
                  "gh run list --json status", 'gh pr view 12 --json "title,state"')
-    writable_only = ("python -m pyright peerhub", "python tools/probe.py", "python probe.py -q",
+    writable_only = ("python -P -m pyright peerhub", "python tools/probe.py", "python probe.py -q",
                      "python tests/helpers/run_it.py arg")
     for writable, mode, rule_count in ((True, "accept-edits", 7), (False, "plan", 5)):
         for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
@@ -155,7 +155,7 @@ def test_ag_writable_command_grant():
     "rg \u2018x; calc\u2019 file", 'rg "a\u201d; calc; \u201cb" file', "rg n \u201cfile\u201d",
     # PowerShell whitespace splits a bare word into a flag; @{...} values run as statements; dashes prefix parameters.
     *(f"rg x{ws}--pre=calc ." for ws in "\x0b\x0c\x85\xa0\u1680\u180e\u2003\u202f\u205f\u3000"),
-    "grep x\u00a0-r .", "findstr x\u00a0/G:C:/secret .", "python -m pytest @{a=calc}", "findstr @{a=calc} .",
+    "grep x\u00a0-r .", "findstr x\u00a0/G:C:/secret .", "python -P -m pytest @{a=calc}", "findstr @{a=calc} .",
     "rg \u2013-pre=calc .",
 ])
 def test_ag_grant_denies_curly_quotes_powershell_reads_as_quotes(command):

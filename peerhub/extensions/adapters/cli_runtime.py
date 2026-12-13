@@ -878,9 +878,6 @@ class CliRuntimeTarget:
             try:
                 stdout_text, stream_validation = ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable,
                                                                   expected_session=requested_vendor_session)
-                if self._writable and settings_path is not None:
-                    if namesake_error := ag.post_ask_namesake_error(self._workspace, settings_path):
-                        raise RuntimeTargetError(namesake_error, termination_confirmed=res.termination_confirmed)
             except RuntimeTargetError as e:
                 e.worker_exit = worker_exit
                 if res.stdout_truncated:

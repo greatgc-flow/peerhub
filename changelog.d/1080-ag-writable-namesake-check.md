@@ -1,1 +1,1 @@
-- Reject writable ag turns whose workspace gained a `pytest` or `pyright` namesake after launch, and document the granted module operands (`pytest`, `pyright`) in `R-ag-workspace-module-grant` (#1080).
+- Grant `python -P -m pytest` and `python -P -m pyright` in `ag` (Python `-P` / `safe_path` keeps the working directory off `sys.path` so workspace namesakes cannot be imported), and document the granted module operands (`pytest`, `pyright`) in `R-ag-workspace-module-grant` (#1080).

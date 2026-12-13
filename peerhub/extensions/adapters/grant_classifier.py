@@ -392,14 +392,15 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
     if words[:1] == ["gh"]:
         return _gh_allowed(words[1:])
     # #676: pytest is granted in both modes, with a closed option set when read-only (common to cc and ag); Pyright
-    # when writable, and for cc read-only asks without its file-writing options.
-    if words[:3] == ["python", "-m", "pytest"] and not writable:
-        return _pytest_read_only_allowed(words[3:])
-    if words[:3] == ["python", "-m", "pyright"] and not writable:
-        return (read_only_checks and _read_only_check_args(words[3:])
-                and all(_check_argument(word, windows) for word in words[3:]))
-    if words[:1] == ["python"] and len(words) > 2 and words[1] == "-m" and words[2] in ("pytest", "pyright"):
-        return all(_check_argument(word, windows) for word in words[3:])
+    # when writable, and for cc read-only asks without its file-writing options. #1080: ag passes -P (safe_path).
+    check_words = words[2:] if words[:2] == ["python", "-P"] else words[1:] if words[:1] == ["python"] else []
+    if check_words[:2] == ["-m", "pytest"] and not writable:
+        return _pytest_read_only_allowed(check_words[2:])
+    if check_words[:2] == ["-m", "pyright"] and not writable:
+        return (read_only_checks and _read_only_check_args(check_words[2:])
+                and all(_check_argument(word, windows) for word in check_words[2:]))
+    if len(check_words) > 1 and check_words[0] == "-m" and check_words[1] in ("pytest", "pyright"):
+        return all(_check_argument(word, windows) for word in check_words[2:])
     if writable and words[:1] == ["python"] and len(words) > 1:
         # #676: `python -m <workspace package>[.sub]*` and `python <relative script>.py`, never `-c` or another module.
         if words[1] == "-m":
