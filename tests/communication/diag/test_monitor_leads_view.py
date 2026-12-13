@@ -680,3 +680,12 @@ def test_a_full_read_with_no_lead_names_the_claude_folders_read(frame, view, wid
     assert "LEADS 0 entries | 0 sessions found in 1 Claude folder" in head
     with_leads(frame, [], {**READ, "folders": 3})
     assert "none in 3 Claude folders" in render_grouped_frame(frame, view=view, unicode=False, width=200)
+
+
+@pytest.mark.parametrize("state", ["partial", "error"])
+def test_partial_or_error_leads_header_labels_folders_as_attempted(frame, state):
+    with_leads(frame, [lead("alpha", session=sess())],
+               {"state": state, "unreadable": 0, "not_read": 1 if state == "partial" else 0, "folders": 2})
+    expanded = render_grouped_frame(frame, view="plain", expand=True, unicode=False, width=200)
+    head = next(line for line in expanded.splitlines() if _LEADS_HEAD.search(line))
+    assert "1 session found in 2 attempted Claude folders" in head

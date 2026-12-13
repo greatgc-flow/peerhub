@@ -69,7 +69,8 @@ def _leads_header(data: dict[str, Any], leads: list[dict[str, Any]]) -> str:
         header += f" | {sessions} {'session' if sessions == 1 else 'sessions'} found"
         folders = read.get("folders")
         if isinstance(folders, int) and not isinstance(folders, bool) and folders > 0:
-            header += f" in {folders} Claude {'folder' if folders == 1 else 'folders'}"
+            noun = "folder" if folders == 1 else "folders"
+            header += f" in {folders} Claude {noun}" if state == "read" else f" in {folders} attempted Claude {noun}"
     return header
 
 

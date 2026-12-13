@@ -50,11 +50,11 @@ _stat = os.stat
 _open = os.open
 
 Probe = Callable[[int], object]
-Listing = tuple[str, list[str]]
+Listing = tuple[str, tuple[int, int], list[str]]
 Read = tuple[bytes, int, float]
 _TAIL_CACHE_CAP = LEAD_DIRS_CAP * LEAD_FILES_CAP
 _tail_cache: OrderedDict[tuple[str, int, int, int, int], Read] = OrderedDict()
-_start_cache: OrderedDict[tuple[str, tuple[str, ...]], int | None] = OrderedDict()
+_start_cache: OrderedDict[tuple[Any, ...], int | None] = OrderedDict()
 _CONTEXT_COMPONENTS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 _GROWTH_CALLS = 9
 _MIN_GROWTH_INTERVALS = 4
@@ -135,15 +135,19 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
                  secrets: list[str], created: Probe, ticks: Probe, domain: str,
                  context_evidence: bool, include_headless: bool) -> dict[str, dict[str, Any]]:
     """The rows of one folder by session id: new sessions, and whole rows that replace an unconfirmed row of `kept`."""
-    names = _candidates(base, counts)
+    pinned = _pin_root(base)
+    if pinned is None:
+        counts["not_read"] += 1
+        return {}
+    names, sessions_id = _candidates(pinned, counts)
     if not names:
         return {}
-    projects = _projects(base, counts)
-    windows = _windows(base, counts)
+    projects = _projects(pinned, counts)
+    windows = _windows(pinned, counts)
     rows: dict[str, dict[str, Any]] = {}
     transcripts: dict[str, tuple[Read | None, int | None]] = {}
     for name in names:
-        item = _candidate(base, name, counts, created)
+        item = _candidate(pinned, name, counts, created, dir_id=sessions_id)
         if item is None:
             continue
         entrypoint = item.get("entrypoint")
@@ -159,7 +163,7 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
             continue
         if sid not in transcripts:
             try:
-                transcripts[sid] = _transcript(base, projects, sid)
+                transcripts[sid] = _transcript(pinned, projects, sid)
             except _Unreadable:
                 counts["unreadable"] += 1
                 transcripts[sid] = None, None
@@ -185,48 +189,94 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
     return rows
 
 
-def _confined(base: str, parts: tuple[str, ...]) -> str | None:
-    """The resolved path of `parts` below `base`, or None when a link or junction below `base` changes where it leads."""
+@dataclass(frozen=True)
+class _PinnedRoot:
+    path: str
+    ident: tuple[int, int]
+
+
+def _pin_root(base: str) -> _PinnedRoot | None:
     try:
         root = _realpath(base)
-        resolved = _realpath(os.path.join(base, *parts))
+        info = _stat(root)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise _Unreadable from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise _Unreadable
+    return _PinnedRoot(root, (info.st_dev, info.st_ino))
+
+
+def _dir_matches(folder: str, ident: tuple[int, int]) -> bool:
+    try:
+        info = _stat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == ident
+
+
+def _confined(base: str | _PinnedRoot, parts: tuple[str, ...]) -> str | None:
+    """The resolved path of `parts` below `base`, or None when a link or junction below `base` changes where it leads."""
+    try:
+        if isinstance(base, _PinnedRoot):
+            root_info = _stat(base.path)
+            if not stat.S_ISDIR(root_info.st_mode) or (root_info.st_dev, root_info.st_ino) != base.ident:
+                return None
+            root = base.path
+            resolved = _realpath(os.path.join(root, *parts))
+        else:
+            root = _realpath(base)
+            resolved = _realpath(os.path.join(base, *parts))
     except (OSError, ValueError):
         return None
     return resolved if os.path.normcase(resolved) == os.path.normcase(os.path.join(root, *parts)) else None
 
 
-def _list(base: str, parts: tuple[str, ...]) -> Listing | None:
-    """(resolved folder, names) of a confined folder; None when it does not exist; _Unreadable otherwise."""
+def _list(base: str | _PinnedRoot, parts: tuple[str, ...]) -> Listing | None:
+    """(resolved folder, (st_dev, st_ino), names) of a confined folder; None when it does not exist; _Unreadable otherwise."""
     folder = _confined(base, parts)
     if folder is None:
         raise _Unreadable
     try:
-        return folder, _listdir(folder)
+        info = _stat(folder)
+        if not stat.S_ISDIR(info.st_mode):
+            raise _Unreadable
+        names = _listdir(folder)
+        current = _stat(folder)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise _Unreadable from exc
+    if _confined(base, parts) != folder or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+        raise _Unreadable
+    return folder, (info.st_dev, info.st_ino), names
 
 
-def _read(base: str, parts: tuple[str, ...], limit: int, *, tail: bool = False, head: bool = False) -> Read | None:
+def _read(base: str | _PinnedRoot, parts: tuple[str, ...], limit: int, *, tail: bool = False, head: bool = False,
+          dir_id: tuple[int, int] | None = None) -> Read | None:
     """(data, offset, mtime) from a confined file, bounded to the first or last `limit` bytes in head or tail mode."""
     path = _confined(base, parts)
-    if path is None:
+    if path is None or (dir_id is not None and not _dir_matches(os.path.dirname(path), dir_id)):
         raise _Unreadable
     before = None
     try:
         path_info = _stat(path)
         if not stat.S_ISREG(path_info.st_mode):  # a FIFO or a device is never opened
             raise _Unreadable
+        expected_id = (path_info.st_dev, path_info.st_ino)
         if tail:
             before = (path, path_info.st_dev, path_info.st_ino, path_info.st_size, path_info.st_mtime_ns)
             cached = _tail_cache.get(before)
             if cached is not None:
-                _tail_cache.move_to_end(before)
-                # Confirm the path and its metadata remained stable while checking confinement/cache.
+                # Confirm the path, parent directory and metadata remained stable while checking confinement/cache.
                 current = _stat(path)
-                if (_confined(base, parts) == path and
-                        (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == before[1:]):
+                if (_confined(base, parts) != path
+                        or (dir_id is not None and not _dir_matches(os.path.dirname(path), dir_id))
+                        or (current.st_dev, current.st_ino) != expected_id):
+                    raise _Unreadable
+                if (current.st_size, current.st_mtime_ns) == before[3:]:
+                    _tail_cache.move_to_end(before)
                     return cached
         fd = _open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
@@ -236,14 +286,17 @@ def _read(base: str, parts: tuple[str, ...], limit: int, *, tail: bool = False, 
     try:
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or (not (tail or head) and info.st_size > limit):
+            if (not stat.S_ISREG(info.st_mode)
+                    or (info.st_dev, info.st_ino) != expected_id
+                    or (not (tail or head) and info.st_size > limit)):
                 raise _Unreadable
             offset = max(0, info.st_size - limit) if tail else 0
             handle.seek(offset)
             data = handle.read(limit if tail or head else limit + 1)
     except OSError as exc:
         raise _Unreadable from exc
-    if len(data) > limit or _confined(base, parts) != path:
+    if (len(data) > limit or _confined(base, parts) != path
+            or (dir_id is not None and not _dir_matches(os.path.dirname(path), dir_id))):
         raise _Unreadable
     result = (data, offset, info.st_mtime)
     if tail and before is not None and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) == before[1:]:
@@ -261,26 +314,27 @@ def _mtime(path: str) -> float:
         return 0.0
 
 
-def _candidates(base: str, counts: dict[str, int]) -> list[str]:
-    """The newest LEAD_FILES_CAP session file names; the rest count as not read. _Unreadable when the listing fails.
+def _candidates(base: _PinnedRoot, counts: dict[str, int]) -> tuple[list[str], tuple[int, int] | None]:
+    """The newest LEAD_FILES_CAP session file names and folder id; the rest count as not read. _Unreadable when listing fails.
 
     A missing sessions folder counts as one not read (#948): a monitor started outside Claude Code may look in the
     wrong config folder, so discovery stays partial; an existing empty folder is a full read."""
     listed = _list(base, ("sessions",))
     if listed is None:
         counts["not_read"] += 1
-        return []
-    folder, names = listed
+        return [], None
+    folder, dir_id, names = listed
     names = sorted((n for n in names if _SESSION_NAME.fullmatch(n)), key=lambda n: _mtime(os.path.join(folder, n)), reverse=True)
     counts["not_read"] += max(0, len(names) - LEAD_FILES_CAP)
-    return names[:LEAD_FILES_CAP]
+    return names[:LEAD_FILES_CAP], dir_id
 
 
-def _candidate(base: str, name: str, counts: dict[str, int], created: Probe) -> dict[str, Any] | None:
+def _candidate(base: _PinnedRoot, name: str, counts: dict[str, int], created: Probe,
+               *, dir_id: tuple[int, int] | None = None) -> dict[str, Any] | None:
     """A valid session file, or None; an invalid one counts as unreadable only when a process has the pid of its name."""
     pid = int(name[:-len(".json")])
     try:
-        read = _read(base, ("sessions", name), LEAD_FILE_MAX)
+        read = _read(base, ("sessions", name), LEAD_FILE_MAX, dir_id=dir_id)
     except _Unreadable:
         read = (b"", 0, 0.0)
     if read is None:  # removed since the listing (a headless ask that ended)
@@ -317,7 +371,7 @@ def _liveness(item: dict[str, Any], *, created: Probe, ticks: Probe, domain: str
     return False if seconds is not None and seconds > item["startedAt"] / 1000 + LEAD_PID_SLACK_S else None
 
 
-def _projects(base: str, counts: dict[str, int]) -> Listing | None:
+def _projects(base: _PinnedRoot, counts: dict[str, int]) -> Listing | None:
     """The sorted project folder names (at most LEAD_PROJECTS_CAP) of one registered folder, listed once."""
     try:
         listed = _list(base, ("projects",))
@@ -326,32 +380,53 @@ def _projects(base: str, counts: dict[str, int]) -> Listing | None:
         return None
     if listed is None:
         return None
-    folder, names = listed
+    folder, dir_id, names = listed
     counts["not_read"] += max(0, len(names) - LEAD_PROJECTS_CAP)
-    return folder, sorted(names)[:LEAD_PROJECTS_CAP]
+    return folder, dir_id, sorted(names)[:LEAD_PROJECTS_CAP]
 
 
-def _transcript(base: str, projects: Listing | None, sid: str) -> tuple[Read | None, int | None]:
+def _transcript(base: _PinnedRoot, projects: Listing | None, sid: str) -> tuple[Read | None, int | None]:
     """Read the first matching transcript's tail and its bounded session-start usage."""
     if projects is None:
         return None, None
-    folder, names = projects
+    folder, projects_id, names = projects
     for project in names:
         if os.path.lexists(os.path.join(folder, project, f"{sid}.jsonl")):
+            if not _dir_matches(folder, projects_id):
+                raise _Unreadable
             parts = ("projects", project, f"{sid}.jsonl")
-            tail = _read(base, parts, LEAD_TAIL_BYTES, tail=True)
-            return tail, _session_start(base, parts, tail) if tail is not None else None
+            project_path = _confined(base, ("projects", project))
+            if project_path is None:
+                raise _Unreadable
+            try:
+                proj_info = _stat(project_path)
+            except OSError as exc:
+                raise _Unreadable from exc
+            if not stat.S_ISDIR(proj_info.st_mode):
+                raise _Unreadable
+            project_id = (proj_info.st_dev, proj_info.st_ino)
+            tail = _read(base, parts, LEAD_TAIL_BYTES, tail=True, dir_id=project_id)
+            return tail, _session_start(base, parts, tail, dir_id=project_id) if tail is not None else None
     return None, None
 
 
-def _session_start(base: str, parts: tuple[str, ...], tail: Read) -> int | None:
-    key = (base, parts)
+def _session_start(base: str | _PinnedRoot, parts: tuple[str, ...], tail: Read,
+                   *, dir_id: tuple[int, int] | None = None) -> int | None:
+    if isinstance(base, _PinnedRoot):
+        try:
+            info = _stat(os.path.join(base.path, *parts))
+        except OSError:
+            return None
+        key: tuple[Any, ...] = (base.path, base.ident, parts, (info.st_dev, info.st_ino))
+    else:
+        key = (base, parts)
     if key in _start_cache:
         _start_cache.move_to_end(key)
         return _start_cache[key]
     if tail[1]:
         try:
-            head = _read(base, parts, LEAD_HEAD_BYTES, head=True)
+            head = (_read(base, parts, LEAD_HEAD_BYTES, head=True, dir_id=dir_id)
+                    if dir_id is not None else _read(base, parts, LEAD_HEAD_BYTES, head=True))
         except _Unreadable:
             return None
         if head is None:
@@ -376,16 +451,16 @@ def _session_start(base: str, parts: tuple[str, ...], tail: Read) -> int | None:
     return start
 
 
-def _windows(base: str, counts: dict[str, int]) -> dict[str, int]:
+def _windows(base: _PinnedRoot, counts: dict[str, int]) -> dict[str, int]:
     """{model id: max input tokens} from the newest catalog file; a catalog that cannot be read counts as unreadable."""
     try:
         listed = _list(base, ("cache", "model-catalog"))
         if listed is None:
             return {}
-        folder, names = listed
+        folder, dir_id, names = listed
         files = [n for n in names if n.endswith(".json") and not os.path.isdir(os.path.join(folder, n))]
         read = _read(base, ("cache", "model-catalog", max(files, key=lambda n: _mtime(os.path.join(folder, n)))),
-                     LEAD_CATALOG_MAX) if files else None
+                     LEAD_CATALOG_MAX, dir_id=dir_id) if files else None
     except _Unreadable:
         counts["unreadable"] += 1
         return {}

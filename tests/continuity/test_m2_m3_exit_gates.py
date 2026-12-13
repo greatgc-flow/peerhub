@@ -241,21 +241,25 @@ def test_deleting_every_derived_projection_and_rebuilding_from_records_is_logica
     assert logical() == before  # authoritative Records (and the immutable blobs) alone reproduce the state exactly
 
 
+M1_MODULES = frozenset({
+    "adapters", "ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger",
+    "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes",
+    "quota_types", "binary_resolution", "process_tree", "win_job", "run_worker", "run_launcher", "followup_delivery", "diag", "diag_quota", "diag_readiness", "diag_running", "pool_health", "schema_guard",
+    "quota_projection", "bridge_registry", "session_receipts", "ask_budgets", "delivery_projection_rebuild", "delivery_projections",
+    "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
+    "caller", "liveness", "lead_sessions", "lead_registry", "monitor_queries",
+    "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
+    "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy", "venv_base",
+})
+
+
 def test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1_modules():
     ext = REPO / "peerhub" / "extensions"
     modules = {p.stem for p in ext.glob("*.py") if p.stem != "__init__"}
     modules.update(p.parent.name for p in ext.glob("*/__init__.py"))
     assert set(M2_M3_MODULES) <= modules  # a renamed module must not silently escape the gate
-    m1 = {"adapters", "ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger",
-          "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes",
-          "quota_types", "binary_resolution", "process_tree", "win_job", "run_worker", "run_launcher", "followup_delivery", "diag", "diag_quota", "diag_readiness", "diag_running", "pool_health", "schema_guard",
-          "quota_projection", "bridge_registry", "session_receipts", "ask_budgets", "delivery_projection_rebuild", "delivery_projections",
-          "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
-          "caller", "liveness", "lead_sessions", "lead_registry", "monitor_queries",
-          "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
-          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy", "venv_base"}
-    assert not (m1 & set(M2_M3_MODULES))
+    assert not (M1_MODULES & set(M2_M3_MODULES))
     # every extension module is classified: nothing can quietly sit outside both the M1 set and the gated sets
-    classified = m1 | set(M2_M3_MODULES) | {"direction"}
+    classified = M1_MODULES | set(M2_M3_MODULES) | {"direction"}
     unclassified = modules - classified
     assert unclassified == set(), f"classify new extension modules as M1, M2 or M3 in this gate: {sorted(unclassified)}"
