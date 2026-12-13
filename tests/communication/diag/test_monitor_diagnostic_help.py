@@ -33,6 +33,7 @@ from peerhub.extensions import (
 from peerhub.extensions.bridge_ledger import BridgeLedger
 from peerhub.extensions.followup_queue import FollowupScope
 from tests.communication.diag.test_monitor_budget import actor, compact_payload, doc_payload, document
+from tests.communication.diag.test_monitor_g12_acceptance import Terminal
 from tests.communication.harness.core import CoreHarness
 
 pytestmark = [pytest.mark.integration, pytest.mark.diag]
@@ -564,9 +565,14 @@ def _validate_repair_reference(name: str, body: str) -> list[str]:
     if recheck_idx is None:
         violations.append(f"{name}: missing subsequent scoped recheck after every authorized repair")
 
-    # Uncertain-effect awareness.
-    if not any("uncertain" in s for s in lower_sentences):
-        violations.append(f"{name}: missing uncertain-effect requirement")
+    # Provider-effect / result uncertainty consequence (distinct from "uncertain scope" in the stop condition).
+    if not any(
+        "uncertain" in s
+        and "uncertain scope" not in s
+        and ("provider effects" in s or "result uncertain" in s)
+        for s in lower_sentences
+    ):
+        violations.append(f"{name}: missing provider-effect / result uncertainty consequence")
 
     # Ordering: reaper/stop/authority must precede the post-repair recheck.
     if recheck_idx is not None:
@@ -680,11 +686,25 @@ def test_a3_24_documentation_contract_and_per_reference_controls() -> None:
         doc_text,
         count=1,
     )
+    omit_uncertain_effects_recover = re.sub(
+        r"An\s+expired\s+deadline\s+leaves\s+possible\s+provider\s+effects\s+uncertain\s+and\s+holds\s+the\s+offset\.",
+        "",
+        doc_text,
+        count=1,
+    )
+    omit_uncertain_effects_alerts = re.sub(
+        r"When\s+exit\s+is\s+the\s+only\s+evidence\s+after\s+possible\s+invocation,\s+recovery\s+records\s+`processes_dead`\s+and\s+keeps\s+the\s+result\s+uncertain\.",
+        "",
+        doc_text,
+        count=1,
+    )
 
     variants = {
         "single_claim_isolation": doc_text + "\nNote: monitor repair guarantees single-claim isolation.\n",
         "omit_deadline_authority_recover_only": omit_deadline_auth_recover,
         "omit_deadline_authority_alerts_only": omit_deadline_auth_alerts,
+        "omit_uncertain_effects_recover_only": omit_uncertain_effects_recover,
+        "omit_uncertain_effects_alerts_only": omit_uncertain_effects_alerts,
         "omit_missing_tables_caveat": omit_missing_tables,
         "empty_running_clearance": doc_text + "\nNote: empty running output proves clearance.\n",
         "peer_equals_session": doc_text + "\nNote: --peer identifies the interrupted session.\n",
@@ -761,91 +781,6 @@ def test_a3_25_to_28_activation_branches() -> None:
     assert opened_head.fold == "open"
     closed_view.handle("enter")
     assert closed_view.pane == list(HELP_LINES)
-
-
-# ---------------------------------------------------------------------------
-# Minimal VT terminal cell emulator (for rows 29-34 real-cell verification)
-# ---------------------------------------------------------------------------
-
-_CSI_RE = re.compile(r"\x1b\[([?]?)([0-9;]*)([A-Za-z])")
-
-
-class _TerminalGrid:
-    """Decode FrameOutput VT output into exact width x height terminal cells."""
-
-    def __init__(self, width: int, height: int) -> None:
-        self.width = width
-        self.height = height
-        self.autowrap = True
-        self.alt_screen = False
-        self.cursor_row = 0
-        self.cursor_col = 0
-        self.cells: list[list[str]] = [[" "] * width for _ in range(height)]
-        self.spilled = False
-
-    def feed(self, stream: str) -> None:
-        idx = 0
-        n = len(stream)
-        while idx < n:
-            ch = stream[idx]
-            if ch == "\x1b":
-                m = _CSI_RE.match(stream, idx)
-                if m:
-                    priv, params_s, cmd = m.groups()
-                    params = [int(p) if p else 0 for p in params_s.split(";")] if params_s else []
-                    self._csi(priv, params, cmd)
-                    idx = m.end()
-                    continue
-                idx += 1
-                continue
-            if ch == "\r":
-                self.cursor_col = 0
-            elif ch == "\n":
-                self.cursor_row = min(self.height - 1, self.cursor_row + 1)
-                self.cursor_col = 0
-            else:
-                if self.cursor_col < self.width:
-                    self.cells[self.cursor_row][self.cursor_col] = ch
-                    self.cursor_col += 1
-                elif self.autowrap:
-                    self.spilled = True
-                    self.cursor_row = min(self.height - 1, self.cursor_row + 1)
-                    self.cursor_col = 0
-                    self.cells[self.cursor_row][self.cursor_col] = ch
-                    self.cursor_col += 1
-                else:
-                    # DECAWM off: characters past the right margin clip at the final cell, never spilling to next row.
-                    self.cells[self.cursor_row][self.width - 1] = ch
-            idx += 1
-
-    def _csi(self, priv: str, params: list[int], cmd: str) -> None:
-        if priv == "?":
-            code = params[0] if params else 0
-            if code == 1049:
-                self.alt_screen = (cmd == "h")
-            elif code == 7:
-                self.autowrap = (cmd == "h")
-            return
-        if cmd == "H":
-            row = (params[0] if len(params) >= 1 and params[0] else 1) - 1
-            col = (params[1] if len(params) >= 2 and params[1] else 1) - 1
-            self.cursor_row = max(0, min(self.height - 1, row))
-            self.cursor_col = max(0, min(self.width - 1, col))
-        elif cmd == "J":
-            mode = params[0] if params else 0
-            if mode == 2:
-                self.cells = [[" "] * self.width for _ in range(self.height)]
-            elif mode == 0:
-                for c in range(self.cursor_col, self.width):
-                    self.cells[self.cursor_row][c] = " "
-                for r in range(self.cursor_row + 1, self.height):
-                    self.cells[r] = [" "] * self.width
-        elif cmd == "K":
-            for c in range(self.cursor_col, self.width):
-                self.cells[self.cursor_row][c] = " "
-
-    def rows(self) -> list[str]:
-        return ["".join(row).rstrip(" ") for row in self.cells]
 
 
 # ---------------------------------------------------------------------------
@@ -1092,12 +1027,29 @@ def test_a3_input_resize_removed_focus_and_write_error(monkeypatch: pytest.Monke
 # Cases 31-34: Real FrameOutput + terminal cell verification at widths 29, 30, 32, 80
 # ---------------------------------------------------------------------------
 
+def test_a3_terminal_decoder_clamps_exact_width_before_erase_to_end() -> None:
+    """Control: a 30-char line + ESC[K at width 30 with DECAWM off clamps the cursor and erases the 30th cell."""
+    line = "Verify original DB and stream."
+    assert len(line) == 30
+    term = Terminal(30, 5)
+    term.feed(f"\x1b[?1049h{_console.NO_AUTOWRAP}\x1b[1;1H{line}\x1b[K")
+    assert term.wrap is False
+    assert term.screen.x == 29
+    assert term.visible()[0] == "Verify original DB and stream"
+    assert term.visible()[0] != line
+
+
 @pytest.mark.parametrize("width", [29, 30, 32, 80])
 def test_a3_31_to_34_help_widths_real_terminal_cells(
     monkeypatch: pytest.MonkeyPatch,
     width: int,
 ) -> None:
     height = 5  # 4 body rows + 1 footer row
+
+    # Direct HELP_LINES command scan: no executable command anywhere, even beyond narrow right margins.
+    for raw_line in HELP_LINES:
+        for pat in EXECUTABLE_PATTERNS:
+            assert not pat.search(raw_line), f"executable example {pat.pattern!r} in raw HELP_LINES {raw_line!r}"
 
     class _TTYBuffer(io.StringIO):
         def isatty(self) -> bool:
@@ -1111,7 +1063,7 @@ def test_a3_31_to_34_help_widths_real_terminal_cells(
     monkeypatch.setattr(_console, "_restore_console_mode", lambda _m: None)
     monkeypatch.setattr("shutil.get_terminal_size", lambda fallback=(100, 24): os.terminal_size((width, height)))
 
-    grid = _TerminalGrid(width, height)
+    term = Terminal(width, height)
     output = _console.FrameOutput(interactive=True, anchor_rows=True, alternate=True)
     assert output.live is True
 
@@ -1125,42 +1077,53 @@ def test_a3_31_to_34_help_widths_real_terminal_cells(
         output.write(view.paint())
         chunk = tty.getvalue()[cursor_pos:]
         cursor_pos = len(tty.getvalue())
-        grid.feed(chunk)
-        assert grid.autowrap is False
-        assert grid.spilled is False
-        for row_text in grid.rows()[:view.body]:
-            if row_text not in observed_body_rows:
-                observed_body_rows.append(row_text)
+        term.feed(chunk)
+        assert term.alternate is not None
+        assert term.wrap is False
+        # Verify anchored rows with no spill into neighboring rows.
+        visible = term.visible()
+        for row_idx in range(view.body):
+            pane_line = view.pane[view.pane_top + row_idx] if view.pane is not None and view.pane_top + row_idx < len(view.pane) else ""
+            if len(pane_line) < width:
+                assert visible[row_idx] == pane_line
+            else:
+                # At width <= len(pane_line), cursor clamps at width-1 so ESC[K erases the final cell.
+                assert visible[row_idx] == pane_line[:width - 1].rstrip(" ")
+            if visible[row_idx] not in observed_body_rows:
+                observed_body_rows.append(visible[row_idx])
         before = view.pane_top
         view.handle("down")
         if view.pane_top == before:
             break
 
     output.close()
-    grid.feed(tty.getvalue()[cursor_pos:])
-    assert grid.alt_screen is False
-    assert grid.autowrap is True
+    term.feed(tty.getvalue()[cursor_pos:])
+    assert term.alternate is None
+    assert term.wrap is True
 
-    # No executable text anywhere in the reconstructed terminal cells at any width (even after clipping at 29/30).
+    # Also scan every reconstructed terminal cell row at every width for executable text.
     for row_text in observed_body_rows:
         for pat in EXECUTABLE_PATTERNS:
             assert not pat.search(row_text), f"executable text {pat.pattern!r} in cell row {row_text!r} at width {width}"
 
     if width in (32, 80):
-        # Complete guidance fits verbatim in reconstructed terminal cells with >= 1 free right-margin column.
+        # Complete guidance fits verbatim in reconstructed terminal cells at 32 and 80 columns.
         for expected in EXPECTED_DIAGNOSTIC_HELP:
             assert expected in observed_body_rows, (width, expected, observed_body_rows)
             assert len(expected) <= width - 1
     elif width == 30:
-        # 30-char line occupies all 30 columns (clipped to 30 cells, no wrap spill).
-        for expected in EXPECTED_DIAGNOSTIC_HELP:
-            assert expected in observed_body_rows
-    elif width == 29:
-        # At 29 columns, the 30-char line clips at column 29 without spilling into row+1 or becoming executable.
+        # At exact width 30, ESC[K erases the 30th cell of the 30-char line; <=29-char lines stay intact.
         assert "Verify original DB and stream." not in observed_body_rows
-        assert any(row.startswith("Verify original DB and strea") and len(row) == 29 for row in observed_body_rows)
+        assert "Verify original DB and stream" in observed_body_rows
         for expected in EXPECTED_DIAGNOSTIC_HELP:
-            if len(expected) <= 29:
+            if len(expected) < 30:
+                assert expected in observed_body_rows
+    elif width == 29:
+        # At width 29, the 30-char line clips to 28 cells after ESC[K without spilling or becoming executable.
+        assert "Verify original DB and stream." not in observed_body_rows
+        assert "Verify original DB and strea" in observed_body_rows
+        for expected in EXPECTED_DIAGNOSTIC_HELP:
+            if len(expected) < 29:
                 assert expected in observed_body_rows
 
 
