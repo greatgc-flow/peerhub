@@ -608,7 +608,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not json_output and (checkpoint if compact else not (summary and checkpoint)):
+        if not args.json and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
     def show_output(text: str) -> None:
@@ -667,6 +667,11 @@ def run_ask(args: argparse.Namespace) -> int:
                 if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].read_only_add_dir_error):
                     raise
         spec = SPECS.get(kind) if kind else None
+        if kind == "cx" and args.task_class in ("implement", "review"):
+            from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
+            if (venv_issue := base_interpreter_issue(workspace)) is not None:
+                warning = "WARNING " + format_issue(venv_issue)
+                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
         if readonly_roots and spec is not None and (message := spec.read_only_add_dir_error):
             report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
                              action=message, provider_kind=kind)
@@ -829,6 +834,8 @@ def run_ask(args: argparse.Namespace) -> int:
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
+    if args.json and getattr(args, "ask_stderr", ""):
+        result["stderr"] = "\n".join(filter(None, (result.get("stderr", ""), args.ask_stderr)))
     action_hint = render_hold_receipt(result)
     if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
         result["next_action"] = "resume_report_only"
@@ -858,7 +865,7 @@ def run_ask(args: argparse.Namespace) -> int:
             final["status"] = "response_output_failed"
         _print_final_result(final)
     elif args.json:
-        result.update(facts, stderr=getattr(args, "ask_stderr", ""))
+        result.update(facts, stderr="\n".join(filter(None, (getattr(args, "ask_stderr", ""), result.get("stderr", "")))))
         print(json.dumps(result, indent=2, ensure_ascii=True))
     elif summary:
         _print_ask_result(args, result, facts, rc, metrics=metrics)

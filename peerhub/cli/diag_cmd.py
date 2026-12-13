@@ -318,6 +318,14 @@ def _instruction_section(args: argparse.Namespace) -> tuple[dict[str, object], s
     return {"instruction_files": report}, format_instructions(report) if not args.json else ""
 
 
+def _venv_section(workspace: str | Path) -> dict[str, Any] | None:
+    from peerhub.extensions.venv_base import base_interpreter_issue
+
+    issue = base_interpreter_issue(workspace)
+    return {**issue, "remediation": "grant read+execute to the sandbox identity and Users on the interpreter directory, "
+            "or recreate the venv from a readable interpreter"} if issue else None
+
+
 def _plan_frame(db: str, groups: list[str], *, read_at: float, observation_db: str | None,
                 load: dict[str, Any] | None, store: dict[str, str]) -> dict[str, Any]:
     from peerhub.cli.monitor import _lead_reader, monitor_json_payload  # pyright: ignore[reportPrivateUsage]
@@ -412,6 +420,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         instructions, formatted = _instruction_section(args)
         emit(instructions, True) if args.json else print(formatted)
         return 0
+    venv_issue = _venv_section(args.workspace or Path.cwd()) if args.action is None and not args.plan else None
+    if venv_issue is not None and not args.json:
+        print(f"WARNING {venv_issue['class']}: {venv_issue['path']}; {venv_issue['remediation']}", file=sys.stderr)
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -545,8 +556,12 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
             data["streams"] = _stream_summary(data)
+            if venv_issue is not None:
+                data["venv"] = venv_issue
             if brief_json:
                 fields = {key: data[key] for key in ("schema_version", "status", "read_at", "snapshot", "error", "streams")}
+                if venv_issue is not None:
+                    fields["error"] = {"class": venv_issue["class"], "path": venv_issue["path"]}
                 fields["sections"] = {name: section.status for name, section in rep.sections.items()}
                 print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
             else:
@@ -556,6 +571,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         else:
             print(render_view(rep, width=FrameOutput.width(), store_path=store["path"],
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
+            if venv_issue is not None:
+                print(f"WARNING {venv_issue['class']}: {venv_issue['path']}; {venv_issue['remediation']}", file=sys.stderr)
             print(_instruction_section(args)[1], flush=True)
         return (5 if not Path(args.db).is_file() else 6 if rep.error and rep.error.startswith("SchemaVersionError")
                 else 0 if rep.status == "OK" else 4)
