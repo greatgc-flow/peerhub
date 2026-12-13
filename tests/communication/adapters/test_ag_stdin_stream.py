@@ -37,12 +37,14 @@ CID = "vendor-session-sentinel-DO-NOT-PERSIST"
 QUOTA_LINE = Q_STDERR.splitlines()[0]  # error: Individual quota reached. ... Resets in 20h9m47s.
 QUOTA = {"reason": "quota_exhausted", "reset_time": "20h9m47s"}
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
+REAL_WRITABLE_GUARD = ag.require_writable_stream  # captured before the communication conftest lifts it
 UNICODE = "漢字 😀 שלום é  |  a\r\nb\rc\x00 end"
 
 
 @pytest.fixture(autouse=True)
 def _real_detection(monkeypatch):
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
+    monkeypatch.setattr(ag, "require_writable_stream", REAL_WRITABLE_GUARD)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
 
 
@@ -489,10 +491,22 @@ def test_07a_env_argv_forces_argv_without_probe(kit):
                                            "ag_cli_version": None}
     with pytest.raises(PrespawnError, match="inline limit"):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
-    assert _drain(target, "short prompt")[-1][0] == "terminal"
-    (launch,) = _lines(kit.launch_log)
-    assert launch["argv"][:4] == ["-p", _ag_brief("short prompt", launch["argv"][1]), "--output-format", "json"]
-    assert kit.probes == []
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review"):
+        _drain(target, "short prompt")
+    assert kit.launches == 0 and kit.probes == []
+
+
+def test_07d_writable_discovery_timeout_fallback_refuses_before_spawn(kit, monkeypatch):
+    """#1048: writable asks refuse argv even when selected automatically by discovery-timeout fallback."""
+    real_probe = common.probe_cli
+    monkeypatch.setattr(common, "probe_cli", lambda b, args, **kw: real_probe(b, args, **{
+        **kw, "timeout_s": 1.0 if args[0] == "--help" else kw["timeout_s"]}))
+    target = kit.target(env={"FAKE_PROBE_HANG": "--help"})
+    assert target.execution_metadata() == {"launch_options": [], "ag_transport": "argv",
+                                           "ag_transport_source": "timeout_fallback", "ag_cli_version": "9.8.7"}
+    with pytest.raises(PrespawnError, match="Writable ag needs the stream-json transport to verify toolPermission=request-review"):
+        _drain(target, "hello")
+    assert kit.launches == 0
 
 
 @pytest.mark.parametrize("value", ["stream", "ARGV", " x"])
@@ -666,10 +680,13 @@ def test_11_short_parent_write_next_to_a_valid_success_stream(kit, bridge_h, mon
     assert kit.launches == 1
 
 
-@pytest.mark.parametrize("stdout,reason", [("", "no_output"), (_nd(_events()[:1]), "missing_result")])
-def test_12_eof_without_result_exit_0_is_uncertain(kit, bridge_h, stdout, reason):
+@pytest.mark.parametrize("stdout,expected_error", [
+    ("", "ag writable toolPermission not verified (missing, expected request-review); prompt not sent (exit 0); stderr: "),
+    (_nd(_events()[:1]), "ag stream incomplete (missing_result) (exit 0); stderr: "),
+], ids=["no_output", "missing_result"])
+def test_12_eof_without_result_exit_0_is_uncertain(kit, bridge_h, stdout, expected_error):
     result = _cycle(bridge_h, kit.replay(stdout))
-    assert (result.status, _error(result)) == ("uncertain", f"ag stream incomplete ({reason}) (exit 0); stderr: ")
+    assert (result.status, _error(result)) == ("uncertain", expected_error)
 
 
 def test_13_interrupted_is_uncertain_without_provider_limit(kit, bridge_h):
@@ -1260,8 +1277,8 @@ def test_d_g_an_unfinished_known_step_with_success_is_delivered(kit, bridge_h):
     assert _cycle(bridge_h, kit.replay(stream)).status == "delivered"
 
 
-@pytest.mark.parametrize("extra", [{"event": "future_event", "payload": {"secret": "sentinel"}}, _events()[0]],
-                         ids=["unknown_event_type", "second_init_same_id"])
+@pytest.mark.parametrize("extra", [{"event": "future_event", "payload": {"secret": "sentinel"}}],
+                         ids=["unknown_event_type"])
 def test_d_i_unknown_top_level_event_is_delivered_with_unknown_usage(kit, bridge_h, extra):
     # Decision D1 judges only the framing and the terminal; the validator's `unknown_event` is telemetry only (D3).
     stream = _with_steps(extra)
@@ -1390,6 +1407,7 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
     env = kit.replay_env(stdout)
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the replay fake is not a probed agy
     monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)  # argv fakes cannot show toolPermission
+    monkeypatch.setattr(ag, "require_writable_stream", lambda *_: None)  # argv fakes cannot show toolPermission
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
     return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",
@@ -1446,7 +1464,7 @@ def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage():
     assert observed["usage"]["input_tokens"] == 9044
 
 
-@TRANSPORTS
+@pytest.mark.parametrize("stream", [True], ids=["stream"])  # writable argv is refused before spawn (#1048)
 @pytest.mark.parametrize(("answer", "scratch_available"), [("", True), ("continued answer", True), ("", False)])
 def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, stream, answer, scratch_available):
     denied = _command_denial_events("gh issue view 1")
@@ -1690,12 +1708,16 @@ def test_ag_argv_with_a_max_prompt_fits_the_windows_command_line(writable):
     assert len(subprocess.list2cmdline(argv)) < 32_767 - 256
 
 
+@pytest.mark.parametrize("session", [None, "c1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize("writable", [False, True], ids=["read_only", "writable"])
 @pytest.mark.parametrize("mode", ["always-proceed", "none", "request-review"])
-def test_read_only_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, mode):
-    """#1043: agy prints init before it reads stdin, so a read-only prompt waits for the pinned mode; a wrong or
+def test_prompt_is_sent_only_after_the_pinned_init(kit, monkeypatch, writable, session, mode):
+    """#1043/#1048: agy prints init before it reads stdin, so prompts wait for the pinned mode; a wrong or
     missing mode means the prompt (and any tool call it could cause) is never sent."""
     monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
-    target = kit.target(writable=False, env={"FAKE_AG_PERMISSION_MODE": mode})
+    target = kit.target(writable=writable, env={"FAKE_AG_PERMISSION_MODE": mode})
+    if session is not None:
+        assert target.resume_session("ext-1", vendor_session_id=session) == "ok"
     if mode == "request-review":
         _drain(target, "hello")
         assert [line["message"]["message"]["content"] for line in _lines(kit.msgs) if "message" in line][-1].endswith("hello")
