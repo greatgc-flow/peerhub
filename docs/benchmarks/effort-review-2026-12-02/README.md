@@ -105,7 +105,7 @@ and a reply format that announced the categories. Stage 2 therefore uses:
 - **Tasks**: new multi-file packages (3-6 files, 600-1,500 lines) with documented behaviour, 5-8 defects each, at
   least 60% non-local (cross-function, stateful, concurrency, security, resource, error path), 3-5 decoys. Each defect
   has a test that fails as shipped and passes with its minimal reference fix; each decoy has a passing test. Packages,
-  key and fixes live in a private repository (contamination); this folder keeps only the method, the tools and
+  key and fixes are kept in an offline private archive (contamination); this folder keeps only the method, the tools and
   aggregated results.
 - **Prompt**: no defect count and no categories; findings as `FINDING <file>:<line> <sentence>`.
 - **Grading**: location window first, then a semantic judge from a family not under test; one defect matched by

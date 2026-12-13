@@ -1,4 +1,4 @@
-"""Stage-2 runner and grader. Tasks and keys live in a private repository (never here).
+"""Stage-2 runner and grader. Tasks and keys are kept in an offline private archive (never here).
 
   python stage2.py run   TASKS_DIR OUT_DIR SETTINGS RUNS WORKERS PACKAGES   (comma lists; SETTINGS ids below)
   python stage2.py grade TASKS_DIR OUT_DIR
