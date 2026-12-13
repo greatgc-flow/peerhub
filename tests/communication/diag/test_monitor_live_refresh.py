@@ -1018,7 +1018,11 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1")
     if case != "missing":
         monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
-    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda workspace, _: [{"profile": "cc.selected"}]
+                        if Path(workspace) == db.parents[1] else [{"profile": "cc.foreign"}])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda fingerprints: "excluded (workspace policy): ag"
+                        if any(layer == "workspace" and Path(p) == Path.cwd() / ".peerhub/config/models.toml"
+                               for layer, p, *_ in fingerprints) else "wrong-workspace-policy")
     clock = SimpleNamespace(now=0)
     frames = []
     prepared = []
@@ -1182,6 +1186,9 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
             assert any("Warning: cx probe_timeout" in frame for tick, frame in frames if tick < rejected_at)
             acceptance.require("refresh_warnings" not in prepared[-1] and "Warning: cx probe_timeout" not in frames[-1][1],
                                "suppress_warning", "historical failed-job warning survived the rejected read")
+        assert prepared[-1]["store_selection"] == {"path": str(db), "source": "explicit"}
+        assert prepared[-1]["configured_profiles"] == [{"profile": "cc.selected"}]
+        assert prepared[-1]["_dispatch_policy"] == "excluded (workspace policy): ag"
         assert prepared[-1]["_usable_rows"] == []
         assert {"refresh_warnings", "_refresh_outcomes", "_live_refresh", "refresh_state"}.isdisjoint(prepared[-1])
 
@@ -1240,8 +1247,9 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
+    quota_reads = []
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: (
-        [_reading("cc", "C-7D", age - 1 + clock.now)] if warm else []))
+        quota_reads.append(clock.now) or ([_reading("cc", "C-7D", age - 1 + clock.now)] if warm else [])))
     monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
     args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=0, interval=1,
                               peers=list(required), no_probe=False, sys_dir=None, allow_agy_token_use=False)
@@ -1250,6 +1258,7 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     expected = ([(0, ("cx",))] if warm else []) + ([] if reject else [(deadline, due)])
     acceptance.require(launches == expected, "scheduler_guard", f"unexpected refresh launches {launches!r}")
     assert cancelled == ([] if reject else [due])
+    assert quota_reads == ([0] if warm else []) + ([] if reject else [deadline])
 
 
 def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys):
@@ -1340,22 +1349,30 @@ def _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case)
     terminal = acceptance.TerminalCapture((100, 12))
     terminal.install(monkeypatch)
 
-    def replace_history(generation, prefix):
+    generation_batch = 0
+
+    def append_history(generation, prefix):
+        nonlocal generation_batch
         (root / "workspace.generation").write_text(generation, encoding="utf-8", newline="\n")
-        sessions = [(f"{prefix}-{n}", f"external-{prefix}-{n}", n, now - (10 if n < 200 else 4000))
+        # Use descending positive offsets so the latest batch leads the ASC (stream_id, peer_id, session_generation)
+        # sample for activity+context while every row keeps a globally unique session_generation.
+        offset = (3 - generation_batch) * 1000
+        generation_batch += 1
+        sessions = [(f"{prefix}-{n}", f"external-{prefix}-{n}", offset + n, now - (10 if n < 200 else 4000))
                     for n in (*range(1, 121), *range(200, 230))]
         with harness.cs.transaction() as conn:
-            # Replace synthetic history at a paused boundary while keeping the physical store fixed.
-            conn.execute("DROP TRIGGER IF EXISTS bridge_history_no_delete")
-            conn.execute("DELETE FROM bridge_session_history")
             conn.executemany(
                 "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
                 "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
                 "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,'ACTIVE',?,?,?)",
                 [(*row, row[-1] - 1, generation) for row in sessions])
+            triggers = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+            assert {"bridge_history_identity_immutable", "bridge_history_no_delete",
+                    "bridge_history_no_replace"} <= triggers
+            assert conn.execute("SELECT COUNT(*) FROM bridge_session_history").fetchone()[0] == generation_batch * 150
         assert (db.stat().st_dev, db.stat().st_ino) == (stat.st_dev, stat.st_ino)
 
-    replace_history("g1", "initial")
+    append_history("g1", "initial")
 
     def read(path, groups, **options):
         assert Path(path) == db
@@ -1416,9 +1433,10 @@ def _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case)
             if tick == 2 and case == "read-failure":
                 assert pages["actors"] == [] and "total" not in pages
             else:
-                prefix = ("initial", "second", "third")[tick] if case == "generation" else "initial"
-                assert pages["source"] == scope_sources[tick] and pages["total"] == 30
-                assert {actor["handle"] for actor in pages["actors"]} == {f"{prefix}-{n}" for n in range(200, 230)}
+                prefixes = (("initial",), ("second",), ("initial", "third"))[tick] if case == "generation" else ("initial",)
+                expected_handles = {f"{prefix}-{n}" for prefix in prefixes for n in range(200, 230)}
+                assert pages["source"] == scope_sources[tick] and pages["total"] == len(expected_handles)
+                assert {actor["handle"] for actor in pages["actors"]} == expected_handles
             if case != "rejected":
                 _focus_watch_row(view, "head:retained")
                 view.handle("left")
@@ -1439,7 +1457,7 @@ def _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case)
             raise KeyboardInterrupt
         elif case == "generation":
             generation, prefix = (("g2", "second"), ("g1", "third"))[tick]
-            replace_history(generation, prefix)
+            append_history(generation, prefix)
         tick += 1
         return []
 

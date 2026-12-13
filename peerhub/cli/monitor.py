@@ -206,7 +206,7 @@ def _schema_rejected(payload: dict[str, Any]) -> bool:
 
 
 def _schema_rejection_report(payload: dict[str, Any]) -> str:
-    from peerhub.cli.store_select import env_override_note
+    from peerhub.cli.store_select import env_override_note, escape_controls
 
     selection = payload["store_selection"]
     path = str(Path(selection["path"]).resolve())
@@ -215,8 +215,7 @@ def _schema_rejection_report(payload: dict[str, Any]) -> str:
              f"Selected database ({source}): {path}", payload.get("_schema_failure", ""),
              env_override_note(path, source)]
     # Keep path whitespace verbatim, including repeated spaces, without letting any value send terminal controls.
-    return "\n".join("".join(char if char.isprintable() else ascii(char)[1:-1] for char in line)
-                     for line in lines if line)
+    return "\n".join(escape_controls(line) for line in lines if line)
 
 
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
@@ -638,7 +637,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     if report_missing_store(args.db, json_output=False, selected=is_explicit, source=db_source):
                         return 5
                     payload = read_frame()
-                    if collect:
+                    if collect and not _schema_rejected(payload):
                         readings = read_quota_readings(args.db)
                         schedule.update(readings, monotonic())
                     if next_activity != math.inf:

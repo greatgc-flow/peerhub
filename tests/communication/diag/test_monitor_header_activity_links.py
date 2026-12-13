@@ -103,6 +103,23 @@ def test_snapshot_schema_rejection(monkeypatch, capsys, mode):
             assert r"supported 4\x1b[2J\n\u202e" in err
 
 
+def test_schema_rejection_report_escapes_path_controls_preserving_raw_identity(monkeypatch, tmp_path):
+    selected = str(tmp_path / "sel  \x1b[2J\u202e" / "core.db")
+    other = str(tmp_path / "env  \r\n\x1b[31m" / "core.db")
+    payload = {"store_selection": {"path": selected, "source": "explicit"}, "_schema_failure": "future"}
+    monkeypatch.setenv("PEERHUB_DB", selected)
+    same = monitor._schema_rejection_report(payload)
+    assert "\x1b" not in same and "\u202e" not in same and "PEERHUB_DB" not in same
+    assert r"sel  \x1b[2J\u202e" in same
+    assert payload["store_selection"]["path"] == selected
+
+    monkeypatch.setenv("PEERHUB_DB", other)
+    diff = monitor._schema_rejection_report(payload)
+    assert "\x1b" not in diff and "\r" not in diff and "\u202e" not in diff
+    assert r"sel  \x1b[2J\u202e" in diff and r"env  \r\n\x1b[31m" in diff
+    assert "PEERHUB_DB points to" in diff
+
+
 def test_snapshot_rejects_changed_schema_with_a_warm_usable_cache(tmp_path, monkeypatch, capsys):
     import sqlite3
     from contextlib import closing

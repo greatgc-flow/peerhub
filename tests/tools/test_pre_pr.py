@@ -166,3 +166,24 @@ def test_incomplete_sandbox_run_requires_host_completion(
     assert "Host completion required" in output
     assert ci_local.main(args) == 0
     assert seen == [*expected, *expected, "focused-tests"]
+
+
+def test_pre_pr_records_generator_and_host_gate_durations_separately(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    use_paths(monkeypatch, "peerhub/cli/app.py")
+    clock = [0.0]
+
+    def run(_root: Path, check: ci_local.PrePRCheck) -> int:
+        clock[0] += 1.5 if check.outputs else 0.25
+        return 0
+
+    monkeypatch.setattr(ci_local, "run_pre_pr_check", run)
+    monkeypatch.setattr(ci_local.time, "monotonic", lambda: clock[0])
+    checks = ci_local.pre_pr_checks(ci_local.ROOT, {"peerhub/cli/app.py"}, [])
+    expected_gen = 1.5 * sum(bool(c.outputs) for c in checks)
+    expected_gate = 0.25 * sum(not c.outputs for c in checks)
+    assert expected_gen > 0 and expected_gate > 0
+    assert ci_local.main(["pre-pr", "--base", "origin/main"]) == 0
+    output = capsys.readouterr().out
+    assert f"Durations: generators {expected_gen:.2f}s, host-gates {expected_gate:.2f}s" in output

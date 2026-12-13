@@ -60,6 +60,11 @@ def report_missing_store(
 
 
 
+def escape_controls(text: str) -> str:
+    """Escape non-printable control characters while keeping printable whitespace verbatim."""
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+
+
 def env_override_note(path: str, source: str | None, *, env: Mapping[str, str] | None = None,
                       cwd: Path | None = None) -> str:
     """One line naming both stores when an explicit --db overrides a PEERHUB_DB that points elsewhere (#338)."""
@@ -70,7 +75,7 @@ def env_override_note(path: str, source: str | None, *, env: Mapping[str, str] |
     other = ((cwd or Path.cwd()).resolve() / raw).resolve()
     if os.path.normcase(str(other)) == os.path.normcase(str(Path(path).resolve())):
         return ""
-    return f"note: reading --db {path}; PEERHUB_DB points to {other} (ignored)"
+    return f"note: reading --db {escape_controls(path)}; PEERHUB_DB points to {escape_controls(str(other))} (ignored)"
 
 
 @dataclass(frozen=True)
