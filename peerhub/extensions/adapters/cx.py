@@ -73,7 +73,7 @@ def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, e
 
 class CxSpec(ProviderSpec):
     supports_web = True
-    _base_brief_tools = (
+    brief_tools = (
         "Read workspace files and run the read/test commands authorized for this ask. "
         "Use git status and the named python -m pytest node within the workspace. "
         "Run python -m pyright only when granted. "
@@ -81,11 +81,6 @@ class CxSpec(ProviderSpec):
         "Use web tools when the ask grants them. Report any unavailable operation. "
         "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
     )
-    read_only_add_dir_error = (
-        "Codex --add-dir grants writable roots. For read-only cx, remove --add-dir and use --workspace DIR "
-        "with all review inputs in that workspace. For multiple roots, use a read-only cc or ag ask."
-    )
-    brief_tools = f"{_base_brief_tools} {read_only_add_dir_error}"
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
     checks_venv_base = True
@@ -115,9 +110,6 @@ class CxSpec(ProviderSpec):
     )
     reset_credit_rule = ("Codex reset credit: a used credit restarts the window at use; "
                          "next reset = use time + window length (X-7D, 2026-12-01 capture, #546).")
-
-    def brief_tools_for(self, *, writable: bool) -> str | None:
-        return self._base_brief_tools if writable else self.brief_tools
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
         payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0] if stdout.strip() else {}
@@ -216,7 +208,7 @@ class CxSpec(ProviderSpec):
             a += ["-m", model]
         if effort:
             a += ["-c", f"model_reasoning_effort={effort}"]
-        if add_dirs:
+        if writable and add_dirs:
             if vendor_session_id is not None:
                 a += ["-c", "sandbox_workspace_write.writable_roots=" + _toml_list(add_dirs)]
             else:

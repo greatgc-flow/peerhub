@@ -208,6 +208,9 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   Opening the network for `gh` alone is not possible with the sandbox's all-or-nothing `network_access`.
   A lane that must also write outside its workspace (a scratch folder next to the repository) uses
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
+  Without `--writable`, `--add-dir` names read-only inputs covered by workspace verification.
+  On Windows, the lead can explicitly grant the Codex group and built-in Users inheritable read and execute access
+  on an interpreter directory using `peerhub sandbox grant-read DIR`. The command prints a receipt for that ACL change.
   For pytest scratch in the unelevated Windows sandbox, follow the
   [cx scratch workflow](adapters/cx.md#windows-sandbox-workflow).
 - **Execpolicy rules:** cx asks (`exec` and `exec resume`), `model_ping` and `cli_option_probe` pass `--ignore-rules`, so user and

@@ -12,7 +12,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
 from peerhub.cli import (
     account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, followup_cmd, observation_cmd, profile_cmd, run_cmd, session_cmd,
-    store_cmd,
+    sandbox_cmd, store_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
@@ -60,6 +60,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     register_monitor_parser(subparsers)
     diag_cmd.register_diag_parser(subparsers)
     store_cmd.register_store_parser(subparsers)
+    sandbox_cmd.register_sandbox_parser(subparsers)
     register_update_parser(subparsers)
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
@@ -117,6 +118,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return diag_cmd.run_diag(args, parser)
         case "store":
             return store_cmd.run_store(args)
+        case "sandbox":
+            return sandbox_cmd.run_sandbox(args)
         case "update":
             return run_update(args)
         case "explain":
@@ -235,7 +238,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             validate_update_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
-        if args.subcommand != "review" and (explicit_db or args.db) and not getattr(args, "update_check", False):
+        if args.subcommand not in {"review", "sandbox"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
             _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"

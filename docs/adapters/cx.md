@@ -106,6 +106,20 @@ only the sandbox identity may not satisfy the restricted token. Alternatively,
 recreate the venv from an interpreter readable by the sandbox. The warning
 does not block the ask.
 
+On Windows, run `peerhub sandbox grant-read DIR --json` from the lead shell to
+apply the grant to the specific absolute interpreter directory. It adds
+inheritable read and execute access for the local `CodexSandboxUsers` group and
+built-in `Users`. The group must already exist. Use the command only for a
+directory whose contents can be read by local users. Existing deny entries and
+descendants with protected ACLs can still prevent access. Keep the JSON output
+as the grant receipt. It records the path and ACEs after `icacls` succeeds.
+
+For a read-only cx ask, repeat `--add-dir DIR` to name additional input
+directories in the brief. PeerHub includes them in the before-and-after
+filesystem check, records them with the ask and keeps the Codex sandbox in
+read-only mode. Reads use the access already available to the sandbox, including
+the Windows ACLs on those paths.
+
 In a linked Git worktree, run `git rev-parse --path-format=absolute --git-path index.lock`
 to locate the lock. It normally lives in the main repository at
 `.git/worktrees/<name>/index.lock`. When that path is outside the writable

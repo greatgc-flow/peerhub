@@ -454,7 +454,7 @@ def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
 
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
-    """A Git inventory scope resolved for one baseline and its exit comparison."""
+    """A filesystem inventory scope resolved for one baseline and its exit comparison."""
 
     paths: tuple[tuple[str, Path], ...]
     pack_dirs: frozenset[Path] = frozenset()
@@ -464,11 +464,19 @@ class ReadOnlyWorkspace:
     git_dirs: frozenset[Path] = frozenset()
 
     @classmethod
-    def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
+    def discover(cls, workspace: str | Path, *, allow_plain_directory: bool = False) -> ReadOnlyWorkspace | None:
         ws = Path(workspace).resolve(strict=True)
         roots = read_only_git_roots(ws)
         if roots is None:
-            return None
+            if not allow_plain_directory or _local_workspace(str(ws)) is None or not ws.is_dir():
+                return None
+            for parent in (ws, *ws.parents):
+                try:
+                    (parent / ".git").lstat()
+                except FileNotFoundError:
+                    continue
+                return None  # A failed Git inventory must not fall back to a directory snapshot.
+            return cls((("", ws),))
         root, git_dir, common_dir = roots
         head_chain = _head_ref_chain(ws, git_dir, common_dir)
         if head_chain is None or not ws.is_relative_to(root):

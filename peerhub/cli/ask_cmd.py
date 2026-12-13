@@ -65,7 +65,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default %(default)s)")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
-                            help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")
+                            help="add an existing workspace directory (repeatable; cc, cx or ag)")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--usage-phase", choices=ASK_USAGE_PHASES,
@@ -654,26 +654,16 @@ def run_ask(args: argparse.Namespace) -> int:
             batch_timeouts = decode_batch_timeouts(payload, scope, args.task_class)
         from peerhub.extensions.adapters.registry import SPECS
 
-        readonly_roots = bool(args.add_dir and not args.writable)
         kind = None
         if args.profile or args.role_file or args.add_dir:
-            try:
-                kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run, require_read=readonly_roots)
-            except sqlite3.DatabaseError:
-                # A qualified profile can establish a denial while the registry is unavailable.
-                kind, separator, profile_name = (args.profile or "").partition(".")
-                if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].read_only_add_dir_error):
-                    raise
+            kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run,
+                                     require_read=bool(args.add_dir and not args.writable))
         spec = SPECS.get(kind) if kind else None
         if spec is not None and spec.checks_venv_base and args.task_class in ("implement", "review"):
             from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
             if (venv_issue := base_interpreter_issue(workspace)) is not None:
                 warning = "WARNING " + format_issue(venv_issue)
                 args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
-        if readonly_roots and spec is not None and (message := spec.read_only_add_dir_error):
-            report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
-                             action=message, provider_kind=kind)
-            return INVALID_ARGUMENTS_EXIT
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
 
