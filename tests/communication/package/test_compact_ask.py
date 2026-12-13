@@ -1020,3 +1020,34 @@ def test_read_only_store_guard_checks_scratch_overlap(tmp_path: Path, root_kind:
     with pytest.raises(ReadOnlyWorkspaceStoreError):
         ask_module.ask(db, "cc", "brief", workspace=workspace, add_dirs=add_dirs)
     assert not db.exists()
+
+
+def test_read_only_store_guard_refuses_quota_lock_symlink(tmp_path: Path) -> None:
+    from peerhub.core.workspace import quota_refresh_lock_path
+    from peerhub.extensions.runtime_contract import ReadOnlyWorkspaceStoreError
+
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    target = repo / "protected.txt"
+    target.write_bytes(b"preserve this file\n")
+    db = tmp_path / "store" / "core.db"
+    lock = quota_refresh_lock_path(db)
+    lock.parent.mkdir(parents=True)
+    try:
+        lock.symlink_to(target)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("file symlinks need privileges on this host")
+
+    def unexpected_callback(*args: object) -> None:
+        pytest.fail("store overlap must be refused before callbacks")
+
+    with pytest.raises(ReadOnlyWorkspaceStoreError, match="quota refresh lock"):
+        ask_module.ask(db, "cx", "brief", workspace=sub, before_claim=unexpected_callback,
+                       before_dispatch=unexpected_callback)
+
+    assert not db.exists()
+    assert target.read_bytes() == b"preserve this file\n"

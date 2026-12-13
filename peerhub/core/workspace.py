@@ -39,6 +39,10 @@ def store_scratch_dir(db: str | Path) -> Path:
     return (store_dir if store_dir.name == ".peerhub" else store_dir / ".peerhub") / "tmp"
 
 
+def quota_refresh_lock_path(db: str | Path) -> Path:
+    return store_scratch_dir(db) / "quota-refresh.lock"
+
+
 def restore_intent_path(root: Path) -> Path:
     """Marker written (durably) before restore_authoritative moves a workspace aside; names the fallback directory."""
     root = Path(root).resolve()

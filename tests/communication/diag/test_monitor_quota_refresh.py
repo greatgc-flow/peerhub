@@ -530,10 +530,10 @@ def test_busy_quota_timeout_has_a_scaled_deadline_and_a_display_reason(monkeypat
 
 
 def test_pid_lock_reaps_dead_owner_and_bounds_wait_for_live_owner(tmp_path, monkeypatch):
-    from peerhub.core.workspace import store_scratch_dir
+    from peerhub.core.workspace import quota_refresh_lock_path
 
     db = tmp_path / "custom.db"
-    lock_file = store_scratch_dir(db) / "quota-refresh.lock"
+    lock_file = quota_refresh_lock_path(db)
     lock_file.parent.mkdir(parents=True)
     lock_file.write_text(str(os.getpid()), encoding="ascii")
     os.utime(lock_file, (1_700_000_000, 1_700_000_000))
@@ -559,9 +559,9 @@ def test_nonblocking_guard_never_sleeps_for_os_lock_or_live_pid(monkeypatch, os_
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    scratch = MagicMock()
-    scratch.__truediv__.return_value.open.return_value = io.BytesIO(b"123")
-    monkeypatch.setattr(quota_capture, "store_scratch_dir", lambda _: scratch)
+    lock = MagicMock()
+    lock.open.return_value = io.BytesIO(b"123")
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock_path", lambda _: lock)
     monkeypatch.setattr(quota_capture, "_try_file_lock", lambda _: os_lock_acquired)
     monkeypatch.setattr("psutil.pid_exists", lambda pid: pid == 123)
     monkeypatch.setattr(quota_capture, "time", SimpleNamespace(monotonic=monotonic,

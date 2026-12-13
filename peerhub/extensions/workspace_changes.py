@@ -351,6 +351,42 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
             "entries": entries, "partial": partial, "paths_complete": True}
 
 
+def _head_ref_paths(ws: Path, git_dir: Path, common_dir: Path) -> set[Path] | None:
+    deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+
+    def git(*args: str, ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        return _git(ws, *args, timeout_s=min(GIT_TIMEOUT_S, remaining), ok_codes=ok_codes)
+
+    seen = {"HEAD"}
+    ref = "HEAD"
+    paths: set[Path] = set()
+    while True:
+        raw = git("symbolic-ref", "--quiet", "--no-recurse", "--", ref, ok_codes=(0, 1))
+        if raw is None:
+            return None
+        if not raw:  # Detached HEAD or a final ref, which may be packed or unborn.
+            return paths
+        ref = os.fsdecode(raw.removesuffix(b"\n").removesuffix(b"\r"))
+        if ref in seen:
+            return None
+        seen.add(ref)
+        if ref.startswith("main-worktree/"):
+            path = common_dir / ref.removeprefix("main-worktree/")
+        else:
+            location = git("rev-parse", "--git-path", ref)
+            if not location:
+                return None
+            path = ws / os.fsdecode(location.removesuffix(b"\n").removesuffix(b"\r"))
+        # Keep the lexical path so a filesystem symlink at the ref is still inventoried.
+        path = Path(os.path.abspath(path))
+        if not (path.is_relative_to(git_dir) or path.is_relative_to(common_dir)):
+            return None
+        paths.add(path)
+
+
 @dataclass(frozen=True)
 class ReadOnlyWorkspace:
     """Filesystem paths resolved before dispatch. Reuse them without running Git after dispatch."""
@@ -367,17 +403,28 @@ class ReadOnlyWorkspace:
         if roots is None:
             return None
         root, git_dir, common_dir = roots
-        # symbolic-ref exits 1 on a detached HEAD, which is tracked through the worktree's HEAD file.
-        branch = _git(ws, "symbolic-ref", "-q", "HEAD", ok_codes=(0, 1))
-        if branch is None or not ws.is_relative_to(root):
+        head_refs = _head_ref_paths(ws, git_dir, common_dir)
+        if head_refs is None or not ws.is_relative_to(root):
             return None
         refs = common_dir / "refs"
-        branch_ref = common_dir / os.fsdecode(branch.removesuffix(b"\n").removesuffix(b"\r")) if branch else None
-        ref_parents = frozenset(p for p in branch_ref.parents if p.is_relative_to(refs)) if branch_ref else frozenset()
-        common_ignored = frozenset(common_dir / name for name in ("worktrees", "logs", "FETCH_HEAD", "ORIG_HEAD"))
+        worktree_refs = refs / "worktree"
+        common_ignored = tuple(common_dir / name for name in ("refs", "worktrees", "logs", "FETCH_HEAD", "ORIG_HEAD"))
+        ref_parents = frozenset(
+            parent
+            for ref in head_refs | {worktree_refs}
+            if not ref.is_relative_to(git_dir)
+            for parent in ref.parents
+            if any(parent.is_relative_to(ignored_root) for ignored_root in common_ignored)
+            and not parent.is_relative_to(worktree_refs)
+        )
 
         def ignored(path: Path) -> bool:
-            return path in common_ignored or (path.is_relative_to(refs) and path != branch_ref and path not in ref_parents)
+            return (
+                any(path.is_relative_to(ignored_root) for ignored_root in common_ignored)
+                and not path.is_relative_to(worktree_refs)
+                and path not in head_refs
+                and path not in ref_parents
+            )
 
         paths = [("", root)]
         if not git_dir.is_relative_to(root) or git_dir.is_relative_to(common_dir / "worktrees"):
@@ -385,7 +432,7 @@ class ReadOnlyWorkspace:
         if common_dir != git_dir and not common_dir.is_relative_to(root):
             paths.append(("../.git-common/", common_dir))
         pack_dirs = frozenset({git_dir / "objects" / "pack", common_dir / "objects" / "pack"})
-        return cls(tuple(paths), pack_dirs, ignored, ref_parents)
+        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents)
 
     def snapshot(self) -> Snapshot:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
@@ -394,11 +441,11 @@ class ReadOnlyWorkspace:
         partial = False
         paths_complete = True
 
-        def visit(path: Path, label: str) -> None:
+        def visit(path: Path, label: str, *, own_git_dir: bool) -> None:
             nonlocal budget, partial, paths_complete
             if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
-            if self.ignored is not None and self.ignored(path):
+            if not own_git_dir and self.ignored is not None and self.ignored(path):
                 return
             info = path.lstat()
             entry_path = label or "."
@@ -412,11 +459,12 @@ class ReadOnlyWorkspace:
                 partial = True
                 paths_complete = False
             elif stat.S_ISDIR(mode):
-                if path not in self.ref_parents:
+                if own_git_dir or path not in self.ref_parents:
                     entries[entry_path] = ("?", f"{mode}:{info.st_dev}:{info.st_ino}", False)
                 with os.scandir(path) as children:
                     for child in children:
-                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name)
+                        visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
+                              own_git_dir=own_git_dir)
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
                     entries[entry_path] = (
@@ -447,7 +495,7 @@ class ReadOnlyWorkspace:
                     partial = True
                     paths_complete = False
                     continue
-                visit(path, label)
+                visit(path, label, own_git_dir=label == ".git/")
         except (OSError, RuntimeError):
             partial = True
             paths_complete = False

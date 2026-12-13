@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
 from peerhub.core.models import utc_now_iso
 from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_account_scope, quota_config_root
-from peerhub.core.workspace import store_scratch_dir
+from peerhub.core.workspace import quota_refresh_lock_path
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
     ABSENT_FACT_REASONS, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, EvidenceState, Observation,
@@ -57,11 +57,11 @@ def quota_refresh_lock(db_path: str | Path, *, cancelled: Callable[[], bool] | N
     """Hold a PID lock until the refresh finishes or its process exits."""
     import psutil
 
-    scratch = store_scratch_dir(db_path)
-    scratch.mkdir(parents=True, exist_ok=True)
+    lock = quota_refresh_lock_path(db_path)
+    lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + (QUOTA_LOCK_WAIT_SECONDS if wait else 0)
     # Keep a stable file identity so two contenders cannot lock different files during dead-owner recovery.
-    with (scratch / "quota-refresh.lock").open("a+b") as file:
+    with lock.open("a+b") as file:
         while not _try_file_lock(file):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or (cancelled is not None and cancelled()):

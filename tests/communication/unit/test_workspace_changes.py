@@ -479,11 +479,11 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     (repo / "ignored.txt").write_text("new\n", encoding="utf-8")
     (repo / ".git" / "hooks" / "pre-commit").write_text("changed\n", encoding="utf-8")
     _git(repo, "config", "core.hooksPath", ".git/hooks")
-    _git(repo, "branch", "extra")
+    _git(repo, "-c", "core.logAllRefUpdates=false", "branch", "extra")
     after = tree.snapshot()
     assert not before["partial"] and not after["partial"]
     assert {file["path"] for file in workspace_changes.changes(before, after)["files"]} == {
-        "ignored.txt", ".git/config", ".git/hooks/pre-commit"}
+        "ignored.txt", ".git/config", ".git/hooks/pre-commit", ".git/refs/heads/extra"}
     monkeypatch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 1)
     assert tree.snapshot()["partial"]
 
@@ -522,14 +522,11 @@ def test_read_only_workspace_inventory_includes_shared_git_metadata(repo: Path) 
     assert result["files"] == [{"path": "../.git-common/config", "change": "modified"}]
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["main", "linked"])
-def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeypatch, linked: bool) -> None:
+def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeypatch) -> None:
     sibling = repo.parent / "sibling"
     _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
-    asked = repo
-    if linked:
-        asked = repo.parent / "asked"
-        _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
 
     # Recreate an existing commit so the sibling advances its ref without adding a Git object.
     for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
@@ -560,12 +557,54 @@ def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeyp
 
     own_branch = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=asked, text=True).strip()
     _git(asked, "update-ref", own_branch, "sibling")
-    common_label = "../.git-common/" if linked else ".git/"
-    assert workspace_changes.changed_paths(after, tree.snapshot())[common_label + own_branch] == "modified"
+    assert workspace_changes.changed_paths(after, tree.snapshot())["../.git-common/" + own_branch] == "modified"
 
     after = tree.snapshot()
     _git(asked, "symbolic-ref", "HEAD", "refs/heads/new-sibling")
     assert workspace_changes.changed_paths(after, tree.snapshot())[".git/HEAD"] == "modified"
+
+
+def test_read_only_workspace_tracks_symbolic_head_chain(repo: Path) -> None:
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    _git(asked, "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "next")
+    _git(asked, "branch", "alternate", "HEAD^")
+    _git(asked, "symbolic-ref", "refs/heads/current", "refs/heads/asked")
+    _git(asked, "symbolic-ref", "refs/heads/alias", "refs/heads/current")
+    _git(asked, "symbolic-ref", "HEAD", "refs/heads/alias")
+    old_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=asked)
+
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    assert {
+        ".git/HEAD",
+        "../.git-common/refs/heads/alias",
+        "../.git-common/refs/heads/current",
+        "../.git-common/refs/heads/asked",
+    } <= before["entries"].keys()
+    (repo / ".git" / "refs" / "heads" / "current").write_bytes(b"ref: refs/heads/alternate\n")
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=asked) != old_head
+
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {"../.git-common/refs/heads/current": "modified"}
+
+
+@pytest.mark.parametrize("path", ["logs/HEAD", "ORIG_HEAD", "refs/worktree/state"])
+def test_read_only_workspace_tracks_main_worktree_metadata(repo: Path, path: str) -> None:
+    metadata = repo / ".git" / path
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_bytes(b"before\n")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+    assert tree is not None
+    before = tree.snapshot()
+
+    metadata.write_bytes(b"after\n")
+
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {f".git/{path}": "modified"}
 
 
 def test_read_only_workspace_accepts_clean_checkout_with_over_cap_pack(repo: Path, monkeypatch) -> None:

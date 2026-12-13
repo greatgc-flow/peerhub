@@ -50,7 +50,7 @@ from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionE
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import clean_text, one_line_cause
 from peerhub.core.store import AlreadyExistsError, CoreStore, IdempotencyConflictError, StorageCorruptError, storage_errors
-from peerhub.core.workspace import Workspace
+from peerhub.core.workspace import Workspace, quota_refresh_lock_path
 from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, last_turn_cost, next_downstream_name, stream_metadata,
                                               stream_option, valid_downstream_name)
 
@@ -1022,14 +1022,15 @@ def _path_within(path: Path, root: Path) -> bool:
 
 def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, dry_run: bool = False) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
-    from peerhub.core.workspace import store_scratch_dir
-
-    scratch = store_scratch_dir(db)
+    lock = quota_refresh_lock_path(db)
+    scratch = lock.parent
     owned = (db, scratch.parent, scratch)
 
     def check(root: Path) -> None:
         if any(_path_within(path, root) for path in owned):
             reason = f"The active store {db} is inside the read-only workspace root {root}."
+        elif _path_within(lock, root):
+            reason = f"The quota refresh lock for the active store {db} resolves inside the read-only workspace root {root}."
         elif _path_within(root, scratch):
             reason = f"The read-only workspace root {root} is inside scratch for the active store {db}."
         else:
