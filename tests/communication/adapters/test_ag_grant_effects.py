@@ -79,7 +79,6 @@ def test_read_only_git_status_ignores_dirty_submodule(tmp_path):
     assert "m module" in _git(repo, "status", "--short", env=unpinned).stdout
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
 def test_read_only_git_status_ignores_unstaged_gitmodules_submodule_from_subdir(tmp_path):
     """#1084: a subdirectory workspace still reads the repository root's unstaged `.gitmodules`."""
     base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
@@ -214,14 +213,10 @@ def test_git_submodule_names_trims_only_lf_on_posix(monkeypatch, tmp_path):
     assert any(f"{repo}\r" in arg for argv in seen_args for arg in argv)
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
-def test_git_submodule_names_posix_root_ending_in_cr(tmp_path):
-    """#1084: POSIX root names ending in CR keep their CR when Git's trailing LF is stripped."""
-    repo = tmp_path / "repo\r"
-    try:
-        repo.mkdir()
-    except OSError:
-        pytest.skip("filesystem disallows CR in directory names")
+def test_git_submodule_names_reads_gitmodules_at_reported_root(tmp_path):
+    """#1084: read .gitmodules at Git's reported root, including a trailing CR in POSIX root names."""
+    repo = tmp_path / ("repo with spaces" if sys.platform == "win32" else "repo\r")
+    repo.mkdir()
     base = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     base.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     assert _git(repo, "init", "-q", env=base).returncode == 0
