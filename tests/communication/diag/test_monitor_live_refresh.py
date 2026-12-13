@@ -1782,3 +1782,683 @@ def test_real_watch_refuses_missing_selected_store(tmp_path: Path, monkeypatch: 
     assert [(second, name) for second, name, _ in replay.operations] == [(0, "store_check")]
     assert "[store_missing]" in capsys.readouterr().err
     assert not (tmp_path / "selected" / ".peerhub" / "absent.db").exists()
+
+
+def test_g11_a2_actual_continuation_and_frozen_scope_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A2.3: frozen-scope continuation across read_at/active/lost changes, fresh overlap precedence, and current-scope control."""
+    from copy import deepcopy
+    from peerhub.cli import monitor_viewport
+    from peerhub.extensions import monitor_queries, monitor_sessions
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    root = tmp_path / "a2-continuation" / ".peerhub"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "workspace.generation").write_text("g1", encoding="utf-8", newline="\n")
+    harness = BridgeHarness(root)
+    bseed(harness)
+    now = harness.clock.now()
+    # Insert 200-329 first, then 101-120, then 1-100 so the 100-row sample (rowid DESC) holds idle 1-100 only.
+    older = [(f"old-{n:03}", f"ext-old-{n}", n, "LOST" if n == 200 else "ACTIVE", now - 4000) for n in range(200, 330)]
+    unsampled_idle = [(f"idle-{n:03}", f"ext-idle-{n}", n, "ACTIVE", now - 10) for n in range(101, 121)]
+    sampled_idle = [(f"idle-{n:03}", f"ext-idle-{n}", n, "ACTIVE", now - 10) for n in range(1, 101)]
+    with harness.cs.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+            "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
+            "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,?,?,?,?)",
+            [(h, ext, gen, state, seen, seen - 1, "g1") for h, ext, gen, state, seen in (*older, *unsampled_idle, *sampled_idle)])
+
+    def eligible_handles(read_at: float, active_handles: tuple[str, ...], lost_handles: tuple[str, ...]) -> tuple[set[str], int, int]:
+        sel = monitor_queries.RetainedSelection("g1", None, None, read_at,
+                                                read_at - monitor_sessions.SESSION_IDLE_SECONDS,
+                                                active_handles, lost_handles)
+        with closing(sqlite3.connect(harness.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            collected: list[sqlite3.Row] = []
+            after = None
+            while True:
+                batch = monitor_queries.session_rows(conn, after=after, retained=sel)
+                page = batch[:monitor_queries.SESSION_PAGE_SIZE]
+                collected.extend(page)
+                if len(batch) <= monitor_queries.SESSION_PAGE_SIZE:
+                    break
+                last = page[-1]
+                after = (last["stream_id"], last["peer_id"], last["session_handle"], last["session_generation"])
+        return {row["session_handle"] for row in collected}, int(collected[0]["total_sessions"]), int(collected[0]["total_lost"])
+
+    frozen_handles, frozen_total, frozen_lost = eligible_handles(now, (), ())
+    assert frozen_handles == {f"old-{n:03}" for n in range(200, 330)}
+    assert (frozen_total, frozen_lost) == (130, 1)
+
+    current_handles, current_total, current_lost = eligible_handles(now + 1.0, ("idle-005",), ("idle-006",))
+    assert current_handles == frozen_handles | {"idle-006"}
+    assert (current_total, current_lost) == (131, 2)
+
+    tick = 0
+    views: list[monitor_viewport.ViewState] = []
+    pages_seen: list[dict[str, Any]] = []
+    merged_seen: list[dict[str, Any]] = []
+    page_calls: list[tuple[monitor_sessions.RetainedSessionScope, str | None, frozenset[str], monitor_sessions.RetainedSessionPage]] = []
+    read_frame = monitor_read_model.render_monitor_frame
+    read_page = monitor_sessions.read_retained_page
+    merge = monitor._with_retained_pages
+    first_page_200: dict[str, Any] = {}
+    saved_cursor: str | None = None
+    original_source: str = ""
+
+    def read(path, groups, **options):
+        payload = read_frame(path, groups, read_at=now, **options)
+        if tick == 0:
+            sample = payload["groups"]["context"]["data"]["actors"]
+            assert len(sample) == 100 and {a["liveness"] for a in sample} == {"idle"}
+            assert {a["handle"] for a in sample} == {f"idle-{n:03}" for n in range(1, 101)}
+        else:
+            # Keep history unchanged; advance read_at by 1s, add distinct idle handles to active/lost,
+            # and replace two sampled idle actors with fresh old-200 and previously unsampled idle-101.
+            payload["_retained_session_scope"] = {
+                **payload["_retained_session_scope"],
+                "read_at": now + 1.0,
+                "active_handles": ["idle-005"],
+                "lost_handles": ["idle-006"],
+            }
+            actors = payload["groups"]["context"]["data"]["actors"]
+            fresh_200 = {**deepcopy(first_page_200), "liveness": "idle", "state": "ACTIVE", "fresh_projection": True}
+            fresh_101 = {**deepcopy(actors[0]), "id": f"{original_source}:owned:b:idle-101", "handle": "idle-101"}
+            actors[0] = fresh_200
+            actors[1] = fresh_101
+        return payload
+
+    def fetch(scope, cursor=None, *, shown_handles=frozenset()):
+        result = read_page(scope, cursor, shown_handles=shown_handles)
+        page_calls.append((scope, cursor, shown_handles, result))
+        return result
+
+    def record_merge(payload, pages):
+        pages_seen.append(pages)
+        out = merge(payload, pages)
+        merged_seen.append(out)
+        return out
+
+    class View(monitor_viewport.ViewState):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            views.append(self)
+
+    def pause(seconds):
+        nonlocal tick, saved_cursor, original_source
+        view = views[0]
+        if tick == 0:
+            _focus_watch_row(view, "fold:retained")
+            view.handle("enter")
+            assert len(page_calls) == 1
+            scope0, cursor0, _, page1 = page_calls[0]
+            assert cursor0 is None
+            assert [a["handle"] for a in page1.actors] == [f"old-{n:03}" for n in range(200, 300)]
+            assert (page1.total, page1.lost) == (130, 1) and page1.next_cursor is not None
+            first_page_200.update(page1.actors[0])
+            saved_cursor = page1.next_cursor
+            original_source = scope0.source
+            tick += 1
+            return []
+        # Tick 1: verify fresh overlap precedence, one copy per identity, and remaining loaded actors preserved.
+        merged_actors = merged_seen[-1]["groups"]["context"]["data"]["actors"]
+        ids = [a["id"] for a in merged_actors]
+        assert len(ids) == len(set(ids))
+        actor_200 = [a for a in merged_actors if a["id"] == first_page_200["id"]]
+        assert len(actor_200) == 1 and actor_200[0].get("fresh_projection") is True
+        merged_handles = {a["handle"] for a in merged_actors}
+        assert {f"old-{n:03}" for n in range(201, 300)} <= merged_handles and "idle-101" in merged_handles
+        # Cross the next boundary via keyboard input.
+        retained_rows = [row for row in view.rows if row.group == "retained" and row.kind == "row"]
+        _focus_watch_row(view, retained_rows[-1].id)
+        view.handle("down")
+        assert len(page_calls) == 2
+        scope2, cursor2, shown2, page2 = page_calls[1]
+        assert scope2 == monitor_sessions.RetainedSessionScope(
+            harness.db_path, read_at=now, source=original_source, active_handles=(), lost_handles=())
+        assert cursor2 == saved_cursor
+        assert "old-200" in shown2 and "idle-101" in shown2
+        assert [a["handle"] for a in page2.actors] == [f"old-{n:03}" for n in range(300, 330)]
+        assert (page2.total, page2.lost) == (130, 1) and page2.next_cursor is None
+        raise KeyboardInterrupt
+
+    terminal = acceptance.TerminalCapture((100, 20))
+    terminal.install(monkeypatch)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: SimpleNamespace(wait=pause, close=lambda: None))
+    monkeypatch.setattr(monitor, "monotonic", lambda: tick)
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor, "_with_retained_pages", record_merge)
+    monkeypatch.setattr(monitor_viewport, "ViewState", View)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    monkeypatch.setattr(monitor_sessions, "read_retained_page", fetch)
+    args = argparse.Namespace(db=harness.db_path, db_source="explicit", json=False, view="plain", cycles=0, interval=1,
+                              peers=["cc"], no_probe=True, sys_dir=None, allow_agy_token_use=False)
+    assert monitor._run_monitor_grouped_watch(args, ["activity", "context"], {}) == 0
+
+    # Disposable substitution of current scope must fail cursor validation.
+    current_scope = monitor_sessions.RetainedSessionScope(
+        harness.db_path, read_at=now + 1.0, source=original_source,
+        active_handles=("idle-005",), lost_handles=("idle-006",))
+    with pytest.raises(monitor_sessions.SessionPageError):
+        read_page(current_scope, saved_cursor, shown_handles=page_calls[1][2])
+
+
+def test_g11_a2_reader_mismatch_raises_session_page_error(tmp_path: Path):
+    """A2.4: supplying a wrong source to read_retained_page raises SessionPageError and returns no actors."""
+    from peerhub.extensions import monitor_sessions
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    root = tmp_path / "a2-mismatch" / ".peerhub"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "workspace.generation").write_text("g1", encoding="utf-8", newline="\n")
+    harness = BridgeHarness(root)
+    bseed(harness)
+    wrong = monitor_sessions.RetainedSessionScope(harness.db_path, read_at=harness.clock.now(), source="wrong-source")
+    returned: list[object] = []
+    with pytest.raises(monitor_sessions.SessionPageError):
+        returned.extend(monitor_sessions.read_retained_page(wrong, None).actors)
+    assert returned == []
+
+
+@pytest.mark.parametrize(
+    ("interval", "collecting", "keyboard", "expected_full", "expected_activity", "expected_preps", "expected_jobs"),
+    [
+        (1.0, True, True, 121, 0, 121, 1),
+        (5.0, False, False, 25, 0, 121, 0),
+        (60.0, True, False, 3, 22, 121, 1),
+    ],
+    ids=["1s-collect-kb", "5s-disabled-nokb", "60s-collect-nokb"],
+)
+def test_g11_a4_lightweight_counters(
+    monkeypatch: pytest.MonkeyPatch,
+    interval: float,
+    collecting: bool,
+    keyboard: bool,
+    expected_full: int,
+    expected_activity: int,
+    expected_preps: int,
+    expected_jobs: int,
+):
+    """A4 lightweight counters: 0..120s inclusive with zero rendering discovery and exact read/prep/sample/job counts."""
+    from peerhub.cli import app, store_select
+    from peerhub.extensions import monitor_system
+
+    db = Path(__file__).resolve()
+    now = 0.0
+    in_render = False
+    app_selections = 0
+    render_selections = 0
+    render_git_attempts = 0
+    full_reads = 0
+    activity_reads = 0
+    preparations = 0
+    jobs_started = 0
+    job_stopped = False
+    keys_closed = False
+    samplers_created = 0
+    watch_primed: list[bool] = []
+    orig_select = store_select.select_store
+    orig_prepare = monitor._human_payload
+    orig_run_monitor = monitor.run_monitor
+
+    def tracked_select(*a, **kw):
+        nonlocal app_selections, render_selections
+        if in_render:
+            render_selections += 1
+        else:
+            app_selections += 1
+        return orig_select(*a, **kw)
+
+    def tracked_git(base):
+        nonlocal render_git_attempts
+        if in_render:
+            render_git_attempts += 1
+        return None
+
+    def tracked_run_monitor(args, parser):
+        nonlocal in_render
+        in_render = True
+        try:
+            return orig_run_monitor(args, parser)
+        finally:
+            in_render = False
+
+    def fake_read(path, groups, **kw):
+        nonlocal full_reads, activity_reads
+        assert Path(path) == db
+        if groups == ["activity"]:
+            activity_reads += 1
+            return {"schema_version": "2.0", "status": "OK", "read_at": NOW + now, "errors": {}, "alerts": [],
+                    "alert_sources": {"activity": "complete"},
+                    "groups": {"activity": {"status": "OK", "data": {}}}}
+        full_reads += 1
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW + now, "errors": {}, "alerts": [],
+                "alert_sources": {"activity": "complete"},
+                "groups": {g: {"status": "OK", "data": {}} for g in groups}}
+
+    def tracked_prepare(payload, **kw):
+        nonlocal preparations
+        preparations += 1
+        out = orig_prepare(payload, **kw)
+        assert "_nearest_store_path" not in out
+        return out
+
+    class FakeSampler:
+        def __init__(self):
+            nonlocal samplers_created
+            samplers_created += 1
+
+        def sample(self):
+            return {"gpu_status": "unavailable", "gpus": []}
+
+    def fake_system_group(path, *, cpu_interval=None, cpu_primed=False, gpu_sampler=None):
+        assert Path(path) == db and cpu_interval is None and gpu_sampler is not None
+        watch_primed.append(bool(cpu_primed))
+        return {"status": "OK", "data": {}}
+
+    class FakeJob:
+        peers = ("cc",)
+
+        def done(self):
+            return False
+
+        def cancelled(self):
+            return False
+
+        def stop(self):
+            nonlocal job_stopped
+            job_stopped = True
+
+    def start_job(args, due, **kw):
+        nonlocal jobs_started
+        jobs_started += 1
+        return FakeJob()
+
+    def advance(seconds: float):
+        nonlocal now
+        if now >= 120.0:
+            raise KeyboardInterrupt
+        now += seconds
+        return []
+
+    def close_keys():
+        nonlocal keys_closed
+        keys_closed = True
+
+    monkeypatch.delenv("PEERHUB_DB", raising=False)
+    monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
+    monkeypatch.delenv("PEERHUB_MONITOR_PROBE", raising=False)
+    monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "_console_mode", lambda: None)
+    monkeypatch.setattr(_console, "enable_vt", lambda: True)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (120, 30)))
+    monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: True)
+    monkeypatch.setattr(app, "select_store", tracked_select)
+    monkeypatch.setattr(store_select, "select_store", tracked_select)
+    monkeypatch.setattr(store_select, "_main_worktree", tracked_git)
+    monkeypatch.setattr(store_select, "main_worktree_from_files", lambda _: None)
+    monkeypatch.setattr(monitor, "run_monitor", tracked_run_monitor)
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: SimpleNamespace(wait=advance, close=close_keys) if keyboard else None)
+    monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    monkeypatch.setattr(monitor, "_human_payload", tracked_prepare)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", fake_read)
+    monkeypatch.setattr(monitor_system, "GpuWatchSampler", FakeSampler)
+    monkeypatch.setattr(monitor_system, "system_group", fake_system_group)
+    monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cc": {"C-5H"}})
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(start_job))
+
+    argv = ["--db", str(db), "monitor", "--cycles", "0", "--interval-seconds", str(interval), "--view", "plain"]
+    if not collecting:
+        argv.append("--no-probe")
+    assert main(argv) == 0
+    assert app_selections == 1 and render_selections == 0 and render_git_attempts == 0
+    assert (full_reads, activity_reads, preparations, jobs_started) == (
+        expected_full, expected_activity, expected_preps, expected_jobs)
+    assert samplers_created == 1 and len(watch_primed) == 121
+    assert watch_primed[0] is False and all(watch_primed[1:])
+    assert job_stopped is (expected_jobs == 1)
+    assert keys_closed is keyboard
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "kb-collect-explicit-hit",
+        "kb-disabled-env-miss",
+        "nokb-collect-discovered-hit",
+        "nokb-disabled-explicit-miss",
+        "scripted-1cycle-collect-miss",
+        "redirected-1cycle-disabled-miss",
+        "expanded-rich-snapshot-explicit-hit",
+        "plain-snapshot-env-miss",
+        "expanded-snapshot-git-fallback",
+        "scripted-2cycle-disabled-miss",
+    ],
+)
+def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, case: str):
+    """A4 representative real renders: all 10 cases prove 1 app selection, 0 rendering discovery, exact counts and notes."""
+    from peerhub.cli import app, store_select
+    from peerhub.extensions import monitor_system
+
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    store_a_dir = tmp_path / "store  a" / ".peerhub"
+    store_a_dir.mkdir(parents=True)
+    store_a = (store_a_dir / "core.db").resolve()
+    store_a.write_bytes(b"")
+    store_b_dir = tmp_path / "store  b" / ".peerhub"
+    store_b_dir.mkdir(parents=True)
+    store_b = (store_b_dir / "core.db").resolve()
+    store_b.write_bytes(b"")
+
+    git_main = tmp_path / "git-main"
+    git_common = git_main / ".git"
+    git_common.mkdir(parents=True)
+    (git_main / ".peerhub").mkdir()
+    git_store = (git_main / ".peerhub" / "core.db").resolve()
+    git_store.write_bytes(b"")
+
+    if case == "nokb-collect-discovered-hit":
+        (caller / ".peerhub").mkdir()
+        selected_db = (caller / ".peerhub" / "core.db").resolve()
+        selected_db.write_bytes(b"")
+    elif case == "expanded-snapshot-git-fallback":
+        selected_db = git_store
+    else:
+        selected_db = store_a
+
+    now = 0.0
+    in_render = False
+    app_selections = 0
+    render_selections = 0
+    app_git_calls = 0
+    render_git_calls = 0
+    full_reads = 0
+    activity_reads = 0
+    read_model_system_samples = 0
+    prep_times: list[float] = []
+    writes: list[str] = []
+    samplers_created = 0
+    watch_samples = 0
+    orig_select = store_select.select_store
+    orig_prepare = monitor._human_payload
+    orig_run_monitor = monitor.run_monitor
+    orig_subprocess_run = store_select.subprocess.run
+
+    def tracked_select(*a, **kw):
+        nonlocal app_selections, render_selections
+        if in_render:
+            render_selections += 1
+        else:
+            app_selections += 1
+        return orig_select(*a, **kw)
+
+    def tracked_subprocess_run(cmd, *a, **kw):
+        nonlocal app_git_calls, render_git_calls
+        if cmd and cmd[0] == "git":
+            if in_render:
+                render_git_calls += 1
+            else:
+                app_git_calls += 1
+            if case == "expanded-snapshot-git-fallback":
+                if "--git-common-dir" in cmd:
+                    return SimpleNamespace(stdout=(str(git_common) + "\n").encode("utf-8"))
+                if "worktree" in cmd:
+                    payload = f"worktree {git_main}\0HEAD 0000\0branch refs/heads/main\0\0"
+                    return SimpleNamespace(stdout=payload.encode("utf-8"))
+            raise OSError("forced git miss")
+        return orig_subprocess_run(cmd, *a, **kw)
+
+    def tracked_run_monitor(args, parser):
+        nonlocal in_render
+        in_render = True
+        try:
+            return orig_run_monitor(args, parser)
+        finally:
+            in_render = False
+
+    def fake_read(path, groups, **kw):
+        nonlocal full_reads, activity_reads, read_model_system_samples
+        assert Path(path).resolve() == selected_db
+        if groups == ["activity"]:
+            activity_reads += 1
+            return {"schema_version": "2.0", "status": "OK", "read_at": NOW + now, "errors": {}, "alerts": [],
+                    "alert_sources": {"activity": "complete"},
+                    "groups": {"activity": {"status": "OK", "data": {}}}}
+        full_reads += 1
+        if kw.get("sample_system", True) and "system" in groups:
+            read_model_system_samples += 1
+        group_map = {g: {"status": "OK", "data": {}} for g in groups}
+        if case == "expanded-rich-snapshot-explicit-hit" and "peers" in group_map:
+            group_map["peers"] = {"status": "OK", "data": {"peers": [
+                {"peer_id": "cc", "profile": {"name": "cc.standard", "source": "packaged"}},
+            ]}}
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW + now, "errors": {}, "alerts": [],
+                "alert_sources": {"activity": "complete"},
+                "groups": group_map}
+
+    prepared_notes: list[str] = []
+
+    def tracked_prepare(payload, **kw):
+        prep_times.append(now)
+        out = orig_prepare(payload, **kw)
+        assert "_nearest_store_path" not in out
+        prepared_notes.append(out["_store_note"])
+        return out
+
+    class FakeSampler:
+        def __init__(self):
+            nonlocal samplers_created
+            samplers_created += 1
+
+        def sample(self):
+            return {"gpu_status": "unavailable", "gpus": []}
+
+    def fake_system_group(path, *, cpu_interval=None, cpu_primed=False, gpu_sampler=None):
+        nonlocal watch_samples
+        assert Path(path).resolve() == selected_db and gpu_sampler is not None
+        watch_samples += 1
+        return {"status": "OK", "data": {}}
+
+    class PendingJob:
+        peers = ("cc",)
+        done = lambda self: False
+        cancelled = lambda self: False
+        stop = lambda self: None
+
+    def advance(seconds: float):
+        nonlocal now
+        if case in {"kb-collect-explicit-hit", "kb-disabled-env-miss",
+                    "nokb-collect-discovered-hit", "nokb-disabled-explicit-miss"} and now >= 5.0:
+            raise KeyboardInterrupt
+        now += seconds
+        return []
+
+    def fake_refresh(args, before_probe=None):
+        if before_probe is not None:
+            before_probe()
+        return {"status": "OK", "observations": [], "warnings": []}
+
+    monkeypatch.chdir(caller)
+    monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
+    monkeypatch.delenv("PEERHUB_MONITOR_PROBE", raising=False)
+    monkeypatch.delenv("PEERHUB_NO_LINKS", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("WT_SESSION", "1")
+    monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
+    if case in {"kb-collect-explicit-hit", "nokb-disabled-explicit-miss", "expanded-rich-snapshot-explicit-hit",
+                "scripted-1cycle-collect-miss", "redirected-1cycle-disabled-miss", "scripted-2cycle-disabled-miss"}:
+        monkeypatch.setenv("PEERHUB_DB", str(store_b))
+    elif case in {"kb-disabled-env-miss", "plain-snapshot-env-miss"}:
+        monkeypatch.setenv("PEERHUB_DB", str(store_a))
+    else:
+        monkeypatch.delenv("PEERHUB_DB", raising=False)
+
+    is_tty = case not in {"redirected-1cycle-disabled-miss", "plain-snapshot-env-miss"}
+    is_vt = case != "plain-snapshot-env-miss" and is_tty
+    keyboard = case in {"kb-collect-explicit-hit", "kb-disabled-env-miss"}
+    monkeypatch.setattr("sys.stdout.isatty", lambda: is_tty)
+    monkeypatch.setattr(_console, "_console_mode", lambda: None)
+    monkeypatch.setattr(_console, "enable_vt", lambda: is_vt)
+    monkeypatch.setattr(_console, "use_color", lambda live, env: case == "expanded-rich-snapshot-explicit-hit")
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 180))
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (180, 30)))
+    orig_write = _console.FrameOutput.write
+
+    def capture_write(self, frame):
+        writes.append(frame)
+        return orig_write(self, frame)
+
+    monkeypatch.setattr(_console.FrameOutput, "write", capture_write)
+    monkeypatch.setattr(app, "select_store", tracked_select)
+    monkeypatch.setattr(store_select, "select_store", tracked_select)
+    monkeypatch.setattr(store_select.subprocess, "run", tracked_subprocess_run)
+    monkeypatch.setattr(store_select, "main_worktree_from_files", lambda _: None)
+    monkeypatch.setattr(monitor, "run_monitor", tracked_run_monitor)
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: SimpleNamespace(wait=advance, close=lambda: None) if keyboard else None)
+    if case != "expanded-rich-snapshot-explicit-hit":
+        monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
+        monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    monkeypatch.setattr(monitor, "_human_payload", tracked_prepare)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", fake_read)
+    monkeypatch.setattr(monitor_system, "GpuWatchSampler", FakeSampler)
+    monkeypatch.setattr(monitor_system, "system_group", fake_system_group)
+    monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cc": {"C-5H"}})
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(lambda *a, **kw: PendingJob()))
+    monkeypatch.setattr(monitor, "refresh_monitor_quota", fake_refresh)
+
+    argv_by_case = {
+        "kb-collect-explicit-hit": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain", "--expand"],
+        "kb-disabled-env-miss": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain"],
+        "nokb-collect-discovered-hit": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain"],
+        "nokb-disabled-explicit-miss": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain", "--expand"],
+        "scripted-1cycle-collect-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--view", "plain"],
+        "redirected-1cycle-disabled-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--no-probe", "--view", "plain"],
+        "expanded-rich-snapshot-explicit-hit": ["--db", str(store_a), "monitor", "--snapshot", "--view", "rich", "--expand"],
+        "plain-snapshot-env-miss": ["monitor", "--snapshot", "--view", "plain"],
+        "expanded-snapshot-git-fallback": ["monitor", "--snapshot", "--view", "plain", "--expand"],
+        "scripted-2cycle-disabled-miss": ["--db", str(store_a), "monitor", "--cycles", "2", "--interval-seconds", "3", "--no-probe", "--group", "system", "--view", "plain"],
+    }
+    assert main(argv_by_case[case]) == 0
+    captured = capsys.readouterr()
+    assert app_selections == 1 and render_selections == 0 and render_git_calls == 0
+
+    if case in {"kb-collect-explicit-hit", "kb-disabled-env-miss",
+                "nokb-collect-discovered-hit", "nokb-disabled-explicit-miss"}:
+        assert len(prep_times) == 6 and full_reads == 1 and activity_reads == 1
+        assert samplers_created == 1 and watch_samples == 6
+    elif case == "scripted-1cycle-collect-miss":
+        assert len(prep_times) == 3 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
+    elif case == "redirected-1cycle-disabled-miss":
+        assert len(prep_times) == 1 and full_reads == 1 and read_model_system_samples == 1 and samplers_created == 0
+    elif case == "expanded-rich-snapshot-explicit-hit":
+        assert len(prep_times) == 1 and full_reads == 1
+        assert "\x1b]8;id=" in captured.out and "model-defaults.toml" in captured.out
+        assert prepared_notes[-1] == f"note: reading --db {store_a}; PEERHUB_DB points to {store_b} (ignored)"
+        assert "PEERHUB_DB points to" in captured.out
+    elif case == "plain-snapshot-env-miss":
+        assert len(prep_times) == 1 and full_reads == 1 and "PEERHUB_DB points to" not in captured.out
+    elif case == "expanded-snapshot-git-fallback":
+        assert len(prep_times) == 1 and full_reads == 1 and app_git_calls == 2
+        assert str(git_store) in captured.out
+    elif case == "scripted-2cycle-disabled-miss":
+        assert prep_times == [0.0, 0.0, 1.0, 2.0, 3.0]
+        assert full_reads == 3 and samplers_created == 1 and watch_samples == 5
+
+
+def test_g11_a4_equivalent_paths_and_geometry_controls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    """A4 controls: equivalent paths emit no override warning; host vs injected geometry isolation holds."""
+    from peerhub.cli import store_select
+
+    store_dir = tmp_path / "eq  store" / ".peerhub"
+    store_dir.mkdir(parents=True)
+    db = (store_dir / "core.db").resolve()
+    db.write_bytes(b"")
+    alt_spelling = str(store_dir / ".." / ".peerhub" / "core.db")
+
+    monkeypatch.setenv("PEERHUB_DB", alt_spelling)
+    monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
+    monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
+    monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
+    monkeypatch.setattr(monitor, "_lead_reader", lambda **_: ([], {}))
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: {
+        "schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
+    })
+
+    # Equivalent-path control 1: snapshot
+    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+    monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 240))
+    assert main(["--db", str(db), "monitor", "--snapshot", "--group", "capacity", "--view", "plain", "--expand"]) == 0
+    snap_out = capsys.readouterr().out
+    assert "PEERHUB_DB points to" not in snap_out and " ".join(str(db).split()) in " ".join(snap_out.split())
+
+    # Equivalent-path control 2: watch
+    now = 0.0
+    watch_frames: list[str] = []
+    orig_write = _console.FrameOutput.write
+
+    def stop_first(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "_console_mode", lambda: None)
+    monkeypatch.setattr(_console, "enable_vt", lambda: False)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (120, 24)))
+    monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: watch_frames.append(frame) or True)
+    monkeypatch.setattr(monitor, "_open_keys", lambda _: None)
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "sleep", stop_first)
+    assert main(["--db", str(db), "monitor", "--cycles", "0", "--no-probe", "--group", "capacity", "--view", "plain", "--expand"]) == 0
+    assert watch_frames and all("PEERHUB_DB points to" not in f for f in watch_frames)
+
+    # Geometry control 1: changing host geometry with fixed injected geometry preserves bytes.
+    monkeypatch.setattr(_console.FrameOutput, "write", orig_write)
+    renders = []
+    for cols, lines in (("80", "12"), ("160", "40")):
+        terminal = acceptance.TerminalCapture((80, 12))
+        terminal.install(monkeypatch)
+        monkeypatch.setenv("COLUMNS", cols)
+        monkeypatch.setenv("LINES", lines)
+        assert main(["--db", str(db), "monitor", "--snapshot", "--group", "capacity", "--view", "plain"]) == 0
+        renders.append(terminal.stdout.getvalue())
+    assert renders[0] == renders[1]
+
+    # Geometry control 2: changing injected geometry between watch ticks triggers a clearing repaint.
+    terminal = acceptance.TerminalCapture((80, 12))
+    terminal.install(monkeypatch)
+    ticks = 0
+
+    def two_ticks(seconds):
+        nonlocal ticks
+        ticks += 1
+        if ticks == 1:
+            terminal.geometry = (100, 18)
+            return []
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(monitor, "monotonic", lambda: float(ticks))
+    monkeypatch.setattr(monitor, "sleep", two_ticks)
+    assert main(["--db", str(db), "monitor", "--cycles", "0", "--no-probe", "--group", "capacity", "--view", "plain"]) == 0
+    assert terminal.stdout.getvalue().count("\x1b[2J") >= 2

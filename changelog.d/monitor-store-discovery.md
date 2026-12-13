@@ -1,0 +1,1 @@
+- Remove unused store discovery during human monitor rendering so each monitor run performs one application store selection and zero rendering-discovery lookups or subprocesses, while preserving store identity, ignored `PEERHUB_DB` notes, retained-session paging, sampling, and scheduling.
