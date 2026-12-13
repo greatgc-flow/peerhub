@@ -1599,6 +1599,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
                     if phase_usage := read_phase_usage(conn, result["delivery_id"]):
                         result["phase_usage"] = phase_usage
+                if (delivered is not None and delivered["result_json"] is None
+                        and (cancel_ev := _cancel_evidence(conn, delivered)) is not None
+                        and isinstance(stored_changes := cancel_ev.get("workspace_changes"), dict)):
+                    result["workspace_changes"] = stored_changes  # #1037: a resumed cancel keeps the probe's edits
         result.setdefault("timeout_policy", applied_policy)
         result.setdefault("timeout_event", None)
         if result["status"] == "blocked_uncertain":

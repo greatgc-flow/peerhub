@@ -484,6 +484,53 @@ def test_read_only_ag_probe_edits_survive_cancel_before_invoke(repo: Path, monke
     runtime.execution_metadata.assert_called_once()
 
 
+@READ_ONLY_HOST
+def test_read_only_ag_probe_edits_survive_interrupted_cancel(repo: Path, monkeypatch) -> None:
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions import bridge as bridge_mod
+    from peerhub.extensions.adapters import ag
+    from tests.communication.fakes import CrashInjected
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-interrupted"
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1037-crash",
+                                     created_at="2026-12-13T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime, workspace=repo, stream_id=stream_id, request_id="probe-cancel-crash")
+
+    def crash(_self, point: str) -> None:
+        if point == "bridge.cancel_skip_before_ack":
+            raise CrashInjected(point)
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(bridge_mod.Bridge, "_fire", crash)
+        with pytest.raises(CrashInjected):
+            ask_mod.ask(db, "ag", "look", **options)
+    expected = [{"path": "probe.txt", "change": "added"}]
+    recovered = ask_mod.ask(db, "ag", "look", **options)
+    assert (recovered["status"], recovered["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert recovered["workspace_changes"]["files"] == expected
+    offset = CoreStore(db).get_offset("ag", stream_id).read_through_position
+    assert offset > 0
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert replay["workspace_changes"]["files"] == expected
+    assert CoreStore(db).get_offset("ag", stream_id).read_through_position == offset
+    runtime.execution_metadata.assert_called_once()
+    runtime.deliver_supervised.assert_not_called()
+
+
 @pytest.mark.parametrize("terminated", [True, False])
 def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
     from peerhub.extensions.adapters.process import BoundedProcess
