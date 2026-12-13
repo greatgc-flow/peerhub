@@ -1155,3 +1155,86 @@ def test_the_autouse_fixture_gives_the_reader_one_empty_temporary_folder(monkeyp
     assert len(dirs) == 1 and os.path.isdir(dirs[0]) and os.listdir(dirs[0]) == ["sessions"]
     assert os.listdir(os.path.join(dirs[0], "sessions")) == []
     assert os.path.normcase(os.path.expanduser("~/.claude")) != os.path.normcase(dirs[0])
+
+
+def test_swap_and_restore_between_validation_and_open_never_uses_replacement_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    root = tmp_path / "root"
+    session_file = write_session(root, title="real-title")
+    transcript_file = write_transcript(root, [assistant(model="claude-real")])
+    evil_session = tmp_path / "evil.json"
+    evil_session.write_text(json.dumps({"pid": 4242, "sessionId": SID, "startedAt": STARTED, "procStart": str(TICKS),
+                                        "kind": "interactive", "entrypoint": "cli", "pidDomain": f"win32:{HOST}",
+                                        "title": "evil-title"}),
+                            encoding="utf-8")
+    evil_transcript = tmp_path / "evil.jsonl"
+    evil_transcript.write_bytes(json.dumps(assistant(model="claude-evil")).encode() + b"\n")
+    backup = tmp_path / "backup"
+
+    def arm_swap_and_restore(target: Path, replacement: Path):
+        swapped = False
+        real_open = ls._open  # pyright: ignore[reportPrivateUsage]
+        real_realpath = ls._realpath  # pyright: ignore[reportPrivateUsage]
+
+        def opener(path: str, flags: int) -> int:
+            nonlocal swapped
+            if not swapped and os.path.normcase(path) == os.path.normcase(str(target)):
+                swapped = True
+                target.replace(backup)
+                replacement.replace(target)
+            return real_open(path, flags)
+
+        def resolver(path: str) -> str:
+            nonlocal swapped
+            if swapped and os.path.normcase(path) == os.path.normcase(str(target)):
+                swapped = False
+                target.replace(replacement)
+                backup.replace(target)
+            return real_realpath(path)
+
+        monkeypatch.setattr(ls, "_open", opener)
+        monkeypatch.setattr(ls, "_realpath", resolver)
+        return lambda: (target.replace(replacement), backup.replace(target)) if swapped else None
+
+    # 1. Session metadata: swap between validation and open, restore before post-open confinement check.
+    cleanup = arm_swap_and_restore(session_file, evil_session)
+    try:
+        assert read([root]) == ([], clean_read(unreadable=1))
+    finally:
+        cleanup()
+        monkeypatch.undo()
+
+    # 2. Transcript: swap between validation and open, restore before post-open confinement check.
+    ls._tail_cache.clear()  # pyright: ignore[reportPrivateUsage]
+    ls._start_cache.clear()  # pyright: ignore[reportPrivateUsage]
+    cleanup = arm_swap_and_restore(transcript_file, evil_transcript)
+    try:
+        sessions, state = read([root])
+    finally:
+        cleanup()
+        monkeypatch.undo()
+    assert len(sessions) == 1 and sessions[0]["model"] is None and state == clean_read(unreadable=1)
+
+    # 3. Warmed transcript cache: negative control (no swap) hits cache, then swap-and-restore on re-stat rejects.
+    assert one([root])["model"] == "claude-real"
+    real_stat = ls._stat  # pyright: ignore[reportPrivateUsage]
+    stat_calls = 0
+
+    def stat_with_swap(path: str):
+        nonlocal stat_calls
+        if os.path.normcase(path) == os.path.normcase(str(transcript_file)):
+            stat_calls += 1
+            if stat_calls == 2:
+                transcript_file.replace(backup)
+                evil_transcript.replace(transcript_file)
+                try:
+                    return real_stat(path)
+                finally:
+                    transcript_file.replace(evil_transcript)
+                    backup.replace(transcript_file)
+        return real_stat(path)
+
+    monkeypatch.setattr(ls, "_stat", stat_with_swap)
+    sessions, state = read([root])
+    assert len(sessions) == 1 and sessions[0]["model"] is None and state == clean_read(unreadable=1)

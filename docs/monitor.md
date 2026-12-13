@@ -334,7 +334,8 @@ identity, start time, working folder and recent conversation excerpts when
 available. In JSON, see `groups.activity.data.leads[]` for caller entries and
 their nullable `session` objects. The sibling `leads_read` reports `read`,
 `partial` or `error` with the `unreadable` and `not_read` counts and `folders`,
-the number of Claude folders looked in. A caller entry needs a session ID to
+the number of Claude folders attempted (labeled as attempted in the header when
+`state` is `partial` or `error`). A caller entry needs a session ID to
 join to a discovered Claude session.
 
 Each workspace may set its own `CLAUDE_CONFIG_DIR`. Every completed

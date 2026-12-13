@@ -116,14 +116,22 @@ def test_network_device_and_dotted_paths_are_never_probed(tmp_path: Path, monkey
 
 def test_overflowing_infinite_or_deeply_nested_entries_are_an_empty_registry(tmp_path: Path):
     folder = claude(tmp_path, "a")
+    sibling = claude(tmp_path, "sibling")
+    info = os.lstat(folder)
+    sib_info = os.lstat(sibling)
+    sib_entry = json.dumps({"path": str(sibling), "seen": NOW, "dev": sib_info.st_dev, "ino": sib_info.st_ino})
     target = tmp_path / "cfg" / lr.REGISTRY_NAME
     target.parent.mkdir(parents=True)
-    for content in ('{"folders": [{"path": %s, "seen": 1%s}]}' % (json.dumps(str(folder)), "0" * 400),
-                    '{"folders": [{"path": %s, "seen": Infinity}]}' % json.dumps(str(folder)),
-                    "[" * 30_000 + "]" * 30_000):  # under the size cap, so the decoder itself meets the depth
+    for bad_seen in ("1" + "0" * 400, "Infinity"):
+        content = '{"folders": [{"path": %s, "seen": %s, "dev": %d, "ino": %d}, %s]}' % (
+            json.dumps(str(folder)), bad_seen, info.st_dev, info.st_ino, sib_entry)
         assert len(content) <= lr.REGISTRY_MAX_BYTES
         target.write_text(content, encoding="utf-8")
-        assert lr.read(env_for(tmp_path, folder)) == []
+        assert lr.read(env_for(tmp_path, folder)) == [str(sibling)]
+    nested = "[" * 30_000 + "]" * 30_000  # under the size cap, so the decoder itself meets the depth
+    assert len(nested) <= lr.REGISTRY_MAX_BYTES
+    target.write_text(nested, encoding="utf-8")
+    assert lr.read(env_for(tmp_path, folder)) == []
 
 
 def test_a_decoder_depth_failure_leaves_the_environment_leads(tmp_path: Path, monkeypatch):
@@ -241,3 +249,100 @@ def test_an_entry_without_the_folder_identity_is_not_read(tmp_path: Path):
     target.write_text(json.dumps({"folders": [{"path": str(folder), "seen": NOW}]}), encoding="utf-8")
     assert lr.read(env_for(tmp_path, folder)) == []
     assert real_record(env_for(tmp_path, folder), now=NOW) is True and lr.read(env_for(tmp_path, folder)) == [str(folder)]
+
+
+def test_a_junction_above_the_folder_stops_before_lstat_below_it_and_realpath(tmp_path: Path, monkeypatch):
+    real_parent = tmp_path / "real_parent"
+    folder = claude(real_parent, "claude")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _link(shared / "sub", real_parent)
+    aliased = shared / "sub" / "claude"
+    info = os.lstat(folder)
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"folders": [{"path": str(aliased), "seen": NOW, "dev": info.st_dev,
+                                                "ino": info.st_ino}]}), encoding="utf-8")
+    probed: list[str] = []
+    real_lstat = os.lstat
+    real_calls: list[str] = []
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(lr.os, "lstat", lambda p, *a, **k: probed.append(str(p)) or real_lstat(p, *a, **k))
+    monkeypatch.setattr(lr.os.path, "realpath", lambda p: real_calls.append(str(p)) or real_realpath(p))
+    assert lr.read(env_for(tmp_path, folder)) == []
+    assert not any(os.path.normcase(str(aliased)) in os.path.normcase(p) for p in probed)
+    assert real_calls == []
+
+
+def test_a_link_above_the_folder_stops_before_lstat_below_it_and_realpath_mocked(tmp_path: Path, monkeypatch):
+    parent = tmp_path / "parent"
+    folder = claude(parent, "claude")
+    probed: list[str] = []
+    real_lstat = os.lstat
+    real_calls: list[str] = []
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(lr.os, "lstat", lambda p, *a, **k: probed.append(str(p)) or real_lstat(p, *a, **k))
+    monkeypatch.setattr(lr, "_is_link", lambda p, info: os.path.normcase(p) == os.path.normcase(str(parent)))
+    monkeypatch.setattr(lr.os.path, "realpath", lambda p: real_calls.append(str(p)) or real_realpath(p))
+    assert lr.identity(str(folder)) is None
+    assert not any(os.path.normcase(str(folder)) in os.path.normcase(p) for p in probed)
+    assert real_calls == []
+
+
+def test_overlapping_registrations_keep_both_entries(tmp_path: Path, monkeypatch):
+    a, b = claude(tmp_path, "a"), claude(tmp_path, "b")
+    env_a, env_b = env_for(tmp_path, a), env_for(tmp_path, b)
+    real_dump = lr.json.dump
+    triggered = False
+
+    def overlapping_dump(obj, fp, **kw):
+        nonlocal triggered
+        if not triggered:
+            triggered = True
+            assert real_record(env_b, now=NOW + 1) is True
+        return real_dump(obj, fp, **kw)
+
+    monkeypatch.setattr(lr.json, "dump", overlapping_dump)
+    assert real_record(env_a, now=NOW) is True
+    assert set(lr.read(env_a)) == {str(a), str(b)}
+
+
+def test_read_and_prune_bound_lstat_probes_at_the_cap(tmp_path: Path, monkeypatch):
+    folders = [claude(tmp_path, f"f{i:02}") for i in range(lr.REGISTRY_CAP + 5)]
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    entries = []
+    for offset, folder in enumerate(folders):
+        info = os.lstat(folder)
+        entries.append({"path": str(folder), "seen": NOW + offset, "dev": info.st_dev, "ino": info.st_ino})
+    target.write_text(json.dumps({"folders": entries}), encoding="utf-8")
+
+    probed_folders: list[str] = []
+    real_identity = lr.identity
+    monkeypatch.setattr(lr, "identity", lambda p: probed_folders.append(p) or real_identity(p))
+    kept = lr.read(env_for(tmp_path, folders[0]))
+    assert len(kept) == lr.REGISTRY_CAP
+    assert len(probed_folders) == lr.REGISTRY_CAP
+
+
+def test_zero_inode_is_rejected(tmp_path: Path, monkeypatch):
+    folder = claude(tmp_path, "a")
+    target = tmp_path / "cfg" / lr.REGISTRY_NAME
+    target.parent.mkdir(parents=True)
+    info = os.lstat(folder)
+    target.write_text(json.dumps({"folders": [{"path": str(folder), "seen": NOW, "dev": info.st_dev, "ino": 0}]}),
+                      encoding="utf-8")
+    assert lr.read(env_for(tmp_path, folder)) == []
+
+    real_lstat = os.lstat
+
+    def zero_ino_lstat(p, *a, **k):
+        res = real_lstat(p, *a, **k)
+        if os.path.normcase(str(p)) == os.path.normcase(str(folder)):
+            return os.stat_result((res.st_mode, 0, res.st_dev, res.st_nlink, res.st_uid, res.st_gid,
+                                   res.st_size, res.st_atime, res.st_mtime, res.st_ctime))
+        return res
+
+    monkeypatch.setattr(lr.os, "lstat", zero_ino_lstat)
+    assert lr.identity(str(folder)) is None
+    assert real_record(env_for(tmp_path, folder), now=NOW) is False

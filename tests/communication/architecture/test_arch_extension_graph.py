@@ -168,14 +168,17 @@ def test_cli_adapter_layers_import_only_their_dependencies():
 
 
 def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
+    from tests.continuity.test_m2_m3_exit_gates import M1_MODULES as CONTINUITY_M1_MODULES
+
     m1 = {"ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger", "bridge_recovery",
           "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes", "win_job",
           "quota_types", "diag", "diag_quota", "diag_readiness", "diag_running", "schema_guard", "adapters", "quota_projection", "bridge_registry", "session_receipts",
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
-          "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
-          "run_launcher", "followup_delivery",
+          "caller", "liveness", "lead_sessions", "lead_registry", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
+          "run_launcher", "followup_delivery", "binary_resolution", "process_tree", "venv_base",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
           "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal"}
+    assert m1 == CONTINUITY_M1_MODULES
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},
