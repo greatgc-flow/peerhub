@@ -1,1 +1,0 @@
-- Read-only cx asks now accept repeatable `--add-dir` inputs while retaining the Codex read-only sandbox. On Windows, `peerhub sandbox grant-read DIR` applies and reports the inheritable read and execute ACL for a venv base directory (#1044).
