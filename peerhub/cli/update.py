@@ -59,10 +59,12 @@ def read_latest_cache(path: Path | None = None) -> dict[str, Any] | None:
         raw = (path or latest_cache_path()).read_bytes()
         if len(raw) > 4096:
             return None
-        value = json.loads(raw)
-        if (isinstance(value, dict) and isinstance(value.get("latest"), str) and _version(value["latest"])
-                and isinstance(value.get("checked_at"), (int, float)) and math.isfinite(value["checked_at"])):
-            return {"latest": _version(value["latest"]), "checked_at": float(value["checked_at"])}
+        value = cast(object, json.loads(raw))
+        if isinstance(value, dict):
+            data = cast(dict[str, Any], value)
+            latest, checked = _version(data.get("latest")), data.get("checked_at")
+            if latest and isinstance(checked, (int, float)) and math.isfinite(checked):
+                return {"latest": latest, "checked_at": float(checked)}
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     return None
