@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, cast
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
-from peerhub.extensions.adapters.python_grant import shadowed_checks, workspace_packages
+from peerhub.extensions.adapters.python_grant import shadowed_checks
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
@@ -216,8 +216,8 @@ _COMMON_COMMAND_RULES = (
     f"command(regex:^{_GH_READ_RULE}$)",
 )
 # #676: a writable ask also runs its own scripts (`python tools/x.py`, a relative path of safe runs, never absolute,
-# `..` or a device name) and `python -m <workspace package>[.sub]*`, under the same argument grammar. No `python -c`.
-# Script and module arguments are stricter than pytest's: bare words only (no quotes), and relative paths with no
+# `..` or a device name). #1007: workspace module grants require cc's runtime gate to check Python resolution.
+# Script arguments are stricter than pytest's: bare words only (no quotes), and relative paths with no
 # leading `/`, drive, `..` or device name (`_relative_path`). Short options follow pytest's cluster rule, so `-c` and
 # `-p` only end a cluster; long options take `=` and a relative word.
 _SCRIPT_ARG = (f"-[abd-oq-zABD-OQ-Z0-9_]*[a-zA-Z0-9_]?|--[a-zA-Z][a-zA-Z0-9-]*(={_relative_path()})?|{_relative_path()}")
@@ -225,18 +225,12 @@ _SCRIPT_ARGS = rf"( +({_SCRIPT_ARG}))* *"
 _PYTHON_SCRIPT_RULE = f"command(regex:^python (\\./)?({_SAFE_RUN}/)*{_SAFE_RUN}\\.py{_SCRIPT_ARGS}$)"
 
 
-def _python_module_rule(packages: tuple[str, ...]) -> str:
-    names = "|".join(re.escape(package) for package in packages)
-    return f"command(regex:^python -m ({names})(\\.{_SAFE_RUN})*{_SCRIPT_ARGS}$)"
-
-
-def _writable_command_rules(packages: tuple[str, ...] = (), shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
+def _writable_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
     return (
         # writable pytest and Pyright keep the open check-argument grammar
         *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS
           if command.rpartition(" ")[2] not in shadowed),
         _PYTHON_SCRIPT_RULE,
-        *((_python_module_rule(packages),) if packages else ()),
         *_COMMON_COMMAND_RULES,
     )
 
@@ -333,11 +327,11 @@ def _user_deny_rules(path: Path) -> list[str]:
     return cast(list[str], deny)
 
 
-def _permission_json(*, writable: bool, web: bool, packages: tuple[str, ...] = (),
-                     shadowed: frozenset[str] = frozenset(), scratch: Path | None = None) -> str:
+def _permission_json(*, writable: bool, web: bool, shadowed: frozenset[str] = frozenset(),
+                     scratch: Path | None = None) -> str:
     """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
     agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
-    rules = _writable_command_rules(packages, shadowed) if writable else _read_only_command_rules(shadowed)
+    rules = _writable_command_rules(shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
     permissions: dict[str, object] = {"allow": allow}
     deny = list(_user_deny_rules(_user_settings_path()))
@@ -457,8 +451,7 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web, packages=workspace_packages(workspace) if writable else (),
-                               shadowed=shadowed_checks(workspace), scratch=scratch)
+    content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
         if scratch is not None:

@@ -123,7 +123,6 @@ def test_ag_writable_command_grant():
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
     # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable
-    # (workspace packages need a discovered workspace, see the tokenizer tests).
     commands += ("python -m pytest --version", 'python -m pytest "tests/x.py::test_a[b-c]" -q',
                  "python -m pytest -q -p no:cacheprovider tests/x.py",
                  "gh issue view 676", "gh issue list --state open --limit 5", "gh pr view 12 --comments",
@@ -142,7 +141,8 @@ def test_ag_writable_command_grant():
                       "gh run rerun 1", "gh api repos/o/r", "gh pr view 1 --jq .x", "gh issue list --repo ../x",
                       "gh pr view 1; x", "gh pr view $(x)", "gh pr view 1 | cat", "gh pr view 1 > out",
                       'gh pr view 1 --json "a;b"', "gh pr view 1 --json a,b", "gh issue diff 1", "gh run diff 1",
-                      "gh pr checkout 1", "python -c pass", "python -m pytest; calc", "python -m pip install x")
+                      "gh pr checkout 1", "python -c pass", "python -m pytest; calc", "python -m pip install x",
+                      "python -m peerhub", "python -m peerhub.cli", "python -m tools.traceability")
             if not writable:
                 denied += writable_only
             assert all(not pattern.fullmatch(command) for pattern in patterns for command in denied)

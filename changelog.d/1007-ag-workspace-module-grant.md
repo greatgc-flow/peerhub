@@ -1,0 +1,1 @@
+- Remove the workspace package `python -m` grant from writable ag asks. Writable cc asks retain it through their runtime gate (#1007).
