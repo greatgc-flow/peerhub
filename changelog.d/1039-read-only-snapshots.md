@@ -1,0 +1,1 @@
+- Hash Git pack contents within a separate byte budget for read-only workspace checks. Keep evidence from every workspace root when one root has a partial snapshot.

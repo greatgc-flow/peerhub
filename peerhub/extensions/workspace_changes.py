@@ -29,6 +29,7 @@ MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status
 MAX_READ_ONLY_ENTRIES = 10_000  # the read-only inventory includes clean paths and directories
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
+MAX_TOTAL_PACK_HASH_BYTES = 1024 * 1024 * 1024  # separate per-snapshot budget for objects/pack
 SHOWN_FILES = 50  # changed files listed in a result
 _GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
 _INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
@@ -37,7 +38,8 @@ EVIDENCE_PATH_CHARS = 160
 COMPARISON_UNKNOWN = "interrupted_or_unproven"
 _WRITERS_DB = ".peerhub/cache/worktree-writers-v1.sqlite3"
 
-Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash skipped by a limit)
+# Status, fingerprint (or None), hash skipped, and for Git packs a separate stat fingerprint.
+Entry = tuple[str, str | None, bool] | tuple[str, str | None, bool, str]
 Snapshot = dict[str, Any]
 
 
@@ -287,18 +289,25 @@ def inspect_paths(workspace: str | None, recorded_head: str | None) -> dict[str,
     return facts
 
 
-def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:
-    """(SHA-256 or None when the file is larger than `allowance`, also if it grew meanwhile; bytes actually read)."""
+def _bounded_digest(path: Path, allowance: int, *, deadline: float | None = None) -> tuple[str | None, int]:
+    """Return SHA-256 (or None if the read fails or exceeds a limit) and bytes actually read."""
     digest, size = hashlib.sha256(), 0
+    if deadline is not None and time.monotonic() >= deadline:
+        return None, size
     try:
         with path.open("rb") as handle:
-            while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
+            while deadline is None or time.monotonic() < deadline:
+                chunk = handle.read(min(1024 * 1024, allowance + 1 - size))
+                if not chunk:
+                    break
                 size += len(chunk)
                 if size > allowance:
                     return None, size
                 digest.update(chunk)
     except OSError:
         return None, size  # bytes read before the error still count
+    if deadline is not None and time.monotonic() >= deadline:
+        return None, size
     return digest.hexdigest(), size
 
 
@@ -449,11 +458,12 @@ class ReadOnlyWorkspace:
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
         entries: dict[str, Entry] = {}
         budget = 0
+        pack_budget = 0
         partial = False
         paths_complete = True
 
         def visit(path: Path, label: str, *, own_git_dir: bool) -> None:
-            nonlocal budget, partial, paths_complete
+            nonlocal budget, pack_budget, partial, paths_complete
             if len(entries) >= MAX_READ_ONLY_ENTRIES or time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
             if not own_git_dir and self.ignored is not None and self.ignored(path):
@@ -478,10 +488,18 @@ class ReadOnlyWorkspace:
                               own_git_dir=own_git_dir)
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
+                    allowance = MAX_TOTAL_PACK_HASH_BYTES - pack_budget
+                    digest = None
+                    if 0 <= info.st_size <= allowance:
+                        digest, size = _bounded_digest(path, allowance, deadline=deadline)
+                        pack_budget += size
+                    if digest is None:
+                        partial = True
                     entries[entry_path] = (
                         "?",
+                        digest,
+                        digest is None,
                         f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
-                        False,
                     )
                 else:
                     allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
@@ -533,7 +551,7 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
         return before != after
     if before[2] or after[2]:  # a hash skipped by a limit: compare the status only
         return before[0] != after[0]
-    return before[:2] != after[:2]
+    return before != after
 
 
 def changed_paths(before: Snapshot, after: Snapshot) -> dict[str, str]:
