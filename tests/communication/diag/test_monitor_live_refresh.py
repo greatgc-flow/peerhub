@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import sqlite3
 import subprocess
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from threading import Barrier, Event, get_ident
-from time import monotonic
+from time import monotonic, perf_counter_ns
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -895,3 +901,249 @@ def test_live_loop_wires_load_more_and_the_tokens_pane(monkeypatch, tmp_path):
     assert calls == [(args.db, "retained")]
     pane = view.details["tokens"]()
     assert pane[0] == "TOKENS detail" and any("cc.fable" in line for line in pane)
+
+
+REAL_WATCH_EPOCH = 1_790_812_800.0
+REAL_WATCH_SECONDS = 120
+
+
+def seed_real_watch(root: Path) -> Path:
+    """Seed a disposable external root once, before timing either revision."""
+    from peerhub.core.models import iso_timestamp
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.usage_normalization import normalize_provider_usage
+    from tests.communication.fakes.runtime import NativeRuntimeTarget
+    from tests.communication.harness.bridge import BridgeHarness
+    from tests.communication.harness.clock import ManualClock
+    from tests.communication.helpers import req
+
+    root = root.resolve()
+    assert not root.is_relative_to(Path(__file__).resolve().parents[3])
+    assert not any(root.iterdir()), "use a fresh, empty scratch directory"
+    selected = root / "selected"
+    caller = root / "caller"
+    for config, content in (
+        (selected / ".peerhub/config/models.toml", '[profiles."cc.standard"]\nmodel = "watch-haiku"\n'),
+        (caller / ".peerhub/config/models.toml", '[dispatch]\nexclude_peers = ["ag"]\n'
+         '[profiles."cc.standard"]\nmodel = "caller-haiku"\n'),
+        (root / "config/models.toml", '[profiles."cc.effort"]\nmodel = "watch-sonnet"\n'),
+    ):
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(content, encoding="utf-8", newline="\n")
+    (root / "claude/sessions").mkdir(parents=True)
+    clock = ManualClock(REAL_WATCH_EPOCH - 45)
+    harness = BridgeHarness(selected / ".peerhub", clock)
+    ObservationStore(harness.db_path)
+    harness.create_peer({"peer_id": "user"})
+    harness.create_peer({"peer_id": "cc"})
+    for index in range(16):
+        stream = f"watch-{index:02}"
+        profile, model = ("cc.standard", "watch-haiku") if index % 2 == 0 else ("cc.effort", "watch-sonnet")
+        binding = f"{profile}/{model}/default"
+        harness.create_stream({"stream_id": stream, "members": ["user", "cc"]})
+        harness.append_record(req(
+            body="Summarize the synthetic watch fixture", author="user", stream=stream,
+            key=f"ask:watch-{index:02}", kind="prompt",
+            created_at=iso_timestamp(clock.now()), targets=["cc"],
+            metadata={"runtime_kind": "cc", "binding": binding, "session_selector": "fresh"},
+        ))
+        runtime = NativeRuntimeTarget(binding=binding, native=True)
+        runtime.runtime_kind = "cc"
+        reported = {"input_tokens": 1000 + index, "output_tokens": 250,
+                    "cache_read_input_tokens": 500, "cache_creation_input_tokens": 100}
+        telemetry = {"schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+                     "reported": reported, "normalized": normalize_provider_usage("cc", reported),
+                     "coverage": {"state": "MEASURED", "reason": None}}
+        runtime.script_deliver(("started", stream), ("terminal", {
+            "response": "fixture reply", "vendor_session": {"id": f"native-{stream}"}, "provider_telemetry": telemetry,
+        }))
+        delivery = harness.delivery_cycle("cc", stream, runtime)
+        assert delivery.status == "delivered", delivery.detail
+        clock.advance(1)
+
+    observed = REAL_WATCH_EPOCH - 10
+    stamp = iso_timestamp(observed)
+    with closing(sqlite3.connect(harness.db_path)) as conn, conn:
+        for pool_id, remaining, resets_in in (("C-5H", .65, 90), ("C-7D", .42, 3600)):
+            ref = f"quota:cc:{pool_id}"
+            conn.execute("INSERT INTO resource_pools (resource_pool_id, provider, kind, metadata_json) "
+                         "VALUES (?, 'cc', 'QUOTA', '{}')", (ref,))
+            conn.execute(
+                "INSERT INTO observations (observation_id, subject_ref, resource_pool_ref, kind, source, state, "
+                "payload_json, observed_at, captured_at, effective_at_us) VALUES (?, 'cc', ?, 'quota', 'probe:cc', "
+                "'MEASURED', ?, ?, ?, ?)",
+                (f"obs-{pool_id}", ref, json.dumps({"remaining_fraction": remaining, "resets_at": REAL_WATCH_EPOCH + resets_in}),
+                 stamp, stamp, int(observed * 1_000_000)),
+            )
+    return harness.db_path
+
+
+@dataclass
+class RealWatchReplay:
+    exit_code: int = -1
+    frames: list[str] = field(default_factory=list)
+    redraws: list[tuple[int, str, int]] = field(default_factory=list)  # second, kind, ns
+    operations: list[tuple[int, str, int]] = field(default_factory=list)  # second, operation, ns
+    query_families: list[tuple[int, int]] = field(default_factory=list)  # second, read-model SELECT/WITH count
+
+
+def replay_real_watch(monkeypatch: pytest.MonkeyPatch, root: Path, *, keyboard: bool,
+                      token_failure: bool = False, missing: bool = False) -> RealWatchReplay:
+    """Run one watch with a virtual second schedule and real reads, caches, and rendering.
+
+    The first sample starts at CLI entry. Later samples start at the wakeup and end after the
+    frame write to a memory terminal. Run in fresh processes for comparisons. The optional
+    token fault and missing DB runs are separate from the steady-state comparison.
+    """
+    import sys
+
+    from peerhub._model_config import BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV
+    from peerhub.cli import store_select
+    from peerhub.extensions import lead_sessions, monitor_system, profile_stats
+
+    root = root.resolve()
+    caller = root / "caller"
+    selected = root / "selected"
+    db = selected / ".peerhub" / ("absent.db" if missing else "core.db")
+    # Keep actual ancestor checks, with a fixed Git miss and no shared initial store in the search path.
+    assert all(not (ancestor / store_select.DEFAULT_DB_PATH).exists() for ancestor in (caller, *caller.parents))
+    replay = RealWatchReplay()
+    second = 0
+    kind = "ordinary"
+    started = 0
+    read_frame = monitor_read_model.render_monitor_frame
+    fingerprint = monitor._profile_fingerprints
+    aggregate = profile_stats.usable_by_profile
+    discover = store_select.select_store
+    missing_store = store_select.report_missing_store
+    write = _console.FrameOutput.write
+
+    def record(name, operation, *args, **kwargs):
+        start = perf_counter_ns()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            replay.operations.append((second, name, perf_counter_ns() - start))
+
+    def read(path: str, groups: list[str], **options: Any) -> dict[str, Any]:
+        nonlocal kind
+        assert Path(path) == db
+        kind = "activity" if groups == ["activity"] else "full"
+        payload = record(kind, read_frame, path, groups, read_at=REAL_WATCH_EPOCH + second, **options)
+        replay.query_families.append((second, payload["query_families"]))
+        return payload
+
+    def fingerprints(workspace: Path) -> tuple[tuple[str, str, int, int], ...]:
+        assert workspace in (selected, caller)
+        return record("store_fingerprint" if workspace == selected else "caller_fingerprint", fingerprint, workspace)
+
+    def tokens(path: str, **options: Any) -> list[dict[str, Any]]:
+        assert Path(path) == db
+
+        def collect():
+            if token_failure and second == 32:
+                raise sqlite3.OperationalError("injected token read failure")
+            return aggregate(path, now=datetime.fromtimestamp(REAL_WATCH_EPOCH + second, timezone.utc), **options)
+
+        return record("token_failure" if token_failure and second == 32 else "token_aggregation", collect)
+
+    def advance(seconds: float) -> list[str]:
+        nonlocal second, kind, started
+        assert seconds == 1
+        second += 1
+        if second == REAL_WATCH_SECONDS:
+            raise KeyboardInterrupt
+        kind = "ordinary"
+        started = perf_counter_ns()
+        return []
+
+    def emit(output: _console.FrameOutput, frame: str) -> bool:
+        painted = write(output, frame)
+        elapsed = perf_counter_ns() - started
+        replay.redraws.append((second, kind, elapsed))
+        replay.frames.append(frame)
+        return painted
+
+    class Terminal(StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    with monkeypatch.context() as patch:
+        patch.chdir(caller)
+        for name in ("PEERHUB_DB", "PEERHUB_MONITOR_KEY_TRACE", "PEERHUB_MONITOR_TEXT", "PEERHUB_NO_LINKS",
+                     BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV):
+            patch.delenv(name, raising=False)
+        patch.setenv("PEERHUB_CONFIG_HOME", str(root / "config"))
+        patch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
+        patch.setenv("TERM", "xterm")
+        patch.setattr(sys, "stdout", Terminal())
+        patch.setattr(_console, "_console_mode", lambda: None)
+        patch.setattr(_console, "enable_vt", lambda: True)
+        patch.setattr(_console.shutil, "get_terminal_size", lambda *a: os.terminal_size((160, 45)))
+        patch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (160, 45)))
+        patch.setattr(_console.FrameOutput, "write", emit)
+        patch.setattr(monitor, "_open_keys", lambda _: SimpleNamespace(wait=advance, close=lambda: None) if keyboard else None)
+        patch.setattr(monitor, "monotonic", lambda: 28.0 + second)  # token rolls over at 32 and 92, on ordinary ticks
+        patch.setattr(monitor, "sleep", advance)
+        patch.setattr(monitor_read_model, "render_monitor_frame", read)
+        patch.setattr(monitor, "_profile_fingerprints", fingerprints)
+        patch.setattr(profile_stats, "usable_by_profile", tokens)
+        patch.setattr(lead_sessions, "lead_dirs", lambda *a: [str(root / "claude")])
+        patch.setattr(monitor_system.psutil, "virtual_memory", lambda: SimpleNamespace(available=8 * 2**30, total=16 * 2**30))
+        patch.setattr(monitor_system.psutil, "cpu_percent", lambda **kw: 10.0)
+        patch.setattr(monitor_system.shutil, "disk_usage", lambda *a: SimpleNamespace(free=100 * 2**30, total=200 * 2**30))
+        patch.setattr(monitor_system.GpuWatchSampler, "sample", lambda self: {"gpu_status": "unavailable", "gpus": []})
+        patch.setattr(store_select, "_main_worktree", lambda base: None)
+        patch.setattr(store_select, "main_worktree_from_files", lambda base: None)
+        patch.setattr(store_select, "select_store", lambda *a, **kw: record("discovery", discover, *a, **kw))
+        patch.setattr(store_select, "report_missing_store", lambda *a, **kw: record("store_check", missing_store, *a, **kw))
+        patch.setattr(monitor_refresh.RefreshJob, "start", lambda *a, **kw: pytest.fail("watch started a quota probe"))
+        started = perf_counter_ns()
+        replay.exit_code = main(["--db", str(db), "monitor", "--view", "plain", "--cycles", "0", "--no-probe"])
+    return replay
+
+
+@pytest.mark.parametrize("keyboard", [False, True], ids=["no-keys", "keys"])
+@pytest.mark.parametrize("token_failure", [False, True], ids=["steady", "token-retry"])
+def test_real_watch_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keyboard: bool, token_failure: bool):
+    from peerhub.extensions.profile_stats import usable_by_profile
+    from tests.communication.harness.core import compute_state_digest
+
+    db = seed_real_watch(tmp_path)
+    before = compute_state_digest(db)
+    replay = replay_real_watch(monkeypatch, tmp_path, keyboard=keyboard, token_failure=token_failure)
+    assert replay.exit_code == 0
+    assert [second for second, _, _ in replay.redraws] == list(range(120))
+    assert [second for second, kind, _ in replay.redraws if kind == "full"] == [0, 60]
+    assert [second for second, kind, _ in replay.redraws if kind == "activity"] == [
+        second for second in range(5, 120, 5) if second != 60
+    ]
+    assert [second for second, name, _ in replay.operations if name == "token_aggregation"] == [
+        0, 33 if token_failure else 32, 92,
+    ]
+    assert [second for second, name, _ in replay.operations if name == "token_failure"] == ([32] if token_failure else [])
+    for name in ("store_fingerprint", "caller_fingerprint"):
+        assert [second for second, op, _ in replay.operations if op == name] == list(range(120))
+    assert [second for second, name, _ in replay.operations if name == "store_check"] == [0, 0, 60]
+    assert [second for second, _ in replay.query_families] == list(range(0, 120, 5))
+    assert all(count > 0 for _, count in replay.query_families)
+    first = replay.frames[0]
+    assert "C-5H" in first and "C-7D" in first and "cc.standard" in first and "cc.effort" in first
+    assert "usable 24h" in first and "usable 24h" in replay.frames[33]
+    assert ("usable 24h" in replay.frames[32]) is not token_failure
+    rows = usable_by_profile(str(db), now=datetime.fromtimestamp(REAL_WATCH_EPOCH, timezone.utc))
+    assert {row["profile"]: (row["usable"], row["tokens"]["output_tokens"]) for row in rows} == {
+        "cc.standard": (8, 2000), "cc.effort": (8, 2000),
+    }
+    assert compute_state_digest(db) == before
+
+
+@pytest.mark.parametrize("keyboard", [False, True], ids=["no-keys", "keys"])
+def test_real_watch_refuses_missing_selected_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, keyboard: bool):
+    (tmp_path / "caller").mkdir()
+    replay = replay_real_watch(monkeypatch, tmp_path, keyboard=keyboard, missing=True)
+    assert replay.exit_code == 5
+    assert replay.frames == [] and replay.redraws == []
+    assert [(second, name) for second, name, _ in replay.operations] == [(0, "store_check")]
+    assert "[store_missing]" in capsys.readouterr().err
+    assert not (tmp_path / "selected" / ".peerhub" / "absent.db").exists()
