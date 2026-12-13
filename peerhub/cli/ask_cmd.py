@@ -195,7 +195,8 @@ def report_ask_error(
     if _summary(args) or _compact(args):
         if facts["class"] == "failed" and (_summary(args) or action is not None):
             facts["class"] = code
-        _print_ask_result(args, result, facts, rc, hint)
+        _print_ask_result(args, result, facts, rc, hint,
+                          prespawn_reason=_prespawn_reason(result, message, exception))
         if _compact(args):
             mark_ask_terminal(args, rc, code)
             return
@@ -344,15 +345,35 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     return {"class": "ok" if result.get("status") in ("delivered", "recovered_terminal") else "failed"}
 
 
+def _prespawn_reason(result: dict[str, Any], detail_error: str | None = None,
+                     exception: BaseException | None = None) -> str | None:
+    from peerhub.core.text import one_line_cause
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    if result.get("status") != "failed_not_started" and not isinstance(exception, PrespawnError):
+        return None
+    raw: object = detail_error
+    if not raw and isinstance(result.get("detail"), dict):
+        raw = cast("dict[str, object]", result["detail"]).get("error")
+    if not raw and isinstance(result.get("error"), dict):
+        raw = cast("dict[str, object]", result["error"]).get("message")
+    if not isinstance(raw, str) or raw.startswith("Execution ended as "):
+        return None
+    return one_line_cause(raw) or None
+
+
 def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: dict[str, Any],
                       rc: int, hint: str | None = None, *, reply_chars: int = 0,
-                      metrics: dict[str, Any] | None = None) -> None:
+                      metrics: dict[str, Any] | None = None,
+                      prespawn_reason: str | None = None) -> None:
     from peerhub.core.text import clean_text
 
     def value(raw: object) -> str:
         cleaned = clean_text(raw)
         return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
 
+    if prespawn_reason is None:
+        prespawn_reason = _prespawn_reason(result)
     metrics = metrics or {}
     profile = metrics.get("profile") or getattr(args, "receipt_profile", args.profile) or "?"
     model = metrics.get("model") or args.model or "?"
@@ -383,6 +404,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" cc_local_settings={value(rules)}"
         if (denial := result.get("ag_command_denial")) is not None:
             detail += f" ag_command_denial={value(denial)}"
+        if prespawn_reason is not None:
+            detail += f" reason={value(prespawn_reason)}"
         if timing is not None:
             detail += f" profile={value(profile)} model={value(model)} ms={elapsed_ms}"
         if answering_model is not None:
@@ -404,6 +427,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "denied": ",".join(result.get("denied_actions") or []) or None, "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
+              "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))

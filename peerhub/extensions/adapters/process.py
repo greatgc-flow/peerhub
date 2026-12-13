@@ -126,9 +126,15 @@ class FirstLineGate:
             return
         self._head += chunk
         line, newline, _ = bytes(self._head).partition(b"\n")
-        if newline or len(self._head) > self._max_bytes:
+        # The cap bounds the first line itself: later lines in the same chunk must not void
+        # a valid init, and a first line still missing its newline fails once it is over the cap.
+        if len(line) > self._max_bytes:
+            self.allowed = False
+            self.decided.set()
+            return
+        if newline:
             try:
-                self.allowed = bool(newline) and self._check(line)
+                self.allowed = self._check(line)
             except Exception:
                 self.allowed = False
             self.decided.set()
@@ -576,19 +582,27 @@ class BoundedProcess:
                 return
             gate = self._stdin_gate
             if gate is not None:
-                while not gate.decided.wait(0.05) and p.poll() is None and not self._aborted.is_set():
+                while (not gate.decided.wait(0.05) and p.poll() is None
+                       and not self._aborted.is_set() and time.monotonic() < self.deadline):
                     pass
-                if not gate.allowed:  # never send the prompt; EOF lets the child end without a turn
-                    try:
-                        stdin.close()
-                    except (OSError, ValueError):
-                        pass
-                    self._stdin_state = "withheld"
-                    return
+            if gate is not None and (not gate.decided.is_set() or not gate.allowed
+                                     or p.poll() is not None or self._aborted.is_set()
+                                     or time.monotonic() >= self.deadline):
+                # never send the prompt; EOF lets the child end without a turn
+                try:
+                    stdin.close()
+                except (OSError, ValueError):
+                    pass
+                self._stdin_state = "withheld"
+                return
             payload = memoryview(self._stdin)
             state = "complete"
             try:
                 while self._stdin_written < len(payload):
+                    if gate is not None and (p.poll() is not None or self._aborted.is_set()
+                                             or time.monotonic() >= self.deadline):
+                        state = "short"
+                        break
                     n = _write_some(stdin, payload[self._stdin_written:self._stdin_written + STDIN_CHUNK])
                     if not n:
                         state = "short"
