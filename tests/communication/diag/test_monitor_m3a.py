@@ -38,7 +38,6 @@ def _actors() -> list[dict[str, Any]]:
 
 def _payload() -> dict[str, Any]:
     payload = detail_payload()
-    payload.pop("_nearest_store_path", None)
     payload["store_selection"] = {"path": "D:/fixture/.peerhub/store.db", "source": "env"}
     payload["groups"]["context"]["data"]["actors"] = _actors()
     return payload

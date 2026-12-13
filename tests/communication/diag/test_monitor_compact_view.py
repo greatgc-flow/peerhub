@@ -51,7 +51,6 @@ def compact_frame():
     return {"schema_version": "2.0", "status": "PARTIAL", "read_at": NOW,
             "selected_groups": ["capacity", "peers", "sessions", "execution", "usage"],
             "store_selection": {"path": "/work/.peerhub/core.db", "source": "discovered"},
-            "_nearest_store_path": "/work/.peerhub/core.db",
             "configured_profiles": profiles, "groups": {
                 "capacity": {"status": "OK", "data": {"observations": rows}},
                 "peers": {"status": "OK", "data": {"peers": [{"peer_id": p} for p in ("ag", "cc", "cx")],

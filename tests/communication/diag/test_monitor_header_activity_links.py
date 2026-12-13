@@ -130,7 +130,7 @@ def test_human_monitor_uses_store_selection_default_path(monkeypatch: pytest.Mon
     monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
     monkeypatch.setattr(monitor_view, "render_grouped_frame", lambda payload, **_: payload["_usable_rows"])
     monkeypatch.setattr(monitor, "_usable_rows", str)
-    result = monitor._render_human_frame({}, view="plain", width=100, height=None, color=False, nearest_store="")
+    result = monitor._render_human_frame({}, view="plain", width=100, height=None, color=False)
     assert result == str(default.resolve())
 
 

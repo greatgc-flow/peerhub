@@ -28,7 +28,7 @@ PROFILES = [{"profile": name, "fields": {"pools": {"value": pools}}} for name, p
 def _payload(asks: list[dict[str, Any]], observations: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schema_version": "2.0", "status": "OK", "read_at": NOW, "selected_groups": ["activity", "peers", "capacity"],
-        "store_selection": {"path": "/w/.peerhub/core.db", "source": "env"}, "_nearest_store_path": "/w/.peerhub/core.db",
+        "store_selection": {"path": "/w/.peerhub/core.db", "source": "env"},
         "configured_profiles": PROFILES,
         "groups": {"activity": {"status": "OK", "data": activity_data(asks)},
                    "peers": {"status": "OK", "data": {"peers": [{"peer_id": p} for p in ("ag", "cc", "cx")]}},
