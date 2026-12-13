@@ -433,7 +433,7 @@ def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
         pass
     else:
         return ()
-    packages = []
+    packages: list[Path] = []
     windows_lib = root / "Lib"
     windows_packages = windows_lib / "site-packages"
     if real_directory(windows_lib) and real_directory(windows_packages):
