@@ -276,6 +276,7 @@ class ProviderSpec:
     nonpersistent_option: str | None = None
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     read_only_add_dir_error: str | None = None
+    checks_venv_base = False  # #1044: warn before dispatch when the project venv base interpreter is unreadable
     supports_web = False
     contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
 

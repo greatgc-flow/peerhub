@@ -665,6 +665,11 @@ def run_ask(args: argparse.Namespace) -> int:
                 if not (readonly_roots and separator and profile_name and kind in SPECS and SPECS[kind].read_only_add_dir_error):
                     raise
         spec = SPECS.get(kind) if kind else None
+        if spec is not None and spec.checks_venv_base and args.task_class in ("implement", "review"):
+            from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
+            if (venv_issue := base_interpreter_issue(workspace)) is not None:
+                warning = "WARNING " + format_issue(venv_issue)
+                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
         if readonly_roots and spec is not None and (message := spec.read_only_add_dir_error):
             report_ask_error(args, "invalid_arguments", message, None, None, INVALID_ARGUMENTS_EXIT,
                              action=message, provider_kind=kind)

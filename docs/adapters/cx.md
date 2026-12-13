@@ -98,6 +98,14 @@ In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
 
+For a project `.venv`, `peerhub diag --workspace PATH` checks the `home =` base
+interpreter directory, and `peerhub ask cx --class implement|review` warns when
+it is missing or unreadable. On Windows, grant read and execute access on that
+interpreter directory to both the Codex sandbox identity and `Users`; granting
+only the sandbox identity may not satisfy the restricted token. Alternatively,
+recreate the venv from an interpreter readable by the sandbox. The warning
+does not block the ask.
+
 In a linked Git worktree, run `git rev-parse --path-format=absolute --git-path index.lock`
 to locate the lock. It normally lives in the main repository at
 `.git/worktrees/<name>/index.lock`. When that path is outside the writable
