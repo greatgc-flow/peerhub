@@ -8,6 +8,7 @@ an explicit UNKNOWN entry, never "unlimited"; only keys of MEASUREMENT_KEYS are 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -31,6 +32,7 @@ from peerhub.extensions.observation_model import (
     FreshnessPolicy,
     MEASUREMENT_KEYS,
     ObservationCorruptError,
+    account_text,
     QUOTA_NOTICE_AGE_SECONDS,
     QUOTA_PROBE_LOAD_DELAY,
     QUOTA_PROBE_LOAD_LABEL,
@@ -113,6 +115,44 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
 def probe_quota_scope(peer: str) -> str | None:
     """Resolve the local probe account, honoring probe-only config overrides."""
     return quota_account_scope(peer, probe=True)
+
+
+PLAN_HISTORY_PEERS = ("cc", "cx")  # #1114: the peers whose provider reports a plan
+PLAN_HISTORY_ROWS = 200
+
+
+def plan_history(db_path: str | Path, peers: Iterable[str] = PLAN_HISTORY_PEERS) -> dict[str, list[tuple[float, str]]]:
+    """#1114 (display only, X5): per peer the plans reported by stored account and quota observations, newest first, as
+    (effective_at seconds, plan). Account rows give `plan`; quota rows give the `plan=` of their reason. A failed read is empty."""
+    out: dict[str, list[tuple[float, str]]] = {}
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as conn:
+            for peer in peers:
+                scope = probe_quota_scope(peer)
+                rows = conn.execute(
+                    "SELECT kind, state, payload_json, effective_at_us FROM observations WHERE subject_ref=? "
+                    "AND kind IN ('account','quota') AND state IN ('MEASURED','ABSENT') "
+                    "ORDER BY effective_at_us DESC, capture_seq DESC LIMIT ?", (peer, PLAN_HISTORY_ROWS)).fetchall()
+                found: list[tuple[float, str]] = []
+                for kind, state, text, at_us in rows:
+                    try:
+                        payload = json.loads(text)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict) or foreign_scope(payload, scope):
+                        continue
+                    if kind == "account":
+                        plan = account_text(payload.get("plan")) if state == "MEASURED" and payload.get("plan_status") == "reported" else None
+                    else:
+                        reason = payload.get("reason")
+                        match = re.search(r"\bplan=([^;\r\n]+)", reason) if isinstance(reason, str) else None
+                        plan = account_text(match.group(1)) if match else None
+                    if plan and plan.casefold() not in {"unknown", "na"}:
+                        found.append((at_us / 1_000_000, plan))
+                out[peer] = found
+    except (sqlite3.Error, OSError):
+        return {}
+    return out
 
 
 def foreign_scope(payload: Mapping[str, Any], scope: str | None) -> bool:

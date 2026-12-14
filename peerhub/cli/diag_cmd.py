@@ -516,9 +516,15 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 frame = monitor if monitor is not None and set(DECISION_GROUPS) <= set(monitor["selected_groups"]) else (
                     _plan_frame(args.db, list(DECISION_GROUPS), read_at=rep.read_at, observation_db=obs_db,
                                 load=load, store=store))
+                from peerhub.cli.diag_plan_view import plan_alerts
+
+                obs_section = rep.sections.get("observations")
+                obs_items = cast(list[dict[str, Any]], (obs_section.data if obs_section is not None else {}).get("items") or [])
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
                                          include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
-                                         pool_filter=bool(peers))
+                                         pool_filter=bool(peers),
+                                         plan_alert_rows=plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
+                                                                     rep.read_at))
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":

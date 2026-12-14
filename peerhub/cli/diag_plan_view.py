@@ -13,7 +13,7 @@ from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
-from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL
+from peerhub.extensions.observation_model import NOT_REPORTED_REASON, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL
 from peerhub.extensions.quota_windows import pool_family
 
 PLAN_DO = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
@@ -169,6 +169,44 @@ def _alert_action(alert: Mapping[str, Any]) -> str:
     return f"peerhub explain {clean_text(alert.get('code') or 'monitor-states')}"
 
 
+PLAN_ALERT_WINDOW_S = 7 * 86400  # a plan change is shown for a week after it was first reported
+_PLAN_ALERT_ACTION = "plan is display only; check the subscription (peerhub monitor accounts)"
+
+
+def plan_alerts(items: list[Mapping[str, Any]], history: Mapping[str, list[tuple[float, str]]],
+                read_at: float) -> list[dict[str, Any]]:
+    """#1114, display only (X5: planType is never branched on): ALERT rows for (1) a cc/cx plan that differs from the
+    previously reported plan and (2) a complete quota response with every configured pool of a peer ABSENT."""
+    alerts: list[dict[str, Any]] = []
+    for peer, plans in history.items():  # newest first
+        if not plans:
+            continue
+        current = plans[0][1]
+        since = plans[0][0]
+        for at, plan in plans[1:]:
+            if plan != current:
+                if read_at - since <= PLAN_ALERT_WINDOW_S:
+                    alerts.append({"code": f"{peer}_plan_changed", "subject": peer, "severity": "high",
+                                   "kind": f"plan {plan} -> {current} since {datetime.fromtimestamp(since, timezone.utc):%m-%d %H:%MZ}",
+                                   "action": _PLAN_ALERT_ACTION})
+                break
+            since = at
+    by_peer: dict[str, list[Mapping[str, Any]]] = {}
+    for item in items:
+        if item.get("kind") == "quota":
+            by_peer.setdefault(str(item["subject_ref"]), []).append(item)
+    for peer, rows in sorted(by_peer.items(), key=lambda pair: (_peer_rank(pair[0]), pair[0])):
+        pools = [row for row in rows if row.get("resource_pool_ref") is not None]
+        if any(row.get("resource_pool_ref") is None and row.get("stored_state") != "MEASURED" for row in rows):
+            continue  # a failed probe is not a complete response
+        if pools and all(row.get("stored_state") == "ABSENT"
+                         and str(row["payload"].get("reason") or "").startswith(NOT_REPORTED_REASON) for row in pools):
+            names = ", ".join(clean_text(str(row["resource_pool_ref"]).rsplit(":", 1)[-1]) for row in pools)
+            alerts.append({"code": f"{peer}_pools_absent", "subject": peer, "severity": "high",
+                           "kind": f"{names} not reported (subscription lapsed?)", "action": _PLAN_ALERT_ACTION})
+    return alerts
+
+
 def _group_data(frame: Mapping[str, Any] | None, group: str) -> dict[str, Any] | None:
     groups = cast(dict[str, Any], (frame or {}).get("groups") or {})
     data = cast(dict[str, Any], groups.get(group) or {}).get("data")
@@ -196,7 +234,7 @@ def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
 def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None,
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
                   include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
-                  pool_filter: bool = False) -> dict[str, Any]:
+                  pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The design 08 decision fields. `caps` is the workspace pact's (total, per-peer kind) start caps; without a
     pact the caps stay None. No offline source gives the latest release, so the upgrade state stays unknown."""
     read_at = float(cast(float, data["read_at"]))
@@ -225,6 +263,8 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
             for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))]
     if alerts is not None:
         alerts[:0] = _cap_alerts(rows, candidates)
+    if plan_alert_rows:
+        alerts = [*(alerts or []), *plan_alert_rows]
     shared = (frame or {}).get("decision")
     leads = shared.get("leads") if shared else None
     pools = [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered]
