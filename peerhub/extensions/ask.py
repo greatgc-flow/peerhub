@@ -733,7 +733,7 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
 
 _READ_ONLY_WORKSPACE_ERRORS = {
     "workspace_changed": "The workspace changed during a read-only ask.",
-    "workspace_check_unavailable": "PeerHub could not verify the Git workspace after a read-only ask.",
+    "workspace_check_unavailable": "PeerHub could not verify the workspace after a read-only ask.",
 }
 
 
@@ -799,17 +799,13 @@ class _WorkspaceEvidence:
         if sys.platform != "win32":
             raise PrespawnError("Read-only workspace asks require enforceable process containment on this host.")
         trees: list[workspace_changes.ReadOnlyWorkspace] = []
-        for index, root in enumerate((self.target.workspace, *self.target.add_dirs)):
-            plain_input = index > 0 and root in self.target.read_only_input_roots
+        for root in (self.target.workspace, *self.target.add_dirs):
             try:
-                tree = (workspace_changes.ReadOnlyWorkspace.discover(root, allow_plain_directory=True) if plain_input
-                        else workspace_changes.ReadOnlyWorkspace.discover(root))
+                tree = workspace_changes.ReadOnlyWorkspace.discover(root)
             except (OSError, RuntimeError):
                 tree = None
             if tree is None:
-                if plain_input:
-                    raise PrespawnError("Cannot verify the additional read-only input directory.")
-                raise PrespawnError("Read-only workspace asks require a verifiable Git worktree for every workspace root.")
+                raise PrespawnError("Read-only workspace asks require a verifiable directory for every workspace root.")
             trees.append(tree)
         return trees
 

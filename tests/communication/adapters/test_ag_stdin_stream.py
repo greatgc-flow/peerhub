@@ -1563,7 +1563,7 @@ def test_ag_nonempty_denied_action_receipt(kit, tmp_path, monkeypatch, capsys, s
 
 
 def _read_only_ws(kit) -> None:
-    """Read-only asks fail closed without a verifiable Git worktree for the workspace."""
+    """Set up a Git workspace for read-only stream tests."""
     subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
 
 
