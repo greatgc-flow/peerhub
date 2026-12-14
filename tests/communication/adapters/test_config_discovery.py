@@ -7,6 +7,9 @@ import pytest
 from peerhub.cli.app import main
 from peerhub.cli.store_select import DEFAULT_DB_PATH, StoreSelection, select_store
 from peerhub.extensions.adapters.profiles import dispatch_exclusions, profile_config_paths
+from tests.conftest import bound_discovery_root
+
+pytestmark = pytest.mark.usefixtures("bound_discovery_to_tmp_path")
 
 
 def _write_policy(root: Path, peer: str) -> Path:
@@ -117,3 +120,21 @@ def test_store_select_allow_process_missing_workspace_root(tmp_path):
     assert select_store(DEFAULT_DB_PATH, use_env=False, workspace_root=missing, allow_process=True) == StoreSelection(
         str((missing / DEFAULT_DB_PATH).resolve()), "default"
     )
+
+
+def test_bound_discovery_ignores_ancestor_store_and_config_above_root(tmp_path, monkeypatch):
+    _write_policy(tmp_path, "cx")
+    (tmp_path / DEFAULT_DB_PATH).touch()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    bound_discovery_root(workspace, monkeypatch)
+
+    assert select_store(DEFAULT_DB_PATH, env={}, cwd=workspace) == StoreSelection(
+        str((workspace / DEFAULT_DB_PATH).resolve()), "default"
+    )
+    assert profile_config_paths(workspace)[1] == (
+        "workspace",
+        workspace / ".peerhub" / "config" / "models.toml",
+    )
+    assert dispatch_exclusions(workspace) == {}

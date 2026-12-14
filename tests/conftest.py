@@ -228,6 +228,33 @@ def _isolate_env_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PEERHUB_DB", raising=False)
 
 
+_DISCOVERY_SUFFIXES = ((".peerhub", "core.db"), (".peerhub", "config", "models.toml"))
+
+
+def bound_discovery_root(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound upward store and workspace-config discovery to `root`."""
+    resolved_root = root.resolve()
+    orig_is_file = Path.is_file
+
+    def bounded_is_file(self: Path) -> bool:
+        parts = self.parts
+        if any(parts[-len(suffix):] == suffix for suffix in _DISCOVERY_SUFFIXES):
+            try:
+                if not self.resolve().is_relative_to(resolved_root):
+                    return False
+            except OSError:
+                return False
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", bounded_is_file)
+
+
+@pytest.fixture
+def bound_discovery_to_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep upward store/config discovery inside tmp_path so ancestor .peerhub files cannot leak in."""
+    bound_discovery_root(tmp_path, monkeypatch)
+
+
 _CONFIG_HOMES = itertools.count()
 
 
