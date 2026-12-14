@@ -556,10 +556,9 @@ def pool_gap(rows: list[dict[str, Any]], width: int, unicode: bool) -> list[str]
     for row in visible:
         pool = str(row["pool"])
         healths[pool] = None if pool in healths else row["health"]
-    gap_info = pace_gaps({pool: facts for pool, facts in healths.items() if facts is not None})
-    baseline = gap_info["baseline"] or PACE_GAP_BASELINE
-    gaps = {name: pace for name, pace in gap_info["pools"].items() if name in healths}
+    gaps = pace_gaps({pool: facts for pool, facts in healths.items() if facts is not None})["pools"]
+    gaps = {name: pace for name, pace in gaps.items() if name in healths}
     if not gaps:
         return []
     values = ", ".join(f"{name} {format_pool_pace(pace, unicode=unicode)}" for name, pace in gaps.items())
-    return wrap_text(f"gap vs {baseline} (pp): {values}", width)
+    return wrap_text(f"gap vs {PACE_GAP_BASELINE} (pp): {values}", width)

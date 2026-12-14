@@ -1,1 +1,0 @@
-- Use any measured `cx` quota window duration (such as `X-30D`) for `diag --plan`, pace gaps, and `--pick` when configured `X-7D`/`X-5H` windows are not reported by the provider, while continuing to use `X-7D` and `X-5H` when upstream reports them (#1114).
