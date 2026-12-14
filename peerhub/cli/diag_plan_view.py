@@ -1,7 +1,7 @@
 """Design 08 D4: the decision view of `diag --plan` (compact text, additive JSON keys and the --monitor summary)."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import time
 from typing import Any, cast
@@ -173,7 +173,7 @@ PLAN_ALERT_WINDOW_S = 7 * 86400  # a plan change is shown for a week after it wa
 _PLAN_ALERT_ACTION = "plan is display only; check the subscription (peerhub monitor accounts)"
 
 
-def plan_alerts(items: list[Mapping[str, Any]], history: Mapping[str, list[tuple[float, str]]],
+def plan_alerts(items: Sequence[Mapping[str, Any]], history: Mapping[str, list[tuple[float, str]]],
                 read_at: float) -> list[dict[str, Any]]:
     """#1114, display only (X5: planType is never branched on): ALERT rows for (1) a cc/cx plan that differs from the
     previously reported plan and (2) a complete quota response with every configured pool of a peer ABSENT."""

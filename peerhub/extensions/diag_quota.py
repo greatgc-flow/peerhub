@@ -136,10 +136,13 @@ def plan_history(db_path: str | Path, peers: Iterable[str] = PLAN_HISTORY_PEERS)
                 found: list[tuple[float, str]] = []
                 for kind, state, text, at_us in rows:
                     try:
-                        payload = json.loads(text)
+                        loaded: object = json.loads(text)
                     except (TypeError, ValueError):
                         continue
-                    if not isinstance(payload, dict) or foreign_scope(payload, scope):
+                    if not isinstance(loaded, dict):
+                        continue
+                    payload = cast(dict[str, Any], loaded)
+                    if foreign_scope(payload, scope):
                         continue
                     if kind == "account":
                         plan = account_text(payload.get("plan")) if state == "MEASURED" and payload.get("plan_status") == "reported" else None
