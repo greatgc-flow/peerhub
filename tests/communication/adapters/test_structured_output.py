@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, profiles
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, process, profiles
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.structured import VERDICT_SCHEMA, VERDICT_SCHEMA_JSON, verdict_frame
@@ -106,12 +107,27 @@ def test_runtime_prefers_structured_result_and_falls_back(monkeypatch, kind, std
     assert notes == ([source] if source else [])
 
 
-def test_cmd_wrapper_drops_the_inline_schema(monkeypatch):
-    monkeypatch.setattr(cli_runtime, "check_argv", lambda argv: (_ for _ in ()).throw(ValueError("unsafe"))
-                        if "--json-schema" in argv else None)
-    runtime = CliRuntimeTarget("cc", WORKSPACE, task_class="vote", command=["claude.cmd"])
-    from contextlib import ExitStack
-    with ExitStack() as stack:
-        argv, structured = runtime._attach_schema(stack, ["claude.cmd"], ["claude.cmd", "-p", "-"])  # pyright: ignore[reportPrivateUsage]
-    assert (argv, structured) == (["claude.cmd", "-p", "-"], False)
-    assert runtime.evidence[-1]["event"] == "structured_verdict_skipped"
+@pytest.mark.parametrize("launcher", ["claude.cmd", "claude.exe"])
+def test_cc_structured_windows_command(monkeypatch, launcher):
+    monkeypatch.setattr(process, "sys", SimpleNamespace(platform="win32"))
+    spec = SPECS["cc"]
+    base = [rf"C:\Program Files\Claude\{launcher}", *spec.argv(None, None, "question")]
+    argv = spec.structured_turn(base, Path("unused.schema.json"))
+    assert argv == [*base, "--json-schema", VERDICT_SCHEMA_JSON]
+    process.check_argv(argv)
+    assert subprocess.list2cmdline(argv) == (
+        subprocess.list2cmdline(base) + " --json-schema " + VERDICT_SCHEMA_JSON.replace('"', r'\"')
+    )
+
+
+def test_cmd_wrapper_rejects_other_quoted_arguments(monkeypatch):
+    monkeypatch.setattr(process, "sys", SimpleNamespace(platform="win32"))
+    for argv in (
+        ["claude.cmd", "--json-schema", '{"type":"string"}'],
+        ["claude.cmd", "--other", VERDICT_SCHEMA_JSON],
+        ["claude.cmd", 'extra"arg', "--json-schema", VERDICT_SCHEMA_JSON],
+        ["claude.cmd", "--json-schema", VERDICT_SCHEMA_JSON + "&"],
+        ["codex.cmd", "--json-schema", VERDICT_SCHEMA_JSON],
+    ):
+        with pytest.raises(ValueError, match="unsafe for a .cmd wrapper"):
+            process.check_argv(argv)

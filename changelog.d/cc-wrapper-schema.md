@@ -1,0 +1,1 @@
+- Pass the structured verdict schema to the Windows `claude.cmd` wrapper for cc vote and review asks (#989).

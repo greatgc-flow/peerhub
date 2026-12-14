@@ -36,8 +36,8 @@ are never counted together.
 
 The structured verdict schema (#979) has exactly three required fields: `verdict` (`AGREE` or `OBJECT`), `score`
 (integer 0-100) and `report` (string). PeerHub writes it to `verdict.schema.json` in a per-ask temporary directory
-for cx and passes it inline for cc, whose help documents no file form. A cc `.cmd` wrapper cannot carry the inline
-JSON, so that launch omits the flag and records `structured_verdict_skipped`. After the turn, PeerHub reads cc's
+for cx and passes it inline for cc. The Windows `claude.cmd` argv check admits the fixed compact JSON as the
+value of `--json-schema`. If schema setup fails, PeerHub records `structured_verdict_skipped`. PeerHub reads cc's
 `structured_output` result field or parses cx's final message as JSON. A schema-shaped object becomes the usual
 `VERDICT/SCORE/REPORT` frame, which is stored as the reply. Without one, the reply text is kept for the existing
 text parser. The ask evidence records `structured_verdict` with source `structured` or `text`. Other classes are
