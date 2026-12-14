@@ -1,0 +1,1 @@
+- `peerhub review summary` now accepts a reply whose review frame is nested exactly once inside an identical outer frame (same verdict, score and Reviewed-SHA); conflicting verdicts, scores or SHAs are still rejected (#1072).

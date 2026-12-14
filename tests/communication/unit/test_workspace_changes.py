@@ -1,6 +1,7 @@
 """#515: Git change evidence for a writable ask."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import zlib
 from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -638,14 +640,86 @@ def test_read_only_workspace_inventories_ignored_files_and_git_metadata(repo: Pa
     assert tree.snapshot()["partial"]
 
 
-def test_read_only_workspace_reports_git_object_payload(repo: Path) -> None:
-    tree = workspace_changes.ReadOnlyWorkspace.discover(repo)
+def _read_only_fixture_tree(root: Path, git_dir: Path, common_dir: Path,
+                            monkeypatch: pytest.MonkeyPatch) -> workspace_changes.ReadOnlyWorkspace:
+    monkeypatch.setattr(workspace_changes, "read_only_git_roots", lambda _: (root, git_dir, common_dir))
+    monkeypatch.setattr(workspace_changes, "_head_ref_chain", lambda *_: [])
+    tree = workspace_changes.ReadOnlyWorkspace.discover(root)
     assert tree is not None
-    before = tree.snapshot()
-    oid = subprocess.check_output(["git", "hash-object", "-w", "dirty.txt"], cwd=repo, text=True).strip()
-    result = workspace_changes.changes(before, tree.snapshot())
-    assert not result["partial"]
-    assert {"path": f".git/objects/{oid[:2]}/{oid[2:]}", "change": "added"} in result["files"]
+    return tree
+
+
+@pytest.mark.parametrize("layout", ["linked", "main", "separate-git-dir"])
+def test_read_only_workspace_ignores_sibling_index(tmp_path: Path, monkeypatch, layout: str) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    root = tmp_path / layout
+    root.mkdir()
+    common_dir = tmp_path / "main" / ".git" if layout != "separate-git-dir" else tmp_path / "git-admin"
+    git_dir = common_dir / "worktrees" / "linked" if layout == "linked" else common_dir
+    git_dir.mkdir(parents=True)
+    own_index = git_dir / "index"
+    own_index.write_bytes(b"own before")
+    sibling_index = common_dir / "worktrees" / "sibling" / "index"
+    sibling_index.parent.mkdir(parents=True)
+    sibling_index.write_bytes(b"sibling before")
+    tree = _read_only_fixture_tree(root, git_dir, common_dir, monkeypatch)
+    before = tree.baseline_snapshot()
+    terminal = {"response": "reply", "reply_complete": True}
+
+    sibling_index.write_bytes(b"sibling after")
+    evidence = workspace_changes.changes(before, tree.snapshot())
+    assert _check_read_only_terminal(terminal, evidence)["response"] == "reply"
+
+    own_index.write_bytes(b"own after")
+    evidence = workspace_changes.changes(before, tree.snapshot())
+    assert evidence["files"] == [{"path": ".git/index", "change": "modified"}]
+    result = _check_read_only_terminal(terminal, evidence)
+    assert (result["reason"], result["response"]) == ("workspace_changed", None)
+
+
+@pytest.mark.parametrize("write", ["none", "tracked", "untracked", "ref", "existing-object"])
+def test_read_only_workspace_reports_git_object_payload(tmp_path: Path, monkeypatch, write: str) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    git_dir = tmp_path / ".git"
+    (git_dir / "refs" / "heads").mkdir(parents=True)
+    objects = git_dir / "objects"
+
+    def loose_object(data: bytes) -> tuple[Path, bytes]:
+        oid = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        return objects / oid[:2] / oid[2:], zlib.compress(data)
+
+    existing, existing_data = loose_object(b"blob 3\0old")
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(existing_data)
+    added, added_data = loose_object(b"tree 0\0")
+    assert added.parent != existing.parent
+    tracked = tmp_path / "tracked.txt"
+    tracked.write_bytes(b"tracked before")
+    ref = git_dir / "refs" / "heads" / "branch"
+    ref.write_bytes(b"1" * 40 + b"\n")
+    tree = _read_only_fixture_tree(tmp_path, git_dir, git_dir, monkeypatch)
+    before = tree.baseline_snapshot()
+
+    added.parent.mkdir()
+    added.write_bytes(added_data)
+    controls = {"tracked": tracked, "untracked": tmp_path / "untracked.txt", "ref": ref,
+                "existing-object": existing}
+    if write != "none":
+        controls[write].write_bytes(b"changed")
+
+    evidence = workspace_changes.changes(before, tree.snapshot())
+    assert not evidence["partial"]
+    terminal = {"response": "reply", "reply_complete": True}
+    result = _check_read_only_terminal(terminal, evidence)
+    if write == "none":
+        assert evidence["files"] == []
+        assert result["response"] == "reply"
+    else:
+        assert evidence["files"] == [{"path": controls[write].relative_to(tmp_path).as_posix(),
+                                      "change": "added" if write == "untracked" else "modified"}]
+        assert (result["reason"], result["response"]) == ("workspace_changed", None)
 
 
 def test_read_only_workspace_reports_sibling_path_from_subdirectory(repo: Path) -> None:
