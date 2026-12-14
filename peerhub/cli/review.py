@@ -59,6 +59,25 @@ def _parse_findings(report: str, *, require_sha: bool) -> tuple[list[int], str |
     return counts, trailer
 
 
+def _nested_frame(frame: list[str]) -> tuple[int, int, str] | None:
+    """Locate one inner frame inside an identical outer frame; return (start, end, outer SHA) or None."""
+    if (len(frame) < 8 or frame[2] != "REPORT" or frame[-1] != "END REPORT"
+            or frame[3] not in ("VERDICT: AGREE", "VERDICT: OBJECT")):
+        return None
+    end = next((i for i in range(4, len(frame)) if frame[i] == "END REPORT"), len(frame) - 1)
+    if end == len(frame) - 1:
+        return None
+    if frame[3] != frame[0]:
+        raise ReviewFormatError(3, f"the nested review to repeat the outer {frame[0]}")
+    if frame[4] != frame[1]:
+        raise ReviewFormatError(4, f"the nested review to repeat the outer {frame[1]}")
+    tail = frame[end + 1:-1]
+    match = _REVIEWED_SHA_LINE.fullmatch(tail[0]) if len(tail) == 1 else None
+    if match is None:
+        raise ReviewFormatError(end + 1, "one outer Reviewed-SHA line, then END REPORT")
+    return 3, end + 1, match.group(1).lower()
+
+
 def _summary(path: str | Path, *, require_sha: bool) -> tuple[str, int, int, int, int, str, str | None]:
     try:
         text = Path(path).read_text(encoding="utf-8")
@@ -76,8 +95,18 @@ def _summary(path: str | Path, *, require_sha: bool) -> tuple[str, int, int, int
                 raise ReviewFormatError(closing + 1, "end of file after the closing ```")
             offset = 1
             frame = lines[1:-1]
+        outer_sha: str | None = None
+        outer = _nested_frame(frame)
+        if outer is not None:
+            start, end, outer_sha = outer
+            offset += start
+            frame = frame[start:end]
         verdict, score, report, _ = parse_review_lines(frame)
         counts, trailer = _parse_findings(report, require_sha=require_sha)
+        if outer is not None:
+            inner = _REVIEWED_SHA_LINE.fullmatch(trailer or "")
+            if inner is None or inner.group(1).lower() != outer_sha:
+                raise ReviewFormatError(len(frame) - 1, "the nested review to carry the outer Reviewed-SHA")
     except ReviewFormatError as exc:
         index = exc.index + offset
         found = repr(lines[index]) if index < len(lines) else "<end of file>"

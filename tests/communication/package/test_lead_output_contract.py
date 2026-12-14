@@ -165,6 +165,32 @@ def test_review_summary_rejects_duplicate_sha_lines(monkeypatch, capsys):
     assert capsys.readouterr() == ("", f"[review_format_invalid] unused:8: 'Reviewed-SHA: {sha}'; next: expected END REPORT\n")
 
 
+_SHA_A = "a" * 40
+
+
+def _wrapped(outer_verdict="AGREE", inner_verdict="AGREE", outer_sha=_SHA_A, inner_sha=_SHA_A, outer_score=95):
+    inner = _review(95, f"{_EMPTY}\nReviewed-SHA: {inner_sha}").replace("AGREE", inner_verdict, 1)
+    tail = f"\nReviewed-SHA: {outer_sha}" if outer_sha else ""
+    return f"VERDICT: {outer_verdict}\nSCORE: {outer_score}/100\nREPORT\n{inner}{tail}\nEND REPORT"
+
+
+def test_summary_accepts_double_wrapped_frame(monkeypatch, capsys):
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: _wrapped())
+    assert main(["review", "summary", "r", "--expect-sha", _SHA_A, "--json"]) == 0
+    row, = json.loads(capsys.readouterr().out)
+    assert (row["verdict"], row["score"], row["reviewed_sha"]) == ("AGREE", 95, _SHA_A)
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(outer_verdict="OBJECT"), dict(inner_verdict="OBJECT"), dict(outer_score=90),
+    dict(outer_sha="b" * 40), dict(inner_sha="b" * 40), dict(outer_sha=""),
+])
+def test_summary_rejects_conflicting_double_wrapped_frame(monkeypatch, capsys, kwargs):
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: _wrapped(**kwargs))
+    assert main(["review", "summary", "r", "--expect-sha", _SHA_A]) == 2
+    assert capsys.readouterr().err.startswith("[review_format_invalid] r:")
+
+
 def test_review_score_out_of_range(monkeypatch, capsys):
     assert _summarize(monkeypatch, capsys, r=_review(101)) == (
         2, "", "[review_format_invalid] r:2: 'SCORE: 101/100'; next: expected SCORE: N/100 (integer N from 0 to 100)\n",
