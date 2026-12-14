@@ -40,6 +40,9 @@ EVIDENCE_PATHS = 20
 EVIDENCE_PATH_CHARS = 160
 COMPARISON_UNKNOWN = "interrupted_or_unproven"
 _WRITERS_DB = ".peerhub/cache/worktree-writers-v1.sqlite3"
+_LOOSE_OBJECT = "loose-object"  # read-only entry for a loose object file or its fanout directory
+_OBJECT_FANOUT = re.compile(r"[0-9a-f]{2}")
+_OBJECT_SUFFIX = re.compile(r"(?:[0-9a-f]{38}|[0-9a-f]{62})")
 
 # Status, fingerprint (or None), hash skipped, and for Git packs a separate stat fingerprint.
 Entry = tuple[str, str | None, bool] | tuple[str, str | None, bool, str]
@@ -488,11 +491,13 @@ class ReadOnlyWorkspace:
         head_refs = {path for _, path in head_chain}
         refs = common_dir / "refs"
         worktree_refs = refs / "worktree"
-        common_ignored = tuple(common_dir / name for name in ("refs", "worktrees", "logs", "FETCH_HEAD", "ORIG_HEAD"))
+        worktrees = common_dir / "worktrees"
+        common_ignored = ((worktrees, refs, common_dir / "logs", common_dir / "FETCH_HEAD", common_dir / "ORIG_HEAD")
+                          if common_dir != git_dir else (worktrees,))
         ref_parents = frozenset(
             parent
             for ref in head_refs | {worktree_refs}
-            if not ref.is_relative_to(git_dir)
+            if git_dir == common_dir or not ref.is_relative_to(git_dir)
             for parent in ref.parents
             if any(parent.is_relative_to(ignored_root) for ignored_root in common_ignored)
             and not parent.is_relative_to(worktree_refs)
@@ -507,7 +512,7 @@ class ReadOnlyWorkspace:
             )
 
         paths = [("", root)]
-        if not git_dir.is_relative_to(root) or git_dir.is_relative_to(common_dir / "worktrees"):
+        if not git_dir.is_relative_to(root) or git_dir.is_relative_to(worktrees):
             paths.append((".git/", git_dir))
         if common_dir != git_dir and not common_dir.is_relative_to(root):
             paths.append(("../.git-common/", common_dir))
@@ -515,7 +520,7 @@ class ReadOnlyWorkspace:
         def verify_head() -> bool:
             return _head_ref_chain(ws, git_dir, common_dir) == head_chain
 
-        return cls(tuple(paths), pack_dirs, ignored if common_dir != git_dir else None, ref_parents, verify_head,
+        return cls(tuple(paths), pack_dirs, ignored, ref_parents, verify_head,
                    git_dirs=frozenset({git_dir, common_dir}))
 
     def baseline_snapshot(self) -> Snapshot:
@@ -531,7 +536,8 @@ class ReadOnlyWorkspace:
         venv_entries = 0
         budget = 0
         pack_budget = 0
-        partial = any((d / "objects" / "info" / "alternates").is_file() for d in self.git_dirs)
+        object_dirs = {d / "objects" for d in self.git_dirs}
+        partial = any((d / "info" / "alternates").is_file() for d in object_dirs)
         paths_complete = True
 
         def count_entry(*, venv: bool, record: bool = True) -> None:
@@ -575,7 +581,8 @@ class ReadOnlyWorkspace:
                                 break
                     count_entry(venv=bool(packages), record=record_directory)
                     if record_directory:
-                        entries[entry_path] = ("?", fingerprint, False)
+                        loose_fanout = path.parent in object_dirs and _OBJECT_FANOUT.fullmatch(path.name)
+                        entries[entry_path] = (_LOOSE_OBJECT if loose_fanout else "?", fingerprint, False)
                     for child in chain(prefix, children):
                         visit(Path(child.path), f"{label.rstrip('/')}/{child.name}" if label else child.name,
                               own_git_dir=own_git_dir, inside_git=inside_git, packages=packages)
@@ -614,6 +621,8 @@ class ReadOnlyWorkspace:
                 ):
                     entries[entry_path] = ("?", f"{fingerprint}:{info.st_size}:{info.st_mtime_ns}", False)
                 else:
+                    loose_object = (path.parent.parent in object_dirs and _OBJECT_FANOUT.fullmatch(path.parent.name)
+                                    and _OBJECT_SUFFIX.fullmatch(path.name))
                     allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
                     digest = None
                     if 0 <= info.st_size <= allowance:
@@ -622,7 +631,7 @@ class ReadOnlyWorkspace:
                     if digest is None:
                         partial = True
                     entries[entry_path] = (
-                        "?",
+                        _LOOSE_OBJECT if loose_object else "?",
                         f"{fingerprint}:{info.st_mtime_ns}:{digest}",
                         digest is None,
                     )
@@ -636,7 +645,7 @@ class ReadOnlyWorkspace:
                     partial = True
                     paths_complete = False
                     continue
-                visit(path, label, own_git_dir=label == ".git/", tree_root=True)
+                visit(path, label, own_git_dir=label == ".git/" and len(self.git_dirs) > 1, tree_root=True)
         except (OSError, RuntimeError):
             partial = True
             paths_complete = False
@@ -645,13 +654,15 @@ class ReadOnlyWorkspace:
 
 def _change(before: Entry | None, after: Entry | None) -> str:
     if after is None:
-        return "deleted" if before is not None and before[0] == "?" else "restored"  # clean (back to HEAD) after
+        return "deleted" if before is not None and before[0] in {"?", _LOOSE_OBJECT} else "restored"
     code = after[0]
+    if code in {"?", _LOOSE_OBJECT}:
+        return "added" if before is None or before[0] not in {"?", _LOOSE_OBJECT} else "modified"
     if code.startswith("u"):
         return "modified"  # an unresolved merge conflict whose worktree file changed
     if len(code) == 2 and code[1] == "D":  # deleted in the worktree, whatever the index holds (for example `AD`)
         return "deleted"
-    if code == "?" or "A" in code or (("R" in code or "C" in code) and before is None):
+    if "A" in code or (("R" in code or "C" in code) and before is None):
         return "added" if before is None or before[0] != code else "modified"
     if "D" in code:
         return "deleted"
@@ -659,6 +670,8 @@ def _change(before: Entry | None, after: Entry | None) -> str:
 
 
 def _differs(before: Entry | None, after: Entry | None) -> bool:
+    if before is None and after is not None and after[0] == _LOOSE_OBJECT and not after[2]:
+        return False  # Object creation can be incidental to a read-only provider turn.
     if before is None or after is None:
         return before != after
     if before[2] or after[2]:  # a hash skipped by a limit: compare status, plus stat fingerprint when both have it
