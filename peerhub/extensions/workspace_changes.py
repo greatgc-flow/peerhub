@@ -537,6 +537,7 @@ class ReadOnlyWorkspace:
         budget = 0
         pack_budget = 0
         object_dirs = {d / "objects" for d in self.git_dirs}
+        commit_graph_paths = {d / "info" / name for d in object_dirs for name in ("commit-graph", "commit-graphs")}
         partial = any((d / "info" / "alternates").is_file() for d in object_dirs)
         paths_complete = True
 
@@ -556,6 +557,8 @@ class ReadOnlyWorkspace:
             nonlocal budget, pack_budget, partial, paths_complete
             if time.monotonic() >= deadline:
                 raise TimeoutError("read-only workspace snapshot limit")
+            if path in commit_graph_paths:
+                return
             if not own_git_dir and self.ignored is not None and self.ignored(path):
                 return
             info = path.lstat()

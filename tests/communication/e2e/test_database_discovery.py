@@ -2,10 +2,14 @@
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
 from peerhub.cli.store_select import select_store
 from peerhub.core.models import Peer
 from peerhub.core.store import CoreStore
+
+pytestmark = pytest.mark.usefixtures("bound_discovery_to_tmp_path")
 
 
 def seed(path: Path):
