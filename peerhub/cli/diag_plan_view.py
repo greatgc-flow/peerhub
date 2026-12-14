@@ -73,22 +73,6 @@ def _profile_refs(peer: str, facts: Mapping[str, Any]) -> list[str]:
     return [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
 
 
-def _profile_pool_refs(peer: str, facts: Mapping[str, Any], by_ref: Mapping[str, list[dict[str, Any]]]) -> list[str]:
-    """Configured pool refs for a profile, falling back to measured cx windows when configured X-* pools are absent/n/a."""
-    refs = _profile_refs(peer, facts)
-    if not refs or not all(pool_family(ref.rsplit(":", 1)[-1]) == "X" for ref in refs):
-        return refs
-    if any(row["group"] != "n/a" for ref in refs for row in by_ref.get(ref, [])):
-        return refs
-    fallback = [
-        ref for ref, rows in by_ref.items()
-        if any(row["peer"] == peer and pool_family(str(row["pool"])) == "X"
-               and row["group"] != "n/a" and finite_number(row.get("effective_left_pct", row.get("left_pct"))) is not None
-               for row in rows)
-    ]
-    return sorted(fallback) if fallback else refs
-
-
 def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
                    include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Rank eligible profiles by freshness, lowest limiting PACE, usable rate, reserve and profile ID."""
@@ -100,7 +84,7 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
     skipped: dict[str, int] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
-        refs = _profile_pool_refs(peer, facts, by_ref)
+        refs = _profile_refs(peer, facts)
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
         unready = [row for row in readings if not _pick_ready(row)]
         reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) or (
@@ -224,15 +208,12 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     usable = {entry["profile"] for entry in candidates}
     reset_profiles: list[list[str]] = []
     if not candidates:
-        by_ref: dict[str, list[dict[str, Any]]] = {}
-        for pool in cast(list[dict[str, Any]], data["pools"]):
-            by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
         na_refs = {row["resource_pool_ref"] for row in cast(list[dict[str, Any]], data["pools"])
                    if row["group"] == "n/a"}
         for name, facts in profiles.items():
             peer = name.partition(".")[0]
             if _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) is None:
-                reset_profiles.append([ref for ref in _profile_pool_refs(peer, facts, by_ref) if ref not in na_refs])
+                reset_profiles.append([ref for ref in _profile_refs(peer, facts) if ref not in na_refs])
     raw_alerts = (frame or {}).get("alerts")
     alerts = None if not isinstance(raw_alerts, list) else [
         {"code": alert.get("code"), "subject": alert.get("subject"), "kind": alert.get("kind"),
