@@ -71,10 +71,11 @@ MCP connectors and slash commands in cc asks. It disables apps, plugins, browser
 and tool suggestions in cx asks, and slash-command and skill expansion in ag asks.
 See the [cc](adapters/cc.md), [cx](adapters/cx.md) and [ag](adapters/ag.md) adapter references.
 
-After a `--writable` ask, read its `workspace_changes` receipt (#515). Read-only workspace asks require a Git worktree,
-a complete bounded snapshot, and a Windows Job Object that disallows child breakaway. Hosts without supported process
-containment refuse these asks. PeerHub captures one baseline per delivery and checks it again after confirming the job
-is empty. The check includes ignored files, configured workspace roots, and Git metadata such as config, hooks and refs.
+After a `--writable` ask, read its `workspace_changes` receipt (#515). Read-only workspace asks accept local directories
+and Git worktrees. They require a complete bounded snapshot and a Windows Job Object that disallows child breakaway.
+Hosts without supported process containment refuse these asks. PeerHub captures one baseline per delivery and checks it
+again after confirming the job is empty. The check includes ignored files, configured workspace roots, and Git metadata
+such as config, hooks and refs where present.
 It skips Git object payloads. An oversized or incomplete inventory fails closed, as do filesystem links whose write
 targets cannot be established by the inventory. Live reply streaming is disabled while verification is pending.
 

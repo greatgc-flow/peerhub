@@ -183,6 +183,33 @@ def test_read_only_ask_checks_workspace_and_replays_disposition(repo: Path, monk
     assert replay["workspace_changes"] == evidence and replay["error"] == result["error"]
 
 
+@READ_ONLY_HOST
+def test_read_only_ask_checks_non_git_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from tests.communication.adapters.conftest import FAKE
+
+    workspace = tmp_path / "workspace"
+    added = tmp_path / "input"
+    workspace.mkdir()
+    added.mkdir()
+    db = tmp_path / "store" / "core.db"
+    env = {"FAKE_KIND": "cx"}
+
+    def target(kind, workspace, **options):
+        return CliRuntimeTarget(kind, workspace, command=[sys.executable, FAKE], timeout_s=120,
+                                add_dirs=options["add_dirs"], env_extra=env)
+
+    monkeypatch.setattr(ask_mod, "CliRuntimeTarget", target)
+    clean = ask_mod.ask(db, "cx", "look", workspace=workspace, add_dirs=(added,), request_id="clean")
+    assert clean["status"] == "delivered", clean
+    assert clean["workspace_changes"]["files"] == []
+
+    env["FAKE_WRITE"] = str(added / "new.txt")
+    changed = ask_mod.ask(db, "cx", "look", workspace=workspace, add_dirs=(added,), request_id="changed")
+    assert (changed["status"], changed["response"]) == ("workspace_changed", None)
+    assert changed["workspace_changes"]["files"] == [{"path": "../add-dir-1/new.txt", "change": "added"}]
+
+
 @pytest.mark.parametrize(("evidence", "reason"), [
     ({"status": "observed", "count": 0, "partial": False}, None),
     ({"status": "observed", "count": 0, "head_changed": True}, "workspace_changed"),
@@ -268,7 +295,7 @@ def test_read_only_workspace_refuses_unverifiable_roots(monkeypatch) -> None:
         collector.begin("delivery", 1)
     monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: None)
-    with pytest.raises(PrespawnError, match="Git worktree"):
+    with pytest.raises(PrespawnError, match="verifiable directory"):
         collector.begin("delivery", 1)
     assert not target.workspace_contain_tree
 

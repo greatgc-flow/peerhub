@@ -471,11 +471,11 @@ class ReadOnlyWorkspace:
     git_dirs: frozenset[Path] = frozenset()
 
     @classmethod
-    def discover(cls, workspace: str | Path, *, allow_plain_directory: bool = False) -> ReadOnlyWorkspace | None:
+    def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
         ws = Path(workspace).resolve(strict=True)
         roots = read_only_git_roots(ws)
         if roots is None:
-            if not allow_plain_directory or _local_workspace(str(ws)) is None or not ws.is_dir():
+            if _local_workspace(str(ws)) is None or not ws.is_dir():
                 return None
             for parent in (ws, *ws.parents):
                 try:
