@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import io
+import ntpath
 import os
 import queue
+import re
 import select
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 from peerhub._model_config import (CONTAINED_EXIT_CONFIRMATION_SECONDS, NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS,
                                    NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS, NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
+from peerhub.extensions.adapters.structured import VERDICT_SCHEMA_JSON
 from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped, kill_process_tree, snapshot_descendants
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
@@ -23,6 +26,7 @@ DEFAULT_MAX_BYTES = 1_048_576
 STDIN_CHUNK = 65_536
 _ACTIVITY_SAMPLE_SECONDS = 5.0
 _CMD_UNSAFE = set('&|<>^%"\r\n\0!')
+_CMD_SCHEMA_CHARS = re.compile(r'[A-Za-z0-9{}\[\]",:]+')
 
 # The pipe's write end belongs only to the ask. EOF means the ask died before approval.
 _WAIT_FOR_LAUNCH = (
@@ -189,7 +193,15 @@ def check_argv(argv: Sequence[Any]) -> None:
     if not argv or not all(isinstance(a, str) and a and "\0" not in a for a in argv):
         raise ValueError("argv must be a non-empty list of non-empty strings without NUL")
     if sys.platform == "win32" and os.path.splitext(argv[0])[1].lower() in (".cmd", ".bat"):
-        if any(_CMD_UNSAFE & set(a) for a in argv[1:]):  # Windows runs .cmd through cmd.exe: metacharacters would be interpreted
+        args = argv[1:]
+        # list2cmdline escapes the JSON quotes for the native CLI. The npm shim
+        # forwards them via %*, and the fixed schema has no shell metacharacters
+        # apart from the balanced quotes, no backslashes and no whitespace.
+        if (ntpath.basename(argv[0]).lower() == "claude.cmd" and len(args) >= 2
+                and args[-2] == "--json-schema" and args[-1] == VERDICT_SCHEMA_JSON
+                and _CMD_SCHEMA_CHARS.fullmatch(args[-1])):
+            args = args[:-1]
+        if any(_CMD_UNSAFE & set(a) for a in args):
             raise ValueError("argument contains characters unsafe for a .cmd wrapper")
 
 

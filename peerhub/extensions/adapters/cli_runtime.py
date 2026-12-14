@@ -254,7 +254,7 @@ class CliRuntimeTarget:
             directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-", dir=parent,
                                                                             ignore_cleanup_errors=True))
             candidate = [*base, *self._spec.structured_turn(argv[len(base):], write_schema(Path(directory)))]
-            check_argv(candidate)  # a .cmd wrapper cannot carry the inline cc schema
+            check_argv(candidate)
         except (OSError, ValueError) as e:
             self._note("structured_verdict_skipped", reason=type(e).__name__)
             return argv, False
