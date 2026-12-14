@@ -8,6 +8,11 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-14
+
+- Keep read-only ask replies when Git refreshes its single or split commit graph (#1128).
+- Allow plain local directories as `-w` and `--add-dir` roots for read-only asks. PeerHub checks them for changes before accepting a reply (#1117).
+
 ## [0.45.0] - 2026-12-14
 
 - `peerhub diag --plan` (text and `--json` `alerts`) now shows a display-only ALERT when the cc or cx account/quota observations report a plan different from the previous one (`cx: plan pro -> free since 12-14 01:05Z`), or when a complete quota response marks every configured pool of a peer ABSENT (`subscription lapsed?`). The plan stays display data; routing, pick and pace are unchanged (#1114).
