@@ -1,1 +1,0 @@
-- Keep read-only ask replies when sibling worktree bookkeeping changes or new loose Git objects appear. Changes to the checkout's own index, monitored refs, or workspace files still void the reply (#1088, #1095).
