@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-14
+
+- `peerhub diag --plan` (text and `--json` `alerts`) now shows a display-only ALERT when the cc or cx account/quota observations report a plan different from the previous one (`cx: plan pro -> free since 12-14 01:05Z`), or when a complete quota response marks every configured pool of a peer ABSENT (`subscription lapsed?`). The plan stays display data; routing, pick and pace are unchanged (#1114).
+- Pass the structured verdict schema to the Windows `claude.cmd` wrapper for cc vote and review asks (#989).
+- Keep read-only ask replies when sibling worktree bookkeeping changes or new loose Git objects appear. Changes to the checkout's own index, monitored refs, or workspace files still void the reply (#1088, #1095).
+- `peerhub review summary` now accepts a reply whose review frame is nested exactly once inside an identical outer frame (same verdict, score and Reviewed-SHA); conflicting verdicts, scores or SHAs are still rejected (#1072).
+
 ## [0.44.0] - 2026-12-13
 
 - Remove the workspace package `python -m` grant from writable ag asks. Writable cc asks retain it through their runtime gate (#1007).
