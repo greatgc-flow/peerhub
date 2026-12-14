@@ -1,1 +1,0 @@
-- Allow plain local directories as `-w` and `--add-dir` roots for read-only asks. PeerHub checks them for changes before accepting a reply (#1117).

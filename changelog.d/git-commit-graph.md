@@ -1,1 +1,0 @@
-- Keep read-only ask replies when Git refreshes its single or split commit graph (#1128).
