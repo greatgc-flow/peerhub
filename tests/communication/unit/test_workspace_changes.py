@@ -722,6 +722,42 @@ def test_read_only_workspace_reports_git_object_payload(tmp_path: Path, monkeypa
         assert (result["reason"], result["response"]) == ("workspace_changed", None)
 
 
+def test_read_only_workspace_ignores_commit_graph_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    common_dir = tmp_path / "main" / ".git"
+    git_dir = common_dir / "worktrees" / "checkout"
+    git_dir.mkdir(parents=True)
+    info = common_dir / "objects" / "info"
+    split = info / "commit-graphs"
+    split.mkdir(parents=True)
+    single = info / "commit-graph"
+    single.write_bytes(b"old graph")
+    old_layer = split / "graph-old.graph"
+    old_layer.write_bytes(b"old layer")
+    packs = info / "packs"
+    packs.write_bytes(b"previous pack list")
+    tree = _read_only_fixture_tree(root, git_dir, common_dir, monkeypatch)
+    before = tree.baseline_snapshot()
+    terminal = {"response": "reply", "reply_complete": True}
+
+    single.write_bytes(b"new graph")
+    old_layer.unlink()
+    (split / "graph-new.graph").write_bytes(b"new layer")
+    evidence = workspace_changes.changes(before, tree.snapshot())
+    assert not evidence["partial"]
+    assert evidence["files"] == []
+    assert _check_read_only_terminal(terminal, evidence)["response"] == "reply"
+
+    packs.write_bytes(b"changed pack list")
+    evidence = workspace_changes.changes(before, tree.snapshot())
+    assert evidence["files"] == [{"path": "../.git-common/objects/info/packs", "change": "modified"}]
+    result = _check_read_only_terminal(terminal, evidence)
+    assert (result["reason"], result["response"]) == ("workspace_changed", None)
+
+
 def test_read_only_workspace_reports_sibling_path_from_subdirectory(repo: Path) -> None:
     lane = repo / "lane"
     lane.mkdir()
