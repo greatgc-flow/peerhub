@@ -117,16 +117,18 @@ def probe_quota_scope(peer: str) -> str | None:
     return quota_account_scope(peer, probe=True)
 
 
-PLAN_HISTORY_PEERS = ("cc", "cx")  # #1114: the peers whose provider reports a plan
 PLAN_HISTORY_ROWS = 200
 
 
-def plan_history(db_path: str | Path, peers: Iterable[str] = PLAN_HISTORY_PEERS) -> dict[str, list[tuple[float, str]]]:
+def plan_history(db_path: str | Path, peers: Iterable[str] | None = None) -> dict[str, list[tuple[float, str]]]:
     """#1114 (display only, X5): per peer the plans reported by stored account and quota observations, newest first, as
     (effective_at seconds, plan). Account rows give `plan`; quota rows give the `plan=` of their reason. A failed read is empty."""
     out: dict[str, list[tuple[float, str]]] = {}
     try:
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as conn:
+            if peers is None:  # every stored peer; a provider that never reports a plan yields no history
+                peers = [str(r[0]) for r in conn.execute(
+                    "SELECT DISTINCT subject_ref FROM observations WHERE kind IN ('account','quota')").fetchall()]
             for peer in peers:
                 scope = probe_quota_scope(peer)
                 rows = conn.execute(
