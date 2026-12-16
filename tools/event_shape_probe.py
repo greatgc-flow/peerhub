@@ -93,6 +93,16 @@ def refusal(env: Mapping[str, str], yes: bool) -> str | None:
     return None
 
 
+def binary_override(peer: str, env: Mapping[str, str]) -> str | None:
+    """The first set variable that would make `profile check` report a different executable than the ask runs.
+
+    The version line comes from quota_probes.common._real_binary, which honors these overrides; the ask resolves
+    from PATH. With either set, a PASS could be attributed to the wrong executable, so the family is refused.
+    """
+    keys = [f"PEERHUB_{peer.upper()}_BINARY"] + (["PEERHUB_NPM_GLOBAL_DIR"] if peer in ("cc", "cx") else [])
+    return next((key for key in keys if key in env), None)
+
+
 def sanitize(data: Any, scratch: Path) -> Any:
     """Mask secrets and replace the scratch and home paths in a JSON-compatible value."""
     text = json.dumps(mask_secrets(data), ensure_ascii=False)
@@ -120,10 +130,17 @@ def installed_versions(scratch: Path, db: Path) -> dict[str, str | None]:
 
 
 def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
+    tested = packaged_defaults_meta()["observed_versions"].get(peer)
+    if key := binary_override(peer, os.environ):
+        return {"peer": peer, "installed": None, "tested": tested, "failure": f"binary_override_set:{key}"}
     # Not tempfile.mkdtemp: Python 3.13+ gives its directories an owner-only ACL on Windows, which the Codex sandbox
-    # identity cannot enter (cx then reports read access denied). A plain mkdir inherits the parent's ACL.
+    # identity cannot enter (cx then reports read access denied). On Windows a plain mkdir (no mode: 3.13+ turns
+    # mode 0o700 into the same owner-only ACL) inherits the parent's ACL; on POSIX the scratch stays owner-only.
     scratch = Path(tempfile.gettempdir()).resolve() / f"peerhub-shape-{peer}-{uuid.uuid4().hex[:12]}"
-    scratch.mkdir()
+    if os.name == "nt":
+        scratch.mkdir()
+    else:
+        scratch.mkdir(mode=0o700)
     try:
         nonces = [secrets.token_hex(8), secrets.token_hex(8)]
         names = ("shape-a.txt", "shape-b.txt")
@@ -136,7 +153,6 @@ def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
         db = scratch / "probe.db"
         token = uuid.uuid4().hex[:12]
         stream, request = f"shape-{peer}-{token}", f"shape-req-{token}"
-        tested = packaged_defaults_meta()["observed_versions"].get(peer)
         installed = installed_versions(workspace, db).get(peer)
         error: BaseException | None = None
         try:

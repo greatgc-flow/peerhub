@@ -1,7 +1,9 @@
 """Parsing and verdict logic of the event-shape probe, from canned ask JSON; nothing is launched."""
 import json
+import os
 import subprocess
 import tempfile
+import types
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -99,13 +101,34 @@ def test_failure_for_names_launch_exception_not_malformed_json():
     assert probe.failure_for(_text(), None, NONCES) is None
 
 
-def test_probe_family_scratch_is_plain_mkdir_under_temp_and_removed(monkeypatch):
-    # #1154: tempfile.mkdtemp gives an owner-only ACL on Windows (Python 3.13+) that the cx sandbox cannot enter
+OVERRIDE_KEYS = ("PEERHUB_CC_BINARY", "PEERHUB_CX_BINARY", "PEERHUB_AG_BINARY", "PEERHUB_NPM_GLOBAL_DIR")
+
+
+def _clear_overrides(monkeypatch):
+    for key in OVERRIDE_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.mark.parametrize("os_name, mkdir_kwargs", [("nt", {}), ("posix", {"mode": 0o700})])
+def test_probe_family_scratch_is_plain_mkdir_under_temp_and_removed(monkeypatch, os_name, mkdir_kwargs):
+    # #1154: tempfile.mkdtemp gives an owner-only ACL on Windows (Python 3.13+) that the cx sandbox cannot enter;
+    # Windows gets a plain mkdir with no mode (3.13+ maps 0o700 to the same ACL), POSIX keeps the scratch owner-only
     def no_mkdtemp(*_args, **_kwargs):
         raise AssertionError("probe_family must not use tempfile.mkdtemp")
 
+    _clear_overrides(monkeypatch)
+    monkeypatch.setattr(probe, "os", types.SimpleNamespace(name=os_name, environ=os.environ))
     monkeypatch.setattr(probe.tempfile, "mkdtemp", no_mkdtemp)
     monkeypatch.setattr(probe, "installed_versions", lambda *_args: {"cx": "0.178.0"})
+    real_mkdir = Path.mkdir
+    scratch_calls = []
+
+    def recording_mkdir(self, *args, **kwargs):
+        if self.name.startswith("peerhub-shape-"):
+            scratch_calls.append((args, kwargs))
+        return real_mkdir(self)
+
+    monkeypatch.setattr(Path, "mkdir", recording_mkdir)
     seen = []
 
     def fake_peerhub(*args, cwd):
@@ -116,11 +139,36 @@ def test_probe_family_scratch_is_plain_mkdir_under_temp_and_removed(monkeypatch)
     monkeypatch.setattr(probe, "_peerhub", fake_peerhub)
     row = probe.probe_family("cx", None)
     assert row["peer"] == "cx" and row["installed"] == "0.178.0"
+    assert row["failure"] == "nonce_missing"  # the canned reply cannot know the random nonces; the ask still ran
+    assert scratch_calls == [((), mkdir_kwargs)]
     ((workspace, cwd, existed, names),) = seen
     temp = Path(tempfile.gettempdir()).resolve()
     assert existed and names == ["shape-a.txt", "shape-b.txt"]
     assert workspace.parent == cwd and cwd.parent == temp and cwd.name.startswith("peerhub-shape-cx-")
     assert not cwd.exists()
+
+
+@pytest.mark.parametrize("peer, key", [
+    ("cx", "PEERHUB_CX_BINARY"), ("cc", "PEERHUB_CC_BINARY"), ("ag", "PEERHUB_AG_BINARY"),
+    ("cx", "PEERHUB_NPM_GLOBAL_DIR"), ("cc", "PEERHUB_NPM_GLOBAL_DIR")])
+@pytest.mark.parametrize("value", ["", "C:/somewhere/else"])
+def test_probe_family_refuses_binary_override_without_launching(monkeypatch, peer, key, value):
+    _clear_overrides(monkeypatch)
+    monkeypatch.setenv(key, value)
+    monkeypatch.setattr(probe, "_peerhub", _no_launch)
+    monkeypatch.setattr(probe, "installed_versions", _no_launch)
+    monkeypatch.setattr(probe.subprocess, "run", _no_launch)
+    row = probe.probe_family(peer, None)
+    assert row["peer"] == peer and row["installed"] is None
+    assert row["failure"] == f"binary_override_set:{key}"
+    assert probe.summarize([row])["result"] == "FAIL"
+
+
+def test_binary_override_scope():
+    assert probe.binary_override("ag", {"PEERHUB_NPM_GLOBAL_DIR": "x"}) is None
+    assert probe.binary_override("cx", {"PEERHUB_CC_BINARY": "x"}) is None
+    assert probe.binary_override("cx", {}) is None
+    assert probe.binary_override("cx", {"PEERHUB_NPM_GLOBAL_DIR": "", "PEERHUB_CX_BINARY": "x"}) == "PEERHUB_CX_BINARY"
 
 
 def test_sanitize_replaces_paths_in_every_form_and_masks_secrets(monkeypatch):

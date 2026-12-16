@@ -66,17 +66,26 @@ Manual upgrade procedure:
 
 1. Probe first. For npm CLIs, stage the candidate without touching the host pin:
    `npm install --prefix STAGE @openai/codex@X.Y.Z` (or `@anthropic-ai/claude-code@X.Y.Z`). Put
-   `STAGE/node_modules/.bin` first on PATH for one shell, then run
+   `STAGE/node_modules/.bin` first on PATH for one shell in which `PEERHUB_CX_BINARY`, `PEERHUB_CC_BINARY` and
+   `PEERHUB_NPM_GLOBAL_DIR` are unset; the probe refuses a family (`FAIL binary_override_set:VAR`) while its override
+   is set, because the version line would then name a different executable than the ask runs. Check that
+   `where codex` (or `which codex`; `claude` for cc) lists the staged `STAGE/node_modules/.bin` shim first, then run
    `python -m tools.event_shape_probe --yes --peer FAMILY --evidence DIR` from a repo checkout with the host-venv
-   interpreter. The verdict line prints the installed version; confirm that it is the candidate. agy has no staged
-   install: it updates in place. If a read-only ask then refuses with the saved tool-denial message, first run
-   `python -m tools.cli_option_probe --live --only ag.read_only_tools` for the new executable. On FAIL, restore the
-   `agy.EXE.<n>.old` copy.
+   interpreter. The verdict line prints the installed version; confirm that it is the candidate.
+
+   agy has no staged install: it updates in place, and `PEERHUB_AG_BINARY` must be unset. After the update, run
+   `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
+   `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. On FAIL,
+   restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: the saved row
+   is replaced on either outcome, and read-only ag asks refuse until that PASS is saved again.
 2. On PASS, bump the host pin by hand. On an Engram host, edit `version` and `source.url` for the tool in
    `_sys/tool-catalog.v1.json`, keep `discovery_provider: "manual"`, then run
-   `python _sys/core/provisioner.py ensure-peer-cli codex` (or `claude`) from the Engram root.
-3. Refresh PeerHub in one PR: run `python -m tools.cli_surface update` and keep only that family's
-   `docs/adapters/cli-surface/FAMILY.json` change, set that family's `[observed_versions]` in
+   `python _sys/core/provisioner.py ensure-peer-cli codex` (or `claude`) from the Engram root. Then, in a new shell
+   without the staged PATH entry, check that the host CLI reports the gated version (`codex --version` or
+   `claude --version`).
+3. Refresh PeerHub in one PR: run `python -m tools.cli_surface capture --out DIR` and copy only that family's JSON
+   from DIR into `docs/adapters/cli-surface/` (`update` rewrites all three baselines), set that family's
+   `[observed_versions]` in
    `peerhub/config_data/model-defaults.toml`, and paste the probe PASS line in the PR (see the
    [release workflow](../release-workflow.md#pre-release-review-checklist)). The profile renderer binds card
    evidence to the packaged CLI version, so the same PR also follows the
