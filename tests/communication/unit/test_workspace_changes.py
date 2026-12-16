@@ -508,6 +508,167 @@ def test_read_only_baseline_is_partial_when_head_chain_changes_during_capture(mo
     assert result["partial"] and not result["paths_complete"]
 
 
+def _baseline_tree(monkeypatch, samples: list[dict], verify_head=None
+                   ) -> tuple[workspace_changes.ReadOnlyWorkspace, list[int]]:
+    monkeypatch.setattr(workspace_changes, "BASELINE_RETRY_PAUSE_SECONDS", 0)
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        return dict(samples[min(len(calls), len(samples)) - 1])
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    return workspace_changes.ReadOnlyWorkspace((), verify_head=verify_head), calls
+
+
+def _sample(entry: str, **extra) -> dict:
+    return {"head": None, "entries": {"a": ("?", entry, False)}, "partial": False, "paths_complete": True,
+            "partial_causes": [], **extra}
+
+
+def test_read_only_baseline_retries_until_two_snapshots_agree(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    tree, calls = _baseline_tree(monkeypatch, [_sample("1"), _sample("2"), _sample("2")])
+    result = tree.baseline_snapshot()
+    assert not result["partial"] and result["entries"]["a"][1] == "2" and len(calls) == 3
+
+
+def test_read_only_baseline_never_stable_is_partial_after_the_bound(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    tree, calls = _baseline_tree(monkeypatch, [_sample(str(n)) for n in range(10)])
+    result = tree.baseline_snapshot()
+    assert len(calls) == workspace_changes.MAX_BASELINE_SNAPSHOTS
+    assert result["partial"] and not result["paths_complete"]
+    assert result["partial_causes"] == ["unstable_after_retries"]
+
+
+def test_read_only_baseline_retries_a_transient_unreadable_snapshot(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    flaky = _sample("1", partial=True, paths_complete=False, partial_causes=["unreadable"])
+    tree, calls = _baseline_tree(monkeypatch, [flaky, _sample("1"), _sample("1")])
+    assert not tree.baseline_snapshot()["partial"] and len(calls) == 3
+
+
+def test_read_only_baseline_partial_resets_agreement(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    flaky = _sample("1", partial=True, paths_complete=False, partial_causes=["unreadable"])
+    tree, calls = _baseline_tree(monkeypatch, [_sample("1"), flaky, _sample("1"), _sample("1")])
+    assert not tree.baseline_snapshot()["partial"] and len(calls) == 4
+
+
+def test_read_only_baseline_retries_an_unstable_head_once(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    heads = iter((False, True, True))
+    tree, calls = _baseline_tree(monkeypatch, [_sample("1")], verify_head=lambda: next(heads))
+    assert not tree.baseline_snapshot()["partial"] and len(calls) == 3
+
+
+def test_read_only_baseline_stops_retrying_at_the_overall_deadline(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    samples = [_sample(str(n)) for n in range(10)]
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS / 2
+        return dict(samples[len(calls) - 1])
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    result = workspace_changes.ReadOnlyWorkspace(()).baseline_snapshot()
+    assert len(calls) == 2 < workspace_changes.MAX_BASELINE_SNAPSHOTS
+    assert result["partial"] and not result["paths_complete"]
+    assert result["partial_causes"] == ["baseline_deadline"]
+
+
+def _slow_baseline(monkeypatch, samples: list[dict], step: float = 1.1) -> tuple[dict, list[int]]:
+    # Each snapshot alone runs past the overall deadline, so only the confirming-attempt exemption allows a second.
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS * step
+        return dict(samples[len(calls) - 1])
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    return workspace_changes.ReadOnlyWorkspace(()).baseline_snapshot(), calls
+
+
+def test_read_only_baseline_confirms_a_slow_stable_workspace(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    result, calls = _slow_baseline(monkeypatch, [_sample("1")] * 4)
+    assert not result["partial"] and len(calls) == 2
+
+
+def test_read_only_baseline_slow_unstable_workspace_stops_at_the_deadline(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    result, calls = _slow_baseline(monkeypatch, [_sample(str(n)) for n in range(10)])
+    assert len(calls) == 2 and result["partial"] is True
+    assert result["partial_causes"] == ["baseline_deadline"]
+
+
+@pytest.mark.parametrize("cause", ["alternates", "entry_limit", "venv_entry_limit", "time_limit", "alias_path",
+                                   "pack_hash_budget", "hash_budget"])
+def test_read_only_baseline_does_not_retry_permanent_causes(monkeypatch, cause: str) -> None:
+    """R-ro-baseline-retry"""
+    tree, calls = _baseline_tree(
+        monkeypatch, [_sample("1", partial=True, paths_complete=False, partial_causes=[cause])])
+    result = tree.baseline_snapshot()
+    assert len(calls) == 1 and result["partial"] and result["partial_causes"] == [cause]
+
+
+def test_read_only_snapshot_records_partial_causes(tmp_path: Path, monkeypatch) -> None:
+    """R-ro-baseline-partial-causes"""
+    (tmp_path / "f.txt").write_text("x")
+    tree = workspace_changes.ReadOnlyWorkspace((("", tmp_path),))
+    assert tree.snapshot()["partial_causes"] == []
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_changes, "MAX_READ_ONLY_ENTRIES", 0)
+        assert tree.snapshot()["partial_causes"] == ["entry_limit"]
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 0)
+    assert tree.snapshot()["partial_causes"] == ["hash_budget"]
+
+
+def test_read_only_failed_digest_past_the_deadline_is_a_permanent_time_limit(tmp_path: Path, monkeypatch) -> None:
+    """R-ro-baseline-partial-causes"""
+    (tmp_path / "f.txt").write_text("x")
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    monkeypatch.setattr(workspace_changes, "BASELINE_RETRY_PAUSE_SECONDS", 0)
+    digests: list[int] = []
+
+    def digest(*_, **__):
+        digests.append(1)
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS + 1
+        return None, 0
+
+    monkeypatch.setattr(workspace_changes, "_bounded_digest", digest)
+    result = workspace_changes.ReadOnlyWorkspace((("", tmp_path),)).baseline_snapshot()
+    assert result["partial_causes"] == ["time_limit"] and len(digests) == 1
+
+
+def test_read_only_begin_raises_prespawn_with_partial_causes(monkeypatch) -> None:
+    """R-ro-baseline-partial-causes"""
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    partial = {"head": None, "entries": {}, "partial": True, "partial_causes": ["unstable_after_retries", "alternates"]}
+    tree = SimpleNamespace(paths=(), baseline_snapshot=lambda: partial, snapshot=lambda: partial)
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "discover", lambda _: tree)
+    target = SimpleNamespace(workspace=".", add_dirs=(), env={}, workspace_before_release=None)
+    bridge = SimpleNamespace(claims=SimpleNamespace(db_path="core.db"))
+    collector = ask_mod._WorkspaceEvidence(bridge, None, target, writable=False)
+    with pytest.raises(PrespawnError) as raised:
+        collector.begin("delivery", 1)
+    assert raised.value.reason is None  # the CLI-visible reason is unchanged
+    assert raised.value.evidence_detail == {"reason": "read_only_baseline_partial",
+                                            "partial_causes": ["alternates", "unstable_after_retries"]}
+
+
 @READ_ONLY_HOST
 def test_read_only_ag_probe_edits_survive_request_rejection(repo: Path, monkeypatch) -> None:
     from peerhub.extensions import ask as ask_mod

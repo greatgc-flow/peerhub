@@ -1,5 +1,6 @@
 """D-OWN-A2/A4: separate persisted invocation marker. Certainty never downgrades; an unresolved marker blocks replay and recovery
 promotes it to MAY_HAVE_STARTED; a fenced proven pre-spawn failure or a control halt resolves it."""
+import json
 import multiprocessing as mp
 import sqlite3
 from contextlib import closing
@@ -107,6 +108,43 @@ def test_prespawn_failure_resolves_marker_without_downgrade_and_retry_remarks(tm
     assert offset_row(h) == (0, 1)
     assert h.delivery_cycle("b", "s", rt).status == "delivered"  # retry: same attempt, a NEW marker
     assert [m[1] for m in markers(h)] == [1, 2] and len(resolutions(h)) == 1 and offset_row(h) == (rec.position, 2)
+
+
+@pytest.mark.fault
+@pytest.mark.catalog_id("BRG-011")
+def test_prespawn_failure_evidence_carries_reason_and_partial_causes(tmp_path):
+    """R-ro-baseline-partial-causes: the evidence keeps the machine reason; the resolution reason is unchanged."""
+    h = BridgeHarness(tmp_path / "ws")
+    (rec,) = bseed(h)
+    rt = FakeRuntimeTarget()
+    detail = {"reason": "read_only_baseline_partial", "partial_causes": ["alternates", "unstable_after_retries"]}
+    rt.script_deliver(("prespawn_error", "baseline partial", detail))
+    res = h.delivery_cycle("b", "s", rt)
+    assert res.status == "failed_not_started" and "partial_causes" not in (res.detail or {})
+    assert (res.detail or {}).get("reason") is None  # the CLI-visible reason is untouched
+    (d,) = delivery_rows(h, rec.record_id)
+    assert resolutions(h) == [(d[0], 1, "prespawn_failure")]
+    (raw,) = sql(h, "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure'", (d[0],))[0]
+    stored = json.loads(raw)
+    assert stored["error"] == "baseline partial"
+    assert stored["reason"] == "read_only_baseline_partial"
+    assert stored["partial_causes"] == ["alternates", "unstable_after_retries"]
+
+
+@pytest.mark.fault
+@pytest.mark.catalog_id("BRG-011")
+def test_prespawn_evidence_detail_only_allows_reason_and_partial_causes(tmp_path):
+    """R-ro-baseline-partial-causes: clashing keys never raise inside the fenced transaction."""
+    h = BridgeHarness(tmp_path / "ws")
+    (rec,) = bseed(h)
+    rt = FakeRuntimeTarget()
+    rt.script_deliver(("prespawn_error", "text", {"kind": "x", "certainty": "y", "error": "z", "reason": "r"}))
+    assert h.delivery_cycle("b", "s", rt).status == "failed_not_started"
+    (d,) = delivery_rows(h, rec.record_id)
+    assert resolutions(h) == [(d[0], 1, "prespawn_failure")]
+    (raw,) = sql(h, "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure'", (d[0],))[0]
+    stored = json.loads(raw)
+    assert stored["error"] == "text" and stored["reason"] == "r" and "kind" not in stored and "certainty" not in stored
 
 
 @pytest.mark.catalog_id("BRG-008")

@@ -486,7 +486,8 @@ class BridgeDelivery(BridgeSessions):
                 return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=detail)
             usage = (validate_provider_usage(e.provider_telemetry, runtime.runtime_kind)
                      if runtime.runtime_kind in API_PEER_KINDS and e.provider_telemetry is not None else None)
-            self._resolve_invocation(token, did, "prespawn_failure", str(e), "prespawn_failure", usage=usage)
+            self._resolve_invocation(token, did, "prespawn_failure", str(e), "prespawn_failure", usage=usage,
+                                     extra=e.evidence_detail)
             if isinstance(e, ContextLostError):  # explicit pre-run loss: safe retry on a fresh generation (catch-up, not blind replay)
                 self._mark_lost(token, "context_lost")
             return CycleResult("failed_not_started", rec.record_id, did, NOT_STARTED, session_generation=gen, detail=detail)

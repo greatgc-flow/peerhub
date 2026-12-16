@@ -583,7 +583,7 @@ class BridgeLedger(BridgeControl):
         return None if r is None else r[0]
 
     def _resolve_invocation(self, token: ClaimToken, delivery_id: str, reason: str, error: str, kind: str, *,
-                            usage: dict[str, Any] | None = None) -> None:
+                            usage: dict[str, Any] | None = None, extra: Mapping[str, Any] | None = None) -> None:
         """A fenced, PROVEN pre-spawn failure or a control halt before the invoke resolves the marker. Certainty is never touched."""
         with self.claims.fenced(token) as conn:
             row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
@@ -594,7 +594,8 @@ class BridgeLedger(BridgeControl):
             if row["certainty"] != NOT_STARTED or n is None or row["execution_id"] is not None:
                 raise InvocationMarkerError(f"no unresolved invocation marker to resolve on a {row['certainty']} delivery")
             self._evidence(conn, row["stream_id"], row["peer_id"], kind, delivery_id, NOT_STARTED, error=error,
-                           invocation_no=n, **({"usage": usage} if usage is not None else {}))
+                           invocation_no=n, **({"usage": usage} if usage is not None else {}),
+                           **{k: v for k, v in (extra or {}).items() if k in {"reason", "partial_causes"}})
             conn.execute("INSERT INTO bridge_invocation_resolutions (delivery_id, invocation_no, reason, claim_generation) VALUES (?,?,?,?)",
                          (delivery_id, n, reason, token.generation))
         self._fire("bridge.after_invocation_resolved")
