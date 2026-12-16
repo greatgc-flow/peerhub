@@ -43,3 +43,19 @@ handler and stay `PONG pending`.
 | `cx.deepthink` | `codex` 0.178.0 | `gpt-6.2-sol` / `high` | `gpt-6.2-sol` / `high` | PONG | `dc1e7cc49df83b6437027ee5f28d84ee91353ae92f8acbc21ecfd87ba9fc750b` |
 | `cx.effort` | `codex` 0.178.0 | `gpt-6.2-sol` / `medium` | `gpt-6.2-sol` / `medium` | PONG | `85a4cb6fe7867a903586309508bfd5a60659c13d918206676e9209ad7d7e1b4e` |
 | `cx.standard` | `codex` 0.178.0 | `gpt-6-luna` / `low` | `gpt-6-luna` / `low` | PONG | `08e516b238ef2455e8424499b7b907310a3155cc618d1f125011b93f813e5d51` |
+
+## claude 2.1.351 re-check (23:33Z)
+
+Claude Code replaced itself on the host with 2.1.351 at 2026-12-16T23:24Z, outside the manual upgrade procedure, which
+raised the cc `a6` version drift alert. `python -m tools.event_shape_probe --yes --peer cc` then passed on 2.1.351
+(about 23:31Z), and `python -m tools.cli_surface check` showed only a changed `claude mcp --help` hash, a subcommand no
+adapter or profile uses. The four Claude Code profiles were pinged again from a clean configuration (23:33:40Z to
+23:33:50Z) and each returned exact `PONG` from the requested model. Packaged defaults `2026-12-16.2` advance the
+observed claude version to 2.1.351; no model or effort changed.
+
+| Profile | CLI version | Requested | Observed | Outcome | Evidence digest |
+| --- | --- | --- | --- | --- | --- |
+| `cc.deepthink` | `claude` 2.1.351 | `claude-opus-5-5` / `medium` | `claude-opus-5-5` | PONG | `17969f348171717321ab7dc4c3f89e1d5e25536cfcfdc081f7facbd5633c5ef4` |
+| `cc.effort` | `claude` 2.1.351 | `claude-sonnet-5-5` / `medium` | `claude-sonnet-5-5` | PONG | `4f090195b749fde951209becd2942ef11584e2f0dfc4a4143cb88d4f1e4fdee1` |
+| `cc.fable` | `claude` 2.1.351 | `claude-fable-5-2` / `medium` | `claude-fable-5-2` | PONG | `032aac2ca65f2a42ba46104be8eda1f3219d78d2ab1f39194db05d798194f584` |
+| `cc.standard` | `claude` 2.1.351 | `claude-haiku-5-5` / `low` | `claude-haiku-5-5` | PONG | `801134478c859ee187bfb5d77a461f5104a1c286835d7e9f95e8d8f9de856b01` |

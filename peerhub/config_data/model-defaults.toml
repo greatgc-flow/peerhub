@@ -7,7 +7,7 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-16.1"
+defaults_revision = "2026-12-16.2"
 observed_at = "2026-12-16"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
@@ -18,9 +18,9 @@ retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 "X-5H" = "plan no longer reports a 5h window"
 
 [observed_versions]
-# The 2026-12-16 live-check note records the agy 1.5.32, claude 2.1.348 and Codex 0.178.0 binding probes.
+# The 2026-12-16 live-check note records the agy 1.5.32, claude 2.1.351 and Codex 0.178.0 binding probes.
 ag = "1.5.32"
-cc = "2.1.348"
+cc = "2.1.351"
 cx = "0.178.0"
 
 # Provider-reported windows in tokens, keyed by exact peer and model.
