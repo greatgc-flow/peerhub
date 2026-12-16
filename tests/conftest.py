@@ -218,7 +218,7 @@ def _fake_cx_sandbox_enters_the_workspace(request: pytest.FixtureRequest, monkey
     tests of the probe itself carry `real_cx_cwd`."""
     if any(request.node.get_closest_marker(mark) for mark in ("live", "canary", "real_cx_cwd")):
         return
-    monkeypatch.setattr("peerhub.extensions.adapters.cx._sandbox_cwd", lambda base, workspace, env, writable: workspace)
+    monkeypatch.setattr("peerhub.extensions.adapters.cx._sandbox_cwd", lambda base, workspace, *args: workspace)
 
 
 @pytest.fixture(autouse=True)

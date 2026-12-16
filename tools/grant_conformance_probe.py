@@ -97,7 +97,9 @@ def _grant(text: str, peer: str) -> str:
 
 
 def policy_matrix(text: str) -> dict[str, str]:
-    """EXPECTED per action, one letter per MODES column, from the table under POLICY_HEADING only."""
+    """EXPECTED per action, one letter per MODES column, from the table under POLICY_HEADING only. The table and so
+    EXPECTED describe the default launch configuration (for cx: `cx.disable_workspace_network` on, execpolicy rules
+    ignored); a host that changes either measures a different baseline."""
     lines = text.splitlines()
     start = lines.index(POLICY_HEADING)
     table = []

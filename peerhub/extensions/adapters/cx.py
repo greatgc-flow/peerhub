@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -74,24 +73,37 @@ def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, e
 
 
 WORKSPACE_UNREACHABLE = "cx_workspace_unreachable"
+WORKSPACE_UNVERIFIED = "cx_workspace_unverified"
+_MOVE_ACTION = ("move the workspace to a folder with a normal inherited ACL, or, if local Users may read that tree, "
+                "run `peerhub sandbox grant-read WORKSPACE`; then retry the ask")
 
 
-def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool) -> str | None:
-    """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None when the
-    probe gives no answer. `cmd /c cd` needs no interpreter grant; it prints the current directory only."""
+def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
+                 probe: Callable[..., ProcessResult] | None = None) -> str | None:
+    """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None without
+    a complete answer. `cmd /u /c cd` needs no interpreter grant and prints the directory as UTF-16LE. `probe` is the
+    runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited."""
     mode = "workspace-write" if writable else "read-only"
-    proc = BoundedProcess([*base, "-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/d", "/c", "cd"],
-                          stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
-    proc.start()
-    try:
-        result = proc.wait()
-    except BaseException:
-        proc.abort()
-        raise
-    lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
-    if result.returncode != 0 or result.timed_out or result.drain_timed_out or len(lines) != 1:
+    args = ["-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+    if probe is not None:
+        result = probe(base, args, env=env, cwd=workspace, timeout_s=15, max_bytes=8192)
+    else:
+        proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
+        proc.start(suspended=True, contain_tree=True)
+        try:
+            proc.release_launch()
+            result = proc.wait()
+        except BaseException:
+            proc.abort()
+            raise
+    if (result.returncode != 0 or result.timed_out or result.drain_timed_out or not result.tree_exited
+            or result.stdout_truncated or result.output_truncated):
         return None
-    return lines[0] if Path(lines[0]).is_absolute() else None
+    try:
+        lines = [line.strip() for line in result.stdout.decode("utf-16-le").splitlines() if line.strip()]
+    except UnicodeDecodeError:
+        return None
+    return lines[0] if len(lines) == 1 and Path(lines[0]).is_absolute() else None
 
 
 class CxSpec(ProviderSpec):
@@ -159,29 +171,29 @@ class CxSpec(ProviderSpec):
         return options if writable else options - {"disable_workspace_network"}
 
     def workspace_preflight(self, *, base: list[str], workspace: str, env: dict[str, str], writable: bool,
-                            note: Callable[..., None]) -> None:
-        """Fail closed when the Windows sandbox would run outside the workspace (R-cx-workspace-cwd). A sandbox
-        identity that cannot enter the folder (for example an owner-only ACL) starts commands in another directory,
-        such as the pwsh install folder, and the reply would describe that folder. A probe without an answer is noted
-        and the ask continues."""
+                            note: Callable[..., None], probe: Callable[..., ProcessResult] | None = None) -> None:
+        """Dispatch a Windows cx ask only on affirmative evidence that its sandbox starts commands in the workspace
+        (R-cx-workspace-cwd). A sandbox identity that cannot enter the folder (for example an owner-only ACL) starts
+        them elsewhere, such as the pwsh install folder, and the reply would describe that folder. A confirmed other
+        directory refuses with WORKSPACE_UNREACHABLE; a check without a complete answer with WORKSPACE_UNVERIFIED."""
         if sys.platform != "win32":
             return
+        observed: str | None = None
+        same = False
         try:
-            observed = _sandbox_cwd(base, workspace, env, writable)
+            observed = _sandbox_cwd(base, workspace, env, writable, probe)
+            same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
-            note("workspace_preflight", status="indeterminate", error=type(e).__name__)
-            return
+            note("workspace_preflight", status="unverified", error=type(e).__name__)
+            observed = None
         if observed is None:
-            note("workspace_preflight", status="indeterminate")
-            return
-        def forms(path: str) -> set[str]:  # as given and resolved: cmd prints a junction path unresolved
-            return {os.path.normcase(os.path.normpath(value)) for value in (path, str(Path(path).resolve()))}
-        if not forms(observed) & forms(workspace):
-            raise PrespawnError(
-                f"{WORKSPACE_UNREACHABLE}: the Codex sandbox cannot enter the workspace {workspace} (its commands start "
-                f"in {observed}), so its reply would describe another folder. Next: run `peerhub sandbox grant-read "
-                f"{workspace}` or move the workspace to a folder that inherits a normal ACL, then retry the ask.",
-                reason=WORKSPACE_UNREACHABLE)
+            raise PrespawnError(f"{WORKSPACE_UNVERIFIED}: cannot confirm that the Codex sandbox starts commands in "
+                                "the workspace, so cx was not launched. Next: retry the ask; if this repeats, "
+                                f"{_MOVE_ACTION}.", reason=WORKSPACE_UNVERIFIED)
+        if not same:
+            raise PrespawnError(f"{WORKSPACE_UNREACHABLE}: the Codex sandbox cannot enter the workspace, so cx was not "
+                                f"launched. Next: {_MOVE_ACTION}. Workspace: {workspace}; sandbox start: {observed}",
+                                reason=WORKSPACE_UNREACHABLE)
 
     def prepare_test_scratch(
         self, stack: ExitStack, *, base: list[str], workspace: str, env: dict[str, str],

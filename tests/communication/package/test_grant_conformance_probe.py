@@ -417,6 +417,7 @@ def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
     assert probe.EXPECTED["python script"] == "AAAADA"  # #1135: owner-dated yes, ag read-only withheld
     assert probe.EXPECTED["edit / create"] == probe.EXPECTED["scratch write"] == "DADADA"
     table = probe.POLICY.read_text(encoding="utf-8")
+    assert "| yes; cx no: its sandbox has no network by default (below) |" in table  # the default-configuration cell
     inline = next(line for line in table.splitlines() if line.startswith("| `python -c` |"))
     for cell, row in (("never; cx yes: sandbox-bound (below)", "DDAADD"), ("yes; ag no: no network (below)", "AAAADD"),
                       ("cc only (owner, 2026-12-16); cx yes: sandbox-bound (below)", "AAAADD"),

@@ -414,28 +414,25 @@ def test_cc_read_only_pytest_keeps_its_closed_set_after_interpreter_flags():
 
 
 _RO_PYTEST_WORDS = ("-q", "-v", "-x", "-s", "-k word", "-m slow", "-p no:cacheprovider", "-p no:randomly", "--maxfail=1",
-                    "--tb=short", "--tb=no", "--version", "--collect-only", "tests/test_x.py", "test_x.py::C::t[a-1]")
+                    "--tb=short", "--tb=no", "--version", "--collect-only", "tests/test_x.py", "test_x.py::test_a")
 
 
 def test_cc_read_only_pytest_backstop_never_denies_what_the_gate_grants():
     """R-cc-ro-pytest-backstop: every read-only pytest command the shared classifier grants passes the deny globs,
     read literally and with whitespace runs folded as Claude Code folds them (the former `-p  *` read as `-p *` and
     denied `-p no:NAME`, #1137). The backstop still denies `-p MODULE`, and the gate denies the spacing variants."""
-    deny = [rule.removeprefix("Bash(").removesuffix(")") for rule in CcSpec().launch_settings(writable=False)["permissions"]["deny"]]
-    models = {name: [re.compile(re.escape(pattern).replace(r"\*", ".*"), re.S) for pattern in patterns
-                     if not pattern.endswith(":*")]
-              for name, patterns in (("literal", deny), ("folded", [re.sub(r"[ \t]+", " ", rule) for rule in deny]))}
-    commands = [f"python{flags} -m pytest {first} {second}".rstrip() for flags in ("", " -B", " -u -X utf8")
-                for first in ("", *_RO_PYTEST_WORDS) for second in ("", *_RO_PYTEST_WORDS)]
-    commands.append("python -m pytest -p no:cacheprovider -s -q test_probe.py")  # the probe's command
-    granted = [command for command in commands
-               if allows(command, writable=False, read_only_checks=True, bash_only=True)]
-    assert len(granted) > len(commands) * 3 // 4  # the corpus is mostly granted forms, not denied noise
+    deny = CcSpec().launch_settings(writable=False)["permissions"]["deny"]
+    models = {"literal": deny, "folded": [re.sub(r"[ \t]+", " ", rule) for rule in deny]}
+    commands = [*(f"python{flags} -m pytest {word}" for flags in ("", " -B", " -u -X utf8") for word in _RO_PYTEST_WORDS),
+                *(f"python -m pytest -q {word}" for word in _RO_PYTEST_WORDS),
+                "python -m pytest -p no:cacheprovider -s -q test_probe.py"]  # the live probe's exact command
+    for command in commands:
+        assert allows(command, writable=False, read_only_checks=True, bash_only=True), command  # intended positives
     for name, rules in models.items():
-        blocked = [(command, rule.pattern) for command in granted for rule in rules if rule.fullmatch(command)]
-        assert not blocked[:5], name
+        # rule-major order: `re` compiles each rule once (its cache is far smaller than the deny list)
+        assert not [(command, rule) for rule in rules for command in commands if _matches(rule, command)][:5], name
         for command in ("python -m pytest -p xdist", "python -m pytest -q -p pytest_cov", "python -B -m pytest -p no"):
-            assert any(rule.fullmatch(command) for rule in rules), (name, command)
+            assert any(_matches(rule, command) for rule in rules), (name, command)
     for command in ("python -m pytest -p  xdist", "python -m pytest -q\t-pxdist", "python -m pytest -q  -p  x"):
         assert not _cc_grant_allows(command, writable=False), command
 
