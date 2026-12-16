@@ -98,8 +98,8 @@ def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, An
     """Each (call id, arguments) of a sub-message whose field 2 is `run_command` and field 3 a JSON object, and a
     failure phrase when the blob was not read in full: it is not one whole message, a call-shaped message does not
     decode, a bound is hit, or the bytes `run_command` appear outside a parsed call record. `budget` is shared by all
-    rows. A mention counts as read only inside the name of a parsed run_command call or inside the parsed JSON
-    arguments of a call to another tool (measured: an edit_file or write_file whose text names run_command)."""
+    rows. A mention counts as read inside the name of a parsed run_command call or inside any parsed call's JSON
+    arguments, including a run_command call's own CommandLine."""
     calls: list[tuple[str, dict[str, Any]]] = []
     covered: list[tuple[int, int]] = []  # spans proven to hold the bytes run_command as data
 
@@ -122,6 +122,7 @@ def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, An
                 return _PARTLY
             calls.append(call)
             covered.append(spans[2])
+            covered.append(spans[3])
         elif 2 in spans and _TOOL_NAME.fullmatch(blob[slice(*spans[2])]) and _call(spans, _MAX_BLOB_BYTES) is not None:
             covered.append(spans[3])  # another tool's call: its JSON arguments are data
         for _field, wire, s, e in fields:

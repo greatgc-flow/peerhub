@@ -354,7 +354,8 @@ any of them is. This detects after the fact; it never blocks a command.
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
   database partly unreadable (a row without a metadata blob or with a non-integer index, a blob that is not one whole
   protobuf message, a message nested deeper than 12 levels, a `run_command` record whose call id or JSON arguments do
-  not decode or whose arguments exceed 64 KiB, or the bytes `run_command` outside a parsed call record),
+  not decode or whose arguments exceed 64 KiB, or the bytes `run_command` outside a parsed `run_command` tool name
+  or a parsed call's JSON arguments, including its own `CommandLine`),
   `BypassSandbox` value not boolean, read bounds exceeded (4096 rows, 1 MiB per blob, one 32 MiB parse budget shared by
   all rows, a 2-second deadline for the whole read), stream unreadable (the stream-json output was truncated or not
   UTF-8 JSON lines), resume baseline unreadable, or a run_command call count in the database that differs from the
