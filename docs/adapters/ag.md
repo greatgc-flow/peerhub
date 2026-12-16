@@ -95,24 +95,28 @@ A read-only ag ask runs only an agy executable with a saved `ag.read_only_tools`
 version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size and modification time,
 so no path is stored): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
 needs a new one. Each executable keeps its own saved result, so probing one copy never drops another copy's PASS
-(#1171).
+(#1171). The file keeps at most 32 executables; past that, results that are not a current-policy PASS go first, then
+the oldest PASS.
 
 The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
-executables only, the last probe of this executable did not PASS, or its PASS is for an older probe policy.
+executables only, the last probe of this executable did not PASS, its PASS has no evidence, or its result is for
+another probe policy.
 
-1. Find which agy the ask runs. PeerHub takes the first `agy.exe`, then `agy.cmd`, on the `PATH` of the process
-   that runs `peerhub` (`agy` on POSIX). List every copy in PATH order with `Get-Command agy -All` in PowerShell
-   (`where agy` in cmd, `which -a agy` on POSIX); the first line should match the path in the refusal. Hosts with
-   per-workspace tool directories (for example one agy under each workspace's `_sys/tools`) resolve a different copy
-   depending on which workspace's environment started the session.
+1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
+   that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH
+   order with `Get-Command agy -All` in PowerShell (`where agy` in cmd, `which -a agy` on POSIX) and find the
+   refusal's path there; an earlier `agy.cmd`, `agy.ps1`, alias or function in that list is not what PeerHub runs.
+   Hosts with per-workspace tool directories (for example one agy under each workspace's `_sys/tools`) resolve a
+   different copy depending on which workspace's environment started the session.
 2. If you meant to use an agy that already has a PASS, put its directory first on `PATH` for that session and retry.
-3. Otherwise probe the agy the refusal names, from a shell with the same `PATH`: confirm that `Get-Command agy` shows
-   that path, then run `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The
-   probe prints the executable it tests (never saved) before its result. It spends quota and needs approval. Its
-   PASS or FAIL replaces only that executable's saved result.
+3. Otherwise probe the agy the refusal names, from a shell with the same `PATH`: confirm that
+   `Get-Command agy -All` lists that path first among the `agy.exe` entries, then run
+   `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The probe prints the
+   executable it tests (never saved) before its result. It spends quota and needs approval. Its PASS or FAIL
+   replaces only that executable's saved result.
 
-The `ag.read_only_tools` row's own fields always hold the most recently saved PASS, which is the only one PeerHub
-0.47.2 and older can read; the other PASSes are under its `binaries` map. A probe run by 0.47.2 or older rewrites
+The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
+there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries` map. A probe run by 0.47.2 or older rewrites
 the row without that map, leaving only its own executable's result. The result file is `launch-option-probes.json`
 in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default `~/.peerhub/config`).
 

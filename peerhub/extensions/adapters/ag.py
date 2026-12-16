@@ -472,7 +472,8 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> b
 # own fields (status, evidence, checked_at, binary, policy_version) stay the newest valid PASS, the only part 0.47.2
 # and older read; a row with only those fields (written by them) still counts for its `binary`.
 READ_ONLY_PROBE_BINARIES = "binaries"
-READ_ONLY_PROBE_KEEP = 32  # newest saved executables at the current policy; a policy bump drops the rest
+# Saved executables at most. Past it, results that are not a current-policy PASS go first, then the oldest PASS.
+READ_ONLY_PROBE_KEEP = 32
 _PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version")
 
 
@@ -499,18 +500,17 @@ def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result:
     the row's own fields mirror the most recently saved valid PASS, else this result."""
     entries = read_only_probe_entries(row or {})
     entries.pop(binary, None)
-    others = sorted(((key, entry) for key, entry in entries.items()
-                     if entry.get("policy_version") == READ_ONLY_POLICY_VERSION),
-                    key=lambda item: str(item[1].get("checked_at", "")))
+    # Other policy versions stay (another PeerHub install may share this file) until the cap needs their room.
+    others = sorted(entries.items(), key=lambda item: (_probe_pass(item[1]), str(item[1].get("checked_at", ""))))
     saved = {field: result[field] for field in _PROBE_FIELDS if field in result}
-    kept = [*others[-(READ_ONLY_PROBE_KEEP - 1):], (binary, saved)]
+    kept = [*others[-(READ_ONLY_PROBE_KEEP - 1):], (binary, saved)]  # passes sort last, newest last
     top_binary, top = next(((key, entry) for key, entry in reversed(kept) if _probe_pass(entry)), kept[-1])
     return {**top, "binary": top_binary, READ_ONLY_PROBE_BINARIES: dict(kept)}
 
 
 def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
                             entries: Mapping[str, Mapping[str, object]]) -> str:
-    """Why no saved PASS covers this agy. The path appears only in this text, never in saved evidence."""
+    """Why no saved PASS covers this agy. The path appears in this text, never in launch-option-probes.json."""
     shown = base[0] if base else "none found on PATH"
     own = entries.get(fingerprint) if fingerprint is not None else None
     others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
@@ -520,6 +520,8 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
         version = own.get("policy_version")
         cause = (f"Its saved result is for probe policy {version if isinstance(version, int) else 'unknown'}; "
                  f"this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
+    elif own is not None and own.get("status") == "PASS":
+        cause = "Its saved PASS has no evidence."
     elif own is not None:
         cause = "Its last saved probe did not PASS."
     elif not others:

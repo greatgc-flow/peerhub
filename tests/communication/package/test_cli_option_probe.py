@@ -745,17 +745,35 @@ def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy
     assert "No PASS is saved for any agy executable." in _accepts(agy_copies["engram1"])
 
 
-def test_ag_read_only_probe_merge_drops_old_policy_and_keeps_the_newest(monkeypatch):
-    old = {"status": "PASS", "evidence": "observed", "checked_at": "2026-12-01T00:00:00+00:00", "policy_version": 10}
-    row = {**old, "binary": "stale"}
-    for index in range(probe.ag.READ_ONLY_PROBE_KEEP + 3):
-        row = probe.ag.merge_read_only_probe(row, f"fp{index:02d}", {
-            "status": "PASS", "evidence": "observed", "checked_at": f"2026-12-17T00:00:{index:02d}+00:00",
-            "policy_version": probe.ag.READ_ONLY_POLICY_VERSION, "binary": "ignored", "binaries": {}})
-    newest = f"fp{probe.ag.READ_ONLY_PROBE_KEEP + 2:02d}"
-    assert row["binary"] == newest and len(row["binaries"]) == probe.ag.READ_ONLY_PROBE_KEEP
-    assert "stale" not in row["binaries"] and "fp00" not in row["binaries"] and newest in row["binaries"]
+def _merge(row, binary, status, second, policy=probe.ag.READ_ONLY_POLICY_VERSION):
+    return probe.ag.merge_read_only_probe(row, binary, {
+        "status": status, "evidence": "observed", "checked_at": f"2026-12-17T00:{second // 60:02d}:{second % 60:02d}+00:00",
+        "policy_version": policy, "binary": "ignored", "binaries": {}})
+
+
+def test_ag_read_only_probe_cap_drops_non_passes_before_any_pass():
+    row = _merge(None, "oldest-pass", "PASS", 0)
+    for index in range(1, probe.ag.READ_ONLY_PROBE_KEEP + 3):
+        row = _merge(row, f"fail{index:02d}", "FAIL", index)
+    assert len(row["binaries"]) == probe.ag.READ_ONLY_PROBE_KEEP and "oldest-pass" in row["binaries"]
+    assert row["binary"] == "oldest-pass" and row["status"] == "PASS" and "fail01" not in row["binaries"]
     assert all(set(entry) == {"status", "evidence", "checked_at", "policy_version"} for entry in row["binaries"].values())
+    for index in range(probe.ag.READ_ONLY_PROBE_KEEP + 1):
+        row = _merge(row, f"pass{index:02d}", "PASS", 100 + index)
+    assert sorted(row["binaries"]) == [f"pass{index:02d}" for index in range(1, probe.ag.READ_ONLY_PROBE_KEEP + 1)]
+    assert row["binary"] == f"pass{probe.ag.READ_ONLY_PROBE_KEEP:02d}"
+
+
+def test_ag_read_only_probe_merge_keeps_other_policy_versions():
+    """Another PeerHub install sharing the config home may write a newer or older policy; neither wipes the other."""
+    current = probe.ag.READ_ONLY_POLICY_VERSION
+    row = _merge(None, "newer", "PASS", 0, policy=current + 1)
+    row = _merge(row, "older", "PASS", 1, policy=current - 1)
+    row = _merge(row, "mine", "PASS", 2)
+    assert set(row["binaries"]) == {"newer", "older", "mine"} and row["binary"] == "mine"
+    assert row["binaries"]["newer"]["policy_version"] == current + 1
+    row = _merge(row, "mine", "FAIL", 3)
+    assert row["binary"] == "mine" and row["status"] == "FAIL"  # no current-policy PASS left for the row's own fields
 
 
 @pytest.mark.parametrize("saved,cause", [
@@ -766,6 +784,7 @@ def test_ag_read_only_probe_merge_drops_old_policy_and_keeps_the_newest(monkeypa
                    "a": {"status": "PASS", "evidence": "x", "policy_version": 11},
                    "b": {"status": "PASS", "evidence": "x", "policy_version": 11}}},
      "Its last saved probe did not PASS. The saved PASS covers 2 other agy executables, not this one."),
+    ({"binaries": {"current": {"status": "PASS", "evidence": " ", "policy_version": 11}}}, "Its saved PASS has no evidence."),
 ])
 def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, saved, cause):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
