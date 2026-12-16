@@ -160,7 +160,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Monitor layout, quota states and alerts (`monitor-states`)
 
-- Aliases: `monitor-view`, `monitor-accounts`, `monitor-alerts`, `monitor-insuff`, `monitor-stale-window`, `monitor-probe-age`, `monitor-drift`, `plan-windows`, `cx-plan-windows`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`
+- Aliases: `monitor-view`, `monitor-accounts`, `monitor-alerts`, `monitor-insuff`, `monitor-stale-window`, `monitor-probe-age`, `monitor-drift`, `plan-windows`, `cx-plan-windows`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`, `a8`
 - Keywords: monitor, pace, low, fast, aged, cycles, tty, legend, quota, unknown, est, estimated, gone, overdue, orphan, view, order, rich, plain, glyph, glyphs, colour, color, colours, bar, pill, rule, rules, meter, palette, NO_COLOR, unicode, accounts, account, login, token, expiry, credits, display_plan, plan_changed, alerts, a1, a2, a3, a4, a5, a6, INSUFF, STALE, window, PROBE, age, DRIFT, cc, ag, cx, absent, not reported, plan, windows, cx-plan-windows, codex, claude, agy, pool, 5h, 7d, X-5H, X-7D, prolite, reported, incomplete
 - Symptom: You want to interpret the terminal frame, account rows, quota readings or alerts.
 - Fix: Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS disables OSC 8 and prints a copyable Guide: line when it fits. See [docs/monitor.md](monitor.md) for layout and refresh timing.
@@ -172,7 +172,8 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a3 Quota pool is exhausted.
   - a4 Reserved.
   - a5 Account is logged out or its token has expired or is expiring.
-  - a6 A group read failed or model facts need a recheck.
+  - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version.
+  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
 
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)

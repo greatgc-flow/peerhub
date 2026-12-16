@@ -41,11 +41,12 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
     "session_receipts": {"usage_normalization"},
     "monitor_read_model": {"adapters", "ask_budgets", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
-                           "monitor_sessions", "monitor_system", "monitor_view_model", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
+                           "monitor_sessions", "monitor_spike", "monitor_system", "monitor_view_model", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
     "monitor_view_model": {"observation_model", "pool_health", "quota_read_model", "quota_windows"},
     "monitor_activity": {"adapters", "caller", "diag_running", "lead_sessions", "liveness", "monitor_queries", "monitor_sessions",
                          "monitor_values"},
-    "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_values"},
+    "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_spike", "monitor_values"},
+    "monitor_spike": {"monitor_queries"},
     "monitor_queries": {"delivery_reads", "observation_model", "quota_restarts"},
     "monitor_quota": {"diag_quota", "monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "monitor_sessions": {"adapters", "lead_sessions", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
@@ -176,7 +177,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "lead_registry", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "run_launcher", "followup_delivery", "binary_resolution", "process_tree", "venv_base",
-          "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
+          "monitor_activity", "monitor_alerts", "monitor_spike", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
           "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal"}
     assert m1 == CONTINUITY_M1_MODULES
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}

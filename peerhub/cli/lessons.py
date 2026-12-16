@@ -35,10 +35,12 @@ def load_lessons() -> list[Lesson]:
             )
         elif lesson["id"] == "monitor-states":
             from peerhub.cli.monitor_legend import POOL_STATE_LEGEND, RESET_PENDING_NOTE
+            from peerhub.extensions.monitor_spike import SPIKE_RULE_TEXT
 
             lesson["fix"] = lesson["fix"].format(
                 pool_states=POOL_STATE_LEGEND,
                 reset_pending=RESET_PENDING_NOTE,
+                spike_rule=SPIKE_RULE_TEXT,
             )
         elif lesson["id"] == "orchestrator-check":
             from peerhub.config_data.orchestrator_settings import render_orchestrator_settings
