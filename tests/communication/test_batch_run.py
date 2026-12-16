@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from peerhub._model_config import batch_worker_seconds
 from peerhub._reply_completeness import reply_evidence
 from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 from peerhub.core.load_limits import ResourceSample
@@ -715,12 +716,13 @@ def test_huge_stdout_is_capped_without_deadlock(tmp_path):
 
 def test_worker_timeout_is_killed_and_uncertain(tmp_path, monkeypatch):
     pid_file = tmp_path / "w-h.pid"
+    limit = batch_worker_seconds(1, 1.0)  # the built-in worker margin wins over grace_s=1.0
     monkeypatch.setattr(batch, "time", SimpleNamespace(
-        monotonic=lambda: time.monotonic() + (500 if pid_file.is_file() else 0), sleep=time.sleep))
+        monotonic=lambda: time.monotonic() + (limit + 4 if pid_file.is_file() else 0), sleep=time.sleep))
     report = run(tmp_path, [task("h", mode="hang", timeout_s=1)], n=1, grace_s=1.0)
     assert status_of(report) == {"h": "UNCERTAIN"}
     assert report["tasks"][0]["reason"] in ("timeout", "killed")
-    assert report["tasks"][0]["timeout_event"]["limit_seconds"] == 496
+    assert report["tasks"][0]["timeout_event"]["limit_seconds"] == limit
     assert not alive(int(pid_file.read_text()))
 
 
