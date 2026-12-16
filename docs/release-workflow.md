@@ -43,7 +43,9 @@ passes, send the NW session this live checklist:
 
 1. Check `peerhub --version`.
 2. Read `peerhub diag --plan` text and JSON.
-3. Run one `peerhub ask` smoke per family.
+3. Run one tool-using smoke per family: `python -m tools.event_shape_probe --yes`
+   (a tool-free ask does not exercise tool events). Run it from a repo checkout with the
+   host-venv interpreter, because it calls `sys.executable -m peerhub`.
 4. Capture one `peerhub monitor --snapshot` frame.
 
 The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
@@ -84,13 +86,18 @@ peer review before the lead ticks its box.
    (add `--since vA.B.C` when the latest tag is not the last cut). Pass: exit 0
    and the report lists sections 1 to 6.
 2. **Provider versions.** Read report section 1. Pass: each of cc, cx and ag is
-   `match`; a `drift` or failure row is explained in item 6.
+   `match`; a `drift` or failure row is explained in item 6. As a manual checklist
+   step, a new provider CLI version should become the packaged observed version only after
+   `python -m tools.event_shape_probe --yes --peer FAMILY` passes for that family on that
+   version (it spends a little quota and only reports; save `--evidence DIR` on a FAIL).
 3. **Provider CLI surface.** Read report section 2, which runs
    `python -m tools.cli_surface status` and `python -m tools.cli_surface check`
    against `docs/adapters/cli-surface/{cc,cx,ag}.json` (help-only scans) and
    lists the USED-BY impacts. Pass: both are `unchanged`, or every USED-BY
    impact is fixed or filed and `python -m tools.cli_surface update` refreshes
-   the baseline in the same PR.
+   the baseline in the same PR. Run `update` for a new version only after the
+   event-shape probe from item 2 passes for that family on that version; this is a manual
+   step that `update` does not enforce.
 4. **PeerHub CLI surface.** Read report section 3 (help and explain output
    since the tag, from `tools/cli_snapshot`) and section 4 (pending
    `changelog.d` fragments). Also run `python -m tools.cli_snapshot --check`.
