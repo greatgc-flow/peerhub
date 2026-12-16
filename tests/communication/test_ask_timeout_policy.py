@@ -124,9 +124,9 @@ def test_timeout_layer_rejects_unknown_class():
 def test_worker_and_claim_budget(tmp_path, monkeypatch):
     assert policy.NATIVE_TEARDOWN_SECONDS == 26
     assert policy.COLD_PROVIDER_SETUP_SECONDS == 198
-    assert policy.ask_lease_seconds(1800, 2000) == 2345
-    assert policy.ask_lease_seconds(1800, None) == 2145
-    assert policy.batch_worker_seconds(1800, 1) == 2295
+    assert policy.ask_lease_seconds(1800, 2000) == 2436
+    assert policy.ask_lease_seconds(1800, None) == 2236
+    assert policy.batch_worker_seconds(1800, 1) == 2386
     assert policy.batch_worker_seconds(1800, 600) == 2400
     from peerhub.extensions import ask as ask_module
     from peerhub.extensions.bridge_claims import ClaimStore
