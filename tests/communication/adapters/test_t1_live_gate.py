@@ -27,10 +27,10 @@ def test_t1_live_marker_without_opt_in_skips_with_machine_readable_reason():
     r = run_pytest("tests/communication/live", "-m", "live", "-rs", "-q", drop=(ls.OPT_IN_ENV, "CI"))
     assert r.returncode == 0, r.stdout
     assert r.stdout.count("LIVE-OPT-IN[env=PEERHUB_LIVE;required=1;marker=live]") >= 1
-    assert "6 skipped" in r.stdout and "passed" not in r.stdout and "failed" not in r.stdout
+    assert "7 skipped" in r.stdout and "passed" not in r.stdout and "failed" not in r.stdout
     # the opt-in value must be exactly "1" (anything else stays skipped)
     r0 = run_pytest("tests/communication/live", "-m", "live", "-q", env_extra={ls.OPT_IN_ENV: "true"})
-    assert "6 skipped" in r0.stdout and "passed" not in r0.stdout
+    assert "7 skipped" in r0.stdout and "passed" not in r0.stdout
 
 
 def test_t1_live_opt_in_reason_function(monkeypatch):
