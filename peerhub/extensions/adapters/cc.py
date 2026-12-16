@@ -31,12 +31,12 @@ BACKGROUND_CAUSE = "the run requested a background task (it may have been denied
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 
 # Claude Code checks each segment of a compound Bash command independently.
-# #831: rg, grep and findstr follow a path operand that names a symlink or junction out of the workspace, and a Bash
-# glob cannot tell a pattern from a path, so they are denied outright; cc searches with its Grep and Glob tools.
-# #832: diff, show and log patches and pickaxe searches run a configured diff.external, diff driver or textconv
-# program unless the guard flags come first, so only guarded prefixes are granted (option clusters such as -wp and
-# --diff-merges make a deny list of patch options leaky). A deny glob cannot require the flags, so Claude Code's own read-only
-# approval of a plain `git diff` (if it gives one) is outside this grant's control.
+# #831: rg, grep and findstr follow a path operand that names a symlink or junction out of the workspace. A Bash glob
+# cannot tell a pattern from a path, so the gate checks each rg operand on the filesystem. grep and findstr stay
+# denied: Windows grep is an MSYS program that can follow emulated links the gate's Win32 lstat sees as files. #832: diff, show and log patches and pickaxe searches run a configured diff.external, diff driver or
+# textconv program unless the guard flags come first, so only guarded commands are granted (option clusters such as
+# -wp and --diff-merges make a deny list of patch options leaky). A deny glob cannot require the flags, so Claude Code's
+# own read-only approval of a plain `git diff` (if it gives one) is outside this grant's control.
 _GIT_PATCH_GUARD = "--no-ext-diff --no-textconv"
 # #676: the granted commands (pytest, Pyright, guarded Git display, git grep, gh read, and for writable asks git mv
 # (#980) and workspace Python) are defined once, by the shared token classifier (`grant_classifier`), and allowed
@@ -62,7 +62,7 @@ def _short_clusters(command: str, letters: str) -> tuple[str, ...]:
     return tuple(f"{command} * -{first}{second}*" for first in letters for second in letters)
 
 
-_LINK_READERS = ("rg", "grep", "findstr")
+_LINK_READERS = ("grep", "findstr")  # rg: the gate checks each path operand for links (#787)
 _LS_FILES_SHORT = "cdmiskutvfz"  # boolean short options of git ls-files; a cluster may end in -o
 _STATUS_SHORT = "sbvz"  # boolean short options of git status; a cluster may end in -u
 _BASH_DENIES = (
@@ -177,7 +177,9 @@ def _gate_hook(*, writable: bool, workspace: Path, packages: tuple[str, ...],
     args = ["-I", "-S", str(script), "--workspace", str(workspace), "--packages", ",".join(packages)]
     # `onFailure: block`: a timeout, failed start, other exit code or malformed output blocks the call instead of
     # continuing through the permission flow (Claude Code hooks docs, v2.1.295+; see GATE_MIN_CLI_VERSION).
-    command = {"type": "command", "command": sys.executable, "args": [*args, *(["--writable"] if writable else [])],
+    args += ["--writable"] if writable else []
+    args += [arg for root in roots for arg in ("--root", str(root))]  # S3c: rg must resolve outside every root
+    command = {"type": "command", "command": sys.executable, "args": args,
                "timeout": _GATE_TIMEOUT_SECONDS, "onFailure": "block"}
     return {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}
 
@@ -235,10 +237,13 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 class CcSpec(ProviderSpec):
     supports_web = True
     contains_read_only_checks = True
-    brief_tools = ("Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
-                   "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
-                   f"git log {_GIT_PATCH_GUARD} ARGS, guard first. Grep and Glob may skip directory junctions (#854): "
-                   "a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
+    brief_tools = ("Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg "
+                   "takes a path (. for the workspace, or existing workspace-relative files or directories that are not "
+                   "links); Bash grep, findstr, cat, ls and other readers and git -C are denied. Git display, read-only "
+                   "gh, pytest (relative paths only), Pyright. "
+                   f"Write git diff, git log and git show as git log {_GIT_PATCH_GUARD} ARGS, guard first. Grep and "
+                   "Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its "
+                   "target as the search path, or Read by path.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     include_tools_in_prompt = True  # #676: the peer sees its grant, so it stops trying denied commands

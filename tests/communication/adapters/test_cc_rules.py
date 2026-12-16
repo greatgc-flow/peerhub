@@ -12,6 +12,7 @@ import pytest
 from peerhub.cli import main
 from peerhub.extensions import ask as ask_module, batch
 from peerhub.extensions.runtime_contract import reply_evidence
+from tests.communication.adapters.test_native_resume_adapters import CC_GRANT_TOOLS
 from tests.communication.fakes import FakeRuntimeTarget
 
 
@@ -58,11 +59,7 @@ def test_brief_command_spelling(monkeypatch):
     assert main([*common, "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "1"]) == 0
     assert len(prompts) == 2
     for prompt in prompts:
-        assert ("\nTOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
-                "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
-                "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
-                "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path. "
-                "Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
+        assert (f"\nTOOLS: {CC_GRANT_TOOLS} Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
                 "--version, --collect-only and relative test paths.\n") in prompt
 
 

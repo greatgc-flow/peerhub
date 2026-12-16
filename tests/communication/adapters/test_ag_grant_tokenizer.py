@@ -37,11 +37,17 @@ def _regex_allows(command: str, writable: bool) -> bool:
     return any(pattern.fullmatch(command) for pattern in _patterns(writable))
 
 
-GRANTED = (
-    "rg -n name", "rg --files", 'rg -n "^## " .', 'rg -n -e "B2|^## |^### " -g docs/x.md .', "rg --files -g src/x .", 'rg --files -g "tests/*update*"', 'rg -n -g "peerhub/**" name', "rg -i -e name",
+# #875 (a1 review P1): without a path rg reads a piped stdin and hangs, so every search ends with the path `.`.
+PATHLESS = (
+    "rg -n name", "rg --files", 'rg --files -g "tests/*update*"', 'rg -n -g "peerhub/**" name', "rg -i -e name",
     'rg -nS -A 2 -t py -g "*.py" name', "rg --json --max-depth=2 -e name", "rg x -g '*.md'", 'rg "[ab]?"',
     'rg -n "pre-pr|pre_pr|ci_local"', r'rg -n "def ask\("', "rg -n 'abc'", r"rg 'a\.\.'", 'rg "a b" -g src/x.py',
     'rg "\u00e9\u00e8 \ud55c\uae00"', "rg --files --hidden", 'rg -F -e "--pre text"', "rg /api/", "rg -C 3 name",
+    "rg x -g .",
+)
+GRANTED = (
+    'rg -n "^## " .', 'rg -n -e "B2|^## |^### " -g docs/x.md .', "rg --files -g src/x .", "rg . .",
+    *(f"{command} ." for command in PATHLESS if command != "rg x -g ."), "rg -i needle .",
     "git status", "git status --short", "git diff --no-ext-diff --no-textconv HEAD -- peerhub/x.py", "git log -5 --oneline",
     "git show --no-ext-diff --no-textconv HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff --no-ext-diff --no-textconv origin/main -- .github",
     "git ls-files", "git status --untracked-files=normal",
@@ -51,7 +57,7 @@ GRANTED = (
 )
 # The #780, #807 and #815 bypass corpus, the #787 link operands and shell syntax around granted commands.
 DENIED = (
-    "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name", "rg -z name", "rg -nz name",
+    *PATHLESS, "rg needle . .", "rg needle . -i", "rg --files . -g x", "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name", "rg -z name", "rg -nz name",
     "rg --search-zip name", "rg --hostname-bin=whoami.exe needle", "rg -H --hyperlink-format=x needle", "rg -L name",
     "rg --follow name", "rg x *", "rg -F ../*", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", r"rg -F x\ -g ../o.txt",
     r"rg x\ ../y", "rg needle ..", "rg needle ./x", "rg needle . x", "rg . .x", "rg -n -e a -e b .", "rg needle C:/x", "rg needle /etc/passwd", r"rg -n needle \\host\share",

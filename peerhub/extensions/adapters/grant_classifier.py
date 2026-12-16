@@ -11,7 +11,7 @@ stays a static regex and its tests check every command the regex grants against 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from peerhub.extensions.adapters.python_grant import DEVICE
 
@@ -118,8 +118,8 @@ def _cmd_words(line: str) -> list[str]:
     out, quoted, i = "", False, 0
     while i < len(line):
         c = line[i]
-        if c in "%!":
-            raise Unclassified  # variable expansion, also inside quotes
+        if c == "!" or (c == "%" and line.count("%") > 1):
+            raise Unclassified  # variable expansion, also inside quotes; one unpaired `%` stays literal
         if c == '"':
             quoted = not quoted
         elif not quoted and c in "&|<>":
@@ -174,13 +174,22 @@ _VALUE_RULES = {"A": r"[0-9]+", "B": r"[0-9]+", "C": r"[0-9]+", "m": r"[0-9]+", 
                 "--max-depth": r"[0-9]+"}
 
 
-def _search_allowed(args: list[str], switches: str, value_flags: str, long_values: set[str], listing: bool) -> bool:
-    """Switches, value flags, one pattern (positional or -e) or --files; any further operand is a path (#787)."""
-    pattern = files = False
+PathCheck = Callable[[str], bool]  # the operand is an existing plain file or directory inside the workspace
+
+
+def _search_allowed(args: list[str], switches: str, value_flags: str, long_values: set[str], listing: bool,
+                    path_ok: PathCheck | None = None) -> bool:
+    """Switches, value flags, one pattern (positional or -e) or --files, then at least one path: `.`, or any operand
+    `path_ok` checks on the filesystem (the cc gate), since a path can name a link (#787). Without a path rg and grep
+    read a piped stdin and hang (#875). Paths come last: one terminal `.` without `path_ok` (ag), else checked
+    paths only."""
+    pattern = files = path = False
     i = 0
     while i < len(args):
         arg = args[i]
         name, eq, value = arg.partition("=")
+        if path and (path_ok is None or arg.startswith("-")):
+            return False
         if arg in _RG_LONG and listing:
             pass
         elif arg == "--files" and listing and not (pattern or files):
@@ -211,14 +220,14 @@ def _search_allowed(args: list[str], switches: str, value_flags: str, long_value
                     return False
         elif arg.startswith("-"):
             return False
-        elif arg == "." and (pattern or files):
-            pass  # the working directory keeps rg off a piped stdin (#875)
         elif pattern or files:
-            return False  # a path operand can name a link (#787)
+            if arg != "." and (path_ok is None or not path_ok(arg)):
+                return False  # a path operand can name a link (#787)
+            path = True
         else:
             pattern = True
         i += 1
-    return pattern != files
+    return pattern != files and path
 
 
 _GIT_FLAGS = {"--short", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--branch", "--oneline", "--stat",
@@ -238,6 +247,11 @@ def names_device(arg: str, separators: str) -> bool:
     """
     names = [name for name in re.split(f"[{re.escape(separators)}]", arg) if name not in ("", ".")]
     return bool(names) and DEVICE.fullmatch(names[-1].split(".")[0].rstrip(" ")) is not None
+
+
+# Named formats and dates, or one placeholder without `%G` (signature checks run gpg). cmd leaves one unpaired `%`.
+GIT_PRETTY = r"--(format|pretty)=(oneline|short|medium|full|fuller|reference|raw|%[HhTtPpsbBdDNe]|%[ac][nNeElLdDrtiIsh])"
+GIT_DATE = r"--date=(relative|local|iso|iso-strict|rfc|short|raw|human|unix|default)"
 
 
 def _git_operand(arg: str) -> bool:
@@ -365,9 +379,21 @@ def _git_grep_allowed(args: list[str]) -> bool:
     return pattern
 
 
-def _classify(words: list[str], writable: bool, windows: bool, packages: Collection[str], read_only_checks: bool) -> bool:
+def _display_args(args: list[str]) -> list[str] | None:
+    """log and guarded show: at most one `--date=` and one `--format=`/`--pretty=` word, removed; None for a second
+    or for one after the first `--` (E6: Git reads it as a pathspec there)."""
+    pretty = [arg for arg in args if re.fullmatch(GIT_PRETTY, arg)]
+    dates = [arg for arg in args if re.fullmatch(GIT_DATE, arg)]
+    after = args[args.index("--") + 1:] if "--" in args else []
+    if len(pretty) > 1 or len(dates) > 1 or set(after) & {*pretty, *dates}:
+        return None
+    return [arg for arg in args if arg not in (*pretty, *dates)]
+
+
+def _classify(words: list[str], writable: bool, windows: bool, packages: Collection[str], read_only_checks: bool,
+              path_ok: PathCheck | None = None) -> bool:
     if words[:1] == ["rg"]:
-        return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True)
+        return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True, path_ok)
     if words[:1] == ["grep"]:
         # Windows grep is an MSYS binary whose runtime glob-expands each argv word after PowerShell drops its quotes,
         # so a glob character anywhere is a runner expansion the oracle cannot classify.
@@ -376,12 +402,15 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
         return _search_allowed(words[1:], _GREP_SWITCHES, "ABCm", {"--include"}, False)
     # #832: behind the guard flags, log patches and pickaxe searches run no textconv or external diff (cc grant).
     if words[:1] == ["git"] and len(words) > 3 and words[1] == "log" and words[2:4] == _GIT_GUARD:
-        return _guarded_log_allowed(words[4:])
+        rest = _display_args(words[4:])
+        return rest is not None and _guarded_log_allowed(rest)
     if words[:1] == ["git"] and len(words) > 1 and words[1] in ("status", "log", "ls-files"):
-        return all(_git_operand(arg) for arg in words[2:])
+        rest = _display_args(words[2:]) if words[1] == "log" else words[2:]
+        return rest is not None and all(_git_operand(arg) for arg in rest)
     # #832: diff and show run configured diff programs unless the guard flags come first.
     if words[:1] == ["git"] and len(words) > 3 and words[1] in ("diff", "show") and words[2:4] == _GIT_GUARD:
-        return all(_git_operand(arg) for arg in words[4:])
+        rest = _display_args(words[4:]) if words[1] == "show" else words[4:]
+        return rest is not None and all(_git_operand(arg) for arg in rest)
     if words[:2] == ["git", "grep"]:
         return _git_grep_allowed(words[2:])
     if writable and words[:2] == ["git", "mv"]:
@@ -488,10 +517,12 @@ def _check_argument(word: str, windows: bool) -> bool:
     return not (windows and names_device(word.split("::")[0], "/\\:="))
 
 
-# cc profile (#786, #831): plain unquoted words only (the headless note says so), no search tool that follows a link
-# operand (cc searches with its Grep and Glob tools), and every argument relative: no root, `..` name or drive.
+# cc profile (#786, #831): plain unquoted words only (the headless note says so), no findstr (/S follows junctions) or
+# grep (an MSYS program on Windows, which can follow emulated links the gate's Win32 lstat sees as files), and every
+# argument relative: no root, `..` name or drive. The gate checks rg path operands on the filesystem
+# (`cc_bash_gate.path_check`); rg is a native program with the gate's path semantics.
 _CC_SHELL_CHARS = frozenset("{}~$%`\"'\\")
-_CC_DENIED_HEADS = frozenset({"rg", "grep", "findstr"})
+_CC_DENIED_HEADS = frozenset({"grep", "findstr"})
 
 
 def _cc_word_ok(word: str) -> bool:
@@ -522,6 +553,11 @@ def _readings(command: str, bash_only: bool) -> list[list[str]] | None:
     # Some PowerShell versions drop a bare `--` before native arguments; only Git accepts it, as a no-op separator.
     if len({len([word for word in words if word != "--" or words[0] != "git"]) for words in readings}) != 1:
         return None
+    # E4: the lone `%` cmd keeps literal belongs only in one log or show `--format=%X` placeholder
+    percent = [word for word in readings[0] if "%" in word]
+    if percent and (readings[0][:2] not in (["git", "log"], ["git", "show"]) or len(percent) > 1
+                    or not re.fullmatch(GIT_PRETTY, percent[0])):
+        return None
     return readings
 
 
@@ -532,16 +568,17 @@ def command_words(command: str, *, bash_only: bool = False) -> list[str] | None:
 
 
 def allows(command: str, *, writable: bool, packages: Collection[str] = (), read_only_checks: bool = False,
-           bash_only: bool = False) -> bool:
+           bash_only: bool = False, path_ok: PathCheck | None = None) -> bool:
     """True when every runner reading of `command` is a granted command. `packages` are the workspace packages the
     ask may run with `python -m`; `read_only_checks` also grants Pyright to read-only asks (cc).
 
     `bash_only` is the cc profile. cc's Bash tool always runs a POSIX shell, so the command is read only as POSIX sh,
     with the Windows device checks still on (Git Bash on Windows opens devices too), and cc's stricter shell rules
-    apply (`_cc_allowed`). ag's runner varies, so ag reads all three.
+    apply (`_cc_allowed`). ag's runner varies, so ag reads all three. `path_ok` checks search and reader path operands
+    on the filesystem; without it (ag, whose static rules cannot) every path but `.` is denied.
     """
     readings = _readings(command, bash_only)
     if readings is None:
         return False
-    return all(_classify(words, writable, bash_only or index > 0, packages, read_only_checks)
+    return all(_classify(words, writable, bash_only or index > 0, packages, read_only_checks, path_ok)
                for index, words in enumerate(readings))

@@ -124,6 +124,8 @@ def test_ag_writable_command_grant():
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
+    # #875: every search ends with the path `.` (a pathless rg reads a piped stdin)
+    commands = tuple(f"{command} ." if command.startswith("rg ") else command for command in commands)
     # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable (ag cannot
     # check a script's target at run time, 2026-12-16 review)
     commands += ("python -I -B -m pytest --version", 'python -I -B -m pytest "tests/x.py::test_a[b-c]" -q',
@@ -178,7 +180,10 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
                # #807: one-word single-quoted rg patterns
                "rg -n 'def_truncated_display'", "rg -n 'abc'", r"rg -n '^def\(x\b' -g '*.py'",
                "rg -e 'a'", "rg -n 'x' -g '*.md'", r"rg 'a\.\.'", r"rg -F 'a\.py'")
-    denied = (
+    # #875: every search ends with the path `.`; the pathless forms read a piped stdin
+    pathless = tuple(command for command in allowed if command.startswith("rg "))
+    allowed = tuple(f"{command} ." if command.startswith("rg ") else command for command in allowed)
+    denied = (*pathless,
         "rg -H --hyperlink-format=x://{host}{path} --hostname-bin=C:/Windows/System32/whoami.exe needle .",
         'rg -H "--hyperlink-format=x://{host}{path}" --hostname-bin=C:/Windows/System32/whoami.exe needle .',
         "rg --hostname-bin=whoami.exe needle .", "rg --hostname-bin whoami.exe needle", "rg --hostname-b=x needle",

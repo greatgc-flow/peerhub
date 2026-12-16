@@ -63,13 +63,12 @@ def test_link_escape_commands_are_outside_the_grant(linked_workspace):
 
 @pytest.mark.skipif(shutil.which("rg") is None, reason="requires ripgrep on PATH")
 def test_granted_searches_never_read_through_a_link(linked_workspace):
-    """#787: path-less searches walk the workspace and skip links, so no granted search returns outside content."""
-    commands = [f"rg -n {SENTINEL}", "rg --files", f'rg -g "jlink/**" {SENTINEL}', f"rg --hidden -n {SENTINEL}",
-                f"rg --no-ignore-vcs -F {SENTINEL}", "rg --files -g \"*.txt\"", f"rg -l -e {SENTINEL}",
-                f"rg --max-depth=3 -c {SENTINEL}",
-                # #875: a `.` path after the pattern names the root itself, so links below it stay skipped.
-                f"rg -n {SENTINEL} .", "rg --files .", f"rg --hidden --no-ignore-vcs {SENTINEL} .",
-                f'rg -g "jlink/**" {SENTINEL} .', f"rg -l {SENTINEL} . -n"]
+    """#787: searches of `.` walk the workspace and skip links, so no granted search returns outside content. #875: the
+    `.` path names the root itself, so links below it stay skipped, and it is required (a pathless rg reads stdin)."""
+    commands = [f"rg -n {SENTINEL} .", "rg --files .", f'rg -g "jlink/**" {SENTINEL} .', f"rg --hidden -n {SENTINEL} .",
+                f"rg --no-ignore-vcs -F {SENTINEL} .", "rg --files -g \"*.txt\" .", f"rg -l -e {SENTINEL} .",
+                f"rg --max-depth=3 -c {SENTINEL} .", f"rg --hidden --no-ignore-vcs {SENTINEL} .", f"rg -l -n {SENTINEL} ."]
+    assert not _granted(f"rg -n {SENTINEL}") and not _granted("rg --files")
     for command in commands:
         assert _granted(command), command
         result = _run(shlex.split(command), linked_workspace, _ag_env())
