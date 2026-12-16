@@ -11,15 +11,7 @@ Updated: 2026-12-16
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - W3 started 2026-12-15 22:00. The host venv upgrade gates and the NW live checklist are in the [release workflow](docs/release-workflow.md#2-tiers).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
-
-## Open
-
-- #1154: the remaining non-blocking review EDGEs (listed on the issue). Packaged `observed_versions` (a6 drift) still lag: raising them needs a `tools.model_ping` run for every profile of the family at the new version (profile change checklist), which needs quota approval.
-- #1147: ag `--sandbox` bypass detection is in progress (#1164).
-- #1131: the ask reaper imports peerhub from the caller's cwd and writes `__pycache__` into read-only workspaces.
-- #1140: a live but slow ask wrapper holds the stream claim after the provider dies.
-- #1093: needs live NW evidence for ag read-only write-denial attribution.
-- #1145: v0.47.0 pre-release review follow-ups.
+- Open: #1154 (deferred non-blocking EDGEs, listed on the issue); #1147 (ag `--sandbox` bypass: detection merged in #1164, follow-ups open); #1131 (the ask reaper imports peerhub from the caller's cwd and writes `__pycache__` into read-only workspaces); #1140 (a live but slow ask wrapper keeps the stream claim after the provider dies); #1093 (needs live NW evidence for ag read-only write-denial attribution); #1145 (v0.47.0 pre-release review follow-ups).
 
 ## Next (ordered)
 
