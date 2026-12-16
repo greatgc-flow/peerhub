@@ -51,9 +51,11 @@ confirmation or an execution-time validator.
 Wherever Python is granted, the interpreter flags `-B`, `-u`, `-I` and `-X utf8` (no other `-X` value) may precede
 the script or module. `-I` needs `-B`, because isolated mode ignores `PYTHONDONTWRITEBYTECODE`. `-I` with a workspace
 module is denied, because isolated mode drops the workspace from `sys.path` and an installed namesake would run.
-The owner decision of 2026-12-16 allows `-I`. This change withholds it from every read-only cc python form (script,
-pytest, Pyright and module) pending owner confirmation, because `-I` ignores the private cache prefix and could read
-stale checkout bytecode. Writable cc keeps `-I`.
+Per the owner decision of 2026-12-16, read-only cc allows `python -I -B SCRIPT.py` (with `-u` and `-X utf8` in any
+order) and keeps `-I` with `-m` (pytest, Pyright and modules) denied. `-I` keeps the script's directory and the working
+directory off `sys.path`. If the script adds the workspace to `sys.path` itself, checkout `__pycache__` bytecode (for
+example from an earlier writable ask) may load, because `-I` ignores the private cache prefix. This is accepted: `-B`
+stops writes, so the read-only ask adds no bytecode. Writable cc is unchanged.
 ag keeps its fixed `python -I -B -m pytest` and `python -I -B -m pyright` forms.
 
 Enforcement and known gaps by peer (details in the sections below):

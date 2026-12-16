@@ -391,24 +391,41 @@ def test_cc_python_grant_denials(command, tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    "python -I -B tools/probe.py", "python -B -I probe.py", "python -u -I -B -X utf8 probe.py",
-    "python -I -B -m pytest -q",  # isolated mode cannot import the workspace's `pytest` namesake
-    "python -B -I -m pyright peerhub",
+    "python -I -B probe.py", "python -B -I tools/probe.py", "python -u -I -B -X utf8 probe.py",
 ])
-def test_cc_read_only_withholds_isolated_mode(command, tmp_path, private_cache):
-    """R-read-only-python-run: the 2026-12-16 decision allows -I; read-only cc withholds it pending owner confirmation,
-    because isolated mode ignores the private PYTHONPYCACHEPREFIX and could load stale checkout bytecode. Writable cc
-    keeps it. (-I with a workspace module is denied in both modes: see test_cc_python_grant_denials.)"""
+def test_cc_read_only_allows_isolated_scripts(command, tmp_path, private_cache):
+    """R-read-only-python-run: owner decision 2026-12-16 lets read-only cc run `python -I -B SCRIPT`. -I keeps the
+    script's directory and the working directory off sys.path. If the script adds the workspace itself, checkout
+    `__pycache__` bytecode (for example from an earlier writable ask) may load, because -I ignores the private prefix.
+    Accepted: -B stops writes, so the read-only ask adds no bytecode."""
+    workspace = _python_workspace(tmp_path)
+    for writable in (False, True):
+        assert _cc_grant_allows(command, writable=writable, workspace=workspace), (command, writable)
+        deny = CcSpec().launch_settings(writable=writable, workspace=workspace)["permissions"]["deny"]
+        assert not [rule for rule in deny if _matches(rule, command)], (command, writable)
+
+
+@pytest.mark.parametrize("command", [
+    "python -I probe.py", "python -I -u probe.py",  # -I needs -B
+    "python -I -B -m tools.probe", "python -I -B -m pytest -q", "python -I -B -m pyright peerhub",  # -I with -m
+    *(f"python -I -B {flag} probe.py" for flag in ("-S", "-E", "-P", "-O", "-W error", "-X dev", "-c pass", "-x",
+                                                   "--version")),
+])
+def test_cc_read_only_isolated_denials(command, tmp_path, private_cache):
+    """R-read-only-python-run: read-only `-I` stays denied without -B, with -m and before other interpreter flags."""
     workspace = _python_workspace(tmp_path)
     assert not _cc_grant_allows(command, writable=False, workspace=workspace), command
-    assert _cc_grant_allows(command, writable=True, workspace=workspace), command
+    if " -m " not in command and "-I -B" in command:  # the gate decides: the backstop globs start at the first flag
+        assert not _cc_grant_allows(command, writable=True, workspace=workspace), command
+    if command in ("python -I -B -m pytest -q", "python -I -B -m pyright peerhub"):
+        assert _cc_grant_allows(command, writable=True, workspace=workspace), command  # writable keeps its old forms
 
 
 def test_cc_read_only_pytest_keeps_its_closed_set_after_interpreter_flags():
     for command in ("python -B -m pytest -q", "python -u -X utf8 -m pytest tests/x.py", "python -B -m pyright peerhub"):
         assert _cc_grant_allows(command, writable=False), command
     for command in ("python -B -I -m pytest -x", "python -I -B -m pytest -q", "python -I -B -m pyright peerhub",
-                    "python -u -I -B -X utf8 -m pytest tests/x.py"):  # -I withheld from read-only cc
+                    "python -u -I -B -X utf8 -m pytest tests/x.py"):  # -I with -m stays denied for read-only cc
         assert not _cc_grant_allows(command, writable=False), command
         assert _cc_grant_allows(command, writable=True), command
     for command in ("python -B -m pytest --basetemp=x", "python -u -m pytest -p xdist", "python -X utf8 -m pytest -c x.ini",
@@ -509,12 +526,17 @@ def test_cc_gate_rejects_linked_entry_points(gated):
     for command in ("python linkdir/x.py", "python -m tools.sub", "python -m tools.sub.mod", "python -m tools.hard",
                     "python tools/hard.py", "python -m peerhub.extensions"):
         assert not _gate_allows(settings, command), command
+    # R-read-only-python-run: read-only `-I -B` scripts get the same plain-file check (junction, hard link, symlink).
+    read_only = CcSpec().launch_settings(writable=False, workspace=workspace)
+    for command in ("python -I -B linkdir/x.py", "python -I -B tools/hard.py"):
+        assert not _gate_allows(read_only, command), command
     try:
         (workspace / "tools" / "filelink.py").symlink_to(outside / "x.py")
     except OSError:
         pass  # file symlinks need a privilege on Windows; the directory cases above use junctions
     else:
         assert not _gate_allows(settings, "python -m tools.filelink") and not _gate_allows(settings, "python tools/filelink.py")
+        assert not _gate_allows(read_only, "python -I -B tools/filelink.py")
 
 
 def test_cc_gate_follows_python_module_resolution(gated, monkeypatch):
@@ -537,9 +559,9 @@ def test_cc_gate_follows_python_module_resolution(gated, monkeypatch):
         for flags in ("", "-B ", "-I -B -X utf8 "):
             for script in ("tools/zipped.py", "tools/appended.py"):
                 assert not _gate_allows(gate_settings, f"python {flags}{script}"), (flags, script)
-            # read-only cc withholds -I (test_cc_read_only_withholds_isolated_mode)
-            assert _gate_allows(gate_settings, f"python {flags}tools/probe.py") is (
-                gate_settings is settings or "-I" not in flags), flags
+            assert _gate_allows(gate_settings, f"python {flags}tools/probe.py"), flags
+            if "-I" in flags:  # R-read-only-python-run: a directory script stays denied under -I -B too
+                assert not _gate_allows(gate_settings, f"python {flags}tools/dirscript.py"), flags
     monkeypatch.setenv("PYTHONSAFEPATH", "1")  # would drop the workspace from the front of sys.path
     assert not _gate_allows(settings, "python -m tools.probe") and _gate_allows(settings, "python probe.py")
 

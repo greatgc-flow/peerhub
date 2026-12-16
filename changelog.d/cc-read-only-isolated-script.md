@@ -1,0 +1,1 @@
+- Read-only `cc` asks may run `python -I -B <workspace script>.py` (owner decision of 2026-12-16); `-I` with `-m` (pytest, Pyright, modules) stays denied. `-I` keeps the workspace off `sys.path`, but a script that adds it itself may load checkout `__pycache__` bytecode (for example from an earlier writable ask), because `-I` ignores the private cache prefix; `-B` stops writes.
