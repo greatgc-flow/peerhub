@@ -1,7 +1,10 @@
 """Parsing and verdict logic of the event-shape probe, from canned ask JSON; nothing is launched."""
 import json
+import os
 import subprocess
-from pathlib import PureWindowsPath
+import tempfile
+import types
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -62,7 +65,15 @@ def test_verdict_line_and_summary():
         "RESULT: FAIL"]
     assert probe.summarize(rows[1:])["result"] == "PASS"
     assert probe.summarize([])["result"] == "FAIL"
-    assert probe.verdict_line("ag", None, "1.5.30", None) == "ag UNKNOWN (tested 1.5.30): PASS"
+    assert probe.verdict_line("ag", "1.5.30", "1.5.30", None, "C:/bin/agy.exe") \
+        == "ag 1.5.30 (tested 1.5.30; executable C:/bin/agy.exe): PASS"
+
+
+def test_never_pass_next_to_unknown():
+    assert probe.verdict_line("ag", None, "1.5.30", None) == "ag UNKNOWN (tested 1.5.30): FAIL version_unknown"
+    row = {"peer": "ag", "installed": None, "executable": None, "tested": "1.5.30", "failure": None}
+    summary = probe.summarize([row])
+    assert summary["result"] == "FAIL" and "PASS" not in probe.render(summary)
 
 
 def test_refuses_without_yes_and_in_ci():
@@ -96,6 +107,213 @@ def test_failure_for_names_launch_exception_not_malformed_json():
     assert probe.failure_for("", FileNotFoundError(), NONCES) == "ask_error=FileNotFoundError"
     assert probe.failure_for("", None, NONCES) == "ask_json_malformed"
     assert probe.failure_for(_text(), None, NONCES) is None
+
+
+OVERRIDE_KEYS = ("PEERHUB_CC_BINARY", "PEERHUB_CX_BINARY", "PEERHUB_AG_BINARY", "PEERHUB_NPM_GLOBAL_DIR")
+
+
+def _clear_overrides(monkeypatch):
+    for key in OVERRIDE_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def _fake_cli(tmp_path, name="cli.exe", content=b"v1"):
+    path = tmp_path / "bin" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+@pytest.mark.parametrize("os_name, peer, plain_mkdir", [
+    ("nt", "cx", True), ("nt", "cc", False), ("nt", "ag", False),
+    ("posix", "cx", False), ("posix", "cc", False), ("posix", "ag", False)])
+def test_probe_family_scratch_privacy_and_cleanup(monkeypatch, tmp_path, os_name, peer, plain_mkdir):
+    # #1154: Python 3.13+ gives mkdtemp an owner-only ACL on Windows that the cx sandbox identity cannot enter, so
+    # only Windows cx gets a plain mkdir (inherited ACL); every other case keeps the owner-only mkdtemp
+    real_mkdtemp = tempfile.mkdtemp
+    mkdtemp_calls = []
+
+    def recording_mkdtemp(*args, **kwargs):
+        if plain_mkdir:
+            raise AssertionError("Windows cx must not use tempfile.mkdtemp")
+        mkdtemp_calls.append(kwargs)
+        return real_mkdtemp(*args, **kwargs)
+
+    _clear_overrides(monkeypatch)
+    monkeypatch.setattr(probe, "os", types.SimpleNamespace(name=os_name, environ=os.environ))
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", recording_mkdtemp)
+    cli = _fake_cli(tmp_path)
+    monkeypatch.setattr(probe, "resolve_binary", lambda _peer: [str(cli)])
+    monkeypatch.setattr(probe, "run_version", lambda *_args: "1.2.3")
+    real_mkdir = Path.mkdir
+    scratch_calls = []
+
+    def recording_mkdir(self, *args, **kwargs):
+        if self.name.startswith("peerhub-shape-"):
+            scratch_calls.append((args, kwargs))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", recording_mkdir)
+    seen = []
+
+    def fake_peerhub(*args, cwd):
+        workspace = Path(args[args.index("-w") + 1])
+        seen.append((workspace, cwd, workspace.is_dir(), sorted(p.name for p in workspace.iterdir())))
+        return subprocess.CompletedProcess(args, 0, stdout=_text(), stderr="")
+
+    monkeypatch.setattr(probe, "_peerhub", fake_peerhub)
+    row = probe.probe_family(peer, None)
+    assert row["peer"] == peer and row["installed"] == "1.2.3"
+    assert row["failure"] == "nonce_missing"  # the canned reply cannot know the random nonces; the ask still ran
+    if plain_mkdir:
+        assert scratch_calls == [((), {})] and mkdtemp_calls == []
+    else:
+        assert scratch_calls == [] and mkdtemp_calls == [{"prefix": f"peerhub-shape-{peer}-"}]
+    ((workspace, cwd, existed, names),) = seen
+    temp = Path(tempfile.gettempdir()).resolve()
+    assert existed and names == ["shape-a.txt", "shape-b.txt"]
+    assert workspace.parent == cwd and cwd.parent == temp and cwd.name.startswith(f"peerhub-shape-{peer}-")
+    assert not cwd.exists()
+
+
+class _Identity:
+    """Fakes for resolve_binary, the version runner and _peerhub that log the order of calls."""
+
+    def __init__(self, monkeypatch, tmp_path, peer, versions, *, replace_during_ask=False, resolved=None):
+        self.events = []
+        self.cli = _fake_cli(tmp_path)
+        self.versions = list(versions)
+        self.resolved = resolved
+        self.replace = replace_during_ask
+        _clear_overrides(monkeypatch)
+        monkeypatch.setattr(probe, "resolve_binary", self.resolve_binary)
+        monkeypatch.setattr(probe, "run_version", self.run_version)
+        monkeypatch.setattr(probe, "_peerhub", self.peerhub)
+        monkeypatch.setattr(probe.subprocess, "run", _no_launch)
+        nonces = iter(["aaaa1111", "bbbb2222"])
+        monkeypatch.setattr(probe.secrets, "token_hex", lambda _n: next(nonces))
+        self.peer = peer
+
+    def resolve_binary(self, peer):
+        assert peer == self.peer
+        self.events.append("resolve")
+        return (self.resolved.pop(0) if self.resolved else None) or ["node", str(self.cli)]
+
+    def run_version(self, peer, argv, _cwd):
+        assert peer == self.peer and argv[-1] == str(self.cli)
+        self.events.append("version")
+        return self.versions.pop(0)
+
+    def peerhub(self, *args, cwd):
+        assert args[args.index("ask") + 1] == self.peer
+        self.events.append("ask")
+        if self.replace:
+            self.cli.write_bytes(b"v2-replaced")
+        return subprocess.CompletedProcess(args, 0, stdout=_text(), stderr="")
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_happy_path_reports_resolver_version_and_reads_before_ask(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.3"])
+    row = probe.probe_family(peer, None)
+    assert row["failure"] is None and row["installed"] == "1.2.3" and row["executable"] == str(fake.cli)
+    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+    assert probe.render(probe.summarize([row])).splitlines()[0] \
+        == f"{peer} 1.2.3 (tested {row['tested']}; executable {fake.cli}): PASS"
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_version_missing_before_skips_the_ask(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, [None])
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "version_unknown" and row["installed"] is None
+    assert fake.events == ["resolve", "version"]
+    assert "PASS" not in probe.render(probe.summarize([row])).splitlines()[0]
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_unresolved_executable_is_version_unknown(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, [])
+    monkeypatch.setattr(probe, "resolve_binary", lambda _peer: None)
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "version_unknown" and fake.events == []
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_version_missing_after_is_version_unknown(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", None])
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "version_unknown"
+    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_version_changed_is_executable_changed(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.4"])
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "executable_changed" and row["installed"] == "1.2.3"
+    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_fingerprint_changed_is_executable_changed(monkeypatch, tmp_path, peer):
+    fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.3"], replace_during_ask=True)
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "executable_changed"
+    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+
+
+@pytest.mark.parametrize("peer", probe.FAMILIES)
+def test_identity_other_executable_after_is_executable_changed(monkeypatch, tmp_path, peer):
+    other = _fake_cli(tmp_path, "other.exe")
+    fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.3"])
+    fake.run_version = lambda _peer, _argv, _cwd: fake.versions.pop(0)
+    monkeypatch.setattr(probe, "run_version", fake.run_version)
+    fake.resolved = [None, [str(other)]]
+    row = probe.probe_family(peer, None)
+    assert row["failure"] == "executable_changed"
+
+
+def test_identity_failure_rules():
+    same = {"argv": ["x"], "executable": "x", "fingerprint": {"size": 1}, "version": "1.0.0"}
+    assert probe.identity_failure(same, dict(same)) is None
+    assert probe.identity_failure(same, None) == "version_unknown"
+    assert probe.identity_failure({**same, "version": None}, same) == "version_unknown"
+    assert probe.identity_failure(same, {**same, "fingerprint": None}) == "executable_unknown"
+    assert probe.identity_failure(same, {**same, "fingerprint": {"size": 2}}) == "executable_changed"
+
+
+def test_fingerprint_uses_last_existing_file(tmp_path):
+    cli = _fake_cli(tmp_path, content=b"abc")
+    path, print_ = probe.fingerprint([str(_fake_cli(tmp_path, "node.exe")), str(cli), "--not-a-file"])
+    assert path == str(cli)
+    assert print_["size"] == 3 and print_["sha256"] == \
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert probe.fingerprint(["--nothing"]) == (None, None)
+
+
+@pytest.mark.parametrize("peer, key", [
+    ("cx", "PEERHUB_CX_BINARY"), ("cc", "PEERHUB_CC_BINARY"), ("ag", "PEERHUB_AG_BINARY"),
+    ("cx", "PEERHUB_NPM_GLOBAL_DIR"), ("cc", "PEERHUB_NPM_GLOBAL_DIR")])
+@pytest.mark.parametrize("value", ["", "C:/somewhere/else"])
+def test_probe_family_refuses_binary_override_without_launching(monkeypatch, peer, key, value):
+    _clear_overrides(monkeypatch)
+    monkeypatch.setenv(key, value)
+    monkeypatch.setattr(probe, "_peerhub", _no_launch)
+    monkeypatch.setattr(probe, "resolve_binary", _no_launch)
+    monkeypatch.setattr(probe, "run_version", _no_launch)
+    monkeypatch.setattr(probe.subprocess, "run", _no_launch)
+    row = probe.probe_family(peer, None)
+    assert row["peer"] == peer and row["installed"] is None
+    assert row["failure"] == f"binary_override_set:{key}"
+    assert probe.summarize([row])["result"] == "FAIL"
+
+
+def test_binary_override_scope():
+    assert probe.binary_override("ag", {"PEERHUB_NPM_GLOBAL_DIR": "x"}) is None
+    assert probe.binary_override("cx", {"PEERHUB_CC_BINARY": "x"}) is None
+    assert probe.binary_override("cx", {}) is None
+    assert probe.binary_override("cx", {"PEERHUB_NPM_GLOBAL_DIR": "", "PEERHUB_CX_BINARY": "x"}) == "PEERHUB_CX_BINARY"
 
 
 def test_sanitize_replaces_paths_in_every_form_and_masks_secrets(monkeypatch):
