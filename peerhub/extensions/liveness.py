@@ -42,13 +42,19 @@ def windows_host() -> bool:
     return sys.platform == "win32"
 
 
+def _this_machine(identity: object) -> re.Match[str] | None:
+    """A valid recorded `win:<MachineGuid>:<creation FILETIME>` identity whose MachineGuid is this machine's."""
+    match = process_tree.WINDOWS_IDENTITY.fullmatch(identity) if isinstance(identity, str) else None
+    return match if match is not None and match.group(1) == process_tree.machine_guid() else None
+
+
 def windows_owner_alive(pid: int, identity: object) -> bool | None:
     """Judge a claim owner by its recorded `win:<MachineGuid>:<creation FILETIME>` identity.
 
     Only this machine's own reading counts. A later creation time at the PID proves the owner exited and the PID was
     reused. An unreadable, malformed, foreign or earlier reading stays unknown."""
-    match = process_tree.WINDOWS_IDENTITY.fullmatch(identity) if isinstance(identity, str) else None
-    if match is None or match.group(1) != process_tree.machine_guid():
+    match = _this_machine(identity)
+    if match is None:
         return None
     if process_tree.process_created(pid) is None:
         return False
@@ -181,6 +187,8 @@ def ask_process_state(caller_detail: object, provider_detail: object, *, this_ho
         descendant = process_tree.provider_descendant(wrapper, wrapper_created, provider, provider_created, provider_identity)
         if descendant is True:
             return ORPHAN_RUNNING
-        return PROCESSES_DEAD if descendant is False else None
+        # A Windows host label can repeat across machines: absent PIDs prove exit only on the owner's own machine.
+        local = not windows_host() or _this_machine(detail.get("ask_identity")) is not None
+        return PROCESSES_DEAD if descendant is False and local else None
     except Exception:  # inaccessible or invalid process evidence cannot justify release
         return None

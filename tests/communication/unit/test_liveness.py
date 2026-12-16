@@ -129,6 +129,7 @@ def test_process_start_time_is_readable_until_the_process_exits():
     ({}, "remote|linux", False, None),
 ])
 def test_ask_process_state_checks_both_identities_and_provider(table, host, descendant, expected, monkeypatch):
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)  # a simulated Linux host; Windows rules: test_dead_owner_takeover
     probes = []
 
     def descendants(*args):

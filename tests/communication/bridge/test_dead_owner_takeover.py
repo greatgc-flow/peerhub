@@ -8,6 +8,7 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -137,17 +138,54 @@ def test_non_job_invocation_never_infers_death_from_reuse(monkeypatch):
 def test_reused_provider_after_wrapper_exit_skips_the_descendant_scan(monkeypatch):
     """Wrapper gone, provider PID reused: unknown before any descendant scan can discard a live child."""
     machine(monkeypatch, created=lambda pid: {4343: 105.0}.get(pid), ticks=LATER)
-
-    def scan(*_args):
-        raise AssertionError("descendant scan must not run for a reused provider PID")
-
+    scan = Mock(return_value=False)
     monkeypatch.setattr(process_tree, "provider_descendant", scan)
     provider = json.dumps({"provider_pid": 4343, "provider_created": 101.0})
     assert liveness.ask_process_state(json.dumps(OWNER), provider, require_parent_exit=False) is None
+    scan.assert_not_called()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="reads this machine's MachineGuid and kernel creation time")
+def invocation_row(identity):
+    """A current non-Job-Object invocation as `BridgeLedger.claim_activity` returns it."""
+    caller_detail = json.dumps({**OWNER, "ask_identity": identity})
+    provider = json.dumps({"provider_pid": 4343, "provider_created": 101.0})
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute("SELECT 0 AS acked, 1 AS no_result, 'STARTED' AS certainty, 1 AS invocation_generation, "
+                            "1 AS generation, NULL AS resolution, 'started' AS last_kind, 90 AS expires_at, 0 AS job_exit, "
+                            "NULL AS launch_detail, ? AS caller_detail, ? AS provider_detail, NULL AS claim_detail",
+                            (caller_detail, provider)).fetchone()
+
+
+@pytest.mark.parametrize("identity", [f"win:ffffffff-0000-0000-0000-000000000000:{TICKS}", *WITHOUT_PROOF],
+                         ids=["foreign_guid", "missing", "malformed_x", "zero_ticks", "linux", "not_text"])
+def test_current_invocation_without_local_identity_stays_held(monkeypatch, identity):
+    """Both recorded PIDs absent and no descendants: still no release unless the identity names this machine."""
+    machine(monkeypatch, created=None, ticks=-1)
+    scan = Mock(return_value=False)
+    monkeypatch.setattr(process_tree, "provider_descendant", scan)
+    row = invocation_row(identity)
+    assert liveness.ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) is None
+    assert BridgeLedger.dead_ask_candidates([row], 10) == []  # no lease expiry or processes_dead evidence
+    assert BridgeLedger.inactive_claims([row]) == set()  # the launch gate still counts the invocation
+
+
+def test_current_invocation_of_a_dead_local_owner_is_released(monkeypatch):
+    """Control: the same evidence with this machine's identity is the normal dead-owner release."""
+    machine(monkeypatch, created=None, ticks=-1)
+    monkeypatch.setattr(process_tree, "provider_descendant", Mock(return_value=False))
+    row = invocation_row(OWNER["ask_identity"])
+    assert liveness.ask_process_state(row["caller_detail"], row["provider_detail"],
+                                      require_parent_exit=False) == liveness.PROCESSES_DEAD
+    assert BridgeLedger.dead_ask_candidates([row], 10) == [row]
+    assert BridgeLedger.inactive_claims([row]) == {tuple(row)}
+
+
 def test_recorded_windows_identity_reads_alive_for_the_live_owner():
+    """Unmocked: Windows records this machine's identity for the live ask, and it reads alive; elsewhere none."""
     detail = caller.detect_caller()
+    if sys.platform != "win32":
+        assert not process_tree.WINDOWS_IDENTITY.fullmatch(str(detail["ask_identity"]))
+        return
     assert process_tree.WINDOWS_IDENTITY.fullmatch(detail["ask_identity"]) and detail["ask_pid"] == os.getpid()
     assert liveness.claim_wrapper_alive(json.dumps(detail)) is True

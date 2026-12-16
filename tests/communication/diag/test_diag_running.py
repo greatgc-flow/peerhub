@@ -178,6 +178,7 @@ def abandoned_leases(lease_store: sqlite3.Connection, monkeypatch: pytest.Monkey
     monkeypatch.setattr(caller, "pid_namespace", lambda: "test-ns")
     monkeypatch.setattr(process_tree, "process_created", lambda pid: NOW - 30 if pid == 300 else None)
     monkeypatch.setattr(process_tree, "provider_descendant", lambda *_: False)
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)  # legacy evidence; Windows needs a `win:` identity
     seed_leases(lease_store, 4)
     with lease_store:
         for stmt in (*bridge_registry.DDL, *delivery_projections.DDL):

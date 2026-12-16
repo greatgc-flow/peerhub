@@ -13,13 +13,19 @@ from tests.communication.fakes import FakeRuntimeTarget
 
 def test_abandon_reopens_stopped_ask_stream(tmp_path, monkeypatch):
     from peerhub.cli import main
-    from peerhub.extensions import ask as ask_module, caller, process_tree
+    from peerhub.extensions import ask as ask_module, caller, liveness, process_tree
     from peerhub.extensions.bridge_claims import ClaimStore
 
     db = tmp_path / "core.db"
     runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
     opts = dict(stream_id="work", workspace=tmp_path, runtime=runtime)
-    wrapper = {"v": 1, "host": caller.host_id(), "ns": caller.pid_namespace(), "ask_pid": 42, "ask_created": 12.0}
+    # A current Windows record: the owner's identity names this machine, so its exit is provable on any host.
+    guid = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+    monkeypatch.setattr(liveness, "windows_host", lambda: True)
+    monkeypatch.setattr(process_tree, "machine_guid", lambda: guid)
+    monkeypatch.setattr(process_tree, "creation_ticks", lambda pid: 2_000)  # PID 42 now names a later process
+    wrapper = {"v": 1, "host": caller.host_id(), "ns": caller.pid_namespace(), "ask_pid": 42, "ask_created": 12.0,
+               "ask_identity": f"win:{guid}:1000"}
     with monkeypatch.context() as crashed:
         crashed.setattr(ask_module, "detect_caller", lambda **kwargs: wrapper)
         crashed.setattr(ClaimStore, "release", lambda *_: None)  # wrapper exited before its final release
