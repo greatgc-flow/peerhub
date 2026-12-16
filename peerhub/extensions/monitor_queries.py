@@ -10,7 +10,8 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, cast
 
-from peerhub._reply_completeness import BRIDGE_RESPONSE_KEY_PREFIX, linked_reply_proof_sql, record_reply_proof_sql, reply_proof_sql
+from peerhub._reply_completeness import (BRIDGE_RESPONSE_KEY_PREFIX, MAX_UNKNOWN_EVENT_TYPES, clean_unknown_type_name,
+                                          linked_reply_proof_sql, record_reply_proof_sql, reply_proof_sql)
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
@@ -48,7 +49,8 @@ def read_ask_unknown_event_types(db_path: str, short_id: str) -> list[str]:
     document: Any = json.loads(rows[0][0]) if rows else None
     stored = cast("dict[str, Any]", document).get("unknown_event_types") if isinstance(document, dict) else None
     items = cast("list[Any]", stored) if isinstance(stored, list) else []
-    return [item for item in items if isinstance(item, str)][:8]
+    names = {clean_unknown_type_name(item) for item in items if isinstance(item, str) and item}  # old or tampered stores
+    return sorted(names)[:MAX_UNKNOWN_EVENT_TYPES]
 
 
 def _guarded(json_column: str, path: str, value: str) -> str:

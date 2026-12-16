@@ -40,6 +40,31 @@ def test_monitor_open_shows_unknown_event_types(tmp_path, capsys):
     assert "unknown_event_types" not in json.loads(capsys.readouterr().out)
 
 
+def test_monitor_open_text_mode_is_silent_on_stderr_for_a_clean_ask(tmp_path, capsys):
+    db = tmp_path / "core.db"
+    record_id = _withheld_ask(db, names=None)["record_id"]
+    capsys.readouterr()
+    assert main(["--db", str(db), "monitor", "open", record_id]) == 0
+    out = capsys.readouterr()
+    assert out.out.strip() == '"question"' and out.err == ""
+
+
+def test_monitor_open_cleans_and_caps_stored_names(tmp_path, capsys):
+    from peerhub.extensions.adapters.event_parser import MAX_UNKNOWN_EVENT_TYPE_CHARS, MAX_UNKNOWN_EVENT_TYPES
+
+    db = tmp_path / "core.db"
+    record_id = _withheld_ask(db, names=["x\x1b]0;t\x07"])["record_id"]
+    capsys.readouterr()
+    assert main(["--db", str(db), "monitor", "open", record_id]) == 0
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\x07" not in err and "x?]0;t?" in err
+    flood = _withheld_ask(tmp_path / "flood.db", names=["z" * 500] * 20 + [f"n{i}" for i in range(20)])["record_id"]
+    capsys.readouterr()
+    assert main(["--db", str(tmp_path / "flood.db"), "monitor", "open", flood, "--json"]) == 0
+    names = json.loads(capsys.readouterr().out)["unknown_event_types"]
+    assert 0 < len(names) <= MAX_UNKNOWN_EVENT_TYPES and all(len(n) <= MAX_UNKNOWN_EVENT_TYPE_CHARS for n in names)
+
+
 def test_explain_unknown_event_types_names_the_recovery_steps(capsys):
     assert main(["explain", "unknown-event-types"]) == 0
     text = " ".join(capsys.readouterr().out.split())  # the renderer wraps lines

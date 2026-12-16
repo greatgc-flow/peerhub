@@ -647,6 +647,11 @@ def test_unknown_event_types_are_capped_and_truncated():
     assert q.unknown_event_types == ["z" * 64]
 
 
+def test_unknown_event_types_replace_non_printable_characters():
+    p = _cx_parser({"type": "a\x1b[2Jb\r"}, {"type": "café"})
+    assert p.unknown_event_types == ["a?[2Jb?", "caf?"]
+
+
 def test_unknown_event_types_persist_in_terminal_evidence_only_when_non_empty(tmp_path):
     """The delivery result carries unknown_event_types next to reply_complete only when a name was recorded."""
     def run(items):

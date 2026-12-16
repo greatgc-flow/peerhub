@@ -7,6 +7,8 @@ from hashlib import sha256
 from collections import deque
 from typing import Any, cast
 
+from peerhub._reply_completeness import (MAX_UNKNOWN_EVENT_TYPE_CHARS as MAX_UNKNOWN_EVENT_TYPE_CHARS,
+                                         MAX_UNKNOWN_EVENT_TYPES as MAX_UNKNOWN_EVENT_TYPES, clean_unknown_type_name)
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, CX_TOOL_ITEMS, cc_main_event, cx_event_ids
@@ -17,8 +19,6 @@ MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
 MAX_RETIRED_REPLY_ITEMS = 65_536  # settled item ids kept only as 8-byte digests (#667)
 MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
-MAX_UNKNOWN_EVENT_TYPES = 8  # unknown provider type names kept in terminal evidence
-MAX_UNKNOWN_EVENT_TYPE_CHARS = 64  # each kept name is truncated to this length
 _CC_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 
 
@@ -110,7 +110,7 @@ class IncrementalEventParser:
     def _note_unknown_type(self, name: object) -> None:
         """Record an unknown provider type name that set the answer gap; non-string names are not recorded."""
         if isinstance(name, str) and name:
-            self._unknown_event_types.add(name[:MAX_UNKNOWN_EVENT_TYPE_CHARS])
+            self._unknown_event_types.add(clean_unknown_type_name(name))
             if len(self._unknown_event_types) > MAX_UNKNOWN_EVENT_TYPES:
                 self._unknown_event_types.discard(max(self._unknown_event_types))  # keep the bounded sorted head
 

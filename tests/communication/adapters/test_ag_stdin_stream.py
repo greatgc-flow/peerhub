@@ -642,6 +642,12 @@ def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsy
     assert kit.launches == 1
 
 
+def test_stream_mode_terminal_evidence_has_no_unknown_event_types(kit):
+    """#1154: the key is parser-derived and stays absent on the stream transport."""
+    payload = _drain(kit.target(), "hi")[-1][1]
+    assert "reply_complete" in payload and "unknown_event_types" not in payload
+
+
 def test_09b_stream_cap_is_exactly_1_000_000_bytes(kit):
     assert _drain(kit.target(), "")[-1][0] == "terminal"
     (initial,) = kit.messages
