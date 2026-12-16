@@ -84,8 +84,9 @@ Manual upgrade procedure:
    `agy update`. After the update, run
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
    `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. On FAIL,
-   restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: the saved row
-   is replaced on either outcome, and read-only ag asks refuse until that PASS is saved again.
+   restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: each outcome
+   replaces that executable's saved result (other agy copies keep theirs), and read-only ag asks with the restored
+   executable refuse until its PASS is saved again ([procedure](ag.md#read-only-probe-pass)).
 2. On PASS, bump the host pin by hand. On an Engram host, edit `version` and `source.url` for the tool in
    `_sys/tool-catalog.v1.json`, keep `discovery_provider: "manual"`, then run
    `python _sys/core/provisioner.py ensure-peer-cli codex` (or `claude`) from the Engram root. Then, in a new shell

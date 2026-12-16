@@ -580,8 +580,11 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
         peer_results = cast(dict[str, object], entry) if isinstance(entry, dict) else {}
         row: dict[str, object] = {"status": status, "evidence": evidence,
                                   "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        if binary is not None:
-            row.update(binary=binary, policy_version=ag.READ_ONLY_POLICY_VERSION)
+        if binary is not None:  # #1171: one result per agy executable; other executables keep theirs
+            row["policy_version"] = ag.READ_ONLY_POLICY_VERSION
+            previous = peer_results.get(option)
+            row = ag.merge_read_only_probe(cast(dict[str, object], previous) if isinstance(previous, dict) else None,
+                                           binary, row)
         peer_results[option] = row
         results[peer] = peer_results
         fd, name = tempfile.mkstemp(prefix=".launch-option-probes-", dir=path.parent)
@@ -611,8 +614,9 @@ def main(argv: list[str] | None = None) -> int:
             if label == f"ag.{ag.READ_ONLY_PROBE}":
                 base = resolve_binary(SPECS[peer])
                 binary = executable_fingerprint(base, os.environ) if base else None
-                if binary is None:
+                if base is None or binary is None:
                     raise ValueError("cannot fingerprint agy")
+                print(f"probing {label} with {base[0]} (shown here only, never saved)", flush=True)
             with tempfile.TemporaryDirectory(prefix="peerhub-option-", dir=args.ag_workspace if peer == "ag" else None) as tmp:
                 evidence = PROBES[label](Path(tmp))
             if binary is not None:
@@ -625,6 +629,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, subprocess.SubprocessError) as exc:
             status, evidence = "FAIL", type(exc).__name__
         failed |= status == "FAIL"
+        if label == f"ag.{ag.READ_ONLY_PROBE}" and binary is None:
+            # #1171: no executable to attribute the FAIL to; saving it would drop every other executable's PASS.
+            print(f"{status} {label}  {evidence} (not saved)", flush=True)
+            continue
         try:
             if label == f"ag.{ag.READ_ONLY_PROBE}":
                 _record(peer, option, status, evidence, binary=binary)

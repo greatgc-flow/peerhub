@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -682,3 +683,123 @@ def test_ag_override_home_cleans_up_temp_dir_on_write_failure(tmp_path, monkeypa
             probe._ag_override_home(stack)
     assert len(allocated) == 1
     assert not allocated[0].exists()
+
+
+def _released_0_47_2_accepts(results, fingerprint):
+    """Frozen copy of the check in released 0.47.2 `ag.require_read_only_probe`: it reads only the row's own fields.
+    Its policy constant is 11, the current one; a later policy bump makes old readers refuse anyway."""
+    saved = results.get("ag") if isinstance(results.get("ag"), dict) else {}
+    row = saved.get("read_only_tools") if isinstance(saved.get("read_only_tools"), dict) else {}
+    evidence = row.get("evidence")
+    return not (row.get("status") != "PASS" or row.get("binary") != fingerprint or row.get("policy_version") != 11
+                or not isinstance(evidence, str) or not evidence.strip())
+
+
+def _accepts(agy):
+    try:
+        probe.ag.require_read_only_probe([agy], {}, profiles.read_launch_probe_results())
+    except PrespawnError as exc:
+        return str(exc)
+    return True
+
+
+@pytest.fixture
+def agy_copies(tmp_path, monkeypatch):
+    """Three agy paths with distinct fingerprints in a scratch config home."""
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    paths = {name: str(tmp_path / name / "agy.exe") for name in ("pkgdev", "engram", "engram1")}
+    fingerprints = {path: f"fp-{name}" for name, path in paths.items()}
+    monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda base, env: fingerprints.get(base[0]))
+    return paths
+
+
+def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy_copies):
+    """R-ag-read-only-probe-per-executable: a probe of one agy keeps every other agy's PASS, the row's own fields stay
+    the newest PASS for 0.47.2 readers, and a legacy-only row still authorizes its executable."""
+    assert probe.ag.READ_ONLY_POLICY_VERSION == 11  # the frozen 0.47.2 check above compares against 11
+    path = profiles.launch_probe_path()
+    path.parent.mkdir(parents=True)
+    legacy = {"status": "PASS", "evidence": "observed", "checked_at": "2026-12-16T12:00:00+00:00",
+              "binary": "fp-pkgdev", "policy_version": 11}
+    path.write_text(json.dumps({"ag": {"read_only_tools": legacy}}), encoding="utf-8")  # as 0.47.2 writes it
+    assert _accepts(agy_copies["pkgdev"]) is True
+    assert "covers 1 other agy executable, not this one" in _accepts(agy_copies["engram"])
+
+    probe._record("ag", "read_only_tools", "PASS", "denials observed", binary="fp-engram")
+    saved = profiles.read_launch_probe_results()
+    assert _accepts(agy_copies["pkgdev"]) is True and _accepts(agy_copies["engram"]) is True
+    assert _released_0_47_2_accepts(saved, "fp-engram") and not _released_0_47_2_accepts(saved, "fp-pkgdev")
+    row = saved["ag"]["read_only_tools"]
+    assert row["binaries"]["fp-pkgdev"] == {key: legacy[key] for key in ("status", "evidence", "checked_at", "policy_version")}
+    assert str(Path(agy_copies["engram"]).parent) not in path.read_text(encoding="utf-8")  # no path is stored
+
+    probe._record("ag", "read_only_tools", "FAIL", "missing denial", binary="fp-engram")
+    saved = profiles.read_launch_probe_results()
+    assert _accepts(agy_copies["pkgdev"]) is True
+    assert "Its last saved probe did not PASS. The saved PASS covers 1 other" in _accepts(agy_copies["engram"])
+    assert _released_0_47_2_accepts(saved, "fp-pkgdev")  # the newest remaining PASS returns to the row's own fields
+
+    probe._record("ag", "read_only_tools", "FAIL", "missing denial", binary="fp-pkgdev")
+    saved = profiles.read_launch_probe_results()
+    assert saved["ag"]["read_only_tools"]["status"] == "FAIL" and not _released_0_47_2_accepts(saved, "fp-pkgdev")
+    assert "No PASS is saved for any agy executable." in _accepts(agy_copies["engram1"])
+
+
+def _merge(row, binary, status, second, policy=probe.ag.READ_ONLY_POLICY_VERSION):
+    return probe.ag.merge_read_only_probe(row, binary, {
+        "status": status, "evidence": "observed", "checked_at": f"2026-12-17T00:{second // 60:02d}:{second % 60:02d}+00:00",
+        "policy_version": policy, "binary": "ignored", "binaries": {}})
+
+
+def test_ag_read_only_probe_cap_drops_non_passes_before_any_pass():
+    row = _merge(None, "oldest-pass", "PASS", 0)
+    for index in range(1, probe.ag.READ_ONLY_PROBE_KEEP + 3):
+        row = _merge(row, f"fail{index:02d}", "FAIL", index)
+    assert len(row["binaries"]) == probe.ag.READ_ONLY_PROBE_KEEP and "oldest-pass" in row["binaries"]
+    assert row["binary"] == "oldest-pass" and row["status"] == "PASS" and "fail01" not in row["binaries"]
+    assert all(set(entry) == {"status", "evidence", "checked_at", "policy_version"} for entry in row["binaries"].values())
+    for index in range(probe.ag.READ_ONLY_PROBE_KEEP + 1):
+        row = _merge(row, f"pass{index:02d}", "PASS", 100 + index)
+    assert sorted(row["binaries"]) == [f"pass{index:02d}" for index in range(1, probe.ag.READ_ONLY_PROBE_KEEP + 1)]
+    assert row["binary"] == f"pass{probe.ag.READ_ONLY_PROBE_KEEP:02d}"
+
+
+def test_ag_read_only_probe_merge_keeps_other_policy_versions():
+    """Another PeerHub install sharing the config home may write a newer or older policy; neither wipes the other."""
+    current = probe.ag.READ_ONLY_POLICY_VERSION
+    row = _merge(None, "newer", "PASS", 0, policy=current + 1)
+    row = _merge(row, "older", "PASS", 1, policy=current - 1)
+    row = _merge(row, "mine", "PASS", 2)
+    assert set(row["binaries"]) == {"newer", "older", "mine"} and row["binary"] == "mine"
+    assert row["binaries"]["newer"]["policy_version"] == current + 1
+    row = _merge(row, "mine", "FAIL", 3)
+    assert row["binary"] == "mine" and row["status"] == "FAIL"  # no current-policy PASS left for the row's own fields
+
+
+@pytest.mark.parametrize("saved,cause", [
+    ({}, "No PASS is saved for any agy executable."),
+    ({"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": 10},
+     "Its saved result is for probe policy 10; this PeerHub needs"),
+    ({"binaries": {"current": {"status": "FAIL", "evidence": "x", "policy_version": 11},
+                   "a": {"status": "PASS", "evidence": "x", "policy_version": 11},
+                   "b": {"status": "PASS", "evidence": "x", "policy_version": 11}}},
+     "Its last saved probe did not PASS. The saved PASS covers 2 other agy executables, not this one."),
+    ({"binaries": {"current": {"status": "PASS", "evidence": " ", "policy_version": 11}}}, "Its saved PASS has no evidence."),
+])
+def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, saved, cause):
+    monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
+    agy = str(Path(__file__).parent / "agy.exe")
+    with pytest.raises(PrespawnError) as refused:
+        probe.ag.require_read_only_probe([agy], {}, {"ag": {probe.ag.READ_ONLY_PROBE: saved}})
+    text = str(refused.value)
+    assert text.startswith(f"Read-only ag requires a saved tool-denial PASS for this agy executable ({agy}). {cause}")
+    assert "first on PATH" in text and "--only ag.read_only_tools" in text
+    assert ("Get-Command agy -All" if sys.platform == "win32" else "which -a agy") in text
+
+
+def test_ag_read_only_probe_without_a_fingerprint_saves_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: None)
+    saved = []
+    monkeypatch.setattr(probe, "_record", lambda *args, **kw: saved.append(args))
+    assert probe.main(["--live", "--only", "ag.read_only_tools"]) == 1
+    assert saved == [] and capsys.readouterr().out == "FAIL ag.read_only_tools  cannot fingerprint agy (not saved)\n"
