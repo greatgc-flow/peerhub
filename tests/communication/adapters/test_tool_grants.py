@@ -56,8 +56,7 @@ def test_cli_web_argv(session, web):
         assert argv.count("--settings") == 1
         rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
         assert [rule for rule in rules if not rule.startswith("command(")] == (
-            ["read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)"]
-            + (["read_url(*)", "search_web(*)"] if web else [])
+            ["read_file(*)"] + (["read_url(*)"] if web else [])
         )
 
 
@@ -94,6 +93,50 @@ def test_ag_read_only_denies_file_writes(monkeypatch, session):
             permissions = json.loads(argv[argv.index("--settings") + 1])["permissions"]
             assert permissions["deny"] == (user_denies if writable else [*user_denies, "write_file(*)"])
             assert permissions.get("default") == (None if writable else "deny")
+
+
+_AG_SCRATCH = Path("C:/scratch/peerhub-ask-ab" if sys.platform == "win32" else "/tmp/peerhub-ask-ab")
+
+
+@pytest.mark.parametrize("web", [False, True])
+@pytest.mark.parametrize(("writable", "scratch"), [(False, None), (True, None), (True, _AG_SCRATCH)])
+def test_ag_settings_emit_only_measured_agy_actions(monkeypatch, writable, scratch, web):
+    """R-ag-read-only-mode-pin: agy 1.5.32 ignores allow entries with an unknown action, so PeerHub emits none."""
+    user_denies = ["unknown_tool(private.txt)"]  # copied from the user's settings, not PeerHub's to check
+    monkeypatch.setattr(ag, "_user_deny_rules", lambda _: user_denies.copy())
+    permissions = json.loads(ag._permission_json(writable=writable, web=web, scratch=scratch))["permissions"]
+    added_denies = permissions.get("deny", [])[len(user_denies):]
+    assert permissions.get("deny", [])[:len(user_denies)] == user_denies
+    assert len(added_denies) == (0 if writable and scratch is None else 1)
+    if scratch is not None:
+        assert any(rule.startswith("write_file(regex:") for rule in permissions["allow"])
+    for rule in [*permissions["allow"], *added_denies]:
+        assert rule.partition("(")[0] in ag.AGY_PERMISSION_ACTIONS, rule
+
+
+@pytest.mark.parametrize("web", [False, True])
+def test_ag_read_only_allow_names_only_agy_tools(monkeypatch, web):
+    monkeypatch.setattr(ag, "_user_deny_rules", lambda _: [])
+    allow = json.loads(ag._permission_json(writable=False, web=web))["permissions"]["allow"]
+    tools = [rule for rule in allow if not rule.startswith("command(")]
+    assert tools == ["read_file(*)", *(["read_url(*)"] if web else [])]
+    dropped = ("list_directory", "grep_search", "glob", "search_web")
+    assert not [rule for rule in allow if rule.partition("(")[0] in dropped]
+    writable = json.loads(ag._permission_json(writable=True, web=web))["permissions"]["allow"]
+    assert [rule for rule in writable if not rule.startswith("command(")] == (["read_url(*)"] if web else [])
+
+
+@pytest.mark.parametrize("session", [None, "prior"])
+@pytest.mark.parametrize("options", [frozenset(), frozenset({"sandbox_read_only"})])
+def test_ag_read_only_keeps_mode_plan_pin_with_slash_commands_disabled(session, options):
+    """R-ag-read-only-mode-pin: agy 1.5.32 warns that --mode plan has no effect with slash commands disabled, but
+    without --mode it runs headless asks in Auto, which ran an out-of-grant command. Do not drop --mode."""
+    for writable in (False, True):
+        mode = "accept-edits" if writable else "plan"
+        for argv in (AgSpec().argv(None, None, "task", writable=writable, vendor_session_id=session, options=options),
+                     AgSpec.stream_argv(None, None, writable=writable, vendor_session_id=session, options=options)):
+            assert "--disable-slash-commands" in argv
+            assert argv.count("--mode") == 1 and argv[argv.index("--mode") + 1] == mode
 
 
 @pytest.mark.parametrize("change", [{}, {"status": "FAIL"}, {"binary": "other"}, {"policy_version": 0}, {"policy_version": 8}])
