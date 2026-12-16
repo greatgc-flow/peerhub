@@ -78,8 +78,9 @@ def test_drift_clears_when_installed_equals_tested(monkeypatch):
 def test_thresholds_have_one_source():
     assert (SPIKE_CONSECUTIVE, SPIKE_WINDOW_S, SPIKE_MIN_ASKS, SPIKE_RATIO_PCT) == (3, 900, 3, 30)
     assert SPIKE_ROW_CAP > 0
-    assert monitor_spike.SPIKE_RULE_TEXT == (f"the newest {SPIKE_CONSECUTIVE} asks of a family, or more than "
-                                              f"{SPIKE_RATIO_PCT}% of at least {SPIKE_MIN_ASKS} asks in {SPIKE_WINDOW_S // 60} minutes")
+    assert monitor_spike.SPIKE_RULE_TEXT == (
+        f"the newest {SPIKE_CONSECUTIVE} asks of a family within {ALERT_WINDOW_S // 60} minutes, or more than "
+        f"{SPIKE_RATIO_PCT}% of at least {SPIKE_MIN_ASKS} asks in {SPIKE_WINDOW_S // 60} minutes")
 
 
 def test_consecutive_rule():
@@ -166,7 +167,9 @@ def test_stored_deliveries_raise_the_spike():
             ("cx", "TERMINAL", 100, _result(False), None), ("cx", "STARTED", 50, _result(False), None),
             ("cx", "TERMINAL", 10, "not json", None), ("cc", "TERMINAL", 10, _result(True), None)]
     with _store(rows) as conn:
-        (spike,) = read_reply_spikes(conn, NOW)
+        spikes, state = read_reply_spikes(conn, NOW)
+    (spike,) = spikes
+    assert state == "read"
     assert (spike["peer"], spike["incomplete"], spike["top_reason"]) == ("cx", 3, "tool_call")
     assert spike["total"] == 5  # the unverified row counts as an ask but is not reply_complete=false; STARTED is not terminal
 
@@ -176,10 +179,10 @@ def test_the_read_is_one_bounded_statement():
     statements: list[str] = []
     with _store(rows) as conn:
         conn.set_trace_callback(statements.append)
-        spikes = read_reply_spikes(conn, NOW)
+        spikes, _state = read_reply_spikes(conn, NOW)
     assert spikes is not None and spikes[0]["total"] <= SPIKE_ROW_CAP
     assert len([s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]) == 1
-    assert read_reply_spikes(sqlite3.connect(":memory:"), NOW) is None  # no deliveries table: not read
+    assert read_reply_spikes(sqlite3.connect(":memory:"), NOW) == ([], "read")  # no deliveries table: nothing to read
 
 
 def _frame(spikes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -213,6 +216,116 @@ def test_compact_monitor_shows_fact_alerts(compact_frame):
     assert "token_expiring" not in compact and "unknown_pool" not in compact  # other low alerts stay in --expand
     expanded = render_grouped_frame(frame, view="plain", unicode=False, width=200, expand=True)
     assert "token_expiring: ag" in expanded and "unknown_pool" in expanded
+
+
+def test_one_incomplete_of_three_asks():
+    # the brief's rule: more than 30% of at least 3 asks, so 1 of 3 (33%) fires
+    (spike,) = reply_spikes([row("cx", 10, False), row("cx", 20, True), row("cx", 30, True)], NOW)
+    assert (spike["rule"], spike["incomplete"], spike["total"]) == ("ratio", 1, 3)
+
+
+def test_newest_means_latest_terminal_at_not_highest_seq():
+    # seq 1 ended last (complete); seq 2..4 are incomplete but ended earlier, outside the ratio window
+    rows = [("cx", "TERMINAL", 1000, _result(True), None), ("cx", "TERMINAL", 1100, _result(False), None),
+            ("cx", "TERMINAL", 1200, _result(False), None), ("cx", "TERMINAL", 1300, _result(False), None)]
+    with _store(rows) as conn:
+        assert read_reply_spikes(conn, NOW) == ([], "read")
+    assert reply_spikes([row("cx", 1300, False), row("cx", 1000, True), row("cx", 1200, False), row("cx", 1100, False)], NOW) == []
+    assert reply_spikes([row("cx", 1000, False), row("cx", 1100, False), row("cx", 1200, False), row("cx", 1300, True)], NOW)
+
+
+def test_a_failed_spike_read_is_disclosed(tmp_path, monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE peers (peer_id TEXT PRIMARY KEY, adapter_ref TEXT)")
+    conn.execute("CREATE TABLE bridge_deliveries (delivery_id TEXT PRIMARY KEY, seq INTEGER, peer_id TEXT, certainty TEXT, "
+                 "terminal_at TEXT)")  # no result_json column: the query cannot run
+    assert read_reply_spikes(conn, NOW) == (None, "error")
+
+    from peerhub.extensions import monitor_read_model as mrm
+    from tests.communication.diag.test_monitor_activity import _bridge_store  # pyright: ignore[reportPrivateUsage]
+    h = _bridge_store(tmp_path)
+    monkeypatch.setattr(mrm, "read_reply_spikes", lambda *_a: (None, "error"))
+    out = mrm.render_monitor_frame(h.db_path, ["capacity", "activity"], read_at=2000.0, liveness=lambda *a, **k: True)
+    assert out["alert_sources"]["spikes"] == "error" and out["alert_sources"]["reasons"]["spikes"]
+    assert out["errors"]["spikes"] and out["status"] == "PARTIAL"
+    assert [a["code"] for a in out["alerts"]] == ["a6"] and out["alerts"][0]["subject"].startswith("spikes: ")
+
+
+def test_a_capped_spike_read_is_disclosed():
+    rows = [("cx", "TERMINAL", 10, _result(False), None)] * (SPIKE_ROW_CAP + 1)
+    with _store(rows) as conn:
+        spikes, state = read_reply_spikes(conn, NOW)
+    assert state == "truncated" and spikes and spikes[0]["peer"] == "cx"
+    old = [("cx", "TERMINAL", ALERT_WINDOW_S + 100, _result(False), None)] * (SPIKE_ROW_CAP + 1)
+    with _store(old) as conn:
+        assert read_reply_spikes(conn, NOW)[1] == "read"  # the oldest row is outside the window: nothing was cut
+
+
+def test_spike_text_is_one_clean_line():
+    spikes = [{"peer": "cx", "rule": "ratio", "incomplete": 3, "total": 3, "window_s": SPIKE_WINDOW_S,
+               "top_reason": "bad\nreason\x1b[31m" + "x" * 80}]
+    report = {**DRIFT_REPORT, "installed_versions": {"cx": "9" * 60}, "observed_versions": {"cx": "1" * 60}}
+    (alert,) = [a for a in alerts(facts_report=report, spikes=spikes) if a["code"] == "a8"]
+    assert "\n" not in alert["kind"] and "\x1b" not in alert["kind"] and "\x1b" not in alert["top_reason"]
+    assert len(alert["top_reason"]) <= 64 and len(alert["drift"]["installed"]) <= 40 and len(alert["drift"]["tested"]) <= 40
+
+
+def _real_deliveries(tmp_path, count: int, *, complete: bool, peer: str = "cx", start: float | None = None):
+    """Deliveries written by the real bridge store writer (finalize_terminal), one stream each; `start` sets the clock."""
+    from tests.communication.harness.clock import ManualClock
+    from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime  # pyright: ignore[reportPrivateUsage]
+    from tests.communication.bridge_helpers import bseed, more_stream
+    from tests.communication.harness.bridge import BridgeHarness
+    h = BridgeHarness(tmp_path / "ws", ManualClock(start) if start is not None else None)
+    for i in range(count):
+        stream = f"s{i}"
+        (prompt,) = bseed(h, peers=("a", peer), stream=stream) if i == 0 else more_stream(h, stream, peers=("a", peer))
+        token = h.acquire_claim(peer, stream, h.bridge.owner_id)
+        did = h.bridge.begin_attempt(token, prompt)
+        h.bridge._resolve_session(token, _ProviderTelemetryRuntime(peer), h.store.read_records(stream, 0, 1)[0], did)  # pyright: ignore[reportPrivateUsage]
+        h.bridge.transition(token, did, "STARTED", "started")
+        h.finalize_terminal(token, {"response": "x", "reply_complete": complete,
+                                    "reply_completeness_version": REPLY_COMPLETENESS_VERSION}, did)
+    return h
+
+
+def test_the_real_store_writer_output_is_read(tmp_path):
+    from datetime import datetime, timezone
+    h = _real_deliveries(tmp_path, 3, complete=False)
+    conn = sqlite3.connect(h.db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        (stored,) = conn.execute("SELECT MAX(terminal_at) FROM bridge_deliveries").fetchone()
+        # the harness clock is fake; read as of 10 s after the real stored terminal_at text
+        now = datetime.strptime(stored, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() + 10
+        spikes, state = read_reply_spikes(conn, now)
+    finally:
+        conn.close()
+    assert state == "read" and [(s["peer"], s["incomplete"], s["total"]) for s in spikes or []] == [("cx", 3, 3)]
+
+
+def test_cli_diag_plan_json_raises_a8_without_launching_a_provider(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from peerhub.cli.app import main
+    from peerhub.extensions.observation import ObservationStore
+    import time
+    h = _real_deliveries(tmp_path, 3, complete=False, start=time.time() - 5)
+    ObservationStore(h.db_path)
+    launched: list[str] = []
+    real_popen = subprocess.Popen
+
+    def spy(args, *a, **k):
+        launched.append(" ".join(args) if isinstance(args, (list, tuple)) else str(args))
+        return real_popen(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", spy)
+    main(["--db", str(h.db_path), "diag", "--plan", "--json"])
+    plan = json.loads(capsys.readouterr().out)
+    (spike,) = [a for a in plan["alerts"] if a["code"] == "a8"]
+    assert (spike["peer"], spike["incomplete"], spike["total"]) == ("cx", 3, 3) and spike["severity"] == "high"
+    assert plan["alert_sources"]["spikes"] == "read"
+    assert not [cmd for cmd in launched if any(name in cmd.lower() for name in ("codex", "claude", "agy"))]
 
 
 def test_explain_a8_names_the_recovery_recipe():

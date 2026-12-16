@@ -231,7 +231,8 @@ def test_a_frame_whose_only_seven_day_pool_is_unknown_reports_unknown_capacity(t
     h.register_pool({"schema_version": "1.0", "resource_pool_id": "cx:X-7D", "provider": "openai", "kind": "QUOTA", "metadata": {}})
     h.capture("cx", "quota", FakeObservationSource(unavailable("probe_failed")), resource_pool_ref="cx:X-7D")
     out = mrm.render_monitor_frame(h.db_path, ["capacity"], read_at=T0 + 10)
-    assert out["alert_sources"] == {"activity": "not_selected", "capacity": "unknown", "accounts": "read", "facts": "read"}
+    assert out["alert_sources"] == {"activity": "not_selected", "capacity": "unknown", "accounts": "read", "facts": "read",
+                                    "spikes": "not_selected"}
     assert out["min_quota"] is None and out["alerts"] == [] and out["errors"] == {}
     (pool,) = out["groups"]["capacity"]["data"]["observations"]  # the pool's own error stays visible
     assert (pool["state"], pool["reason"], pool["measurements"]) == ("UNAVAILABLE", "probe_failed", None)
@@ -347,7 +348,7 @@ def test_alerts_and_sources_are_always_present(tmp_path):
     out = mrm.render_monitor_frame(h.db_path, ["store"], read_at=NOW)
     assert out["alerts"] == []
     assert out["alert_sources"] == {"activity": "not_selected", "capacity": "not_selected", "accounts": "not_selected",
-                                    "facts": "not_selected"}
+                                    "facts": "not_selected", "spikes": "not_selected"}
     assert out["min_quota"] is None
     assert list(out).index("alert_sources") == list(out).index("errors") + 1
 
@@ -368,7 +369,8 @@ def test_a_failing_group_is_an_a6_alert_and_an_error_source(tmp_path, damage):
         c.commit()
     out = mrm.render_monitor_frame(h.db_path, ["capacity", "activity"], read_at=NOW)
     assert out["groups"]["capacity"]["status"] == "ERROR" and out["errors"] == {"capacity": "OperationalError"}
-    assert out["alert_sources"] == {"activity": "read", "capacity": "error", "accounts": "error", "facts": "error"}
+    assert out["alert_sources"] == {"activity": "read", "capacity": "error", "accounts": "error", "facts": "error",
+                                    "spikes": "read"}
     assert [(a["code"], a["kind"], a["subject"]) for a in out["alerts"]] == [("a6", "store", "capacity: OperationalError")]
 
 
@@ -379,7 +381,7 @@ def test_a_store_that_never_had_a_quota_refresh_is_not_a_store_failure(tmp_path,
     out = mrm.render_monitor_frame(h.db_path, groups, read_at=2000.0, liveness=lambda *a, **k: True)
     assert out["alerts"] == []
     assert out["alert_sources"] == {"activity": "read", "capacity": "no_evidence", "accounts": "no_evidence",
-                                    "facts": "no_evidence", "reasons": {"capacity": "no quota evidence"}}
+                                    "facts": "no_evidence", "spikes": "read", "reasons": {"capacity": "no quota evidence"}}
     # 0.24.18 (#376 P6): no quota evidence is not an error in the JSON either: no `errors` entry, the frame is OK and
     # the capacity group is read with nothing in it (the shape of a store whose observation tables are empty).
     assert out["errors"] == {} and out["status"] == "OK"
@@ -400,7 +402,8 @@ def test_a_never_refreshed_store_and_one_with_empty_observation_tables_differ_on
     never = mrm.render_monitor_frame(h.db_path, ["capacity"], read_at=2000.0)
     ObservationStore(h.db_path)  # creates the observation tables; still no observation
     empty = mrm.render_monitor_frame(h.db_path, ["capacity"], read_at=2000.0)
-    assert empty["alert_sources"] == {"activity": "not_selected", "capacity": "read", "accounts": "read", "facts": "read"}
+    assert empty["alert_sources"] == {"activity": "not_selected", "capacity": "read", "accounts": "read", "facts": "read",
+                                      "spikes": "not_selected"}
     assert never["alert_sources"]["capacity"] == "no_evidence"
     for key in ("status", "groups", "errors", "alerts", "min_quota"):
         assert never[key] == empty[key], key

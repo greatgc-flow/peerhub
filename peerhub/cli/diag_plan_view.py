@@ -284,6 +284,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "start_admission": {peer: {"allowed": decision.allowed, "reason": decision.reason}
                             for peer, decision in admission.items()} or None,
         "alerts": alerts,
+        "alert_sources": (frame or {}).get("alert_sources"),
         "pools": pools,
         "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
@@ -303,6 +304,8 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable", "next")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
+    if decision.get("alert_sources") is not None:  # #1154: how completely each alert source (incl. spikes) was read
+        fields["alert_sources"] = decision["alert_sources"]
     if decision.get("monitor_decision") is not None:
         fields["decision"] = decision["monitor_decision"]
     return fields

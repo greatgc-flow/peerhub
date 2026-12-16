@@ -10,7 +10,7 @@ from typing import Any
 
 from peerhub._reply_completeness import reply_proof_sql
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES, peer_kind
-from peerhub.extensions.monitor_queries import ALERT_WINDOW_S
+from peerhub.extensions.monitor_queries import ALERT_WINDOW_S, no_bridge_monitor_tables
 
 SPIKE_FAMILIES = tuple(CLI_PEER_ALIASES)  # the CLI peer kinds; API peers have no event stream to drift
 SPIKE_CONSECUTIVE = 3  # N: the newest N terminal asks of a family were all reply_complete=false (within ALERT_WINDOW_S)
@@ -19,8 +19,8 @@ SPIKE_MIN_ASKS = 3  # M: the ratio rule needs at least this many terminal asks i
 SPIKE_RATIO_PCT = 30  # P: and strictly more than this percentage of them reply_complete=false
 SPIKE_ROW_CAP = 200  # newest terminal deliveries read; bounds the read on a large store
 SPIKE_UNKNOWN_REASON = "unknown"
-SPIKE_RULE_TEXT = (f"the newest {SPIKE_CONSECUTIVE} asks of a family, or more than {SPIKE_RATIO_PCT}% of at least "
-                   f"{SPIKE_MIN_ASKS} asks in {SPIKE_WINDOW_S // 60} minutes")
+SPIKE_RULE_TEXT = (f"the newest {SPIKE_CONSECUTIVE} asks of a family within {ALERT_WINDOW_S // 60} minutes, or more than "
+                   f"{SPIKE_RATIO_PCT}% of at least {SPIKE_MIN_ASKS} asks in {SPIKE_WINDOW_S // 60} minutes")
 _REASON_CHARS = 64
 
 _SQL = (
@@ -30,25 +30,31 @@ _SQL = (
     f"({reply_proof_sql('recent.result_json')}) AS proof,"
     "CASE WHEN json_valid(recent.result_json) AND json_type(recent.result_json,'$.reason')='text' "
     f"THEN substr(json_extract(recent.result_json,'$.reason'),1,{_REASON_CHARS}) END AS reason "
-    "FROM recent LEFT JOIN peers p ON p.peer_id=recent.peer_id ORDER BY recent.seq DESC"
+    "FROM recent LEFT JOIN peers p ON p.peer_id=recent.peer_id "
+    "ORDER BY (ended IS NULL),ended DESC,recent.seq DESC"  # newest = latest terminal_at, then seq
 )
 
 
-def read_reply_spikes(conn: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
-    """The spiking families from the newest stored terminal deliveries; None when the store has no deliveries table.
-    Any SQLite error gives None: a failed read is not a fact, and the other alerts are unaffected."""
+def read_reply_spikes(conn: sqlite3.Connection, now: float) -> tuple[list[dict[str, Any]] | None, str]:
+    """(the spiking families, the source state) from the newest stored terminal deliveries. The state is `read`, `error`
+    (the SQL failed: no spikes, not "no spike") or `truncated` (the cap was reached and the oldest row is still inside the
+    alert window, so a family may be cut out). A store without the deliveries table has none: `read`."""
     try:
         rows = conn.execute(_SQL, {"cap": SPIKE_ROW_CAP}).fetchall()
-    except sqlite3.Error:
-        return None
-    return reply_spikes([(row["peer_id"], row["adapter_ref"], row["ended"], row["proof"], row["reason"]) for row in rows], now)
+    except sqlite3.Error as exc:
+        return ([], "read") if no_bridge_monitor_tables(conn, exc) else (None, "error")
+    ended = [row["ended"] for row in rows if isinstance(row["ended"], (int, float))]
+    cut = len(rows) >= SPIKE_ROW_CAP and bool(ended) and now - min(ended) <= ALERT_WINDOW_S
+    spikes = reply_spikes([(row["peer_id"], row["adapter_ref"], row["ended"], row["proof"], row["reason"]) for row in rows], now)
+    return spikes, "truncated" if cut else "read"
 
 
 def reply_spikes(rows: Iterable[tuple[Any, Any, Any, Any, Any]], now: float) -> list[dict[str, Any]]:
-    """Rows are (peer_id, adapter_ref, ended_epoch, proof, reason), newest first. One entry per spiking family, in
+    """Rows are (peer_id, adapter_ref, ended_epoch, proof, reason); newest = latest ended time. One entry per spiking family, in
     SPIKE_FAMILIES order; `rule` is `ratio` when the window rule holds, else `consecutive`."""
     by_family: dict[str, list[tuple[float, bool, str]]] = {}
-    for peer_id, adapter_ref, ended, proof, reason in rows:
+    ordered = sorted(rows, key=lambda r: -r[2] if isinstance(r[2], (int, float)) else float("inf"))  # stable: ties keep the given order
+    for peer_id, adapter_ref, ended, proof, reason in ordered:
         family = peer_kind(adapter_ref if isinstance(adapter_ref, str) else None, str(peer_id))
         if family not in SPIKE_FAMILIES or not isinstance(ended, (int, float)) or now - ended > ALERT_WINDOW_S:
             continue

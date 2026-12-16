@@ -173,7 +173,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a4 Reserved.
   - a5 Account is logged out or its token has expired or is expiring.
   - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version.
-  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
+  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
 
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)

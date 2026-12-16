@@ -56,11 +56,13 @@ def spike_alerts(spikes: list[dict[str, Any]] | None, drifted: list[dict[str, An
     out: list[dict[str, Any]] = []
     for spike in spikes or []:
         drift = drift_by_peer.get(spike["peer"])
-        text = spike_text(spike) + (f", version_drift {drift['installed']} != {drift['tested']}" if drift else "")
+        shown = {**spike, "top_reason": fit_line(str(spike["top_reason"]), 64)}  # stored text: no control characters
+        versions = ({"installed": fit_line(str(drift["installed"]), 40), "tested": fit_line(str(drift["tested"]), 40)}
+                    if drift else None)
+        text = spike_text(shown) + (f", version_drift {versions['installed']} != {versions['tested']}" if versions else "")
         out.append(_alert("a8", text, spike["peer"], None, "high", fact="reply_incomplete", peer=spike["peer"],
                           incomplete=spike["incomplete"], total=spike["total"], window_s=spike["window_s"],
-                          top_reason=spike["top_reason"],
-                          **({"drift": {"installed": drift["installed"], "tested": drift["tested"]}} if drift else {})))
+                          top_reason=shown["top_reason"], **({"drift": versions} if versions else {})))
     return out
 
 
@@ -161,8 +163,9 @@ def merge_activity_frame(snapshot: dict[str, Any], activity: dict[str, Any]) -> 
 
 
 def alert_source_status(groups: list[str], errors: dict[str, str], activity_data: dict[str, Any] | None,
-                        quota: QuotaSnapshot, pools: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Report how completely each alert source was read."""
+                        quota: QuotaSnapshot, pools: list[dict[str, Any]] | None,
+                        spike_state: str = "not_selected") -> dict[str, Any]:
+    """Report how completely each alert source was read. `spike_state` is read_reply_spikes' state, or `not_selected`."""
     capacity_read = bool(set(groups) & {"capacity", "peers"})
     capacity_failed = "capacity" in errors
 
@@ -181,7 +184,10 @@ def alert_source_status(groups: list[str], errors: dict[str, str], activity_data
         "capacity": quota_source(capacity_source(pools) if capacity_state == "read" and pools is not None else capacity_state),
         "accounts": quota_source(source(capacity_read, capacity_failed, quota.accounts_truncated)),
         "facts": quota_source(source(capacity_read, capacity_failed, False)),
+        "spikes": spike_state,
     }
     if no_evidence:
         alert_sources["reasons"] = {"capacity": "no quota evidence"}
+    if spike_state == "error":
+        alert_sources["reasons"] = {**alert_sources.get("reasons", {}), "spikes": "reply spike read failed"}
     return alert_sources

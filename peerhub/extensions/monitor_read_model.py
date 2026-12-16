@@ -514,8 +514,10 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          if "activity" in groups else None)
         active: list[str] = activity_data.pop("_active_deliveries", []) if activity_data is not None else []
         # a8 needs the family's drift state, so only a read with the facts source (capacity or peers) takes the one spike read.
-        spikes = (read_reply_spikes(conn, now)
-                  if activity_data is not None and set(groups) & {"capacity", "peers"} else None)
+        spikes, spike_state = (read_reply_spikes(conn, now)
+                               if activity_data is not None and set(groups) & {"capacity", "peers"} else (None, "not_selected"))
+        if spike_state == "error":
+            errors["spikes"] = "DatabaseError"  # disclosed as an a6 store alert and alert_sources.spikes=error
         session_page: dict[str, Any] | None = {} if "context" in groups else None
         session_scope = session_scope_key(Path(db_path).resolve(), workspace) if {"activity", "context"} <= set(groups) else None
         cursor = session_before if isinstance(session_before, str) else session_after
@@ -673,7 +675,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         capacity_ok = bool(set(groups) & {"capacity", "peers"}) and "capacity" not in errors
         pools = (pool_states(quota.observations, quota.last_known, now, quota.sample_counts)
                  if capacity_ok else None)
-        alert_sources = monitor_alerts.alert_source_status(groups, errors, activity_data, quota, pools)
+        alert_sources = monitor_alerts.alert_source_status(groups, errors, activity_data, quota, pools, spike_state)
         alerts = monitor_alerts.build_alerts(asks=activity_data["asks"] if activity_data else None, pools=pools,
                                              accounts=quota.accounts if capacity_ok else None,
                                              facts_report=quota.facts_report if capacity_ok else None,

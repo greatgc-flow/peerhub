@@ -19,7 +19,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 
 
-_ALERT_SOURCES = {"activity": "asks", "capacity": "quota", "accounts": "accounts", "facts": "facts"}
+_ALERT_SOURCES = {"activity": "asks", "capacity": "quota", "accounts": "accounts", "facts": "facts", "spikes": "spikes"}
 _SOURCE_PHRASES = {
     "not_selected": ("not read", "not selected"),
     "error": ("read failed", "read failed"),
@@ -49,6 +49,8 @@ def unread_sources(payload: dict[str, Any]) -> list[str]:
     given = as_dict(sources.get("reasons"))
     rows: list[str] = []
     for key in _ALERT_SOURCES:
+        if key == "spikes" and key not in sources:
+            continue  # a payload from before the spike source existed
         status = sources.get(key)
         if status != "read":
             text = given.get(key)
