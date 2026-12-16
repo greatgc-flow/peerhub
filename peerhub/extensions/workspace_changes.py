@@ -543,6 +543,7 @@ class ReadOnlyWorkspace:
         gets its confirming second attempt so a slow, stable workspace is not refused. An attempt is a snapshot()
         plus verify_head, each with its own deadline, so the worst case is about two attempts in total when the
         first runs past the deadline, otherwise the deadline plus one attempt; never more than MAX_BASELINE_SNAPSHOTS.
+        The ask lease budgets this worst case as WORKSPACE_BASELINE_SECONDS.
         This is an interim for #1131; the snapshot scope is unchanged.
         """
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
