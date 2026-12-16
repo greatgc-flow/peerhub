@@ -77,7 +77,11 @@ Manual upgrade procedure:
    `version_unknown` when either read reports no version, and with `executable_changed` when the CLI is replaced
    during the probe (a different version, path, size, mtime or sha256).
 
-   agy has no staged install: it updates in place, and `PEERHUB_AG_BINARY` must be unset. After the update, run
+   agy has no staged install: it updates in place, and `PEERHUB_AG_BINARY` must be unset. Its built-in auto-updater
+   is off host-wide through the user environment variable `AGY_CLI_DISABLE_AUTO_UPDATE=1` (owner, 2026-12-16; set with
+   `setx AGY_CLI_DISABLE_AUTO_UPDATE 1`, it applies to newly started processes). Undo it with
+   `reg delete HKCU\Environment /v AGY_CLI_DISABLE_AUTO_UPDATE /f` and start a new shell. Update by hand with
+   `agy update`. After the update, run
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
    `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. On FAIL,
    restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: the saved row
@@ -109,13 +113,14 @@ Incident finding, 2026-12-16 (#1154):
   task exists, so it is not a timed job; who started it is still unverified.
 - The half-hourly npm log entries are not the provisioner: each retained one is
   `npm view @anthropic-ai/claude-code@latest version --prefer-online`, Claude Code's own read-only version check.
-- Decision taken: the host catalog now marks claude and codex `discovery_provider: "manual"` and agy
-  `update.mechanism: "manual"`, and `engram update --check` lists them under "Not checked (manual)".
+- Decision taken: every Engram install on the host and the Engram product default (`_sys/defaults/tool-catalog.v1.json`)
+  now mark claude and codex `discovery_provider: "manual"` and agy `update.mechanism: "manual"`, and
+  `engram update --check` lists them under "Not checked (manual)".
 - agy still replaces its own executable outside the provisioner (1.5.31 -> 1.5.32 at 08:16Z, leaving an
   `agy.EXE.<n>.old` copy, with no host update receipt after 07:01Z). Its built-in auto-updater runs in any launch
-  without `AGY_CLI_DISABLE_AUTO_UPDATE=1`; PeerHub sets that on its own launches, direct `agy` runs do not. So an `ag`
-  a6 version drift can come back without any host update run, and each new agy executable needs a new
-  `ag.read_only_tools` probe PASS before read-only ag asks run.
+  without `AGY_CLI_DISABLE_AUTO_UPDATE=1`; PeerHub sets that on its own launches, and since 2026-12-16 the host user
+  environment sets it for every new process (see step 1). Each new agy executable needs a new `ag.read_only_tools`
+  probe PASS before read-only ag asks run.
 
 ## External limitations
 
