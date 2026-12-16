@@ -159,7 +159,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-16.1`.
+Defaults revision `2026-12-16.2`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -208,10 +208,10 @@ details recorded at the time. A dash means the source has no value for that fiel
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-16 | 2.1.348 | claude-opus-5-5 | PONG | - | f2bd9cb299e5 |
-| cc.effort | 2026-12-16 | 2.1.348 | claude-sonnet-5-5 | PONG | - | 00b59f127a22 |
-| cc.fable | 2026-12-16 | 2.1.348 | claude-fable-5-2 | PONG | - | 2ee7368a7885 |
-| cc.standard | 2026-12-16 | 2.1.348 | claude-haiku-5-5 | PONG | - | cacba2ec1afe |
+| cc.deepthink | 2026-12-16 | 2.1.351 | claude-opus-5-5 | PONG | - | 17969f348171 |
+| cc.effort | 2026-12-16 | 2.1.351 | claude-sonnet-5-5 | PONG | - | 4f090195b749 |
+| cc.fable | 2026-12-16 | 2.1.351 | claude-fable-5-2 | PONG | - | 032aac2ca65f |
+| cc.standard | 2026-12-16 | 2.1.351 | claude-haiku-5-5 | PONG | - | 801134478c85 |
 | cx.astra | 2026-12-16 | 0.178.0 | gpt-6.3-astra/medium | PONG | - | 3ad46c990789 |
 | cx.deepthink | 2026-12-16 | 0.178.0 | gpt-6.2-sol/high | PONG | - | dc1e7cc49df8 |
 | cx.effort | 2026-12-16 | 0.178.0 | gpt-6.2-sol/medium | PONG | - | 85a4cb6fe786 |

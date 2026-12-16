@@ -261,7 +261,7 @@
         "--help": null,
         "-h": null
       },
-      "help_sha256": "e6cf1c5c55f68294baee91599a97618fce0817f0195c83c7253cb6e29ceb08c8"
+      "help_sha256": "a2312586a70a77af3619b9353b4fde5fa36997719b54544d2a8ddc74d9a3ad52"
     },
     "mcp add": {
       "env_vars": [
@@ -1112,5 +1112,5 @@
       "help_sha256": "e340d3365198d4ac431676ab05a5d7095e2b950c693e60468228a0bc302cde24"
     }
   },
-  "version": "2.1.348"
+  "version": "2.1.351"
 }
