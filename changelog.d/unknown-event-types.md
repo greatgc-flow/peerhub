@@ -1,1 +1,0 @@
-- A reply withheld because the provider CLI emitted unknown event or item types now names them: `unknown_event_types` appears in the ask result and `peerhub monitor open`, and `peerhub explain unknown-event-types` lists the recovery steps (#1154).
