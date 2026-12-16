@@ -10,17 +10,15 @@ from typing import Any
 
 from peerhub._reply_completeness import reply_proof_sql
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES, peer_kind
-from peerhub.extensions.monitor_queries import ALERT_WINDOW_S, no_bridge_monitor_tables
+from peerhub.core.monitor_rules import (  # the thresholds live in core (the lessons name them); re-exported here
+    ALERT_WINDOW_S, SPIKE_CONSECUTIVE, SPIKE_MIN_ASKS, SPIKE_RATIO_PCT, SPIKE_RULE_TEXT, SPIKE_WINDOW_S)
+from peerhub.extensions.monitor_queries import no_bridge_monitor_tables
+
+__all__ = ["ALERT_WINDOW_S", "SPIKE_CONSECUTIVE", "SPIKE_MIN_ASKS", "SPIKE_RATIO_PCT", "SPIKE_RULE_TEXT", "SPIKE_WINDOW_S"]
 
 SPIKE_FAMILIES = tuple(CLI_PEER_ALIASES)  # the CLI peer kinds; API peers have no event stream to drift
-SPIKE_CONSECUTIVE = 3  # N: the newest N terminal asks of a family were all reply_complete=false (within ALERT_WINDOW_S)
-SPIKE_WINDOW_S = 900  # W: the ratio rule looks at the last 15 minutes
-SPIKE_MIN_ASKS = 3  # M: the ratio rule needs at least this many terminal asks in W
-SPIKE_RATIO_PCT = 30  # P: and strictly more than this percentage of them reply_complete=false
 SPIKE_ROW_CAP = 200  # newest terminal deliveries read; bounds the read on a large store
 SPIKE_UNKNOWN_REASON = "unknown"
-SPIKE_RULE_TEXT = (f"the newest {SPIKE_CONSECUTIVE} asks of a family within {ALERT_WINDOW_S // 60} minutes, or more than "
-                   f"{SPIKE_RATIO_PCT}% of at least {SPIKE_MIN_ASKS} asks in {SPIKE_WINDOW_S // 60} minutes")
 _REASON_CHARS = 64
 
 _SQL = (

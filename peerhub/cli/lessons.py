@@ -35,7 +35,7 @@ def load_lessons() -> list[Lesson]:
             )
         elif lesson["id"] == "monitor-states":
             from peerhub.cli.monitor_legend import POOL_STATE_LEGEND, RESET_PENDING_NOTE
-            from peerhub.extensions.monitor_spike import SPIKE_RULE_TEXT
+            from peerhub.core.monitor_rules import SPIKE_RULE_TEXT
 
             lesson["fix"] = lesson["fix"].format(
                 pool_states=POOL_STATE_LEGEND,
