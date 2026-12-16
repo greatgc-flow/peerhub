@@ -6,7 +6,7 @@ Updated: 2026-12-13
 
 ## State
 
-- Published [v0.45.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.45.0) on 2026-12-14: #1088 #1095 #1072 #989 and the #1114 plan ALERT. Open notable work: #1093 needs live NW evidence; #1123 holds review minors.
+- Published [v0.47.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.0) on 2026-12-16: audit fixes #1132 #1135 #1136 #1137 #1138 #1139 #1141 #1142. Open notable work: #1093 needs live NW evidence; #1145 holds pre-release review follow-ups; #1144 refreshes the cc/ag CLI surface baseline.
 - Refactor, performance and monitor plan review loop is in progress; wave execution is next. Release target is approximately 2026-12-20.
 - W3 starts 2026-12-15 22:00. Host venv upgrade gates and the NW live checklist are documented in [release workflow](docs/release-workflow.md#2-tiers).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 holds carry resume conditions on each issue.
