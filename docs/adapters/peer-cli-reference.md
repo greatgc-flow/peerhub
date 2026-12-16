@@ -53,6 +53,27 @@ the missing executable is reported after `cannot determine agy stdin support:`.
 See [installation](../../README.md#what-each-peer-needs) and
 [login checks](../accounts.md#check-the-default-login).
 
+## Upgrading provider CLIs
+
+Provider CLIs (npm `@openai/codex`, `@anthropic-ai/claude-code`, agy) are updated only by a gated step that
+runs `python -m tools.event_shape_probe --yes` first and keeps the previous version when it fails. A new version is
+accepted into the cli-surface baseline and the packaged observed version only after the probe passes for that family
+(see the [release workflow](../release-workflow.md#pre-release-review-checklist)). PeerHub's own self-update
+suppression (R-cli-no-self-update, `check_for_update_on_startup=false` for cx) applies to PeerHub launches and does
+not stop host-level installs.
+
+Incident finding, 2026-12-16 (#1154):
+
+- codex-cli 0.177.4 -> 0.178.0 and claude-code 2.1.346 -> 2.1.348 were installed at 07:01:37-07:01:48Z by the host
+  environment's tool update run (`npm view <pkg>@<ver> dist.integrity`, then `npm install --global`, cwd the host
+  root). The same bulk run also replaced VS Code (07:01:27Z) and fzf (07:01:36Z) and froze the venv (07:01:55Z), after
+  the host tool catalog pin was rewritten to 0.178.0 at 07:01:09Z. It was not codex's own updater and not the IDE
+  extension.
+- What started that run (scheduled job or manual start) is UNVERIFIED: no scheduled task referencing it was found; a
+  host launcher start followed at 07:03:55Z.
+- The host-side fix (stop automatic pin bumps for peer CLIs, or have the provisioner run the probe and roll back) is
+  outside this repo and is an owner decision tracked on #1154.
+
 ## External limitations
 
 The vendor CLI controls authentication, account quotas, network access, and
