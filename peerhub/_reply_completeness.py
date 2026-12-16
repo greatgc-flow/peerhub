@@ -1,11 +1,22 @@
 """Reply evidence shared by record views, delivery, and provider adapters."""
 from __future__ import annotations
 
+import re
 from typing import Literal, Mapping, cast
 
 
 REPLY_COMPLETENESS_VERSION = 4
 REPLY_EVIDENCE_KEYS = ("reply_complete", "reply_completeness_version")
+MAX_UNKNOWN_EVENT_TYPES = 8  # unknown provider type names kept in terminal evidence (#1154)
+MAX_UNKNOWN_EVENT_TYPE_CHARS = 64  # each kept name is truncated to this length
+_NOT_PRINTABLE_ASCII = re.compile(r"[^\x20-\x7e]")
+
+
+def clean_unknown_type_name(name: str) -> str:
+    """Provider-controlled names reach terminals and JSON: truncate, then keep printable ASCII only."""
+    return _NOT_PRINTABLE_ASCII.sub("?", name[:MAX_UNKNOWN_EVENT_TYPE_CHARS])
+
+
 BRIDGE_RESPONSE_KEY_PREFIX = "bridge-response:"
 _LIFECYCLE_FAILURES = ("cancelled", "kill_unconfirmed", "stdout_open", "stderr_open", "killed",
                        "stdout_read_failed", "stderr_read_failed",

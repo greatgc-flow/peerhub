@@ -249,6 +249,14 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Fix: Use --db PATH or PEERHUB_DB to name the intended store, or run from the main checkout. To initialize a new store, use peerhub --db PATH peer register --peer local --name local. See [docs/config-hierarchy.md#store](config-hierarchy.md#store).
 - Issue: none (lesson added in 0.24.0)
 
+## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
+
+- Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
+- Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type) in the ask result JSON or `peerhub monitor open ID --json`.
+- Fix: The reply was withheld because the provider CLI emitted event or item types PeerHub does not know (usually a provider CLI update), so it cannot prove the reply is complete.
+  Check `peerhub profile check` for version drift, run `python -m tools.event_shape_probe --yes --peer PEER` to capture the new event shape, and only if an unverified reply is acceptable read the kept reply with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` (a replay without re-execution that labels it unverified).
+- Issue: #1154
+
 ## Writes, uncertain results and secrets (`writes-and-uncertain`)
 
 - Updated: 0.30.0

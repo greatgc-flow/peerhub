@@ -22,4 +22,5 @@ report-issues: Report an issue
 setup: Setup and onboarding: first steps, peer prerequisites and tool permissions
 store-and-upgrade: Store selection, upgrade and restore hazards
 store-missing: store_missing database selection
+unknown-event-types: Reply withheld: the provider CLI emitted unknown event types
 writes-and-uncertain: Writes, uncertain results and secrets

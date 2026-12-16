@@ -7,6 +7,8 @@ from hashlib import sha256
 from collections import deque
 from typing import Any, cast
 
+from peerhub._reply_completeness import (MAX_UNKNOWN_EVENT_TYPE_CHARS as MAX_UNKNOWN_EVENT_TYPE_CHARS,
+                                         MAX_UNKNOWN_EVENT_TYPES as MAX_UNKNOWN_EVENT_TYPES, clean_unknown_type_name)
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, CX_TOOL_ITEMS, cc_main_event, cx_event_ids
@@ -46,6 +48,7 @@ class IncrementalEventParser:
         self.truncated = False
         self.parser_failed = False
         self._answer_gap = False
+        self._unknown_event_types: set[str] = set()
         self._closed = False
 
         # cc state (bounded)
@@ -103,6 +106,18 @@ class IncrementalEventParser:
         self.has_success = False
         self.turn_attribution_lost = False
         self.saw_stdout = False
+
+    def _note_unknown_type(self, name: object) -> None:
+        """Record an unknown provider type name that set the answer gap; non-string names are not recorded."""
+        if isinstance(name, str) and name:
+            self._unknown_event_types.add(clean_unknown_type_name(name))
+            if len(self._unknown_event_types) > MAX_UNKNOWN_EVENT_TYPES:
+                self._unknown_event_types.discard(max(self._unknown_event_types))  # keep the bounded sorted head
+
+    @property
+    def unknown_event_types(self) -> list[str]:
+        """Sorted unique unknown type names that withheld the reply (bounded)."""
+        return sorted(self._unknown_event_types)[:MAX_UNKNOWN_EVENT_TYPES]
 
     @property
     def cx_agent_messages(self) -> list[str]:
@@ -503,6 +518,7 @@ class IncrementalEventParser:
                                "item.started", "item.updated", "item.completed"):
                 self.refusal_evidence_incomplete = True
                 self._answer_gap = True
+                self._note_unknown_type(ev_type)
             if ev_type in ("item.started", "item.updated", "item.completed"):
                 item = event.get("item")
                 item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
@@ -514,6 +530,7 @@ class IncrementalEventParser:
                     self.has_tool_calls = True
                     if item_type not in CX_TOOL_ITEMS:
                         self._answer_gap = True
+                        self._note_unknown_type(f"item:{item_type}")
                 elif item_type == "agent_message":
                     self._cx_reply_item(cast(dict[str, Any], item), ev_type == "item.completed")
             if ev_type == "thread.started":

@@ -103,6 +103,7 @@ def test_truncated_output_marks_provider_telemetry_unknown(monkeypatch):
         oversized_count = 0
         refusal_event = None
         cc_results: list[dict[str, object]] = []
+        unknown_event_types: list[str] = []
 
         def __init__(self, *args: object, **kwargs: object) -> None: pass
         def feed(self, chunk: bytes) -> None: pass

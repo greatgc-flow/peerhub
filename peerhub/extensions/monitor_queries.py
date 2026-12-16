@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from contextlib import closing
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
-from peerhub._reply_completeness import BRIDGE_RESPONSE_KEY_PREFIX, linked_reply_proof_sql, record_reply_proof_sql, reply_proof_sql
+from peerhub._reply_completeness import (BRIDGE_RESPONSE_KEY_PREFIX, MAX_UNKNOWN_EVENT_TYPES, clean_unknown_type_name,
+                                          linked_reply_proof_sql, record_reply_proof_sql, reply_proof_sql)
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
@@ -35,6 +36,23 @@ def read_ask_prompt(db_path: str, short_id: str) -> tuple[bool, str | None]:
             raise SchemaVersionError(future_schema_message(schema, SUPPORTED_SCHEMA_VERSION))
         row = conn.execute("SELECT kind,body_json FROM records WHERE record_id=?", (record_id,)).fetchone()
     return row is not None, row[1] if row is not None and row[0] == "prompt" else None
+
+
+def read_ask_unknown_event_types(db_path: str, short_id: str) -> list[str]:
+    """Unknown provider event types that withheld this ask's reply (#1154); empty when none were recorded."""
+    record_id = f"rec-{short_id}" if re.fullmatch(r"[0-9a-f]{12}", short_id) else short_id
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] > SUPPORTED_SCHEMA_VERSION:
+            return []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bridge_deliveries'").fetchone() is None:
+            return []  # a Core-only store has prompts but no deliveries
+        rows = conn.execute("SELECT result_json FROM bridge_deliveries WHERE record_id=? AND certainty='TERMINAL' "
+                            "AND json_valid(result_json) ORDER BY rowid DESC LIMIT 1", (record_id,)).fetchall()
+    document: Any = json.loads(rows[0][0]) if rows else None
+    stored = cast("dict[str, Any]", document).get("unknown_event_types") if isinstance(document, dict) else None
+    items = cast("list[Any]", stored) if isinstance(stored, list) else []
+    names = {clean_unknown_type_name(item) for item in items if isinstance(item, str) and item}  # old or tampered stores
+    return sorted(names)[:MAX_UNKNOWN_EVENT_TYPES]
 
 
 def _guarded(json_column: str, path: str, value: str) -> str:
