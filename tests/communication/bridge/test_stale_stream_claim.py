@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions import bridge_ledger, bridge_recovery, caller, process_tree
+from peerhub.extensions import bridge_ledger, bridge_recovery, caller, liveness, process_tree
 from peerhub.extensions.bridge_claims import ClaimStore
 from tests.communication.package.test_orphan_operator_exit import DB, blocked_ask, hold, ledger, orphan_tape  # noqa: F401
 
@@ -20,6 +20,8 @@ def stopped(hold, blocked_ask, monkeypatch):
     monkeypatch.setattr(caller, "host_id", lambda: "local")
     monkeypatch.setattr(caller, "pid_namespace", lambda: "local")
     monkeypatch.setattr(process_tree, "process_created", lambda pid: 15.0)
+    # These owners carry legacy evidence. Windows needs a `win:` identity to prove death (test_dead_owner_takeover.py).
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)
     return hold
 
 

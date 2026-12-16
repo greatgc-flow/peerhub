@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from peerhub.core.load_limits import MINE, OTHER, UNKNOWN
 from peerhub.core.peer_kinds import config_root_key, quota_config_root
-from peerhub.extensions.process_tree import capture_process_identity, process_created
+from peerhub.extensions.process_tree import capture_process_identity, process_created, windows_identity
 
 SCHEMA_VERSION = 1
 LABEL_MAX = 40
@@ -59,6 +59,13 @@ def pid_namespace() -> str | None:
 def _process_created(pid: int) -> float | None:
     try:
         return process_created(pid)
+    except Exception:
+        return None
+
+
+def _windows_identity(pid: int) -> str | None:
+    try:
+        return windows_identity(pid)
     except Exception:
         return None
 
@@ -182,7 +189,7 @@ def detect_caller(env: Mapping[str, str] | None = None, *, query_file: str | Pat
                 if query_file is not None and workspace is not None else None)
         pid = os.getpid()
         created = _process_created(pid)
-        identity = capture_process_identity(pid)
+        identity = capture_process_identity(pid) or _windows_identity(pid)
         detail = {
             "v": SCHEMA_VERSION,
             "tool": "cc" if session_raw else "cx" if codex else "?",
