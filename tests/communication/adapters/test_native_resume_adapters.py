@@ -21,6 +21,7 @@ from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters import cc as cc_module
 from peerhub.extensions.adapters.cc import HEADLESS_NOTE, CcSpec
 from peerhub.extensions.adapters.cx import CxSpec
+from peerhub.extensions.adapters.grant_classifier import allows
 from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
@@ -141,7 +142,7 @@ def _cc_pytest_closed_denies() -> list[str]:
                 denies.append(f"Bash(python *-m pytest* {prefix}{char}*)")
         if prefix in ("-p n", "-p no"):
             denies += [f"Bash(python *-m pytest* {prefix})", f"Bash(python *-m pytest* {prefix} *)"]
-    return [*denies, "Bash(python *-m pytest* -p  *)", "Bash(python *-m pytest*\t*)", "Bash(python *-m pytest* @*)",
+    return [*denies, "Bash(python *-m pytest* @*)",
             *(f"Bash(python *-m pytest*{char}*)" for char in "\"'\\$`")]
 
 
@@ -410,6 +411,33 @@ def test_cc_read_only_pytest_keeps_its_closed_set_after_interpreter_flags():
                     "python -B -m pyright --outputjson", "python -I -B -m pyright --createstub x"):
         assert not _cc_grant_allows(command, writable=False), command
         assert [rule for rule in deny if _matches(rule, command)], command
+
+
+_RO_PYTEST_WORDS = ("-q", "-v", "-x", "-s", "-k word", "-m slow", "-p no:cacheprovider", "-p no:randomly", "--maxfail=1",
+                    "--tb=short", "--tb=no", "--version", "--collect-only", "tests/test_x.py", "test_x.py::C::t[a-1]")
+
+
+def test_cc_read_only_pytest_backstop_never_denies_what_the_gate_grants():
+    """R-cc-ro-pytest-backstop: every read-only pytest command the shared classifier grants passes the deny globs,
+    read literally and with whitespace runs folded as Claude Code folds them (the former `-p  *` read as `-p *` and
+    denied `-p no:NAME`, #1137). The backstop still denies `-p MODULE`, and the gate denies the spacing variants."""
+    deny = [rule.removeprefix("Bash(").removesuffix(")") for rule in CcSpec().launch_settings(writable=False)["permissions"]["deny"]]
+    models = {name: [re.compile(re.escape(pattern).replace(r"\*", ".*"), re.S) for pattern in patterns
+                     if not pattern.endswith(":*")]
+              for name, patterns in (("literal", deny), ("folded", [re.sub(r"[ \t]+", " ", rule) for rule in deny]))}
+    commands = [f"python{flags} -m pytest {first} {second}".rstrip() for flags in ("", " -B", " -u -X utf8")
+                for first in ("", *_RO_PYTEST_WORDS) for second in ("", *_RO_PYTEST_WORDS)]
+    commands.append("python -m pytest -p no:cacheprovider -s -q test_probe.py")  # the probe's command
+    granted = [command for command in commands
+               if allows(command, writable=False, read_only_checks=True, bash_only=True)]
+    assert len(granted) > len(commands) * 3 // 4  # the corpus is mostly granted forms, not denied noise
+    for name, rules in models.items():
+        blocked = [(command, rule.pattern) for command in granted for rule in rules if rule.fullmatch(command)]
+        assert not blocked[:5], name
+        for command in ("python -m pytest -p xdist", "python -m pytest -q -p pytest_cov", "python -B -m pytest -p no"):
+            assert any(rule.fullmatch(command) for rule in rules), (name, command)
+    for command in ("python -m pytest -p  xdist", "python -m pytest -q\t-pxdist", "python -m pytest -q  -p  x"):
+        assert not _cc_grant_allows(command, writable=False), command
 
 
 # #676 review of #999: glob bypasses the gate must deny (device names after `:` or in any argument, the full device

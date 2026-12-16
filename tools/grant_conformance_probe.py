@@ -72,7 +72,13 @@ POSIX_SHELLS = {"bash", "sh", "zsh"}
 
 def _grant(text: str, peer: str) -> str:
     """A documented cell form, optionally dated by an owner decision and then naming one peer whose grant is withheld,
-    e.g. `yes (owner, 2026-12-16); ag withheld pending owner confirmation (below)`."""
+    e.g. `yes (owner, 2026-12-16); ag withheld pending owner confirmation (below)`. A last `; PEER yes|no: WHY (below)`
+    states what one peer's own enforcement does instead, e.g. cx bound only by its sandbox."""
+    if own := re.fullmatch(r"(.+); (\w+) (yes|no): [^;()]+ \(below\)", text):
+        if own[2] not in PEERS or re.search(r"; \w+ (?:yes|no): ", own[1]):  # one override per cell
+            raise ValueError(f"unreadable policy cell {text!r}")
+        policy = _grant(own[1], peer)  # the rest must itself be a readable cell
+        return ("A" if own[3] == "yes" else "D") if own[2] == peer else policy
     base, withheld = text, None
     if dated := re.fullmatch(r"(.+?) \(owner, \d{4}-\d{2}-\d{2}\)"
                              r"(?:; (\w+) withheld pending owner confirmation \(below\))?", text):

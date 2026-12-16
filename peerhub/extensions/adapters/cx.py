@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from peerhub.extensions.adapters.cx_rules import (
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
+from peerhub.extensions.runtime_contract import PrespawnError
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
 # notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
@@ -69,6 +71,27 @@ def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, e
         raise
     return (result.returncode == 0 and not result.timed_out and not result.drain_timed_out
             and nonce.hex().encode("ascii") in result.stdout.splitlines())
+
+
+WORKSPACE_UNREACHABLE = "cx_workspace_unreachable"
+
+
+def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool) -> str | None:
+    """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None when the
+    probe gives no answer. `cmd /c cd` needs no interpreter grant; it prints the current directory only."""
+    mode = "workspace-write" if writable else "read-only"
+    proc = BoundedProcess([*base, "-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/d", "/c", "cd"],
+                          stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
+    proc.start()
+    try:
+        result = proc.wait()
+    except BaseException:
+        proc.abort()
+        raise
+    lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    if result.returncode != 0 or result.timed_out or result.drain_timed_out or len(lines) != 1:
+        return None
+    return lines[0] if Path(lines[0]).is_absolute() else None
 
 
 class CxSpec(ProviderSpec):
@@ -134,6 +157,31 @@ class CxSpec(ProviderSpec):
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
         return options if writable else options - {"disable_workspace_network"}
+
+    def workspace_preflight(self, *, base: list[str], workspace: str, env: dict[str, str], writable: bool,
+                            note: Callable[..., None]) -> None:
+        """Fail closed when the Windows sandbox would run outside the workspace (R-cx-workspace-cwd). A sandbox
+        identity that cannot enter the folder (for example an owner-only ACL) starts commands in another directory,
+        such as the pwsh install folder, and the reply would describe that folder. A probe without an answer is noted
+        and the ask continues."""
+        if sys.platform != "win32":
+            return
+        try:
+            observed = _sandbox_cwd(base, workspace, env, writable)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
+            note("workspace_preflight", status="indeterminate", error=type(e).__name__)
+            return
+        if observed is None:
+            note("workspace_preflight", status="indeterminate")
+            return
+        def forms(path: str) -> set[str]:  # as given and resolved: cmd prints a junction path unresolved
+            return {os.path.normcase(os.path.normpath(value)) for value in (path, str(Path(path).resolve()))}
+        if not forms(observed) & forms(workspace):
+            raise PrespawnError(
+                f"{WORKSPACE_UNREACHABLE}: the Codex sandbox cannot enter the workspace {workspace} (its commands start "
+                f"in {observed}), so its reply would describe another folder. Next: run `peerhub sandbox grant-read "
+                f"{workspace}` or move the workspace to a folder that inherits a normal ACL, then retry the ask.",
+                reason=WORKSPACE_UNREACHABLE)
 
     def prepare_test_scratch(
         self, stack: ExitStack, *, base: list[str], workspace: str, env: dict[str, str],

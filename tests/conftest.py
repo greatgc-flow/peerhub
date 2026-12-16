@@ -213,6 +213,15 @@ def _no_host_codex_rules(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
 
 
 @pytest.fixture(autouse=True)
+def _fake_cx_sandbox_enters_the_workspace(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R-cx-workspace-cwd: fake CLIs cannot answer the Windows sandbox cwd probe, so it reports the workspace;
+    tests of the probe itself carry `real_cx_cwd`."""
+    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary", "real_cx_cwd")):
+        return
+    monkeypatch.setattr("peerhub.extensions.adapters.cx._sandbox_cwd", lambda base, workspace, env, writable: workspace)
+
+
+@pytest.fixture(autouse=True)
 def _fake_cli_supports_the_cc_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """#676: a cc launch with the Bash gate checks for Claude Code 2.1.295+ (hook onFailure). Fake CLIs report a
     supported version; tests of the check itself patch `_settings_cli_version` again."""

@@ -67,6 +67,7 @@ timeout = 180
 markers = [
     "real_resources: exercise the OS resource reader instead of the default quiet sample",
     "real_cli_version: exercise the cc gate's CLI version check instead of the default supported version",
+    "real_cx_cwd: exercise the cx Windows sandbox cwd probe instead of the default matching workspace",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "e2e: marks tests as End-to-End tier (deselect with '-m \"not e2e\"')",
     "canary: local opt-in provider measurements outside the release catalog",

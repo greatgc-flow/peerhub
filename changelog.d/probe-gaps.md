@@ -1,0 +1,3 @@
+- Read-only cc asks can run `python -m pytest -p no:NAME` again: a backstop deny glob with a doubled space was read as `-p *` and denied every `-p` option. `-p MODULE` stays denied (#1137).
+- On Windows, a cx ask whose Codex sandbox cannot enter the workspace (for example an owner-only ACL) now fails before launch with `cx_workspace_unreachable` and a `peerhub sandbox grant-read` next step. Before, cx ran its commands in the pwsh install folder and answered about that folder.
+- `docs/permissions.md` states that cx has no command gate: its sandbox lets it run `python -c` and workspace modules, and it cannot run `gh` read in either mode because the sandbox has no network. The conformance probe expects this.
