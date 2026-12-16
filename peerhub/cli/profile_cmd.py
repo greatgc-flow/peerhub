@@ -118,6 +118,8 @@ def run_profile(args: argparse.Namespace) -> int:
                         for receipt in receipts or ["-"]:
                             print(f"{peer} | installed {versions[peer] or 'UNKNOWN'} | "
                                   f"local {receipt} | packaged {revision} ({expected})")
+                    for state in findings.get("sandbox_bypass_checks", {}).values():
+                        print(state["text"])  # #1147: a fact for the reader; it never changes the status
                     for peer, why in findings["version_failures"].items():
                         print(f"PARTIAL: {peer} CLI version unavailable ({why})")
                     for peer, version in findings["version_drift"].items():

@@ -93,7 +93,7 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     assert fields == {"binary": "before"}
 
 
-@pytest.mark.parametrize("version", [4, 5, 6, 9])
+@pytest.mark.parametrize("version", [4, 5, 6, 9, 10])
 def test_ag_permission_probe_rejects_old_pass(monkeypatch, version):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
     previous = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": version}

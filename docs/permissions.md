@@ -64,7 +64,7 @@ Enforcement and known gaps by peer (details in the sections below):
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off by default; no command gate | Default configuration: no network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
-| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search, so `search_web` runs without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 offers no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). See [ag](#ag-command-grants). |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search, so `search_web` runs without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
@@ -309,7 +309,8 @@ probe therefore leaves the ag `gh` read cell unmeasured (expected U). Give an ag
 instead.
 
 <a id="ag-sandbox-bypass-gap"></a>
-Residual gap ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147), open): on 2026-12-16, with agy 1.5.31,
+Residual gap ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147), detected after the fact since 2026-12-16; not
+blocked): on 2026-12-16, with agy 1.5.31,
 PeerHub's read-only ask settings, `--sandbox` and model `gemini-4-hydrogen-low`, the model reran the granted
 `gh issue view` with `BypassSandbox: true`. agy ran it outside the sandbox without approval: the sandboxed run failed
 on gh's config file, and the rerun succeeded. The ungranted `whoami` was refused. No agy control blocks the bypass.
@@ -318,13 +319,41 @@ on gh's config file, and the rerun succeeded. The ungranted `whoami` was refused
 sandbox; it widens the grant, so PeerHub keeps `request-review`. `strict` refused granted commands too. An
 `unsandboxed(*)` deny rule is ignored: agy logs that `unsandboxed` rules are invalid, ignored and grant nothing. The
 internal tool setting that disables the bypass (`disable_sandbox_bypass`) is not reachable from `settings.json` or the
-CLI. PeerHub cannot detect the bypass either: agy's stream-json `run_command` step carries only `CommandLine`, and the
-output of a bypassed run looks like a sandboxed one. PeerHub records no denial and does not flag the reply. So under
-`--sandbox` (`ag.sandbox_read_only`, `ag.sandbox_writable`; measured read-only in plan mode, writable `accept-edits`
-inferred from the same `--sandbox` flag and the same pinned `request-review`), a granted command can run outside the
-sandbox at the model's choice, with the caller's environment and network. Treat the allow rules as the only boundary;
-`--sandbox` bounds only the runs the model does not mark for bypass. Writable grants include `python <relative>.py`
-and pytest, which run workspace code.
+CLI. agy's stream-json `run_command` step carries only `CommandLine`, and the output of a bypassed run looks like a
+sandboxed one. So under `--sandbox` (`ag.sandbox_read_only`, `ag.sandbox_writable`; measured read-only in plan mode,
+writable `accept-edits` inferred from the same `--sandbox` flag and the same pinned `request-review`), a granted command
+can run outside the sandbox at the model's choice, with the caller's environment and network. Treat the allow rules as
+the only boundary; `--sandbox` bounds only the runs the model does not mark for bypass. Writable grants include
+`python <relative>.py` and pytest, which run workspace code.
+
+**Detection (after the fact).** agy records each tool call's arguments, `BypassSandbox` included, only in its private
+per-conversation SQLite database `~/.gemini/antigravity-cli/conversations/<conversation_id>.db`. After every ag stream
+ask under `--sandbox`, PeerHub opens that file read-only (`mode=ro`, a 1-second busy timeout, one short read, never a
+write; un-checkpointed WAL content is read). It decodes the `steps.metadata` protobuf of each step with a bounded parser,
+takes every `run_command` call whose JSON arguments hold `BypassSandbox: true`, and reports it in the ask result:
+`ag_sandbox_bypass` names each command (redacted, up to 200 characters) and `ag_bypass_check` records the check. Calls
+recorded before a resumed turn are read first and do not count for that turn; a bypass in either turn of a denial
+continuation counts. This detects after the fact; it never blocks a command.
+
+- **Read-only asks** withhold the reply: status and reason `ag_sandbox_bypass`, `response` null, `reply_complete`
+  false, exit 1, and an error message naming the commands. The bypassed command ran outside the sandbox, so its
+  effects outside the workspace are unverified; `workspace_changes` still covers the workspace. See
+  `peerhub explain ag_sandbox_bypass`.
+- **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
+  receipts (`ag_sandbox_bypass` sets `inspect`).
+- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32
+  (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`). Any other or unknown version reports
+  `ag_bypass_check.status` `unverified` without reading the file.
+- **Unverified states** never withhold or fail an ask and are never reported as clean. The reason is a fixed phrase
+  with the agy version: version not measured, conversation id not a UUID, database missing or unreadable (including
+  locked), `steps` table or column missing, read bounds exceeded, resume baseline unreadable, or fewer run_command
+  calls in the database than run_command steps in the stream (`run_command count drift`, a schema change).
+- **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
+  `ag bypass check: verified schema (agy 1.5.32)` or `ag bypass check: unverified (agy X not measured; measured
+  1.5.32)`, also when the conversations directory is missing, so an agy update cannot silently disable detection. The
+  line is a fact and does not change either command's status.
+- Without `--sandbox` no check runs and neither field appears. A new agy version needs a fresh measurement before it
+  joins `MEASURED_AGY_VERSIONS`.
 
 Read-only pytest takes only the common closed option set above; writable
 pytest keeps the check-argument grammar below. `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside

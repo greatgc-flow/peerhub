@@ -1,0 +1,20 @@
+Guidance Code: ag_sandbox_bypass
+Meaning:       agy ran a granted command outside its sandbox (BypassSandbox) during a read-only ask;
+               the reply is withheld.
+Why:           Under --sandbox (ag.sandbox_read_only, ag.sandbox_writable) an agy model can set the
+               run_command argument BypassSandbox, and agy runs that granted command outside the
+               sandbox without approval, with the caller's environment and network. PeerHub reads
+               agy's own conversation record after the ask and names each such command in
+               ag_sandbox_bypass (redacted, up to 200 characters). It detects after the fact and
+               does not block. A writable ask keeps its reply and reports the same evidence.
+               ag_bypass_check states whether the check could read agy's record; unverified never
+               withholds a reply.
+Exit Code:     1
+Avoid:         Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.
+Recovery Steps:
+  1. Command: peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID
+     Purpose: Rerun the question on a new stream after checking what the named commands could have
+              touched outside the workspace
+     Prereqs: Inspect ag_sandbox_bypass; for the workspace itself, use workspace_changes from this
+              ask.
+Documentation: docs/permissions.md#ag-sandbox-bypass-gap

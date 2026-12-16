@@ -549,6 +549,9 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
     invalid_fallbacks, warnings = fallback_findings(profiles)
     catalog_errors = {peer: failure for peer, (_, failure) in catalogs.items() if failure is not None}
     version_errors = {peer: failure for peer, (_, failure) in installed.items() if failure is not None}
+    # #1147: whether the installed CLI's after-ask sandbox-bypass check reads a measured schema (a fact, not a finding).
+    bypass_checks = {peer: state for peer, (version, _) in installed.items()
+                     if peer in SPECS and (state := SPECS[peer].sandbox_bypass_check_state(version)) is not None}
     stale_local = {name for name, receipt in local.items() if receipt["status"] not in ("verified", "unknown")}
     failed = missing or unsupported or invalid_fallbacks
     partial = catalog_errors or version_errors or unknown_efforts or warnings or overdue or drift or stale_local
@@ -559,7 +562,7 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
             "installed_versions": {peer: version for peer, (version, _) in installed.items()},
             "version_failures": version_errors, "version_drift": drift, "unsupported_efforts": unsupported,
             "packaged_revision": packaged["defaults_revision"], "local_verifications": local,
-            "unverified_version_drift": sorted(unverified),
+            "unverified_version_drift": sorted(unverified), "sandbox_bypass_checks": bypass_checks,
             "unknown_efforts": unknown_efforts, "invalid_fallbacks": invalid_fallbacks, "fallback_warnings": warnings}
 
 

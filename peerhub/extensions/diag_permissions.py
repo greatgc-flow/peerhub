@@ -170,4 +170,6 @@ def format_permissions(report: Mapping[str, Any]) -> str:
         lines += [f"{'':<12}{finding}" for finding in peer["findings"][1:4]]
         if len(peer["findings"]) > 4:
             lines.append(f"{'':<12}+{len(peer['findings']) - 4} more (--json)")
+        if isinstance(check := peer.get("sandbox_bypass_check"), dict):  # #1147: composed by the CLI
+            lines.append(f"{'':<12}{cast(dict[str, Any], check)['text']}")
     return "\n".join(lines)

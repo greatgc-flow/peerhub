@@ -14,7 +14,7 @@ _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
-    "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model",
+    "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model", "ag_sandbox_bypass", "ag_bypass_check",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -70,6 +70,14 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     denial = result.get("ag_command_denial")
     if row["status"] in ("denied_empty", "denied_partial") and isinstance(denial, str):
         row["ag_command_denial"] = denial
+    # #1147: the commands agy ran outside its sandbox, and whether the check could read agy's record.
+    bypassed = result.get("ag_sandbox_bypass")
+    if isinstance(bypassed, list) and bypassed:
+        row["ag_sandbox_bypass"] = [str(command) for command in cast(list[object], bypassed)]
+        row["inspect"] = True
+    check = result.get("ag_bypass_check")
+    if isinstance(check, dict) and isinstance(status := cast(dict[str, object], check).get("status"), str):
+        row["ag_bypass_check"] = status
 
     action = result.get("next_action") or result.get("next")
     if action not in _ACTIONS:
@@ -110,6 +118,12 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     data = _encode({"batch_id": None, "rows": [core_row]})
     if len(data) <= _MAX_RECEIPT_BYTES:
         return data
+
+    while len(core_row.get("ag_sandbox_bypass", ())) > 1:  # keep the first bypassed command over dropping the row
+        core_row["ag_sandbox_bypass"] = core_row["ag_sandbox_bypass"][:-1]
+        data = _encode({"batch_id": None, "rows": [core_row]})
+        if len(data) <= _MAX_RECEIPT_BYTES:
+            return data
 
     if "ag_command_denial" in core_row:
         minimal = {key: core_row[key] for key in ("status", "inspect", "evidence_ref", "ag_command_denial",

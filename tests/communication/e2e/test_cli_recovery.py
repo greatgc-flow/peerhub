@@ -216,6 +216,10 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
                 if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value == "status":
                     if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                         statuses.add(node.value.value)
+                # A read-only terminal reason becomes the public status (`status = reason`): each key is a status.
+                if isinstance(target, ast.Name) and target.id == "_READ_ONLY_WORKSPACE_ERRORS" and isinstance(node.value, ast.Dict):
+                    statuses.update(key.value for key in node.value.keys
+                                    if isinstance(key, ast.Constant) and isinstance(key.value, str))
         elif isinstance(node, ast.Raise):
             if isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name):
                 if node.exc.func.id and node.exc.func.id[0].isupper():
@@ -248,10 +252,14 @@ STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
     "fenced": "Bridge cycle fencing token conflict falls back to generic unexpected failure.",
     "idle": "Bridge loop idle tick without dispatch falls back to generic unexpected failure.",
     "paused": "Bridge loop pause state falls back to generic unexpected failure.",
+    "workspace_changed": "A read-only ask that changed its workspace falls back to generic unexpected failure.",
+    "workspace_check_unavailable": "A read-only ask whose workspace could not be verified falls back to generic unexpected failure.",
 }
 
 STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
+    # #1147: a read-only ag reply withheld after a BypassSandbox run (certainty TERMINAL).
+    "ag_sandbox_bypass": [({"certainty": "TERMINAL", "reason": "ag_sandbox_bypass"}, "ag_sandbox_bypass")],
     "denied_empty": [({}, "ask_denied_empty")],
     "denied_partial": [({}, "ask_denied_empty")],
     "uncertain": [

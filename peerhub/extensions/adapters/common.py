@@ -392,6 +392,11 @@ class ProviderSpec:
         """Prepare stored tool denials for a public receipt."""
         return items
 
+    def sandbox_bypass_check_state(self, version: str | None) -> dict[str, Any] | None:
+        """Whether this host's CLI version and files allow an after-ask sandbox-bypass check (None: no such check)."""
+        del version
+        return None
+
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),
         decided from the exited process alone; None when the output does not prove it (#536)."""

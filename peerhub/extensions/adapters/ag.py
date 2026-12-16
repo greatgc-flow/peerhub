@@ -14,7 +14,7 @@ from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
 from peerhub._model_config import config_home
-from peerhub.extensions.adapters import common
+from peerhub.extensions.adapters import ag_bypass, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.python_grant import shadowed_checks
@@ -631,6 +631,9 @@ class AgSpec(common.ProviderSpec):
     def normalize_denied_actions(self, items: list[object]) -> list[str]:
         return sanitize_denied_action_names(items)
 
+    def sandbox_bypass_check_state(self, version: str | None) -> dict[str, Any] | None:
+        return ag_bypass.detection_state(version)  # #1147: BypassSandbox detection (docs/permissions.md)
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
@@ -1063,14 +1066,39 @@ def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: b
         mode = "writable" if writable else "read-only"
         reason = ("user deny rule or unknown" if any(rule.fullmatch(command.strip()) for rule in patterns)
                   else f"outside the {mode} grant")
-        detail = common.provider_text(command, san, None)
-        detail = " ".join(detail.encode("utf-8", errors="replace").decode().splitlines()).strip()
-        detail = san.clean(detail)
-        if len(detail) > _COMMAND_DENIAL_CHARS:
-            detail = detail[:_COMMAND_DENIAL_CHARS - len(_TRUNCATED)] + _TRUNCATED
-        if detail:
+        if detail := command_excerpt(command, san):
             return f"{detail} ({reason})"
     return COMMAND_DENIAL_UNKNOWN
+
+
+def command_excerpt(command: str, san: Sanitizer) -> str:
+    """A provider command as one redacted, control-free line of at most 200 characters."""
+    detail = common.provider_text(command, san, None)
+    detail = " ".join(detail.encode("utf-8", errors="replace").decode().splitlines()).strip()
+    detail = san.clean(detail)
+    if len(detail) > _COMMAND_DENIAL_CHARS:
+        detail = detail[:_COMMAND_DENIAL_CHARS - len(_TRUNCATED)] + _TRUNCATED
+    return detail
+
+
+def run_command_steps(stdout: bytes) -> int:
+    """The number of distinct run_command tool steps in a captured stream (0 when it cannot be split)."""
+    try:
+        reason, events = _split_events(stdout.decode("utf-8"))
+    except UnicodeDecodeError:
+        return 0
+    if reason is not None:
+        return 0
+    steps: set[int] = set()
+    for event in events:
+        update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
+        if update is None or update.get("step_type") != "tool":
+            continue
+        index = update.get("step_index")
+        tool = _mapping(update.get("tool_info")) or {}
+        if type(index) is int and "run_command" in (update.get("tool_name"), tool.get("name")):
+            steps.add(index)
+    return len(steps)
 
 
 def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:
