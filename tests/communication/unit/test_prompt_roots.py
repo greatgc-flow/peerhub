@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,38 @@ def test_scanner_reads_full_spellings_and_compares_lexically_per_syntax() -> Non
 ])
 def test_scanner_keeps_spelling_and_root_syntax(text: str, roots: list[str], expected: list[str]) -> None:
     assert outside_root_paths(text, roots) == expected
+
+
+@pytest.mark.parametrize("via", ["workspace", "add-dir", "manifest"])
+def test_root_identity_follows_the_link_before_dotdot(via: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    local, deep = tmp_path / "local", tmp_path / "actual" / "deep"
+    local.mkdir()
+    deep.mkdir(parents=True)
+    try:
+        (local / "link").symlink_to(deep, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("symlink creation is not permitted")
+        import _winapi
+        _winapi.CreateJunction(str(deep), str(local / "link"))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+    root = str(local / "link" / "..")
+    # POSIX resolves `link/..` from the link's target; Windows collapses `..` before resolving, like the runtime does.
+    inside, outside = (local, tmp_path / "actual") if os.name == "nt" else (tmp_path / "actual", local)
+    prompt = f"Read {inside / 'report.md'} and {outside / 'report.md'}"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "no-global"))
+    db = ["--db", str(tmp_path / "s" / "core.db")]
+    if via == "manifest":
+        (tmp_path / "m.json").write_text(json.dumps({"tasks": [{"task_id": "a", "peer": "cx", "prompt": prompt,
+                                                                 "workspace": root}]}), encoding="utf-8")
+        assert main([*db, "batch", "run", str(tmp_path / "m.json"), "--batch-id", "m1", "--max-parallel", "1",
+                     "--dry-run", "--json"]) == 0
+        err = capsys.readouterr().err
+    else:
+        flags = ["-w", root] if via == "workspace" else ["--add-dir", root]
+        assert main([*db, "ask", "cx", prompt, *flags, "--dry-run", "--json"]) == 0
+        err = json.loads(capsys.readouterr().out)["stderr"]
+    assert "1 absolute path(s)" in err and str(outside / "report.md") in err and str(inside / "report.md") not in err
 
 
 def test_warning_is_bounded_escaped_and_names_the_next_action() -> None:

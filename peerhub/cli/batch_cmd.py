@@ -168,12 +168,13 @@ def run_batch(args: argparse.Namespace) -> int:
         consultation = args.manifest is None
         workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, traits_of=provider_traits, warnings=warnings,
                                           create_workspaces=consultation, chain=chain)
-        from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
+        from peerhub.cli.prompt_roots import outside_root_paths, outside_roots_warning
         action = ("inline the content" if consultation else
                   "set the manifest row's `workspace` field to a directory that holds them, or inline the content")
-        # caller-authored role and task text, before the generated tools advice is assembled; printed once validated
+        # caller-authored role and task text, before the generated tools advice is assembled, against the validator's
+        # resolved workspace; printed once validated
         outside_warnings = [f"task {task.task_id}: {warning}" for task in tasks if (warning := outside_roots_warning(
-            outside_root_paths("\n".join(filter(None, (task.role, task.prompt))), host_roots([task.workspace or Path.cwd()])),
+            outside_root_paths("\n".join(filter(None, (task.role, task.prompt))), [workspaces[task.task_id]]),
             scope="its workspace", action=action))]
         profiles: dict[str, str | None] = {}
         identities: dict[str, tuple[str, str]] = {}

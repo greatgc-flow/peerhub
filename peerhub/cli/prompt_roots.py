@@ -37,19 +37,25 @@ def _is_path(text: str) -> bool:
 
 
 def host_roots(roots: Iterable[str | Path]) -> list[str]:
-    """CLI roots made absolute by host rules, so `-w /work` on Windows names the current drive's `\\work`."""
-    return [os.path.abspath(root) for root in roots]
+    """CLI roots made absolute by host rules without collapsing `..`, so `-w /work` on Windows names the current
+    drive's `\\work` and a `link/..` root keeps the spelling its resolution needs."""
+    return [os.path.join(os.getcwd(), root) for root in roots]
 
 
 def _root_keys(roots: Iterable[str | Path]) -> set[tuple[str, str]]:
-    """Each root covers only paths of its own syntax; only a native root also covers its resolved alias."""
+    """Each root covers only paths of its own syntax. A native root is keyed by resolving its original spelling (`..`
+    after a link climbs from the link's target); its lexical spelling counts only when it resolves to the same place."""
     keys: set[tuple[str, str]] = set()
     for root in (str(root) for root in roots):
         module = _syntax(root)
-        if module is None:
-            root, module = os.path.abspath(root), os.path
-        native = module.__name__ == os.path.__name__
-        for form in (root, os.path.realpath(root)) if native else (root,):
+        if module is None or module.__name__ == os.path.__name__:
+            root, module = os.path.join(os.getcwd(), root), os.path
+            canonical = os.path.realpath(root)
+            lexical = os.path.normpath(root)
+            forms = (canonical, lexical) if os.path.realpath(lexical) == canonical else (canonical,)
+        else:
+            forms = (root,)
+        for form in forms:
             if _syntax(form) is module:
                 keys.add((module.__name__, module.normcase(module.normpath(form))))
     return keys
