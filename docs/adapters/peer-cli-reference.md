@@ -55,10 +55,13 @@ See [installation](../../README.md#what-each-peer-needs) and
 
 ## Upgrading provider CLIs
 
-Provider CLIs (npm `@openai/codex`, `@anthropic-ai/claude-code`, agy) are updated only by a gated step that
-runs `python -m tools.event_shape_probe --yes` first and keeps the previous version when it fails. A new version is
-accepted into the cli-surface baseline and the packaged observed version only after the probe passes for that family
-(see the [release workflow](../release-workflow.md#pre-release-review-checklist)). PeerHub's own self-update
+Policy: a provider CLI upgrade (npm `@openai/codex`, `@anthropic-ai/claude-code`, agy) should be accepted only after
+`python -m tools.event_shape_probe --yes` passes for that family on the new version, and the previous version should
+be kept when it fails. The probe only reports PASS or FAIL; it never installs, rolls back or blocks anything, and
+host-level installs are not gated yet (an owner decision tracked on #1154). Accepting a version into the cli-surface
+baseline and the packaged observed version is a manual checklist step (see the
+[release workflow](../release-workflow.md#pre-release-review-checklist)); nothing in `tools.cli_surface update`
+enforces it. PeerHub's own self-update
 suppression (R-cli-no-self-update, `check_for_update_on_startup=false` for cx) applies to PeerHub launches and does
 not stop host-level installs.
 

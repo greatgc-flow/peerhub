@@ -94,5 +94,6 @@ Review the diff and its `USED-BY` section, which points to matching flag and env
 adapter sources and packaged model defaults. Fix affected adapters, docs and profiles, then run
 `python -m tools.cli_surface update` and include the refreshed JSON under `docs/adapters/cli-surface/`.
 Run `update` for a new provider CLI version only after `python -m tools.event_shape_probe --yes --peer FAMILY` passes
-for that family on that version ([release workflow](../release-workflow.md#pre-release-review-checklist)).
+for that family on that version ([release workflow](../release-workflow.md#pre-release-review-checklist)). This is a
+manual checklist step; `update` does not enforce it.
 Use `update` on the provider host to create the initial baseline. Both checks exit 1 on drift and 2 if they cannot complete.

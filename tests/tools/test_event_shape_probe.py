@@ -1,5 +1,7 @@
 """Parsing and verdict logic of the event-shape probe, from canned ask JSON; nothing is launched."""
 import json
+import subprocess
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -70,13 +72,44 @@ def test_refuses_without_yes_and_in_ci():
     assert probe.refusal({}, True) is None
 
 
+def _no_launch(*_args, **_kwargs):
+    pytest.fail("a refused run must not launch a live ask")
+
+
 def test_main_refuses_without_yes(capsys, monkeypatch):
+    monkeypatch.setattr(probe, "probe_family", _no_launch)
     monkeypatch.delenv("CI", raising=False)
     assert probe.main([]) == 2
     assert "--yes" in capsys.readouterr().err
 
 
 def test_main_refuses_in_ci(capsys, monkeypatch):
+    monkeypatch.setattr(probe, "probe_family", _no_launch)
     monkeypatch.setenv("CI", "1")
     assert probe.main(["--yes"]) == 2
     assert "CI" in capsys.readouterr().err
+
+
+def test_failure_for_names_launch_exception_not_malformed_json():
+    assert probe.failure_for("<ask did not complete: TimeoutExpired>", subprocess.TimeoutExpired("x", 1), NONCES) \
+        == "ask_error=TimeoutExpired"
+    assert probe.failure_for("", FileNotFoundError(), NONCES) == "ask_error=FileNotFoundError"
+    assert probe.failure_for("", None, NONCES) == "ask_json_malformed"
+    assert probe.failure_for(_text(), None, NONCES) is None
+
+
+def test_sanitize_replaces_paths_in_every_form_and_masks_secrets(monkeypatch):
+    scratch = PureWindowsPath("C:/Temp/peerhub-shape-cx-ab12")
+    home = PureWindowsPath("C:/Users/Someone")
+    monkeypatch.setattr(probe.Path, "home", classmethod(lambda cls: home))
+    data = {
+        "raw": f"opened {scratch}\\ws\\a.txt and {home}\\.codex",
+        "slash": "opened c:/temp/peerhub-shape-cx-ab12/ws/a.txt and C:/USERS/someone/.codex",
+        "note": "header Bearer abcdef123456 end",
+    }
+    out = json.dumps(probe.sanitize(data, scratch))
+    for leak in ("peerhub-shape-cx-ab12", "Someone", "someone", "abcdef123456"):
+        assert leak not in out
+    # backslash form (JSON-escaped on dump) and forward-slash form, for each path
+    assert out.count("<SCRATCH>") == 2 and out.count("<HOME>") == 2
+    assert "***MASKED***" in out

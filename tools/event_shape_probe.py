@@ -65,6 +65,13 @@ def verdict_from_text(text: str, nonces: Sequence[str]) -> str | None:
         return str(exc)
 
 
+def failure_for(text: str | None, exc: BaseException | None, nonces: Sequence[str]) -> str | None:
+    """The failing check for one launch: a launch exception names its class, otherwise the ask JSON decides."""
+    if exc is not None:
+        return f"ask_error={type(exc).__name__}"
+    return verdict_from_text(text or "", nonces)
+
+
 def verdict_line(peer: str, installed: str | None, tested: str | None, failure: str | None) -> str:
     return f"{peer} {installed or 'UNKNOWN'} (tested {tested or 'UNKNOWN'}): " + ("PASS" if failure is None else f"FAIL {failure}")
 
@@ -90,8 +97,9 @@ def sanitize(data: Any, scratch: Path) -> Any:
     """Mask secrets and replace the scratch and home paths in a JSON-compatible value."""
     text = json.dumps(mask_secrets(data), ensure_ascii=False)
     for raw, label in ((str(scratch), "<SCRATCH>"), (str(Path.home()), "<HOME>")):
-        for form in {raw, raw.replace("\\", "\\\\"), raw.replace("\\", "/")}:
-            text = text.replace(form, label)
+        # longest form first: the JSON-escaped form contains the raw form's separators
+        for form in sorted({raw, raw.replace("\\", "\\\\"), raw.replace("\\", "/")}, key=len, reverse=True):
+            text = re.sub(re.escape(form), lambda _: label, text, flags=re.I)
     return json.loads(text)
 
 
@@ -127,14 +135,15 @@ def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
         stream, request = f"shape-{peer}-{token}", f"shape-req-{token}"
         tested = packaged_defaults_meta()["observed_versions"].get(peer)
         installed = installed_versions(workspace, db).get(peer)
+        error: BaseException | None = None
         try:
             done = _peerhub("--db", str(db), "ask", peer, "-w", str(workspace), "--fresh", "--stream", stream,
                             "--request-id", request, "--json", "--class", "lookup",
                             "--query-file", str(scratch / "query.md"), cwd=scratch)
             text = done.stdout
         except (OSError, subprocess.SubprocessError) as exc:
-            text = f"<ask did not complete: {type(exc).__name__}>"
-        failure = verdict_from_text(text, nonces)
+            error, text = exc, f"<ask did not complete: {type(exc).__name__}>"
+        failure = failure_for(text, error, nonces)
         if failure and evidence is not None:
             _save_evidence(peer, text, stream, db, scratch, evidence)
         return {"peer": peer, "installed": installed, "tested": tested, "failure": failure}
