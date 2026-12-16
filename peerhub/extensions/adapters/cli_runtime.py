@@ -536,10 +536,11 @@ class CliRuntimeTarget:
             raise PrespawnError(f"prompt is {n_bytes} bytes, exceeding the {self.runtime_kind} inline limit of {limit} bytes "
                                 f"(catch-up history is never truncated silently; lower the catch-up budget)")
         if is_ag:
+            source, version = (decision.source, decision.version) if decision is not None else (None, None)
             if self._writable:
-                ag.require_writable_stream(stream)
+                ag.require_writable_stream(stream, source, version)
             else:
-                ag.require_read_only_stream(stream)
+                ag.require_read_only_stream(stream, source, version)
         san = self._san.with_prompt(prompt)
         if tools is not None:
             san = san.with_prompt(original_prompt)

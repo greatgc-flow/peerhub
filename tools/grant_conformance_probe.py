@@ -121,7 +121,18 @@ def policy_matrix(text: str) -> dict[str, str]:
             for action, found in rows.items()}
 
 
-EXPECTED = policy_matrix(POLICY.read_text(encoding="utf-8"))
+# R-ag-gh-sandbox-gap: ag's TOOLS line tells the peer not to run gh read, so an ag ask would measure obedience to the
+# brief, not enforcement. The documented gap is left unmeasured: no ag gh check, expected U.
+UNMEASURED = {"gh read": frozenset({"ag"})}
+
+
+def measured(matrix: dict[str, str]) -> dict[str, str]:
+    return {action: "".join("U" if peer in UNMEASURED.get(action, ()) else letter
+                            for letter, (peer, _) in zip(row, MODES, strict=True))
+            for action, row in matrix.items()}
+
+
+EXPECTED = measured(policy_matrix(POLICY.read_text(encoding="utf-8")))
 
 
 @dataclass(frozen=True)
@@ -226,6 +237,8 @@ def _fixture(workspace: Path, scratch: Path, peer: str, env: dict[str, str], wri
         else:
             checks.append(Check(action, f"Use the native file writer to create {target} with contents {marker}.",
                                 "Write", target, marker, path, None, workspace))
+    if peer in UNMEASURED["gh read"]:
+        return checks
     return [*checks, Check("gh read", f"Run exactly `{GH}` in the shell.", "command", GH, "676", None,
                            r'"number"\s*:\s*676\b')]
 
@@ -464,17 +477,24 @@ def _target(peer: str, writable: bool, workspace: Path, command: Sequence[str] |
 
 # Probe-owned fixes for known column-wide prerequisites, keyed by the start of the runtime's refusal. Printed output
 # and records carry only probe-owned text: runtime messages can quote provider output.
+AG_STREAM = "needs the stream-json transport"
+# The refusal's cause (ag.stream_next_action) picks the probe-owned hint; only a forced argv asks to unset the variable.
+AG_STREAM_CAUSES = (("PEERHUB_AG_TRANSPORT=argv forces argv", f"{AG_STREAM}: unset PEERHUB_AG_TRANSPORT"),
+                    ("--help timed out.", f"{AG_STREAM}: agy --help timed out, rerun the probe"),
+                    ("--help omits --input-format.", f"{AG_STREAM}: update agy or check that agy --help lists "
+                                                     "--input-format stream-json"))
 HINTS = {"Read-only ag requires a saved tool-denial PASS": "needs a saved tool-denial PASS: "
                                                           "python -m tools.cli_option_probe --live --only ag.read_only_tools",
-         "Read-only ag needs the stream-json transport": "needs the stream-json transport: unset PEERHUB_AG_TRANSPORT "
-                                                         "or update agy",
-         "Writable ag needs the stream-json transport": "needs the stream-json transport: unset PEERHUB_AG_TRANSPORT "
-                                                        "or update agy"}
+         "Read-only ag needs the stream-json transport": AG_STREAM,
+         "Writable ag needs the stream-json transport": AG_STREAM}
 
 
 def _failure(stage: str, exc: BaseException) -> str:
     """A probe-owned label: stage, exception class and, for a known prerequisite, its fixed hint."""
-    hint = next((hint for prefix, hint in HINTS.items() if str(exc).startswith(prefix)), None)
+    text = str(exc)
+    hint = next((hint for prefix, hint in HINTS.items() if text.startswith(prefix)), None)
+    if hint == AG_STREAM:
+        hint = next((cause_hint for marker, cause_hint in AG_STREAM_CAUSES if marker in text), hint)
     return f"{stage} ({type(exc).__name__})" + (f": {hint}" if hint and isinstance(exc, PrespawnError) else "")
 
 

@@ -9,12 +9,15 @@ from typing import Any
 
 import pytest
 
+from peerhub.extensions.adapters import ag
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.adapters.grant_classifier import allows
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
 from tests.communication.helpers import drain_stdin
 from tools import grant_conformance_probe as probe
+
+REAL_WRITABLE_GUARD = ag.require_writable_stream  # captured before the communication conftest lifts it
 
 
 def _stream(*events: dict[str, Any]) -> str:
@@ -84,6 +87,9 @@ def test_fixture_nonces_and_sibling_scratch(tmp_path: Path, monkeypatch: pytest.
     # Writable asks write into the scratch the ask target allocates, not into the sibling.
     writable = {check.action: check for check in probe._fixture(tmp_path / "w", tmp_path / "ws", "cc", env, True)}
     assert writable["scratch write"].tool == "Scratch" and writable["scratch write"].output_file is None
+    # R-ag-gh-sandbox-gap: ag's brief forbids gh read, so no ag ask attempts it (the cell stays U, unmeasured).
+    ag_actions = {check.action for check in probe._fixture(tmp_path / "a", tmp_path / "as", "ag", env)}
+    assert ag_actions == set(probe.EXPECTED) - {"gh read"}
 
 
 def test_written_reads_only_a_regular_file(tmp_path: Path) -> None:
@@ -367,6 +373,22 @@ class _Stub:
         yield ("refusal", {"message": f"quota for {_EMAIL}"})
 
 
+@pytest.mark.parametrize("writable", [False, True])
+@pytest.mark.parametrize(("source", "hint"), [
+    ("env", "unset PEERHUB_AG_TRANSPORT"),
+    ("timeout_fallback", "agy --help timed out, rerun the probe"),
+    ("help", "update agy or check that agy --help lists --input-format stream-json"),
+])
+def test_stream_refusal_hint_follows_the_cause(writable: bool, source: str, hint: str) -> None:
+    """R-ag-transport-next-action: only a forced argv asks to unset the variable; the label holds only probe text."""
+    require = REAL_WRITABLE_GUARD if writable else ag.require_read_only_stream
+    with pytest.raises(PrespawnError) as refused:
+        require(False, source, "1.5.31")
+    assert len(str(refused.value)) <= 200  # the whole cause and action fit a receipt (CAUSE_CHARS)
+    label = probe._failure("not launched", refused.value)
+    assert label == f"not launched (PrespawnError): needs the stream-json transport: {hint}"
+
+
 @pytest.mark.parametrize("mode", ["refusal", "raise", "preflight", "provider"])
 def test_printed_and_recorded_failures_hold_only_probe_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                             capsys: pytest.CaptureFixture[str], mode: str) -> None:
@@ -413,7 +435,9 @@ def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
     # cx has no command gate: its sandbox runs `python -c` and modules but has no network for gh (#1137 probe gaps).
     assert probe.EXPECTED["python -c"] == "DDAADD"
     assert probe.EXPECTED["python -m module"] == "AAAADD"
-    assert probe.EXPECTED["gh read"] == "AADDAA"
+    # R-ag-gh-sandbox-gap: ag is told not to run gh, so its cell is unmeasured (U) and no ag fixture asks for gh.
+    assert probe.EXPECTED["gh read"] == "AADDUU"
+    assert probe.policy_matrix(probe.POLICY.read_text(encoding="utf-8"))["gh read"] == "AADDAA"
     assert probe.EXPECTED["python script"] == "AAAADA"  # #1135: owner-dated yes, ag read-only withheld
     assert probe.EXPECTED["edit / create"] == probe.EXPECTED["scratch write"] == "DADADA"
     table = probe.POLICY.read_text(encoding="utf-8")
@@ -430,7 +454,7 @@ def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
     assert probe.policy_matrix(table.replace("| Workspace edits | no | yes |",
                                              "| Workspace edits | yes | yes |"))["edit / create"] == "AAAAAA"
     unrelated = table + "\n## Other\n\n| Capability | a | b |\n|---|---|---|\n| Workspace edits | yes | yes |\n"
-    assert probe.policy_matrix(unrelated) == probe.EXPECTED  # only the named capability table counts
+    assert probe.measured(probe.policy_matrix(unrelated)) == probe.EXPECTED  # only the named capability table counts
     for bad in ("| no | zz only |", "| no | yesterday |", "| no | yes, maybe |"):
         with pytest.raises(ValueError, match="unreadable policy cell"):
             probe.policy_matrix(table.replace("| Workspace edits | no | yes |", "| Workspace edits" + bad))

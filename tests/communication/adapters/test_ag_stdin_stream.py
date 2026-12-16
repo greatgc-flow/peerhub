@@ -232,7 +232,7 @@ def test_05_fixture_mutations_fail_closed(kit, bridge_h, name):
     ({"FAKE_HELP_STREAM": "0"}, "argv", "help", "9.8.7"),
     ({"FAKE_HELP_EXIT": "3"}, "undetermined", "help", "9.8.7"),
     ({"FAKE_PROBE_HANG": "--help"}, "argv", "timeout_fallback", "9.8.7"),
-    ({"FAKE_PROBE_HANG": "--version"}, "argv", "timeout_fallback", None),
+    ({"FAKE_PROBE_HANG": "--version"}, "stream", "help", None),  # R-ag-transport-version-timeout
     ({"FAKE_VERSION": "no version here"}, "undetermined", "help", None),
 ], ids=["help-flag", "help-no-flag", "help-exit-3", "help-hang", "version-hang", "no-version"])
 def test_06_detection_matrix(kit, monkeypatch, env, expected, source, version):
@@ -364,6 +364,47 @@ def test_06a_warm_detection_skips_the_load_sample(monkeypatch, tmp_path):
     assert probes.calls == ["--version", "--help"]
 
 
+AGY_1_5_31_HELP = (Path(__file__).resolve().parents[1] / "fixtures" / "agy-1.5.31-help.txt").read_bytes()
+
+
+def _cached_detection(monkeypatch, tmp_path, probes: Probes):
+    binary = tmp_path / "agy.exe"
+    binary.write_bytes(b"agy build")
+    monkeypatch.setattr(common, "probe_cli", probes)
+    args = ([str(binary)], {"PEERHUB_CONFIG_HOME": str(tmp_path / "cache")}, str(tmp_path))
+    return lambda: ag_transport._detect_ag_transport(*args)
+
+
+def test_06c_recorded_agy_1_5_31_help_selects_stream(monkeypatch, tmp_path):
+    """Host capture (lead, 2026-12-16): agy 1.5.31 `--version` prints `1.5.31` and `--help` lists stream-json input."""
+    probes = Probes()
+    probes.version, probes.help = b"1.5.31\n", AGY_1_5_31_HELP
+    detect = _cached_detection(monkeypatch, tmp_path, probes)
+    assert detect() == ag_transport.AgTransport("stream", "help", "1.5.31")
+    assert probes.calls == ["--version", "--help"]
+
+
+def test_06c_version_timeout_with_good_help_selects_stream(monkeypatch, tmp_path):
+    """R-ag-transport-version-timeout: the cached version-timeout backoff never turns into an argv answer."""
+    probes = Probes(fail=("--version", "timed_out"))
+    probes.help = AGY_1_5_31_HELP
+    detect = _cached_detection(monkeypatch, tmp_path, probes)
+    assert detect() == detect() == ag_transport.AgTransport("stream", "help", None)
+    assert probes.calls == ["--version", "--help"]  # the backoff skips --version; the stream answer is cached
+
+
+def test_06c_help_timeout_fallback_is_not_cached(monkeypatch, tmp_path):
+    """A help timeout gives argv for this ask only: the next detection probes --help again and finds stream."""
+    probes = Probes(fail=("--help", "timed_out"))
+    probes.version, probes.help = b"1.5.31\n", AGY_1_5_31_HELP
+    detect = _cached_detection(monkeypatch, tmp_path, probes)
+    assert detect() == ag_transport.AgTransport("argv", "timeout_fallback", "1.5.31")
+    assert probes.calls == ["--version", "--help", "--help"]  # one retry
+    probes.fail = None
+    assert detect() == ag_transport.AgTransport("stream", "help", "1.5.31")
+    assert probes.calls[3:] == ["--help"]
+
+
 def test_cache_checks_the_launcher_target(monkeypatch):
     from contextlib import nullcontext
     from io import BytesIO
@@ -492,8 +533,9 @@ def test_07a_env_argv_forces_argv_without_probe(kit):
                                            "ag_cli_version": None}
     with pytest.raises(PrespawnError, match="inline limit"):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
-    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review"):
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review") as refused:
         _drain(target, "short prompt")
+    assert str(refused.value).endswith("PEERHUB_AG_TRANSPORT=argv forces argv: unset it.")
     assert kit.launches == 0 and kit.probes == []
 
 
@@ -505,9 +547,38 @@ def test_07d_writable_discovery_timeout_fallback_refuses_before_spawn(kit, monke
     target = kit.target(env={"FAKE_PROBE_HANG": "--help"})
     assert target.execution_metadata() == {"launch_options": [], "ag_transport": "argv",
                                            "ag_transport_source": "timeout_fallback", "ag_cli_version": "9.8.7"}
-    with pytest.raises(PrespawnError, match="Writable ag needs the stream-json transport to verify toolPermission=request-review"):
+    with pytest.raises(PrespawnError, match="Writable ag needs the stream-json transport to verify toolPermission=request-review") as refused:
         _drain(target, "hello")
+    assert str(refused.value).endswith("agy 9.8.7 --help timed out. Retry the ask.")
+    assert "PEERHUB_AG_TRANSPORT" not in str(refused.value)  # the variable is unset: no misleading next action
     assert kit.launches == 0
+
+
+def test_07e_help_without_stream_input_names_the_version_and_the_check(kit):
+    """R-ag-transport-next-action: an agy whose --help omits --input-format is refused with its version and the check
+    to run, not the PEERHUB_AG_TRANSPORT hint."""
+    target = kit.target(stream=False)
+    assert target.execution_metadata()["ag_transport_source"] == "help"
+    with pytest.raises(PrespawnError, match="stream-json transport to verify toolPermission=request-review") as refused:
+        _drain(target, "hello")
+    message = str(refused.value)
+    assert message.endswith("agy 9.8.7 --help omits --input-format. Update agy, or report its --help if it shows "
+                            "stream-json input.")
+    assert "PEERHUB_AG_TRANSPORT" not in message
+    assert kit.launches == 0
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_ag_child_env_inherits_but_never_adds_gh_tokens(monkeypatch, tmp_path, writable):
+    """R-ag-gh-sandbox-gap: PeerHub adds no gh credential or config root; a caller-exported token passes unchanged."""
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    child = CliRuntimeTarget("ag", tmp_path, writable=writable, command=[PY])._child_env or {}
+    assert not {name.upper() for name in child} & {"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"}
+    monkeypatch.setenv("GH_TOKEN", "synthetic-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-github-token")
+    child = CliRuntimeTarget("ag", tmp_path, writable=writable, command=[PY])._child_env or {}
+    assert (child.get("GH_TOKEN"), child.get("GITHUB_TOKEN")) == ("synthetic-gh-token", "synthetic-github-token")
 
 
 @pytest.mark.parametrize("value", ["stream", "ARGV", " x"])

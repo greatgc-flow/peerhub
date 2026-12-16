@@ -228,9 +228,16 @@ _GH_ARG = (r"[0-9]+|-c|--comments|--log|--log-failed|--name-only|--patch|--requi
 _GH_READ_FORMS = ("gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
                   "gh run view", "gh run list")
 _GH_READ_RULE = rf"gh ((issue|pr|run) (view|list)|pr (diff|checks))( +({_GH_ARG}))* *"
+# R-ag-gh-sandbox-gap: the rules allow gh read, but with --sandbox (the ag.sandbox_* launch options) gh could not open
+# its own config file ("failed to load config: open ...: Access is denied", grant conformance probe #1137). PeerHub
+# supplies no gh config root or credential for it; adding the config directory as a root would also expose it to the
+# file tools. The brief tells the peer in both modes, since it cannot see whether the sandbox is on.
+_GH_SANDBOX_GAP = (f"Do not run {', '.join(_GH_READ_FORMS)}: with --sandbox, agy denies gh its config file and they "
+                   "fail. Report the GitHub data as unavailable.")
+# The brief's list omits the gh read forms (_GH_SANDBOX_GAP) although the rules keep them.
 _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
                        *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND,
-                       *_GH_READ_FORMS, _PYTEST_COMMAND)
+                       _PYTEST_COMMAND)
 _GIT_RULE = _git_rule()
 _COMMON_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
@@ -463,18 +470,29 @@ def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], resu
                             "Run python -m tools.cli_option_probe --live --only ag.read_only_tools.")
 
 
-def require_read_only_stream(stream: bool) -> None:
+def stream_next_action(source: str | None, version: str | None) -> str:
+    """R-ag-transport-next-action: why the ask got argv and what to do, from the transport decision's source."""
+    shown = f"agy {version}" if version else "agy"
+    if source == "env":
+        return "PEERHUB_AG_TRANSPORT=argv forces argv: unset it."
+    if source == "timeout_fallback":  # only `--help` decides (R-ag-transport-version-timeout)
+        return f"{shown} --help timed out. Retry the ask."
+    # Kept short: a receipt shows at most CAUSE_CHARS (200) of the refusal.
+    return f"{shown} --help omits --input-format. Update agy, or report its --help if it shows stream-json input."
+
+
+def require_read_only_stream(stream: bool, source: str | None = None, version: str | None = None) -> None:
     """Only the stream's `init` event shows the resolved toolPermission, so read-only asks refuse argv (#1043)."""
     if not stream:
         raise PrespawnError(f"Read-only ag needs the stream-json transport to verify toolPermission="
-                            f"{READ_ONLY_TOOL_PERMISSION}. Unset PEERHUB_AG_TRANSPORT or update agy.")
+                            f"{READ_ONLY_TOOL_PERMISSION}. {stream_next_action(source, version)}")
 
 
-def require_writable_stream(stream: bool) -> None:
+def require_writable_stream(stream: bool, source: str | None = None, version: str | None = None) -> None:
     """Only the stream's `init` event shows the resolved toolPermission, so writable asks refuse argv (#1048)."""
     if not stream:
         raise PrespawnError(f"Writable ag needs the stream-json transport to verify toolPermission="
-                            f"{READ_ONLY_TOOL_PERMISSION}. Unset PEERHUB_AG_TRANSPORT or update agy.")
+                            f"{READ_ONLY_TOOL_PERMISSION}. {stream_next_action(source, version)}")
 
 
 def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callable[..., None]) -> None:
@@ -564,7 +582,8 @@ class AgSpec(common.ProviderSpec):
             "git log takes one --format=NAME or --format=%X (such as %H) and --date=NAME. "
             "No * or ? in git arguments, no git -C. End every rg with the path . and give no other path: "
             "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
-            "List files with rg --files -g GLOB ."
+            "List files with rg --files -g GLOB .\n"
+            f"{_GH_SANDBOX_GAP}"
         )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:

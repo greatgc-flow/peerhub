@@ -62,7 +62,7 @@ Enforcement and known gaps by peer (details in the sections below):
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off by default; no command gate | Default configuration: no network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
-| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
@@ -287,7 +287,18 @@ Both ag modes pass one `--settings` payload with anchored `command(regex:...)` a
 `rg`, `git status|diff|log|show|ls-files`, `python -I -B -m pytest` and `gh` read: `gh issue|pr|run view|list` and
 `gh pr diff|checks` (#676). `gh` takes only a number, `--comments`, `--log`, `--log-failed`, `--name-only`, `--patch`,
 `--required`, `--no-color`, `-c`, `--repo|-R OWNER/NAME`, `--state|-s`, `--limit|-L N` and `--json FIELD` (a quoted
-comma list of field names is allowed). Read-only pytest takes only the common closed option set above; writable
+comma list of field names is allowed).
+Known gap ([#676](https://github.com/greatgc-flow/peerhub/issues/676)): the rules allow `gh` read, but with agy's
+`--sandbox` (the `ag.sandbox_read_only` and `ag.sandbox_writable` launch options) it failed in both modes. The sandbox
+denied gh its own config file (`failed to load config: open ...: Access is denied`), as the grant conformance probe
+recorded ([#1137](https://github.com/greatgc-flow/peerhub/pull/1137)). Without `--sandbox` this was not measured.
+PeerHub supplies no gh config root or credential for this. Adding the config directory as a root would expose it to
+agy's file tools, and to its writer in writable asks. The peer inherits the caller's environment, so a `GH_TOKEN` or
+`GITHUB_TOKEN` the caller exported reaches it. The ag TOOLS line leaves the `gh` read forms out of its list and, in
+both modes, tells the peer not to run them, because the peer cannot tell whether the sandbox is on. The conformance
+probe therefore leaves the ag `gh` read cell unmeasured (expected U). Give an ag peer the issue or PR text in its brief
+instead.
+Read-only pytest takes only the common closed option set above; writable
 pytest keeps the check-argument grammar below. `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside
 the grant. A Git path and the path part of a pytest or pyright argument (before a
 `::` node ID, or an option value after `=`) may not end in a Windows device name such as `CON`, `nul.txt` or

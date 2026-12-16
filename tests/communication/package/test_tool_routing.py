@@ -18,9 +18,12 @@ ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
 AG_READ_COMMANDS = (
     "rg, git status, git log, git ls-files, git diff --no-ext-diff --no-textconv, "
-    "git show --no-ext-diff --no-textconv, gh --version, gh issue view, gh issue list, gh pr view, gh pr list, "
-    "gh pr diff, gh pr checks, gh run view, gh run list, python -I -B -m pytest"
+    "git show --no-ext-diff --no-textconv, gh --version, python -I -B -m pytest"
 )
+# R-ag-gh-sandbox-gap: gh read is in the rules but fails under agy's sandbox, so the brief tells the peer to skip it.
+AG_GH_GAP = ("Do not run gh issue view, gh issue list, gh pr view, gh pr list, gh pr diff, gh pr checks, gh run view, "
+             "gh run list: with --sandbox, agy denies gh its config file and they fail. "
+             "Report the GitHub data as unavailable.")
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
     "No pipes, chaining, redirection, cd, cat, or ls. "
@@ -63,7 +66,7 @@ def test_ag_brief_literal(writable, mode, commands):
              "git log takes one --format=NAME or --format=%X (such as %H) and --date=NAME. "
              "No * or ? in git arguments, no git -C. End every rg with the path . and give no other path: "
              "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
-             "List files with rg --files -g GLOB .")
+             f"List files with rg --files -g GLOB .\n{AG_GH_GAP}")
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief
