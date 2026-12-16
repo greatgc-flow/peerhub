@@ -296,8 +296,8 @@ A probe on 2026-12-16 (agy read-only ask settings with `--sandbox`) gave gh an e
 and a caller `GH_TOKEN`. The config denial went away, but the sandboxed run then failed with `error connecting to
 api.github.com`: the sandbox also blocks gh's network. The command succeeded only when the model reran it with
 agy's `run_command` parameter `BypassSandbox` set, which agy ran outside the sandbox without approval
-([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). A granted command can take that route; an ungranted
-one (`whoami`) was still refused, so the allow rules stay the boundary. That setup therefore does not give ag a
+([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). The granted `gh` command took that route; an
+ungranted one (`whoami`) was still refused, so the allow rules stay the boundary. That setup therefore does not give ag a
 sandboxed `gh` read, and PeerHub does not wire it. Never put a token in a brief or a file; give ag the issue or PR text
 instead.
 PeerHub supplies no gh config root or credential for this. Adding the config directory as a root would expose it to

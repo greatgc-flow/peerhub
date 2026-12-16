@@ -88,6 +88,7 @@ CC_DENIED = (
     # git -C, unguarded diff and show, and E2: format and date words only once and only on log and guarded show
     "git -C docs status", "git diff", "git diff --stat", "git show --stat HEAD", "git diff -- --stat", "git log -p",
     "git diff --stat --no-ext-diff --no-textconv", "git show --no-ext-diff --stat HEAD",  # guard first, both flags
+    "git diff --no-ext-diff --stat --no-textconv", "git show --no-ext-diff --stat --no-textconv HEAD",
     "git log --format=oneline --format=short", "git log --pretty=short --format=oneline", "git log --date=iso --date=short",
     "git show --no-ext-diff --no-textconv --format=short --pretty=raw HEAD", "git status --format=short",
     "git ls-files --date=iso", "git diff --no-ext-diff --no-textconv --format=short", "git grep --format=short x",
@@ -172,6 +173,7 @@ AG_DENIED = (
     "git diff", "git show HEAD", "git diff --stat", "git show --stat HEAD", "git diff -- --stat",
     "git show -- --name-only", "git show --stat HEAD:sample.txt",
     "git diff --stat --no-ext-diff --no-textconv", "git show --no-ext-diff --stat HEAD",  # guard first, both flags
+    "git diff --no-ext-diff --stat --no-textconv", "git show --no-ext-diff --stat --no-textconv HEAD",
     # quoting: substitution, smart quotes, cmd variables
     'rg -n "$(whoami)" .', 'rg -n "`whoami`" .', "rg -n “B2” .", 'rg -n "%PATH%" .', "rg -n %PATH% .",
     # E4: a lone `%` only in a log or show placeholder
