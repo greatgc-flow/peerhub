@@ -156,6 +156,10 @@ Use the release SHA and the run ID and attempt shown by the flow to inspect
 
 - **Pending main push.** Let the flow wait. If its wait expires, resume on
   the pinned SHA once the run completes.
+- **Cancelled main push.** Release-prep runs are in their own concurrency group
+  and are not cancelled by later pushes; if one is cancelled anyway (for example
+  after an edited merge title), rerun it with `gh run rerun RUN_ID` and resume
+  the flow on the pinned SHA.
 - **Missing or failed main push.** If absent after discovery retries, check that
   the push workflow ran for the pinned SHA. If failed, inspect the failed jobs
   and rerun after resolving the failure. If the fix changes the tree, prepare

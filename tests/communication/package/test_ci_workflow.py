@@ -14,7 +14,7 @@ import yaml
 from tests.communication.diag import test_diag_monitor_read_model, test_monitor_activity
 from tests.communication.harness.pkg_env import add_required_release_cases
 from tests.conftest import pytest_collection_modifyitems
-from tools import ci_platform, release_ci
+from tools import ci_platform, release_ci, release_flow
 from tools.release_evidence import VERSION_FILE
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
@@ -145,10 +145,34 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     aggregate_env = next(step["env"] for step in jobs["ci-pass"]["steps"] if step.get("name") == "Verify required CI lanes")
     assert "pytest-oracle-compat" in aggregate_run and "PYTEST_ORACLE_RESULT" in aggregate_env
     assert 'test "$PLAN_RESULT" = success' in aggregate_run and aggregate_env["PLAN_RESULT"] == "${{ needs.plan.result }}"
-    assert "github.run_id" in wf["concurrency"]["group"]
-    assert wf["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    concurrency = wf["concurrency"]
+    group = concurrency["group"]
+    assert "github.event.pull_request.number" in group
+    assert "pr-" in group
+    assert "'main-push'" in group
+    assert "github.run_id" in group
+    assert f"startsWith(github.event.head_commit.message, '{release_flow.PREPARE_TITLE_PREFIX}')" in group
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"
+    )
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8").lower()
     assert "-m live" not in text and "tools.live_gate" not in text
+
+
+def test_ci_concurrency_isolates_release_prep_pushes_from_main_cancellation():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    concurrency = wf["concurrency"]
+    group = concurrency["group"]
+    prep_guard = f"!startsWith(github.event.head_commit.message, '{release_flow.PREPARE_TITLE_PREFIX}')"
+    pr_branch = "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
+    main_branch = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && {prep_guard} && 'main-push')"
+    assert group == f"ci-${{{{ github.workflow }}}}-${{{{ {pr_branch} || {main_branch} || github.run_id }}}}"
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"
+    )
+    # Branch order ensures PRs stay per-PR, ordinary main pushes share main-push, and
+    # release-prep pushes / schedule / workflow_dispatch fall through to unique github.run_id.
+    assert group.index(pr_branch) < group.index(main_branch) < group.index("github.run_id")
 
 
 def test_windows_suite_routes_prose_to_doc_tests_and_code_to_full_suite(monkeypatch):

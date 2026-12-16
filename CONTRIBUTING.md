@@ -49,6 +49,9 @@ Other prose-only main pushes run the full checks. CI discovers the documentation
 files with `python -m tools.ci_platform doc-tests` by scanning for Markdown
 references or references to the repository docs directory. Changes under
 `docs/model-profiles/` and to `docs/lessons.md` run the full suite.
+A newer push to `main` cancels an in-progress or queued `main` run, except a
+release-preparation commit (`chore(release): prepare vX.Y.Z`), whose exact-SHA
+run the release flow waits on; each PR keeps only its newest run.
 The [platform support decision](docs/design/windows-python-support.md)
 records the temporary scope and restoration criteria.
 

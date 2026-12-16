@@ -19,9 +19,12 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded PR runs and ordinary main pushes, while isolating release-prep
+# main pushes (titled by tools.release_flow.PREPARE_TITLE_PREFIX) in their own
+# run_id group so later pushes never cancel the exact-SHA run release_flow waits on.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: "ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore(release): prepare ') && 'main-push') || github.run_id }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   plan:
