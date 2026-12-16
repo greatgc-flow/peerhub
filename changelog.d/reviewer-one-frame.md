@@ -1,0 +1,1 @@
+- Reviewer role doc: a review reply is exactly one frame, never wrapped or nested in another frame, with no blank lines inside it; drops the misleading "transport envelope" sentence.
