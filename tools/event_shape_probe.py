@@ -8,6 +8,7 @@ result and stored records are saved as a fixture candidate.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,11 +22,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from peerhub.extensions.adapters import registry
+from peerhub.extensions.adapters.common import launch_environment, run_version_probe
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.mcp import mask_secrets
 
 FAMILIES = ("cc", "cx", "ag")
 TIMEOUT_S = 600
+VERSION_TIMEOUT_S = 30
 OK_STATUSES = frozenset({"delivered", "ok"})
 PROMPT = ("Use your file-reading tool to read the two files {first} and {second} in the current directory. "
           "Reply with only a two-row markdown table with columns file and nonce, one row per file, "
@@ -72,16 +76,27 @@ def failure_for(text: str | None, exc: BaseException | None, nonces: Sequence[st
     return verdict_from_text(text or "", nonces)
 
 
-def verdict_line(peer: str, installed: str | None, tested: str | None, failure: str | None) -> str:
-    return f"{peer} {installed or 'UNKNOWN'} (tested {tested or 'UNKNOWN'}): " + ("PASS" if failure is None else f"FAIL {failure}")
+def row_failure(row: Mapping[str, Any]) -> str | None:
+    """A row passes only with a known version: a PASS is never reported next to UNKNOWN."""
+    return row["failure"] or (None if row.get("installed") else "version_unknown")
+
+
+def verdict_line(peer: str, installed: str | None, tested: str | None, failure: str | None,
+                 executable: str | None = None) -> str:
+    failure = failure or (None if installed else "version_unknown")
+    where = f"; executable {executable}" if executable else ""
+    return (f"{peer} {installed or 'UNKNOWN'} (tested {tested or 'UNKNOWN'}{where}): "
+            + ("PASS" if failure is None else f"FAIL {failure}"))
 
 
 def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    return {"result": "PASS" if rows and all(row["failure"] is None for row in rows) else "FAIL", "families": list(rows)}
+    return {"result": "PASS" if rows and all(row_failure(row) is None for row in rows) else "FAIL",
+            "families": list(rows)}
 
 
 def render(summary: Mapping[str, Any]) -> str:
-    lines = [verdict_line(r["peer"], r["installed"], r["tested"], r["failure"]) for r in summary["families"]]
+    lines = [verdict_line(r["peer"], r["installed"], r["tested"], r["failure"], r.get("executable"))
+             for r in summary["families"]]
     return "\n".join([*lines, f"RESULT: {summary['result']}"])
 
 
@@ -94,13 +109,25 @@ def refusal(env: Mapping[str, str], yes: bool) -> str | None:
 
 
 def binary_override(peer: str, env: Mapping[str, str]) -> str | None:
-    """The first set variable that would make `profile check` report a different executable than the ask runs.
+    """The first set variable that points some PeerHub lookup at a different executable than the ask resolves.
 
-    The version line comes from quota_probes.common._real_binary, which honors these overrides; the ask resolves
-    from PATH. With either set, a PASS could be attributed to the wrong executable, so the family is refused.
+    The probe reads its identity from the adapter's PATH lookup (registry.resolve_binary), the same one the ask
+    uses; quota probes and `profile check` honor these overrides instead. A set override means the operator expects
+    another executable, so the family is refused rather than risk a PASS attributed to the wrong one.
     """
     keys = [f"PEERHUB_{peer.upper()}_BINARY"] + (["PEERHUB_NPM_GLOBAL_DIR"] if peer in ("cc", "cx") else [])
     return next((key for key in keys if key in env), None)
+
+
+def identity_failure(before: Mapping[str, Any], after: Mapping[str, Any] | None) -> str | None:
+    """The identity check around the ask: both reads need a version and fingerprint, and they must agree."""
+    if after is None or not before.get("version") or not after.get("version"):
+        return "version_unknown"
+    if before.get("fingerprint") is None or after.get("fingerprint") is None:
+        return "executable_unknown"
+    if dict(before) != dict(after):
+        return "executable_changed"
+    return None
 
 
 def sanitize(data: Any, scratch: Path) -> Any:
@@ -120,27 +147,63 @@ def _peerhub(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
                           encoding="utf-8", errors="replace", timeout=TIMEOUT_S, check=False)
 
 
-def installed_versions(scratch: Path, db: Path) -> dict[str, str | None]:
+def resolve_binary(peer: str) -> list[str] | None:
+    """The argv the ask itself launches: the adapter's PATH lookup, including any unwrapped direct target."""
+    return registry.resolve_binary(registry.SPECS[peer])
+
+
+def run_version(peer: str, argv: list[str], cwd: Path) -> str | None:
+    """`argv --version`, parsed by the helper `profile check` uses; no cache, so a replaced binary is re-read."""
     try:
-        done = _peerhub("--db", str(db), "profile", "check", "--json", "-w", str(scratch), cwd=scratch)
-        found = json.loads(done.stdout).get("installed_versions") or {}
-    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
-        return {}
-    return {peer: found.get(peer) for peer in FAMILIES}
+        result = run_version_probe(argv, env=launch_environment(registry.SPECS[peer], os.environ), cwd=str(cwd),
+                                   timeout_s=VERSION_TIMEOUT_S, max_bytes=4096)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+    return result.version if result.failure is None else None
+
+
+def fingerprint(argv: Sequence[str]) -> tuple[str | None, dict[str, Any] | None]:
+    """The last argv element that is an existing file, with its size, mtime_ns and sha256."""
+    path = next((Path(arg) for arg in reversed(argv) if Path(arg).is_file()), None)
+    if path is None:
+        return None, None
+    try:
+        stat = path.stat()
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return str(path), None
+    return str(path), {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sha256": digest.hexdigest()}
+
+
+def executable_identity(peer: str, cwd: Path) -> dict[str, Any]:
+    argv = resolve_binary(peer)
+    if not argv:
+        return {"argv": None, "executable": None, "fingerprint": None, "version": None}
+    executable, print_ = fingerprint(argv)
+    return {"argv": list(argv), "executable": executable, "fingerprint": print_, "version": run_version(peer, argv, cwd)}
+
+
+def make_scratch(peer: str) -> Path:
+    # Only Windows cx gets a plain mkdir: Python 3.13+ gives mkdtemp directories (and mkdir with mode 0o700) an
+    # owner-only ACL there, which the Codex sandbox identity cannot enter (cx then reports read access denied). The
+    # plain mkdir inherits the temp parent's ACL, so it is only as private as that parent. Every other family on
+    # Windows, and every family on POSIX, keeps the owner-only mkdtemp directory.
+    if os.name == "nt" and peer == "cx":
+        scratch = Path(tempfile.gettempdir()).resolve() / f"peerhub-shape-{peer}-{uuid.uuid4().hex[:12]}"
+        scratch.mkdir()
+        return scratch
+    return Path(tempfile.mkdtemp(prefix=f"peerhub-shape-{peer}-")).resolve()
 
 
 def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
     tested = packaged_defaults_meta()["observed_versions"].get(peer)
     if key := binary_override(peer, os.environ):
-        return {"peer": peer, "installed": None, "tested": tested, "failure": f"binary_override_set:{key}"}
-    # Not tempfile.mkdtemp: Python 3.13+ gives its directories an owner-only ACL on Windows, which the Codex sandbox
-    # identity cannot enter (cx then reports read access denied). On Windows a plain mkdir (no mode: 3.13+ turns
-    # mode 0o700 into the same owner-only ACL) inherits the parent's ACL; on POSIX the scratch stays owner-only.
-    scratch = Path(tempfile.gettempdir()).resolve() / f"peerhub-shape-{peer}-{uuid.uuid4().hex[:12]}"
-    if os.name == "nt":
-        scratch.mkdir()
-    else:
-        scratch.mkdir(mode=0o700)
+        return {"peer": peer, "installed": None, "executable": None, "tested": tested,
+                "failure": f"binary_override_set:{key}"}
+    scratch = make_scratch(peer)
     try:
         nonces = [secrets.token_hex(8), secrets.token_hex(8)]
         names = ("shape-a.txt", "shape-b.txt")
@@ -153,7 +216,10 @@ def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
         db = scratch / "probe.db"
         token = uuid.uuid4().hex[:12]
         stream, request = f"shape-{peer}-{token}", f"shape-req-{token}"
-        installed = installed_versions(workspace, db).get(peer)
+        before = executable_identity(peer, workspace)
+        row = {"peer": peer, "installed": before["version"], "executable": before["executable"], "tested": tested}
+        if not before["version"]:
+            return {**row, "failure": "version_unknown"}  # no ask: a result could not be attributed to a version
         error: BaseException | None = None
         try:
             done = _peerhub("--db", str(db), "ask", peer, "-w", str(workspace), "--fresh", "--stream", stream,
@@ -162,10 +228,11 @@ def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
             text = done.stdout
         except (OSError, subprocess.SubprocessError) as exc:
             error, text = exc, f"<ask did not complete: {type(exc).__name__}>"
-        failure = failure_for(text, error, nonces)
-        if failure and evidence is not None:
+        after = executable_identity(peer, workspace)
+        ask_failure = failure_for(text, error, nonces)
+        if ask_failure and evidence is not None:
             _save_evidence(peer, text, stream, db, scratch, evidence)
-        return {"peer": peer, "installed": installed, "tested": tested, "failure": failure}
+        return {**row, "failure": identity_failure(before, after) or ask_failure}
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

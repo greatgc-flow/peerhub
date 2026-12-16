@@ -68,10 +68,14 @@ Manual upgrade procedure:
    `npm install --prefix STAGE @openai/codex@X.Y.Z` (or `@anthropic-ai/claude-code@X.Y.Z`). Put
    `STAGE/node_modules/.bin` first on PATH for one shell in which `PEERHUB_CX_BINARY`, `PEERHUB_CC_BINARY` and
    `PEERHUB_NPM_GLOBAL_DIR` are unset; the probe refuses a family (`FAIL binary_override_set:VAR`) while its override
-   is set, because the version line would then name a different executable than the ask runs. Check that
+   is set, because other PeerHub lookups would then point at a different executable than the ask runs. Check that
    `where codex` (or `which codex`; `claude` for cc) lists the staged `STAGE/node_modules/.bin` shim first, then run
    `python -m tools.event_shape_probe --yes --peer FAMILY --evidence DIR` from a repo checkout with the host-venv
-   interpreter. The verdict line prints the installed version; confirm that it is the candidate.
+   interpreter. The verdict line reports the version and executable of the binary the ask itself resolves
+   (PeerHub's adapter PATH lookup, Windows names in adapter order, with an npm shim unwrapped to its direct target),
+   read with `--version` immediately before and after the ask; confirm that it is the candidate. A family fails with
+   `version_unknown` when either read reports no version, and with `executable_changed` when the CLI is replaced
+   during the probe (a different version, path, size, mtime or sha256).
 
    agy has no staged install: it updates in place, and `PEERHUB_AG_BINARY` must be unset. After the update, run
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
