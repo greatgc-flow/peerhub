@@ -308,7 +308,7 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
                 workspace if isinstance(workspace, str) else None, head if isinstance(head, str) else None, deadline=deadline)}
         rows.append(row)
     claims = _ClaimsDiag(db_path, connection_factory=connection_factory).claims(now=now, generation=generation, peer=peer)
-    shown = {(r["stream_id"], r["peer_id"]) for r in rows}
+    shown: set[tuple[object, object]] = {(r.get("stream_id"), r.get("peer_id")) for r in rows} if claims else set()  # rows may be partial
     for claim in claims:
         claim["shown_in_rows"] = (claim["stream_id"], claim["peer_id"]) in shown
     return {"schema_version": "1.0", "status": snap["status"], "basis": "lease", "read_at": now,
