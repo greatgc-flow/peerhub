@@ -906,8 +906,9 @@ def _bridge_store(tmp_path):
 
 @pytest.mark.parametrize("facts_in_capacity_rows", [True, False])
 def test_select_count_for_the_default_groups_and_for_capacity_alone(tmp_path, facts_in_capacity_rows):
-    """Default groups: peers, sessions, scope peers, scopes, capacity, activity = 6 when the capacity rows carry a facts
-    report; 7 when they do not and the existing `peers` facts fallback (one more SELECT) runs. `capacity` alone: 1."""
+    """Default groups: peers, sessions, scope peers, scopes, capacity, activity, reply spikes (#1154 d) = 7 when the capacity
+    rows carry a facts report; 8 when they do not and the existing `peers` facts fallback (one more SELECT) runs.
+    `capacity` alone: 1."""
     from peerhub.core.monitor_groups import DEFAULT_GROUPS
     from peerhub.extensions.observation import ObservationStore
     from tests.communication.fakes.observation import FakeObservationSource, measured
@@ -922,7 +923,7 @@ def test_select_count_for_the_default_groups_and_for_capacity_alone(tmp_path, fa
                                        trace_callback=statements.append)
     capacity = mrm.render_monitor_frame(harness.db_path, ["capacity"], read_at=2000.0)
     selects = [s.lstrip()[:40] for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]
-    assert default["query_families"] == len(selects) == (6 if facts_in_capacity_rows else 7), selects
+    assert default["query_families"] == len(selects) == (7 if facts_in_capacity_rows else 8), selects
     assert (default["groups"]["peers"]["data"]["facts_report"] is not None) is facts_in_capacity_rows
     assert all(group["status"] == "OK" for group in default["groups"].values()), default["errors"]
     assert capacity["query_families"] == 1 and capacity["groups"]["capacity"]["status"] == "OK"

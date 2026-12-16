@@ -29,6 +29,7 @@ from peerhub.extensions.monitor_sessions import (
     actor_context, current_profile, decode_monitor_text, decode_session_cursor, encode_session_cursor, evidence_digest,
     monitor_workspace, peer_session_actor, read_session_groups, session_scope_key, workspace_generation,
 )
+from peerhub.extensions.monitor_spike import read_reply_spikes
 from peerhub.extensions.monitor_system import system_group
 from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
@@ -512,6 +513,11 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                                               output=output, errors=errors)
                          if "activity" in groups else None)
         active: list[str] = activity_data.pop("_active_deliveries", []) if activity_data is not None else []
+        # a8 needs the family's drift state, so only a read with the facts source (capacity or peers) takes the one spike read.
+        spikes, spike_state = (read_reply_spikes(conn, now)
+                               if activity_data is not None and set(groups) & {"capacity", "peers"} else (None, "not_selected"))
+        if spike_state == "error":
+            errors["spikes"] = "DatabaseError"  # disclosed as an a6 store alert and alert_sources.spikes=error
         session_page: dict[str, Any] | None = {} if "context" in groups else None
         session_scope = session_scope_key(Path(db_path).resolve(), workspace) if {"activity", "context"} <= set(groups) else None
         cursor = session_before if isinstance(session_before, str) else session_after
@@ -669,13 +675,13 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         capacity_ok = bool(set(groups) & {"capacity", "peers"}) and "capacity" not in errors
         pools = (pool_states(quota.observations, quota.last_known, now, quota.sample_counts)
                  if capacity_ok else None)
-        alert_sources = monitor_alerts.alert_source_status(groups, errors, activity_data, quota, pools)
+        alert_sources = monitor_alerts.alert_source_status(groups, errors, activity_data, quota, pools, spike_state)
         alerts = monitor_alerts.build_alerts(asks=activity_data["asks"] if activity_data else None, pools=pools,
                                              accounts=quota.accounts if capacity_ok else None,
                                              facts_report=quota.facts_report if capacity_ok else None,
                                              failures=[(key, str(value).split(":")[0]) for key, value in errors.items()
                                                        if key != "scope_cap"],
-                                             now=now)
+                                             now=now, spikes=spikes)
         if retained_source is not None and retained_source != _retained_source(database, workspace):
             retained_source = None
         # The live loop pages the retained sessions of this read with `read_retained_page` (design 08 D3 load_more).

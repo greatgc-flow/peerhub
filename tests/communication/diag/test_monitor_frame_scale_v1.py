@@ -174,7 +174,7 @@ def test_monitor_frame_scale_v1_full_fixture_has_bounded_output_and_select_count
     statements: list[str] = []
     frame = _frame(harness, statements.append)
     selects = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]
-    assert frame["query_families"] == len(selects) <= 6
+    assert frame["query_families"] == len(selects) <= 7  # 6 + the one bounded reply-spike read (#1154 d)
     execution = frame["groups"]["execution"]["data"]
     assert execution["sample_size"] == 60
     assert len(execution["scopes"]) == 60
