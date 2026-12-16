@@ -8,6 +8,17 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-16
+
+- Documented the ag `gh` read probe: under agy's `--sandbox`, an empty workspace `GH_CONFIG_DIR` plus a caller `GH_TOKEN` clears the config denial, but the sandboxed run still failed to reach api.github.com; the command ran only when the model bypassed the sandbox (`BypassSandbox`, #1147), which agy ran for the granted `gh` command without approval (the ungranted `whoami` was refused). Not wired.
+- Pinned the guarded `git diff --stat` and `git show --stat` grants for cc and ag, and the refusal of `--stat` before or without both guard flags.
+- Read-only `cc` asks may run `python -I -B <workspace script>.py` (owner decision of 2026-12-16); `-I` with `-m` (pytest, Pyright, modules) stays denied. `-I` keeps the workspace off `sys.path`, but a script that adds it itself may load checkout `__pycache__` bytecode (for example from an earlier writable ask), because `-I` ignores the private cache prefix; `-B` stops writes.
+- An ask refused with `ask_claim_held` now records a `claim_refused` observation (stream, request, holder owner, claim generation, lease expiry), so refusals can be counted.
+- `peerhub diag running` lists lease-active claim holders in a JSON `claims` list and a text CLAIMS section, so a wrapper that still holds the stream after its delivery settled is visible.
+- Fix cx asks that use tools with codex-cli 0.178.0+: the new `tool_call` wrapper item no longer withholds the reply as incomplete.
+- A read-only ask on a linked Git worktree now re-snapshots its baseline until two consecutive complete snapshots agree (at most four). Git activity from another lane during the baseline capture no longer makes the baseline partial or racy. Changes during the provider turn still void the reply. This is an interim for #1131; the full redesign stays there.
+- A read-only baseline failure now records why it was partial (`partial_causes`, for example `alternates` or `unstable_after_retries`) in the `prespawn_failure` evidence with `reason=read_only_baseline_partial`. The ask result reason is unchanged.
+
 ## [0.47.0] - 2026-12-16
 
 - ag transport detection no longer refuses asks when only `agy --version` times out (including its 5-minute backoff), for example on a busy host. The `--help` probe still decides, and a `--help` timeout gives argv for that ask only and is never cached. An ag ask refused for lack of the stream-json transport now states the cause and the next action: unset `PEERHUB_AG_TRANSPORT`, retry after a `--help` timeout, or update agy when its `--help` omits `--input-format`. It no longer suggests unsetting a variable that is not set (#676).
