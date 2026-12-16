@@ -128,20 +128,22 @@ def _closed_option_denies(command: str, allowed: tuple[str, ...]) -> tuple[str, 
     return (*denies, f"{command}* -p  *", f"{command}*\t*", f"{command}* @*", *quoting)
 
 
+# `python *-m` also matches interpreter flags before the check (`python -B -m pytest`); the gate enforces the options
+# on the normalized command. The closed tree already denies -o and every short cluster after `-m pytest`, so no
+# global glob denies script or workspace-module arguments such as `-o`.
 _BASH_READ_ONLY_DENIES = (
-    *_closed_option_denies("python -m pytest", _PYTEST_READ_ONLY_OPTIONS),
-    # Bundled -o: deny every cluster of pytest's boolean short options (-h -l -q -s -v -V -x) and -o.
-    "python * -o*", *_short_clusters("python", "hlqsvVxo"),
-    "python -m pyright *--outputjson*", "python -m pyright *--createstub*",
+    *_closed_option_denies("python *-m pytest", _PYTEST_READ_ONLY_OPTIONS),
+    "python *-m pyright *--outputjson*", "python *-m pyright *--createstub*",
 )
 
 
-# #676: writable asks run `python -m <workspace package>` and `python <relative script>.py`, allowed by the gate only.
-_PYTHON_OPTION_LETTERS = tuple(letter for letter in ascii_letters + "0123456789" if letter != "m")
+# #676: both modes run `python -m <workspace package>` and `python <relative script>.py` (read-only since the owner
+# decision of 2026-12-16), allowed by the gate only, after the interpreter flags -B, -u, -I and -X utf8.
+_PYTHON_OPTION_LETTERS = tuple(letter for letter in ascii_letters + "0123456789" if letter not in "mBuIX")
 _MODULE_CHARS = ascii_letters + "0123456789_."
 # These globs are a coarse backstop only: `*` crosses spaces and a glob cannot say "not a device name", so the
 # PreToolUse gate (`cc_bash_gate`, the shared token classifier) decides. Do not add spelling-specific denies here.
-_BASH_PYTHON_WRITABLE_DENIES = (
+_BASH_PYTHON_DENIES = (
     "python --*", "python -",
     # Claude splits compound commands itself; these keep a script's line a single plain command regardless.
     *(f"python *{char}*" for char in ("|", ";", "&", "<", ">", "\n", "\r", "(", ")")),
@@ -194,7 +196,7 @@ def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
                         workspace: str | Path | None = None, roots: tuple[str, ...] = ()) -> dict[str, Any]:
     """The per-ask Bash gate and its backstop denies as Claude Code settings. #786: they travel in a `--settings`
     file because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
-    `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to writable asks.
+    `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to both modes.
 
     #676: there is no Bash allow rule. A Bash call runs only when the gate prints `allow`; a skipped, disabled,
     timed-out or crashed hook leaves Claude Code's headless default, which denies. Without a workspace there is no
@@ -203,8 +205,7 @@ def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
-    else:
-        deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_WRITABLE_DENIES]
+    deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_DENIES]
     # --settings outranks project and local settings, so this pins hooks on against a workspace `disableAllHooks`.
     settings: dict[str, Any] = {"permissions": {"allow": [], "deny": deny}, "disableAllHooks": False}
     if workspace is not None:
@@ -281,7 +282,7 @@ class CcSpec(ProviderSpec):
 
     def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
                         roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
-        return permission_settings(writable=writable, packages=workspace_packages(workspace) if writable else (),
+        return permission_settings(writable=writable, packages=workspace_packages(workspace),
                                    workspace=workspace, roots=roots)
 
     def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:

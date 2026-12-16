@@ -8,6 +8,7 @@ the classifier, which is the single source of the allowed set.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 from contextlib import ExitStack
@@ -166,9 +167,65 @@ def test_ag_drops_checks_a_workspace_namesake_would_shadow(namesake, tmp_path):
     assert any(re.fullmatch(rule[len("command(regex:"):-1], f"python -I -B -m {other} -q") for rule in allowed(True))
 
 
-def test_python_script_grant_is_writable_only():
-    assert not _regex_allows("python tools/x.py", False)
-    assert _regex_allows("python tools/x.py", True)
+# Owner decision 2026-12-16: relative scripts may follow the interpreter flags -B, -u, -I and -X utf8. ag grants them
+# to writable asks only: agy cannot check the target at run time (S1 review), cc's gate can.
+GRANTED_SCRIPTS = (
+    "python tools/x.py", "python -B tools/x.py", "python -u x.py -q", "python -X utf8 x.py", "python -I -B x.py",
+    "python -B -I x.py", "python -u -I -X utf8 -B tools/x.py arg", "python -B -u -B ./x.py", "python -X utf8 -u x.py",
+)
+# -I ignores PYTHONDONTWRITEBYTECODE, so it needs -B; no other flag, -X value or attached form; no workspace module.
+DENIED_SCRIPT_FLAGS = (
+    "python -I x.py", "python -I -u x.py", "python -I -I x.py", "python -X x.py", "python -X dev x.py",
+    "python -X importtime x.py", "python -X utf8=0 x.py", "python -Xutf8 x.py", "python -Bu x.py", "python -E x.py",
+    "python -s x.py", "python -O x.py", "python -W error x.py", "python -i x.py", "python -B -c pass", "python -B",
+    "python -u -m os", "python -B ../x.py", "python -X utf8 -i x.py", "python -B -m peerhub", "python -I -B -m peerhub",
+    "python -u -m pytest", "python -B  x.py", "python -B x.py; calc", "python -X utf8 con.py", "python -B -I",
+)
+
+
+@pytest.mark.parametrize("command", GRANTED_SCRIPTS)
+def test_ag_python_script_grant_stays_writable_only(command):
+    """R-read-only-python-run: writable ag asks take the flags; read-only ag asks get no script rule."""
+    assert _regex_allows(command, True) and oracle_allows(command, True), command
+    assert not _regex_allows(command, False), command
+
+
+def test_ag_read_only_settings_run_no_linked_or_archived_script(tmp_path):
+    """S1 review: a script path through a junction or symlink, a hard link, a `.py` directory or a `.py` archive runs
+    code that is not a plain workspace source; agy cannot see that, so the effective read-only settings grant none."""
+    import zipfile
+
+    from tests.communication.adapters.test_native_resume_adapters import _dir_link
+
+    workspace, outside = tmp_path / "ws", tmp_path / "outside"
+    (outside / "tools").mkdir(parents=True)
+    (outside / "tools" / "probe.py").write_text("print('outside')\n")
+    (workspace / "tools").mkdir(parents=True)
+    _dir_link(workspace / "linked", outside / "tools")
+    os.link(outside / "tools" / "probe.py", workspace / "tools" / "hard.py")
+    (workspace / "tools" / "dir.py").mkdir()
+    (workspace / "tools" / "dir.py" / "__main__.py").write_text("print('dir')\n")
+    with zipfile.ZipFile(workspace / "tools" / "zipped.py", "w") as archive:
+        archive.writestr("__main__.py", "print('archive')\n")
+    commands = ["python -B linked/probe.py", "python tools/hard.py", "python -u tools/dir.py", "python tools/zipped.py"]
+    try:
+        (workspace / "tools" / "filelink.py").symlink_to(outside / "tools" / "probe.py")
+        commands.append("python -X utf8 tools/filelink.py")
+    except OSError:
+        pass  # file symlinks need a privilege on Windows; the junction covers the link case
+    with ExitStack() as stack:
+        path = ag_module.ask_settings_file(stack, workspace, (), writable=False, web=False, note=lambda *a, **k: None)
+        rules = json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"]
+    patterns = [re.compile(rule[len("command(regex:"):-1]) for rule in rules if rule.startswith("command(regex:")]
+    assert any(pattern.fullmatch("git status") for pattern in patterns)
+    for command in commands:
+        assert not any(pattern.fullmatch(command) for pattern in patterns), command
+
+
+@pytest.mark.parametrize("command", DENIED_SCRIPT_FLAGS)
+def test_python_script_flags_are_a_closed_set(command):
+    for writable in (False, True):
+        assert not _regex_allows(command, writable), (command, writable)
 
 
 @pytest.mark.parametrize("command", ["python -m peerhub", "python -m peerhub.cli", "python -m tools.traceability"])
@@ -280,7 +337,8 @@ def test_check_command_bypasses_are_outside_the_writable_grant(command):
 _HEADS = ("rg", "grep", "git status", "git diff", "git log", "git show", "git ls-files", "python -I -B -m pytest",
           "python -m pytest", "python tools/x.py", "python x.py", "python -m peerhub", "python -m peerhub.cli",
           "python -m tools.x", "python", "python -m", "python -c", "python ../x.py", "python -m os",
-          "python -I -B -m pyright", "python -m pyright", "gh pr view", "gh issue list", "gh run view", "gh pr diff",
+          "python -I -B -m pyright", "python -m pyright", "python -B", "python -I -B", "python -u -X utf8", "python -I",
+          "gh pr view", "gh issue list", "gh run view", "gh pr diff",
           "gh pr checks", "git diff --no-ext-diff --no-textconv", "git show --no-ext-diff --no-textconv")
 _FRAGMENTS = (
     "-n", "-i", "-e", "-g", "-t", "py", "-A", "2", "--files", "--glob", "--glob=", "--include", "--include=",

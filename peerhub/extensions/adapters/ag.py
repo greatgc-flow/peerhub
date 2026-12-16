@@ -222,7 +222,11 @@ _COMMON_COMMAND_RULES = (
 # `-p` only end a cluster; long options take `=` and a relative word.
 _SCRIPT_ARG = (f"-[abd-oq-zABD-OQ-Z0-9_]*[a-zA-Z0-9_]?|--[a-zA-Z][a-zA-Z0-9-]*(={_relative_path()})?|{_relative_path()}")
 _SCRIPT_ARGS = rf"( +({_SCRIPT_ARG}))* *"
-_PYTHON_SCRIPT_RULE = f"command(regex:^python (\\./)?({_SAFE_RUN}/)*{_SAFE_RUN}\\.py{_SCRIPT_ARGS}$)"
+# Owner decision 2026-12-16: scripts may follow the flags -B, -u, -I and -X utf8. -I ignores
+# PYTHONDONTWRITEBYTECODE, so a -B must follow it: no -B or -I, or a -B with any flags after it, or -I ... -B.
+_PYTHON_FLAG = "( -u| -X utf8)"
+_PYTHON_FLAGS = f"{_PYTHON_FLAG}*(( -I({_PYTHON_FLAG}| -I)*)? -B({_PYTHON_FLAG}| -[BI])*)?"
+_PYTHON_SCRIPT_RULE = f"command(regex:^python{_PYTHON_FLAGS} (\\./)?({_SAFE_RUN}/)*{_SAFE_RUN}\\.py{_SCRIPT_ARGS}$)"
 
 
 def _writable_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
@@ -237,6 +241,9 @@ def _writable_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str
 
 _WRITABLE_COMMAND_RULES = _writable_command_rules()
 _READ_ONLY_PYTEST_RULE = f"command(regex:^{_PYTEST_COMMAND}( +({_PYTEST_READ_ONLY_ARG}))* *$)"
+# Owner decision 2026-12-16 grants read-only ag workspace scripts; withheld in this change because agy matches command
+# text only and cannot validate the script target at execution time (junction, symlink, hard link, `.py` directory or
+# archive). Pending owner confirmation of the narrower scope or an execution-time validator. cc's gate checks the target.
 _READ_ONLY_COMMAND_RULES = (*_COMMON_COMMAND_RULES, _READ_ONLY_PYTEST_RULE)
 
 

@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from string import ascii_letters
 from types import SimpleNamespace
@@ -137,28 +138,28 @@ def _cc_pytest_closed_denies() -> list[str]:
             continue
         for char in names if prefix.startswith("--") else printable:
             if not any(word.startswith(prefix + char) for word in allowed):
-                denies.append(f"Bash(python -m pytest* {prefix}{char}*)")
+                denies.append(f"Bash(python *-m pytest* {prefix}{char}*)")
         if prefix in ("-p n", "-p no"):
-            denies += [f"Bash(python -m pytest* {prefix})", f"Bash(python -m pytest* {prefix} *)"]
-    return [*denies, "Bash(python -m pytest* -p  *)", "Bash(python -m pytest*\t*)", "Bash(python -m pytest* @*)",
-            *(f"Bash(python -m pytest*{char}*)" for char in "\"'\\$`")]
+            denies += [f"Bash(python *-m pytest* {prefix})", f"Bash(python *-m pytest* {prefix} *)"]
+    return [*denies, "Bash(python *-m pytest* -p  *)", "Bash(python *-m pytest*\t*)", "Bash(python *-m pytest* @*)",
+            *(f"Bash(python *-m pytest*{char}*)" for char in "\"'\\$`")]
 
 
-# #786: report and config options that write files, denied for read-only asks only.
+# #786: report and config options that write files, denied for read-only asks only. `python *-m` covers interpreter
+# flags before the check; the closed tree denies -o and short clusters, so script arguments stay free of check globs.
 CC_READ_ONLY_DENY = [
     *_cc_pytest_closed_denies(),
-    "Bash(python * -o*)",
-    *(f"Bash(python * -{first}{second}*)" for first in "hlqsvVxo" for second in "hlqsvVxo"),
-    "Bash(python -m pyright *--outputjson*)", "Bash(python -m pyright *--createstub*)",
+    "Bash(python *-m pyright *--outputjson*)", "Bash(python *-m pyright *--createstub*)",
 ]
 
 
-# #676: writable asks run their own relative scripts and workspace packages; no other python option or module.
+# #676: both modes run their own relative scripts and workspace packages (read-only since 2026-12-16), after the
+# flags -B, -u, -I and -X utf8; no other python option or module.
 # These globs are only the backstop: the PreToolUse gate (`cc_bash_gate`) is the only allow path.
 CC_PYTHON_DENY = [
     "Bash(python --*)", "Bash(python -)",
     *(f"Bash(python *{c}*)" for c in ("|", ";", "&", "<", ">", "\n", "\r", "(", ")")),
-    *(f"Bash(python -{c}*)" for c in ascii_letters + "0123456789" if c != "m"),
+    *(f"Bash(python -{c}*)" for c in ascii_letters + "0123456789" if c not in "mBuIX"),
     *(f"Bash(python -m{c}*)" for c in ascii_letters + "0123456789_."),
     *(f"Bash(python {c}:**)" for c in ascii_letters),  # not `:*`, Claude's legacy prefix form (`python C`)
 ]
@@ -168,7 +169,7 @@ _GATE_SCRIPT = gate_snapshot.gate_script()
 def cc_settings(*, writable: bool, packages: tuple[str, ...] = (), workspace=None) -> dict:
     """The golden per-ask cc settings file content: no Bash allow rule, the backstop denies, and the gate (the only
     allow path) when the workspace is known."""
-    deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *(CC_PYTHON_DENY if writable else CC_READ_ONLY_DENY)]
+    deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *(() if writable else CC_READ_ONLY_DENY), *CC_PYTHON_DENY]
     if workspace is None:
         return {"permissions": {"allow": [], "deny": deny}, "disableAllHooks": False}
     args = ["-I", "-S", str(_GATE_SCRIPT), "--workspace", str(Path(workspace).resolve()), "--packages", ",".join(packages)]
@@ -324,38 +325,91 @@ def _python_workspace(tmp_path):
     return tmp_path
 
 
-def test_cc_discovers_workspace_packages_only_for_writable_asks(tmp_path):
+@pytest.fixture
+def private_cache(tmp_path_factory, monkeypatch):
+    """S3: read-only `-m` runs need PeerHub's fresh bytecode cache prefix outside the workspace in the gate's env."""
+    prefix = tmp_path_factory.mktemp("pycache")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
+    return prefix
+
+
+def test_cc_discovers_workspace_packages_for_both_modes(tmp_path):
     workspace = _python_workspace(tmp_path)
     assert workspace_packages(workspace) == ("peerhub", "tools")
-    assert CcSpec().launch_settings(writable=True, workspace=workspace) == cc_settings(
-        writable=True, packages=("peerhub", "tools"), workspace=workspace)
-    assert CcSpec().launch_settings(writable=False, workspace=workspace) == cc_settings(writable=False, workspace=workspace)
+    for writable in (False, True):
+        assert CcSpec().launch_settings(writable=writable, workspace=workspace) == cc_settings(
+            writable=writable, packages=("peerhub", "tools"), workspace=workspace)
 
 
 @pytest.mark.parametrize("command", [
     "python -m peerhub profile check", "python -m peerhub", "python -m peerhub.extensions.ask --x", "python -m tools.probe",
     "python tools/probe.py", "python probe.py -q", "python ./probe.py", "python tests/helpers/run_it.py arg",
+    # Owner decision 2026-12-16: harmless interpreter flags before the script or module
+    "python -B tools/probe.py", "python -u probe.py -q", "python -X utf8 probe.py",
+    "python -B -u -X utf8 -m tools.probe", "python -X utf8 -m peerhub",
+    "python tools/probe.py -o x", "python -B -m tools.probe -o x -qv",  # E1: no check glob denies script arguments
 ])
-def test_cc_writable_python_grant_allows_workspace_packages_and_relative_scripts(command, tmp_path):
+def test_cc_python_grant_allows_workspace_packages_and_relative_scripts(command, tmp_path, private_cache):
+    """R-read-only-python-run: read-only asks run workspace scripts and packages like writable ones (2026-12-16)."""
     workspace = _python_workspace(tmp_path)
-    assert _cc_grant_allows(command, writable=True, workspace=workspace)
-    assert not _cc_grant_allows(command, writable=False, workspace=workspace)
+    for writable in (False, True):
+        assert _cc_grant_allows(command, writable=writable, workspace=workspace), (command, writable)
+        deny = CcSpec().launch_settings(writable=writable, workspace=workspace)["permissions"]["deny"]
+        assert not [rule for rule in deny if _matches(rule, command)], (command, writable)  # the backstop agrees
 
 
 @pytest.mark.parametrize("command", [
     "python -m os", "python -m json.tool", "python -m pip install x", "python -m peerhubx", "python -mos", "python -mpeerhub",
     "python -m docs", "python -m con", "python -c pass", "python -c x.py", "python -i x.py", "python -W error x.py",
-    "python --version", "python -", "python -u x.py", "python -X dev x.py",
+    "python --version", "python -", "python -X dev x.py",
+    # -I ignores PYTHONDONTWRITEBYTECODE (needs -B) and drops the workspace from sys.path (an installed -m namesake),
+    # other -X values, attached or unlisted flags, and flags before a denied command
+    "python -I x.py", "python -I -u x.py", "python -I -m pytest -q", "python -I -B -m tools.probe", "python -X x.py",
+    "python -X dev -m pytest", "python -X importtime x.py", "python -X utf8=0 x.py", "python -Xutf8 x.py", "python -Bu x.py",
+    "python -E x.py", "python -s x.py", "python -O x.py", "python -B -c pass", "python -u -m os", "python -B ../x.py",
+    "python -B", "python -u -X", "python -X utf8 -i x.py", "python -B -m pytest -q",  # the workspace shadows pytest
     "python ../x.py", "python /x.py", "python C:/x.py", "python C:x.py", r"python ..\x.py", r"python tools\x.py",
     "python ~/x.py", "python $HOME/x.py", 'python "x.py"', "python 'x.py'", "python x.py ../y", "python x.py /etc/passwd",
     "python x.py; echo x.py", "python x.py && echo x.py", "python x.py | cat x.py", "python x.py > out.py", "python x.py < in.py",
     "python x.py\nwhoami x.py", "python con.py", "python NUL.py", "python Nul.txt.py", "python tools/aux.py", "python COM1.py",
     "python x/lpt9.py arg", "python lpt9", "python a/../x.py",
 ])
-def test_cc_writable_python_grant_denials(command, tmp_path):
+def test_cc_python_grant_denials(command, tmp_path):
     workspace = _python_workspace(tmp_path)
     for writable in (False, True):
         assert not _cc_grant_allows(command, writable=writable, workspace=workspace), command
+
+
+@pytest.mark.parametrize("command", [
+    "python -I -B tools/probe.py", "python -B -I probe.py", "python -u -I -B -X utf8 probe.py",
+    "python -I -B -m pytest -q",  # isolated mode cannot import the workspace's `pytest` namesake
+    "python -B -I -m pyright peerhub",
+])
+def test_cc_read_only_withholds_isolated_mode(command, tmp_path, private_cache):
+    """R-read-only-python-run: the 2026-12-16 decision allows -I; read-only cc withholds it pending owner confirmation,
+    because isolated mode ignores the private PYTHONPYCACHEPREFIX and could load stale checkout bytecode. Writable cc
+    keeps it. (-I with a workspace module is denied in both modes: see test_cc_python_grant_denials.)"""
+    workspace = _python_workspace(tmp_path)
+    assert not _cc_grant_allows(command, writable=False, workspace=workspace), command
+    assert _cc_grant_allows(command, writable=True, workspace=workspace), command
+
+
+def test_cc_read_only_pytest_keeps_its_closed_set_after_interpreter_flags():
+    for command in ("python -B -m pytest -q", "python -u -X utf8 -m pytest tests/x.py", "python -B -m pyright peerhub"):
+        assert _cc_grant_allows(command, writable=False), command
+    for command in ("python -B -I -m pytest -x", "python -I -B -m pytest -q", "python -I -B -m pyright peerhub",
+                    "python -u -I -B -X utf8 -m pytest tests/x.py"):  # -I withheld from read-only cc
+        assert not _cc_grant_allows(command, writable=False), command
+        assert _cc_grant_allows(command, writable=True), command
+    for command in ("python -B -m pytest --basetemp=x", "python -u -m pytest -p xdist", "python -X utf8 -m pytest -c x.ini",
+                    "python -I -m pytest -q", "python -B -m pytest ../x.py"):
+        assert not _cc_grant_allows(command, writable=False), command
+    # E1: the backstop globs reach flagged checks too, and the gate denies their report options.
+    deny = CcSpec().launch_settings(writable=False)["permissions"]["deny"]
+    for command in ("python -B -m pytest -o cache_dir=x", "python -u -m pytest -qo x", "python -X utf8 -m pytest --junitxml=x",
+                    "python -B -m pyright --outputjson", "python -I -B -m pyright --createstub x"):
+        assert not _cc_grant_allows(command, writable=False), command
+        assert [rule for rule in deny if _matches(rule, command)], command
 
 
 # #676 review of #999: glob bypasses the gate must deny (device names after `:` or in any argument, the full device
@@ -440,8 +494,77 @@ def test_cc_gate_follows_python_module_resolution(gated, monkeypatch):
     for command in ("python -m tools.nsdir.mod", "python -m tools.shadow", "python tools/dirscript.py",
                     "python -m tools", "python -m tools.missing", "python missing.py"):
         assert not _gate_allows(settings, command), command
+    # S1 review: Python runs a file with a ZIP end record as an archive (its __main__.py), whatever its name.
+    with zipfile.ZipFile(workspace / "tools" / "zipped.py", "w") as archive:
+        archive.writestr("__main__.py", "print('archive')\n")
+    (workspace / "tools" / "appended.py").write_bytes(b"print(1)\n" + (workspace / "tools" / "zipped.py").read_bytes())
+    read_only = CcSpec().launch_settings(writable=False, workspace=workspace)
+    for gate_settings in (settings, read_only):
+        for flags in ("", "-B ", "-I -B -X utf8 "):
+            for script in ("tools/zipped.py", "tools/appended.py"):
+                assert not _gate_allows(gate_settings, f"python {flags}{script}"), (flags, script)
+            # read-only cc withholds -I (test_cc_read_only_withholds_isolated_mode)
+            assert _gate_allows(gate_settings, f"python {flags}tools/probe.py") is (
+                gate_settings is settings or "-I" not in flags), flags
     monkeypatch.setenv("PYTHONSAFEPATH", "1")  # would drop the workspace from the front of sys.path
     assert not _gate_allows(settings, "python -m tools.probe") and _gate_allows(settings, "python probe.py")
+
+
+def test_cc_read_only_module_needs_a_private_cache_prefix(gated, tmp_path, monkeypatch):
+    """S3 review: -B only stops bytecode writes; a read-only -m run needs a fresh cache prefix outside the workspace."""
+    workspace = gated[0]
+    read_only = CcSpec().launch_settings(writable=False, workspace=workspace)
+    (tmp_path / "fresh").mkdir()
+    (tmp_path / "used").mkdir()
+    (tmp_path / "used" / "x.pyc").write_bytes(b"")
+    (workspace / "cache").mkdir()
+    for prefix, allowed in ((None, False), ("", False), (tmp_path / "used", False), (workspace / "cache", False),
+                            ("relative", False), (tmp_path / "missing", False), (tmp_path / "fresh", True)):
+        if prefix is None:
+            monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+        else:
+            monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
+        assert _gate_allows(read_only, "python -B -m tools.probe") is allowed, prefix
+        assert _gate_allows(read_only, "python probe.py")  # a script's entry file is never read from a cache
+
+
+def test_read_only_module_runs_workspace_sources_not_cached_bytecode(tmp_path):
+    """S3 review: with the read-only pins, cached code in `__pycache__` or an inherited prefix never replaces the
+    `__init__.py`, submodule or `__main__.py` sources the gate checked. Unchecked-hash caches load without a source
+    check, so the control run without the pins shows that the planted caches would win."""
+    import importlib.util
+    import py_compile
+
+    from peerhub.extensions.adapters.common import read_only_check_env
+
+    workspace, inherited = tmp_path / "ws", tmp_path / "inherited"
+    for name in ("__init__", "sub", "__main__"):
+        source = workspace / "pkg" / f"{name}.py"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"print('source-{name}')\n")
+        (tmp_path / "alt.py").write_text(f"print('cache-{name}')\n")
+        for prefix in (None, str(inherited)):
+            old, sys.pycache_prefix = sys.pycache_prefix, prefix
+            try:
+                cache = importlib.util.cache_from_source(str(source))
+            finally:
+                sys.pycache_prefix = old
+            Path(cache).parent.mkdir(parents=True, exist_ok=True)
+            py_compile.compile(str(tmp_path / "alt.py"), cfile=cache, doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    (tmp_path / "pycache").mkdir()
+    pins = read_only_check_env({}, str(tmp_path / "basetemp"), (), temp=str(tmp_path), pycache=str(tmp_path / "pycache"))
+    base = {name: value for name, value in os.environ.items() if not name.upper().startswith("PYTHON")}
+
+    def run(module: str, env: dict[str, str]) -> str:
+        return subprocess.run([sys.executable, "-B", "-m", module], cwd=workspace, env=env, capture_output=True,
+                              text=True, check=True, timeout=60).stdout
+
+    for inherited_env in ({}, {"PYTHONPYCACHEPREFIX": str(inherited)}):
+        assert "cache-__init__" in run("pkg", {**base, **inherited_env})  # the control: the planted caches win
+        assert run("pkg", {**base, **inherited_env, **pins}).split() == ["source-__init__", "source-__main__"]
+        assert run("pkg.sub", {**base, **inherited_env, **pins}).split() == ["source-__init__", "source-sub"]
+    assert not any((tmp_path / "pycache").iterdir())  # nothing written: the prefix stays fresh for the gate
 
 
 @pytest.mark.parametrize("event", [
@@ -720,8 +843,8 @@ def test_cc_settings_file_pins_the_grant_and_denies(writable, tmp_path, monkeypa
     assert settings is not None
     deny = settings["permissions"]["deny"]
     assert {"Bash(*%*)", 'Bash(*"*)', "Bash(*\\*)", "Bash(gh * -cw*)"} <= set(deny)
-    read_only = {"Bash(python -m pytest* --r*)", "Bash(python -m pytest* --cov*)", "Bash(python -m pytest* -c*)",
-                 "Bash(python -m pytest* -p x*)", "Bash(python -m pytest* -o*)", "Bash(python * -qo*)"}
+    read_only = {"Bash(python *-m pytest* --r*)", "Bash(python *-m pytest* --cov*)", "Bash(python *-m pytest* -c*)",
+                 "Bash(python *-m pytest* -p x*)", "Bash(python *-m pytest* -o*)", "Bash(python *-m pytest* -qo*)"}
     assert read_only.isdisjoint(deny) if writable else read_only <= set(deny)
     # Without a hook scope the per-ask file carries the settings alone and is removed with the ask.
     monkeypatch.setattr(cc_instructions.tempfile, "tempdir", str(tmp_path))
