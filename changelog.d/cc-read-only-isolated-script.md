@@ -1,0 +1,1 @@
+- Read-only `cc` asks may run `python -I -B <workspace script>.py` (owner decision of 2026-12-16); `-I` with `-m` (pytest, Pyright, modules) stays denied, and `-I` still ignores the private bytecode cache prefix, so a stale checkout .pyc may load for the script's imports.

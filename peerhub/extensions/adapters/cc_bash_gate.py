@@ -123,10 +123,11 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
     if (python := python_command(words)) is None:
         return None
     flags, words = python  # `allows` granted it, so words is `-m MODULE ...` or `SCRIPT ...`
-    # Withheld pending owner confirmation (the 2026-12-16 decision allows -I): isolated mode ignores the private
-    # PYTHONPYCACHEPREFIX, so a read-only run could load stale checkout bytecode (-B stops writes only).
-    if not writable and "-I" in flags:
-        return "-I ignores the private bytecode cache prefix of read-only asks; run without -I"
+    # Owner decision 2026-12-16: a read-only `-I -B SCRIPT` runs. Isolated mode ignores the private PYTHONPYCACHEPREFIX,
+    # so a stale checkout `__pycache__` .pyc could load for the script's imports; accepted because -B stops writes and
+    # a read-only ask cannot plant a .pyc. `-I` with `-m` (pytest, Pyright, modules) stays denied for read-only asks.
+    if not writable and "-I" in flags and words[:1] == ["-m"]:
+        return "-I ignores the private bytecode cache prefix of read-only asks; run -m without -I"
     if words[:1] != ["-m"] and not script_entry(workspace, words[0]):
         return "the script is not a plain file inside the workspace"
     # Isolated mode (-I) keeps the working directory off sys.path, so only a plain run can import a namesake.
