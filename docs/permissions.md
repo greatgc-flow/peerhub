@@ -237,8 +237,8 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   When the sandbox cannot enter it (for example an owner-only ACL), its commands start elsewhere, such as the pwsh
   install folder. The ask then fails before launch with `cx_workspace_unreachable`, or with
   `cx_workspace_unverified` when the check gives no complete answer, instead of replying about another folder.
-  To fix it, move the workspace to a folder with a normal inherited ACL. If local Users may read that tree,
-  `peerhub sandbox grant-read WORKSPACE` is the alternative.
+  To fix it, use a workspace folder the Codex sandbox can read whose access is approved for this material. If local
+  Users may read that tree, `peerhub sandbox grant-read WORKSPACE` is the alternative.
   A lane that must also write outside its workspace (a scratch folder next to the repository) uses
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   Without `--writable`, `--add-dir` names read-only inputs covered by workspace verification.

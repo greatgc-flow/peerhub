@@ -74,8 +74,8 @@ def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, e
 
 WORKSPACE_UNREACHABLE = "cx_workspace_unreachable"
 WORKSPACE_UNVERIFIED = "cx_workspace_unverified"
-_MOVE_ACTION = ("move the workspace to a folder with a normal inherited ACL, or, if local Users may read that tree, "
-                "run `peerhub sandbox grant-read WORKSPACE`; then retry the ask")
+# The action comes first and fits the 200-character compact receipt; explanations and paths follow it.
+_FOLDER_ACTION = "use a workspace folder the Codex sandbox can read whose access is approved for this material"
 
 
 def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
@@ -97,13 +97,16 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
             proc.abort()
             raise
     if (result.returncode != 0 or result.timed_out or result.drain_timed_out or not result.tree_exited
-            or result.stdout_truncated or result.output_truncated):
+            or result.aborted or not (result.stdout_eof and result.stderr_eof)  # a complete capture only
+            or result.stdout_truncated or result.output_truncated or result.output_exceeded):
         return None
     try:
-        lines = [line.strip() for line in result.stdout.decode("utf-16-le").splitlines() if line.strip()]
+        text = result.stdout.decode("utf-16-le")
     except UnicodeDecodeError:
         return None
-    return lines[0] if len(lines) == 1 and Path(lines[0]).is_absolute() else None
+    # Exactly one CRLF-terminated record, taken verbatim: a path may end in or hold Unicode spaces (U+00A0).
+    path = text.removesuffix("\r\n")
+    return path if text.endswith("\r\n") and not {"\r", "\n"} & set(path) and Path(path).is_absolute() else None
 
 
 class CxSpec(ProviderSpec):
@@ -187,12 +190,13 @@ class CxSpec(ProviderSpec):
             note("workspace_preflight", status="unverified", error=type(e).__name__)
             observed = None
         if observed is None:
-            raise PrespawnError(f"{WORKSPACE_UNVERIFIED}: cannot confirm that the Codex sandbox starts commands in "
-                                "the workspace, so cx was not launched. Next: retry the ask; if this repeats, "
-                                f"{_MOVE_ACTION}.", reason=WORKSPACE_UNVERIFIED)
+            raise PrespawnError(f"{WORKSPACE_UNVERIFIED}: Next: retry the ask; if it repeats, {_FOLDER_ACTION}. "
+                                "cx was not launched: no complete check that the Codex sandbox starts in the workspace.",
+                                reason=WORKSPACE_UNVERIFIED)
         if not same:
-            raise PrespawnError(f"{WORKSPACE_UNREACHABLE}: the Codex sandbox cannot enter the workspace, so cx was not "
-                                f"launched. Next: {_MOVE_ACTION}. Workspace: {workspace}; sandbox start: {observed}",
+            raise PrespawnError(f"{WORKSPACE_UNREACHABLE}: Next: {_FOLDER_ACTION}, or if local Users may read it: "
+                                "peerhub sandbox grant-read WORKSPACE. cx was not launched: the Codex sandbox cannot "
+                                f"enter the workspace {workspace}; its commands start in {observed}",
                                 reason=WORKSPACE_UNREACHABLE)
 
     def prepare_test_scratch(
