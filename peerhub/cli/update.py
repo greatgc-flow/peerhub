@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 import psutil
 
+from peerhub.core.helper_python import helper_python, is_peerhub_main
 from peerhub.core.shell import format_shell_command
 from peerhub._version import __version__
 from peerhub.cli.support import error_line
@@ -206,10 +207,11 @@ def _process_name(path: str) -> str:
 
 
 def _process_command(name: str, argv: list[str]) -> str | None:
-    for index, arg in enumerate(argv[:5]):
+    for index, arg in enumerate(argv[:6]):
         base = _process_name(arg)
-        if base == "peerhub" or (index and argv[index - 1] == "-m" and arg in ("peerhub", "peerhub.cli")):
-            rest = argv[index + 1:]
+        worker = index and argv[index - 1] == "-c" and is_peerhub_main(arg)  # helper_python: CODE ROOT ARGS
+        if worker or base == "peerhub" or (index and argv[index - 1] == "-m" and arg in ("peerhub", "peerhub.cli")):
+            rest = argv[index + (2 if worker else 1):]
             while rest and (rest[0] in ("--db", "--json") or rest[0].startswith("--db=")):
                 rest = rest[2 if rest[0] == "--db" else 1:]
             if rest and rest[0] in ("ask", "batch", "monitor", "diag"):
@@ -241,8 +243,8 @@ def _python_runs_peerhub(argv: list[str], scripts: Path) -> bool:
     for arg in args:
         if arg.startswith("-m"):
             return (arg[2:] or next(args, "")) in ("peerhub", "peerhub.cli")
-        if arg.startswith("-c"):
-            return False
+        if arg.startswith("-c"):  # a batch worker runs peerhub through helper_python (#1131)
+            return is_peerhub_main(arg[2:] or next(args, ""))
         if arg in ("-W", "-X"):
             next(args, None)
         elif not arg.startswith("-"):
@@ -319,10 +321,10 @@ def _shell(*argv: str) -> str:
     return format_shell_command(list(argv))
 
 
-def _python(*argv: str) -> str:
+def _python(code: str, *args: str) -> str:
     """Run the interpreter that runs this PeerHub (a pipx or uv tool venv has peerhub; a bare `python` may not).
-    `-P` keeps a `peerhub/` checkout in the current directory from shadowing the installed package (#1131)."""
-    return ("& " if os.name == "nt" else "") + _shell(sys.executable, "-P", *argv)
+    A `peerhub/` or stdlib namesake in the current directory or PYTHONPATH is never imported (#1131)."""
+    return ("& " if os.name == "nt" else "") + _shell(*helper_python(code, *args))
 
 
 def _caller_cwd(caller: dict[str, Any], host: str | None) -> str | None:
@@ -442,12 +444,12 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
     db_path = str(db)
     timestamp = datetime.fromtimestamp(time.time(), UTC).strftime(UPDATE_BACKUP_TIMESTAMP_FORMAT)
     backup_path = str(db.with_name(db.name + UPDATE_BACKUP_SUFFIX.format(timestamp=timestamp)))
-    restore = _python("-c", restore_snapshot, db_path, backup_path)
+    restore = _python(restore_snapshot, db_path, backup_path)
     health = _shell("peerhub", "--db", db_path, "diag", "health")
     restore = f"{restore}; if ($?) {{ {health} }}" if os.name == "nt" else f"{restore} && {health}"
     return [
         dict(step="Copy the selected store. Continue after the copy succeeds.",
-             command=_python("-c", backup, db_path, backup_path),
+             command=_python(backup, db_path, backup_path),
              restore=dict(step="To restore, stop all clients first.", command=restore)),
         dict(step="Upgrade PeerHub with the installer you originally used. Choose one."
                   + (" On Windows, retry the upgrade after closing blockers from this installation." if os.name == "nt" else ""),

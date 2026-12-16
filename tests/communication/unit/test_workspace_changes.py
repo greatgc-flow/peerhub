@@ -1,6 +1,7 @@
 """#515: Git change evidence for a writable ask."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -486,7 +487,7 @@ def test_read_only_dispatch_tracks_branch_selected_after_probe(repo: Path, monke
     payload = bridge._finalize.call_args.args[2]
     assert payload["response"] is None
     assert payload["workspace_changes"]["files"] == [
-        {"path": "../.git-common/refs/heads/alternate", "change": "modified"},
+        {"path": "../.git-head", "change": "modified"},  # #1131: the logical HEAD value, however the ref is stored
     ]
 
 
@@ -673,7 +674,7 @@ def _read_only_fixture_tree(root: Path, git_dir: Path, common_dir: Path,
     monkeypatch.setattr(workspace_changes, "_head_ref_chain", lambda *_: [])
     tree = workspace_changes.ReadOnlyWorkspace.discover(root)
     assert tree is not None
-    return tree
+    return dataclasses.replace(tree, head_state=None)  # the fixture layout has no Git repository to resolve
 
 
 @pytest.mark.parametrize("layout", ["linked", "main", "separate-git-dir"])
@@ -1114,7 +1115,7 @@ def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeyp
 
     own_branch = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=asked, text=True).strip()
     _git(asked, "update-ref", own_branch, "sibling")
-    assert workspace_changes.changed_paths(after, tree.snapshot())["../.git-common/" + own_branch] == "modified"
+    assert workspace_changes.changed_paths(after, tree.snapshot())["../.git-head"] == "modified"
 
     after = tree.snapshot()
     _git(asked, "symbolic-ref", "HEAD", "refs/heads/new-sibling")
@@ -1122,7 +1123,8 @@ def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeyp
 
 
 def test_read_only_linked_worktree_ignores_other_lanes_git_activity(repo: Path) -> None:
-    # #1131: other lanes commit, fetch, repack, pack refs and refresh the main index during a linked lane's ask.
+    # #1131: other lanes commit, fetch a new pack, pack refs and refresh the main index during a linked lane's ask.
+    # A repack that removes objects or packs still voids the reply.
     sibling, asked, other = (repo.parent / name for name in ("sibling", "asked", "other"))
     _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
     _git(repo, "worktree", "add", "-qb", "asked", str(asked))
@@ -1140,8 +1142,7 @@ def test_read_only_linked_worktree_ignores_other_lanes_git_activity(repo: Path) 
     _git(sibling, *commit, "sibling commit")
     _git(sibling, "-c", "fetch.unpackLimit=1", "fetch", "-q", "--no-tags", bundle, "HEAD:refs/remotes/other/main")
     _git(sibling, "tag", "lane-tag")
-    _git(sibling, "pack-refs")
-    _git(sibling, "repack", "-q", "-a", "-d")
+    _git(sibling, "pack-refs", "--all")
     (repo / "edited.txt").write_text("main work\n", encoding="utf-8")
     _git(repo, *commit, "main commit")
     _git(repo, "update-index", "--refresh")
@@ -1152,8 +1153,32 @@ def test_read_only_linked_worktree_ignores_other_lanes_git_activity(repo: Path) 
     (asked / "kept.txt").write_text("asked work\n", encoding="utf-8")
     _git(asked, *commit, "own commit")
     (repo / ".git" / "hooks" / "pre-commit").write_text("exit 0\n", encoding="utf-8")
-    assert {"kept.txt", ".git/index", ".git/logs/HEAD", "../.git-common/refs/heads/asked",
+    assert {"kept.txt", ".git/index", ".git/logs/HEAD", "../.git-head",
             "../.git-common/hooks/pre-commit"} <= workspace_changes.changed_paths(after, tree.snapshot()).keys()
+
+
+@pytest.mark.parametrize("written", ["policy.cfg", "custom-hooks/pre-commit", "rr-cache/0a1b/postimage", "CONFIG",
+                                     "objects/pack/pack-old.pack"])
+def test_read_only_linked_worktree_keeps_shared_git_policy(repo: Path, written: str) -> None:
+    # #1131: config includes, a configured hooks directory, rerere resolutions, a differently cased config name and
+    # existing packs in the common Git directory stay in scope for a linked worktree.
+    if written == "CONFIG" and os.path.normcase("A") != "a":
+        pytest.skip("a case-insensitive filesystem alias needs Windows")
+    common = repo / ".git"
+    _git(repo, "config", "include.path", "policy.cfg")
+    _git(repo, "config", "core.hooksPath", str(common / "custom-hooks"))
+    for name in ("policy.cfg", "custom-hooks/pre-commit", "rr-cache/0a1b/postimage", "objects/pack/pack-old.pack"):
+        (common / name).parent.mkdir(parents=True, exist_ok=True)
+        (common / name).write_bytes(b"before\n")
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    with (common / written).open("ab") as stream:
+        stream.write(b"after\n")
+    changed = workspace_changes.changed_paths(before, tree.snapshot())
+    assert changed == {"../.git-common/" + ("config" if written == "CONFIG" else written): "modified"}
 
 
 def test_read_only_workspace_tracks_symbolic_head_chain(repo: Path) -> None:
@@ -1169,18 +1194,33 @@ def test_read_only_workspace_tracks_symbolic_head_chain(repo: Path) -> None:
     tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
     assert tree is not None
     before = tree.snapshot()
-    assert {
-        ".git/HEAD",
-        "../.git-common/refs/heads/alias",
-        "../.git-common/refs/heads/current",
-        "../.git-common/refs/heads/asked",
-    } <= before["entries"].keys()
+    head = before["entries"]["../.git-head"][1]
+    assert head.startswith("HEAD -> refs/heads/alias -> refs/heads/current -> refs/heads/asked = ")
     (repo / ".git" / "refs" / "heads" / "current").write_bytes(b"ref: refs/heads/alternate\n")
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=asked) != old_head
 
     after = tree.snapshot()
     assert not before["partial"] and not after["partial"]
-    assert workspace_changes.changed_paths(before, after) == {"../.git-common/refs/heads/current": "modified"}
+    assert workspace_changes.changed_paths(before, after) == {"../.git-head": "modified"}
+
+
+def test_read_only_linked_worktree_compares_head_value_across_ref_storage(repo: Path) -> None:
+    # #1131: a packed checked-out branch that moves voids the reply; packing it unchanged does not.
+    _git(repo, "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "next")
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    _git(repo, "pack-refs", "--all")
+    packed = tree.snapshot()
+    assert not before["partial"] and not packed["partial"]
+    assert workspace_changes.changed_paths(before, packed) == {}
+
+    _git(repo, "update-ref", "refs/heads/asked", "HEAD^")
+    _git(repo, "pack-refs", "--all")
+    assert not (repo / ".git" / "refs" / "heads" / "asked").exists()
+    assert workspace_changes.changed_paths(packed, tree.snapshot()) == {"../.git-head": "modified"}
 
 
 @pytest.mark.parametrize("path", ["logs/HEAD", "ORIG_HEAD", "refs/worktree/state"])
@@ -1422,13 +1462,13 @@ def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred
     assert tree is not None
     before = tree.snapshot()
     assert not before["partial"]
-    pack = repo / ".git" / "objects" / "pack" / "pack-added.pack"
+    pack = repo / ".git" / "objects" / "pack" / "pack-added.keep"  # a new .pack itself is incidental (#1131)
     pack.parent.mkdir(parents=True, exist_ok=True)
     pack.write_bytes(b"PACK" + b"\x00" * (32 * 1024))
     (repo / "kept.txt").write_text("updated\n", encoding="utf-8")
     result = workspace_changes.changes(before, tree.snapshot())
     assert {item["path"]: item["change"] for item in result["files"]} == {
-        ".git/objects/pack/pack-added.pack": "added",
+        ".git/objects/pack/pack-added.keep": "added",
         "kept.txt": "modified",
     }
 
@@ -1440,7 +1480,7 @@ def test_read_only_workspace_partial_snapshot_preserves_changes_without_inferred
     partial_result = workspace_changes.changes(before, partial_after)
     assert partial_result["partial"]
     assert {item["path"]: item["change"] for item in partial_result["files"]} == {
-        ".git/objects/pack/pack-added.pack": "added",
+        ".git/objects/pack/pack-added.keep": "added",
         "kept.txt": "modified",
         "overcap.bin": "added",
     }

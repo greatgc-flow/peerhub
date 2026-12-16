@@ -100,8 +100,9 @@ def test_ask_reaper_ignores_peerhub_package_in_caller_cwd(tmp_path, monkeypatch)
     (decoy / "extensions" / "bridge_ledger.py").write_text("def run_ask_reaper():\n    print('ready')\n",
                                                            encoding="utf-8")
     monkeypatch.chdir(decoy.parent)
-    # As for an installed package, the real root is already on sys.path, behind the cwd unless -P drops it.
-    monkeypatch.setenv("PYTHONPATH", str(Path(bridge_ledger.__file__).resolve().parents[2]))
+    # The decoy also comes first on PYTHONPATH, ahead of the real root; -E ignores both.
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(decoy.parent),
+                                                      str(Path(bridge_ledger.__file__).resolve().parents[2])]))
     token = bridge_claims.ClaimToken("workspace", 1, "owner", "cx", "lane")
     with pytest.raises(OSError, match="could not verify"):  # the real reaper refuses an unreadable launch
         bridge_ledger.arm_ask_reaper("unused.db", token, "delivery", 1, {}, caller.detect_caller())

@@ -27,6 +27,7 @@ from peerhub._model_config import (BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, UNSET, As
                                    packaged_total_seconds, positive_seconds, resolve_ask_timeouts, silence_seconds,
                                    timeout_policy_payload, without_batch_timeout)
 from peerhub.core import load_limits
+from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.core.shell import format_shell_command
@@ -475,8 +476,8 @@ def _outcome_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 
 def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, query_file: Path) -> list[str]:
-    # #1131: -P keeps a `peerhub/` package in the batch's cwd (the ask's default workspace) off the child's sys.path.
-    argv = [sys.executable, "-P", "-m", "peerhub", "--db", os.path.abspath(db), "ask", t.peer, "--query-file", str(query_file),
+    # #1131: a `peerhub/` package in the batch's cwd (the ask's default workspace) or PYTHONPATH never runs as a worker.
+    argv = [*helper_python(MAIN_MODULE_CODE), "--db", os.path.abspath(db), "ask", t.peer, "--query-file", str(query_file),
             "--stream", stream, "--request-id", request_id, "--json"]
     if t.timeout_policy is None:
         if t.timeout_s is not UNSET:
