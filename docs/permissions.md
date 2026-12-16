@@ -94,10 +94,8 @@ After a `--writable` ask, read its `workspace_changes` receipt (#515). Read-only
 and Git worktrees. They require a complete bounded snapshot and a Windows Job Object that disallows child breakaway.
 Hosts without supported process containment refuse these asks. PeerHub captures one baseline per delivery and checks it
 again after confirming the job is empty. The check includes ignored files, configured workspace roots, and Git metadata
-such as config, hooks and refs where present. It compares the checked-out branch by value, however Git stores it.
-In a linked worktree it skips other worktrees' Git state, shared ref storage and reflogs, and the main worktree's own
-index and HEAD (#1131). New Git objects and packs and same-content rewrites are incidental; a changed or removed object
-or pack fails the ask, including one removed by another worktree's `git gc`. An oversized or incomplete inventory fails closed, as do filesystem links whose write
+such as config, hooks and refs where present.
+It skips Git object payloads. An oversized or incomplete inventory fails closed, as do filesystem links whose write
 targets cannot be established by the inventory. Live reply streaming is disabled while verification is pending.
 
 PeerHub withholds the reply and reports observed changed paths even when another process caused the changes. Changes

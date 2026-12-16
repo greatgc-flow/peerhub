@@ -17,6 +17,7 @@ import pytest
 
 from peerhub import _console
 from peerhub.cli.app import main
+from peerhub.core.helper_python import MAIN_MODULE_CODE, PACKAGE_DIR, helper_python
 from peerhub.core.models import Peer
 from peerhub.core.store import CoreStore, StoreReplacedError
 from peerhub.core.workspace import Workspace
@@ -382,9 +383,9 @@ def test_plan_prints_restore_after_backup(shell, monkeypatch, capsys):
     commands = json.loads(capsys.readouterr().out)["commands"]
     backup, upgrade, *_ = commands
     restore = backup["restore"]
-    health = update._shell("peerhub", "--db", str(db), "diag", "health")
+    health = update._python(helper_python(MAIN_MODULE_CODE, "--db", str(db), "diag", "health"))  # #1131: bound
     health_suffix = f"; if ($?) {{ {health} }}" if shell == "nt" else f" && {health}"
-    assert restore["command"].startswith(update._python("").split(" -c ", 1)[0] + " -c ")
+    assert restore["command"].startswith(update._python(helper_python("")).split(" -c ", 1)[0] + " -c ")
     assert restore["command"].endswith(health_suffix)
     assert "stop all clients" in restore["step"].lower()
     timestamp = _PLAN_TIME.strftime(update.UPDATE_BACKUP_TIMESTAMP_FORMAT)
@@ -462,7 +463,7 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
     backup = json.loads(capsys.readouterr().out)["commands"][0]
     separator = "; if ($?) { " if os.name == "nt" else " && "
     restore, delimiter, _ = backup["restore"]["command"].partition(separator)
-    assert delimiter and restore.startswith(update._python("").split(" -c ", 1)[0] + " -c ")
+    assert delimiter and restore.startswith(update._python(helper_python("")).split(" -c ", 1)[0] + " -c ")
 
     result = _run_printed_python(backup["command"])
     assert result.returncode == 0, result.stderr
@@ -510,26 +511,33 @@ def test_the_plan_checks_store_health_before_the_monitor_restart(tmp_path, monke
     assert steps.index("Verify the upgraded CLI.") < steps.index("Check the upgraded store.")
 
 
-def test_store_backup_and_batch_worker_ignore_cwd_and_pythonpath_namesakes(tmp_path, monkeypatch):
-    # #1131: the printed backup imports no stdlib namesake from the cwd or PYTHONPATH, and the upgrade scan still
-    # recognizes a batch worker started through helper_python.
+def test_store_backup_and_bound_helpers_ignore_namesakes(tmp_path, monkeypatch):
+    # #1131: no stdlib namesake in the cwd, PYTHONPATH or the launching source root is imported, and the upgrade scan
+    # still recognizes a batch worker started through helper_python.
     from peerhub.cli import update
-    from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 
-    marker, decoy = tmp_path / "imported", tmp_path / "decoy"
-    decoy.mkdir()
-    (decoy / "sqlite3.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
-    monkeypatch.chdir(decoy)
-    monkeypatch.setenv("PYTHONPATH", str(decoy))
+    marker, src = tmp_path / "imported", tmp_path / "src"
+    (src / "peerhub").mkdir(parents=True)
+    (src / "peerhub" / "__init__.py").write_text("BOUND = True\n", encoding="utf-8")
+    (src / "sqlite3.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.chdir(src)
+    monkeypatch.setenv("PYTHONPATH", str(src))
     db = tmp_path / "core.db"
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE t (v)")
-    printed: list[tuple[str, ...]] = []
-    monkeypatch.setattr(update, "_python", lambda *argv: printed.append(argv) or "")
+    printed: list[list[str]] = []
+    monkeypatch.setattr(update, "_python", lambda argv: printed.append(argv) or "")
     update._upgrade_commands(db)
-    _restore, (backup_code, *args) = printed
-    subprocess.run(helper_python(backup_code, *args), check=True, capture_output=True, timeout=60)
-    assert Path(args[1]).stat().st_size > 0 and not marker.exists()
+    _restore, _health, backup = printed
+    subprocess.run(backup, check=True, capture_output=True, timeout=60)
+    assert Path(backup[-1]).stat().st_size > 0 and not marker.exists()
+
+    # A source checkout as the launching package: its root holds a stdlib namesake but never joins sys.path.
+    bound = helper_python("import peerhub, sqlite3; print(peerhub.BOUND, sqlite3.__name__)")
+    bound[bound.index(PACKAGE_DIR)] = str(src / "peerhub")
+    done = subprocess.run(bound, capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == ["True", "sqlite3"], done.stderr
+    assert not marker.exists() and not (src / "peerhub" / "__pycache__").exists()
 
     worker = [*helper_python(MAIN_MODULE_CODE), "--db", str(db), "ask", "cx"]
     assert update._python_runs_peerhub(worker, tmp_path)

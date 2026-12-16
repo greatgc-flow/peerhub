@@ -40,19 +40,9 @@ EVIDENCE_PATHS = 20
 EVIDENCE_PATH_CHARS = 160
 COMPARISON_UNKNOWN = "interrupted_or_unproven"
 _WRITERS_DB = ".peerhub/cache/worktree-writers-v1.sqlite3"
-_LOOSE_OBJECT = "loose-object"  # read-only entry for a loose object, its fanout directory or a pack file
+_LOOSE_OBJECT = "loose-object"  # read-only entry for a loose object file or its fanout directory
 _OBJECT_FANOUT = re.compile(r"[0-9a-f]{2}")
 _OBJECT_SUFFIX = re.compile(r"(?:[0-9a-f]{38}|[0-9a-f]{62})")
-_PACK_SUFFIXES = frozenset({".pack", ".idx", ".rev", ".bitmap", ".mtimes"})  # a new one only adds objects
-_HEAD_STATE = "../.git-head"  # the logical HEAD chain and its resolved value, whatever the ref storage
-# #1131: common-dir entries (and their `.lock` files) that a linked worktree's read-only snapshot skips. Other
-# worktrees and any lane's routine Git use rewrite them: other worktrees' git dirs, shared ref storage (this
-# worktree's checked-out ref is compared through _HEAD_STATE) and the main worktree's own per-worktree state, which
-# Git keeps for this worktree in its git_dir. Config, includes, hooks, info, rr-cache and objects stay in scope.
-_LINKED_IGNORED = frozenset({
-    "worktrees", "refs", "logs", "packed-refs", "reftable", "HEAD", "index", "FETCH_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG",
-    "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
-    "sequencer", "rebase-merge", "rebase-apply", "gc.pid", "gc.log"})
 
 # Status, fingerprint (or None), hash skipped, and for Git packs a separate stat fingerprint.
 Entry = tuple[str, str | None, bool] | tuple[str, str | None, bool, str]
@@ -479,7 +469,6 @@ class ReadOnlyWorkspace:
     ref_parents: frozenset[Path] = frozenset()
     verify_head: Callable[[], bool] | None = None
     git_dirs: frozenset[Path] = frozenset()
-    head_state: Callable[[], str | None] | None = None
 
     @classmethod
     def discover(cls, workspace: str | Path) -> ReadOnlyWorkspace | None:
@@ -499,26 +488,28 @@ class ReadOnlyWorkspace:
         head_chain = _head_ref_chain(ws, git_dir, common_dir)
         if head_chain is None or not ws.is_relative_to(root):
             return None
+        head_refs = {path for _, path in head_chain}
         refs = common_dir / "refs"
-        kept_refs = (refs / "worktree", refs / "replace")  # replace refs change which bytes Git reads for an OID
+        worktree_refs = refs / "worktree"
         worktrees = common_dir / "worktrees"
-        linked = common_dir != git_dir
-        ref_parents = frozenset({refs} if linked else ())
+        common_ignored = ((worktrees, refs, common_dir / "logs", common_dir / "FETCH_HEAD", common_dir / "ORIG_HEAD")
+                          if common_dir != git_dir else (worktrees,))
+        ref_parents = frozenset(
+            parent
+            for ref in head_refs | {worktree_refs}
+            if git_dir == common_dir or not ref.is_relative_to(git_dir)
+            for parent in ref.parents
+            if any(parent.is_relative_to(ignored_root) for ignored_root in common_ignored)
+            and not parent.is_relative_to(worktree_refs)
+        )
 
         def ignored(path: Path) -> bool:
-            if any(path.is_relative_to(kept) for kept in kept_refs) or path in ref_parents:
-                return False
-            if linked and path.is_relative_to(common_dir) and path != common_dir:
-                return path.relative_to(common_dir).parts[0].removesuffix(".lock") in _LINKED_IGNORED
-            return path.is_relative_to(worktrees)
-
-        def head_state() -> str | None:
-            """#1131: the HEAD chain and its value, so a packed or reftable branch move counts and repacking does not."""
-            chain = _head_ref_chain(ws, git_dir, common_dir)
-            oid = _git(ws, "rev-parse", "--verify", "-q", "HEAD", ok_codes=(0, 1))  # 1: an unborn branch
-            if chain is None or oid is None:
-                return None
-            return " -> ".join(["HEAD", *(ref for ref, _ in chain)]) + " = " + (oid.decode().strip() or "unborn")
+            return (
+                any(path.is_relative_to(ignored_root) for ignored_root in common_ignored)
+                and not path.is_relative_to(worktree_refs)
+                and path not in head_refs
+                and path not in ref_parents
+            )
 
         paths = [("", root)]
         if not git_dir.is_relative_to(root) or git_dir.is_relative_to(worktrees):
@@ -530,7 +521,7 @@ class ReadOnlyWorkspace:
             return _head_ref_chain(ws, git_dir, common_dir) == head_chain
 
         return cls(tuple(paths), pack_dirs, ignored, ref_parents, verify_head,
-                   git_dirs=frozenset({git_dir, common_dir}), head_state=head_state)
+                   git_dirs=frozenset({git_dir, common_dir}))
 
     def baseline_snapshot(self) -> Snapshot:
         current = self.snapshot()
@@ -618,7 +609,7 @@ class ReadOnlyWorkspace:
                     if digest is None:
                         partial = True
                     entries[entry_path] = (
-                        _LOOSE_OBJECT if path.suffix in _PACK_SUFFIXES else "?",
+                        "?",
                         digest,
                         digest is None,
                         f"{mode}:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}",
@@ -661,13 +652,6 @@ class ReadOnlyWorkspace:
         except (OSError, RuntimeError):
             partial = True
             paths_complete = False
-        if self.head_state is not None:
-            state = self.head_state()
-            if state is None:  # a failed probe, unlike an unborn branch, leaves the comparison unproven
-                partial = True
-                paths_complete = False
-            else:
-                entries[_HEAD_STATE] = ("?", state, False)
         return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete}
 
 
@@ -699,8 +683,6 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
         old, new = before[1].split(":"), after[1].split(":")
         if len(old) == len(new) == 5:  # a loose object file, not a fanout directory
             return old[4] != new[4]  # #1133: Git freshens an existing object's mtime; only its content counts
-        if len(before) > 3 and len(after) > 3:  # a hashed pack file: Git freshens packs too
-            return before[1] != after[1]
     if before[2] or after[2]:  # a hash skipped by a limit: compare status, plus stat fingerprint when both have it
         if len(before) > 3 and len(after) > 3:
             return before[0] != after[0] or before[3] != after[3]

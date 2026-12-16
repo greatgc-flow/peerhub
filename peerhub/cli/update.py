@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 
 import psutil
 
-from peerhub.core.helper_python import helper_python, is_peerhub_main
+from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python, is_peerhub_main
 from peerhub.core.shell import format_shell_command
 from peerhub._version import __version__
 from peerhub.cli.support import error_line
@@ -321,10 +321,10 @@ def _shell(*argv: str) -> str:
     return format_shell_command(list(argv))
 
 
-def _python(code: str, *args: str) -> str:
+def _python(argv: list[str]) -> str:
     """Run the interpreter that runs this PeerHub (a pipx or uv tool venv has peerhub; a bare `python` may not).
-    A `peerhub/` or stdlib namesake in the current directory or PYTHONPATH is never imported (#1131)."""
-    return ("& " if os.name == "nt" else "") + _shell(*helper_python(code, *args))
+    Callers pass isolated argv, so no namesake in the current directory or PYTHONPATH is imported (#1131)."""
+    return ("& " if os.name == "nt" else "") + _shell(*argv)
 
 
 def _caller_cwd(caller: dict[str, Any], host: str | None) -> str | None:
@@ -444,12 +444,12 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
     db_path = str(db)
     timestamp = datetime.fromtimestamp(time.time(), UTC).strftime(UPDATE_BACKUP_TIMESTAMP_FORMAT)
     backup_path = str(db.with_name(db.name + UPDATE_BACKUP_SUFFIX.format(timestamp=timestamp)))
-    restore = _python(restore_snapshot, db_path, backup_path)
-    health = _shell("peerhub", "--db", db_path, "diag", "health")
+    restore = _python(helper_python(restore_snapshot, db_path, backup_path))
+    health = _python(helper_python(MAIN_MODULE_CODE, "--db", db_path, "diag", "health"))
     restore = f"{restore}; if ($?) {{ {health} }}" if os.name == "nt" else f"{restore} && {health}"
     return [
         dict(step="Copy the selected store. Continue after the copy succeeds.",
-             command=_python(backup, db_path, backup_path),
+             command=_python([sys.executable, "-I", "-c", backup, db_path, backup_path]),  # stdlib only
              restore=dict(step="To restore, stop all clients first.", command=restore)),
         dict(step="Upgrade PeerHub with the installer you originally used. Choose one."
                   + (" On Windows, retry the upgrade after closing blockers from this installation." if os.name == "nt" else ""),
