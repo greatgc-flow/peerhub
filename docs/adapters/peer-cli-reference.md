@@ -55,15 +55,34 @@ See [installation](../../README.md#what-each-peer-needs) and
 
 ## Upgrading provider CLIs
 
-Policy: a provider CLI upgrade (npm `@openai/codex`, `@anthropic-ai/claude-code`, agy) should be accepted only after
-`python -m tools.event_shape_probe --yes` passes for that family on the new version, and the previous version should
-be kept when it fails. The probe only reports PASS or FAIL; it never installs, rolls back or blocks anything, and
-host-level installs are not gated yet (an owner decision tracked on #1154). Accepting a version into the cli-surface
-baseline and the packaged observed version is a manual checklist step (see the
-[release workflow](../release-workflow.md#pre-release-review-checklist)); nothing in `tools.cli_surface update`
-enforces it. PeerHub's own self-update
-suppression (R-cli-no-self-update, `check_for_update_on_startup=false` for cx) applies to PeerHub launches and does
-not stop host-level installs.
+Policy (owner decision 2026-12-16, #1154): peer CLIs (npm `@openai/codex`, `@anthropic-ai/claude-code`, agy) are
+excluded from the host's bulk tool update and are upgraded only by hand, after `python -m tools.event_shape_probe
+--yes` passes for that family on the new version. The probe only reports PASS or FAIL; it never installs, rolls back
+or blocks anything. PeerHub resolves provider CLIs from PATH, so the probe tests whatever PATH finds first. PeerHub's
+own self-update suppression (R-cli-no-self-update, `check_for_update_on_startup=false` for cx) applies to PeerHub
+launches and does not stop host-level installs.
+
+Manual upgrade procedure:
+
+1. Probe first. For npm CLIs, stage the candidate without touching the host pin:
+   `npm install --prefix STAGE @openai/codex@X.Y.Z` (or `@anthropic-ai/claude-code@X.Y.Z`). Put
+   `STAGE/node_modules/.bin` first on PATH for one shell, then run
+   `python -m tools.event_shape_probe --yes --peer FAMILY --evidence DIR` from a repo checkout with the host-venv
+   interpreter. The verdict line prints the installed version; confirm that it is the candidate. agy has no staged
+   install: it updates in place. If a read-only ask then refuses with the saved tool-denial message, first run
+   `python -m tools.cli_option_probe --live --only ag.read_only_tools` for the new executable. On FAIL, restore the
+   `agy.EXE.<n>.old` copy.
+2. On PASS, bump the host pin by hand. On an Engram host, edit `version` and `source.url` for the tool in
+   `_sys/tool-catalog.v1.json`, keep `discovery_provider: "manual"`, then run
+   `python _sys/core/provisioner.py ensure-peer-cli codex` (or `claude`) from the Engram root.
+3. Refresh PeerHub in one PR: run `python -m tools.cli_surface update` and keep only that family's
+   `docs/adapters/cli-surface/FAMILY.json` change, set that family's `[observed_versions]` in
+   `peerhub/config_data/model-defaults.toml`, and paste the probe PASS line in the PR (see the
+   [release workflow](../release-workflow.md#pre-release-review-checklist)). The profile renderer binds card
+   evidence to the packaged CLI version, so the same PR also follows the
+   [profile change checklist](../model-profiles/README.md#profile-change-checklist) (`tools.model_ping` for each
+   profile of that family).
+4. On FAIL, keep the previous version, keep the `--evidence` fixture candidate and file an issue.
 
 Incident finding, 2026-12-16 (#1154):
 
@@ -72,10 +91,18 @@ Incident finding, 2026-12-16 (#1154):
   root). The same bulk run also replaced VS Code (07:01:27Z) and fzf (07:01:36Z) and froze the venv (07:01:55Z), after
   the host tool catalog pin was rewritten to 0.178.0 at 07:01:09Z. It was not codex's own updater and not the IDE
   extension.
-- What started that run (scheduled job or manual start) is UNVERIFIED: no scheduled task referencing it was found; a
-  host launcher start followed at 07:03:55Z.
-- The host-side fix (stop automatic pin bumps for peer CLIs, or have the provisioner run the probe and roll back) is
-  outside this repo and is an owner decision tracked on #1154.
+- That install was one `engram update` apply: its receipt plans fzf, vscode, claude 2.1.346 -> 2.1.348 and codex
+  0.177.4 -> 0.178.0, and its deploy ran `agy update`. Receipts are irregular (10 runs, 12-07..12-16) and no scheduled
+  task exists, so it is not a timed job; who started it is still unverified.
+- The half-hourly npm log entries are not the provisioner: each retained one is
+  `npm view @anthropic-ai/claude-code@latest version --prefer-online`, Claude Code's own read-only version check.
+- Decision taken: the host catalog now marks claude and codex `discovery_provider: "manual"` and agy
+  `update.mechanism: "manual"`, and `engram update --check` lists them under "Not checked (manual)".
+- agy still replaces its own executable outside the provisioner (1.5.31 -> 1.5.32 at 08:16Z, leaving an
+  `agy.EXE.<n>.old` copy, with no host update receipt after 07:01Z). Its built-in auto-updater runs in any launch
+  without `AGY_CLI_DISABLE_AUTO_UPDATE=1`; PeerHub sets that on its own launches, direct `agy` runs do not. So an `ag`
+  a6 version drift can come back without any host update run, and each new agy executable needs a new
+  `ag.read_only_tools` probe PASS before read-only ag asks run.
 
 ## External limitations
 

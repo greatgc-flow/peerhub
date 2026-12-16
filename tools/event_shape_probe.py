@@ -120,7 +120,10 @@ def installed_versions(scratch: Path, db: Path) -> dict[str, str | None]:
 
 
 def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
-    scratch = Path(tempfile.mkdtemp(prefix=f"peerhub-shape-{peer}-"))
+    # Not tempfile.mkdtemp: Python 3.13+ gives its directories an owner-only ACL on Windows, which the Codex sandbox
+    # identity cannot enter (cx then reports read access denied). A plain mkdir inherits the parent's ACL.
+    scratch = Path(tempfile.gettempdir()).resolve() / f"peerhub-shape-{peer}-{uuid.uuid4().hex[:12]}"
+    scratch.mkdir()
     try:
         nonces = [secrets.token_hex(8), secrets.token_hex(8)]
         names = ("shape-a.txt", "shape-b.txt")

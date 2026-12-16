@@ -1,0 +1,2 @@
+- Fixed `python -m tools.event_shape_probe` failing `cx` with `nonce_missing` on Windows with Python 3.13+: its scratch directory is now a plain `mkdir` under the temp directory, so the Codex sandbox identity can read the probe files (#1154).
+- The peer CLI reference documents the manual upgrade procedure for provider CLIs: probe a staged candidate first, bump the host pin by hand on PASS, then refresh the cli-surface baseline, packaged observed version and profile evidence in one PR (#1154).

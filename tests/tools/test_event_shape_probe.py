@@ -1,7 +1,8 @@
 """Parsing and verdict logic of the event-shape probe, from canned ask JSON; nothing is launched."""
 import json
 import subprocess
-from pathlib import PureWindowsPath
+import tempfile
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -96,6 +97,30 @@ def test_failure_for_names_launch_exception_not_malformed_json():
     assert probe.failure_for("", FileNotFoundError(), NONCES) == "ask_error=FileNotFoundError"
     assert probe.failure_for("", None, NONCES) == "ask_json_malformed"
     assert probe.failure_for(_text(), None, NONCES) is None
+
+
+def test_probe_family_scratch_is_plain_mkdir_under_temp_and_removed(monkeypatch):
+    # #1154: tempfile.mkdtemp gives an owner-only ACL on Windows (Python 3.13+) that the cx sandbox cannot enter
+    def no_mkdtemp(*_args, **_kwargs):
+        raise AssertionError("probe_family must not use tempfile.mkdtemp")
+
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", no_mkdtemp)
+    monkeypatch.setattr(probe, "installed_versions", lambda *_args: {"cx": "0.178.0"})
+    seen = []
+
+    def fake_peerhub(*args, cwd):
+        workspace = Path(args[args.index("-w") + 1])
+        seen.append((workspace, cwd, workspace.is_dir(), sorted(p.name for p in workspace.iterdir())))
+        return subprocess.CompletedProcess(args, 0, stdout=_text(), stderr="")
+
+    monkeypatch.setattr(probe, "_peerhub", fake_peerhub)
+    row = probe.probe_family("cx", None)
+    assert row["peer"] == "cx" and row["installed"] == "0.178.0"
+    ((workspace, cwd, existed, names),) = seen
+    temp = Path(tempfile.gettempdir()).resolve()
+    assert existed and names == ["shape-a.txt", "shape-b.txt"]
+    assert workspace.parent == cwd and cwd.parent == temp and cwd.name.startswith("peerhub-shape-cx-")
+    assert not cwd.exists()
 
 
 def test_sanitize_replaces_paths_in_every_form_and_masks_secrets(monkeypatch):
