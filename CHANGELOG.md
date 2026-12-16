@@ -8,6 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.3] - 2026-12-16
+
+- The `ag.read_only_tools` probe now keeps one saved result per agy executable, so a host with several agy copies can hold a PASS for each, and probing one copy no longer drops another copy's PASS (#1171). The row's own fields stay the newest PASS, which 0.47.2 and older read; an existing PASS keeps working without a re-probe.
+- The read-only ag refusal names the agy executable it resolved and why it has no PASS (none saved, the saved PASS covers other executables, the last probe failed, a PASS without evidence, or another probe policy), with a `Get-Command agy -All` PATH hint; see [the procedure](docs/adapters/ag.md#read-only-probe-pass). A probe that cannot fingerprint agy no longer saves a FAIL.
+- Packaged model defaults `2026-12-16.2`: the observed claude version is now 2.1.351, which clears the cc version drift alert. Claude Code 2.1.351 passed the event-shape probe, its CLI surface changed only in `claude mcp --help`, and all four Claude Code profiles returned exact PONG from the requested model on 2026-12-16 (see the [live check](docs/model-profiles/live-check-2026-12-16.md#claude-21351-re-check-2333z)).
+
 ## [0.47.2] - 2026-12-16
 
 - Read-only ag asks now withhold replies when a detected sandbox bypass command contains `run_command` in its command line. PeerHub treats that text as part of the parsed arguments when checking the current turn and resumed conversation baselines (#1147).
