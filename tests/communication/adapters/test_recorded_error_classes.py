@@ -333,11 +333,20 @@ def test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text(tmp_path):
 
 # ---- prespawn: agy stdin probe ------------------------------------------------------------------------------------
 def test_a_slow_agy_probe_names_the_timeout_and_the_way_out(monkeypatch):
+    # R-ag-transport-version-timeout: a slow --version leaves the decision to --help.
+    monkeypatch.setattr(common, "command_identity", lambda *a, **kw: None)  # no probe cache across the two cases
     probes = Probes(fail=("--version", "timed_out"))
     monkeypatch.setattr(common, "probe_cli", probes)
     decision = ag_transport._detect_ag_transport(["agy"], {}, str(Path.cwd()))
-    assert decision == ag_transport.AgTransport("argv", "timeout_fallback", None)
-    assert probes.calls == ["--version"]
+    assert decision == ag_transport.AgTransport("stream", "help", None)
+    assert probes.calls == ["--version", "--help"]
+    # A slow --help (retried once) falls back to argv, and the refusal names the timeout and the way out.
+    probes = Probes(fail=("--help", "timed_out"))
+    monkeypatch.setattr(common, "probe_cli", probes)
+    decision = ag_transport._detect_ag_transport(["agy"], {}, str(Path.cwd()))
+    assert decision == ag_transport.AgTransport("argv", "timeout_fallback", "1.5.9")
+    assert probes.calls == ["--version", "--help", "--help"]
+    assert ag.stream_next_action(decision.source, decision.version) == "agy 1.5.9 --help timed out. Retry the ask."
 
 
 def test_a_missing_workspace_is_reported_before_agy_is_probed(monkeypatch, tmp_path):

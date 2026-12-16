@@ -746,8 +746,12 @@ def test_plan_pick_names_unverified_mappings_when_none_qualify() -> None:
     assert diag_cmd.render_plan_pick(data, include_top=True).startswith("PICK profile=cc.fable ")
 
 
-@pytest.mark.parametrize("timeout_at", ["--version", "--help"])
-def test_ag_probe_timeout_falls_back_to_argv(timeout_at: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("timeout_at", "expected"), [
+    ("--version", ("stream", "help", None)),  # R-ag-transport-version-timeout: --help still decides
+    ("--help", ("argv", "timeout_fallback", "1.5.22")),
+])
+def test_ag_probe_timeout_falls_back_to_argv(timeout_at: str, expected: tuple[str, str, str | None],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.extensions.adapters.process import ProcessResult
 
     monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
@@ -755,12 +759,13 @@ def test_ag_probe_timeout_falls_back_to_argv(timeout_at: str, monkeypatch: pytes
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1)
     def probe(_: object, flags: list[str], **_options: object) -> ProcessResult:
         timed_out = flags == [timeout_at]
-        return ProcessResult(stdout=b"" if timed_out else b"agy 1.5.22", stderr=b"", timed_out=timed_out,
+        out = b"agy 1.5.22" if flags == ["--version"] else b"  --input-format string   input format (text, stream-json)"
+        return ProcessResult(stdout=b"" if timed_out else out, stderr=b"", timed_out=timed_out,
                              returncode=1 if timed_out else 0, pid=1, output_exceeded=False, duration_s=1)
 
     monkeypatch.setattr(common, "probe_cli", probe)
     decision = ag_transport.select_transport(lambda: ["agy"], {}, ".", "agy")
-    assert decision.transport == "argv" and decision.source == "timeout_fallback"
+    assert (decision.transport, decision.source, decision.version) == expected
 
 
 def test_wrapper_and_provider_can_be_dead_while_parent_is_alive(monkeypatch: pytest.MonkeyPatch) -> None:

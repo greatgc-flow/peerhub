@@ -131,7 +131,7 @@ def test_per_ask_scratch_permission(kind, writable, windows_scratch_launch, monk
     parent, process, mkdir, _ = windows_scratch_launch
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="linux"))  # Exercise cx's general scratch path.
     monkeypatch.setattr(cli_runtime.CliRuntimeTarget, "_ag_transport_decision",
-                        lambda _: SimpleNamespace(transport="argv"))
+                        lambda _: cli_runtime.ag_transport.AgTransport("argv", "help", None))
     monkeypatch.setattr(ag, "_user_deny_rules", lambda _: ["write_file(blocked)"])
     monkeypatch.setattr(CcSpec, "prepare_instruction_capture", Mock(return_value=Mock(args=[])))
     settings = Mock()

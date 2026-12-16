@@ -106,11 +106,11 @@ def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
                                             wait_s=_AG_PROBE_TIMEOUT_S * BUSY_PROBE_TIMEOUT_FACTOR, renew=renew)
     except SpawnFailure as e:
         return undetermined(f"--version could not start ({e})")
-    if version.failure is not None:
-        if version.failure in common.PROBE_TIMEOUT_FLAGS:
-            return AgTransport("argv", "timeout_fallback", None)
+    # R-ag-transport-version-timeout: a slow `--version` (a freshly updated agy's first start, a busy host) does not
+    # decide the transport. Only `--help` shows stream-json support, and its probe retries a timeout once.
+    if version.failure is not None and version.failure not in common.PROBE_TIMEOUT_FLAGS:
         return undetermined(f"--version {version.failure}")
-    if version.version is None:
+    if version.failure is None and version.version is None:
         return undetermined("--version printed no version")
     try:
         transport = _cached_help(base, env, lambda: _probe_help(base, env, cwd, factor or probe_timeout_factor(),
