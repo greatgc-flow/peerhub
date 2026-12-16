@@ -65,6 +65,8 @@ CC_GRANTED = (
     "git log -1 --format=oneline", "git log --date=short --pretty=fuller -2",
     "git log --no-ext-diff --no-textconv -p --format=oneline -1", "git show --no-ext-diff --no-textconv --format=short HEAD",
     "git log --format=oneline --date=iso -- docs", "git show --no-ext-diff --no-textconv --pretty=short HEAD -- docs",
+    # row 7 (2026-12-16): guarded --stat summaries
+    "git diff --no-ext-diff --no-textconv --stat", "git show --no-ext-diff --no-textconv --stat HEAD",
 )
 # E6: after the first `--` Git reads display options as pathspecs
 AFTER_SEPARATOR = (
@@ -85,6 +87,7 @@ CC_DENIED = (
     "wc -l docs/a.md", "sha256sum docs/a.md", "ls", "ls docs", "sed -n 1p docs/a.md", "findstr /S x docs",
     # git -C, unguarded diff and show, and E2: format and date words only once and only on log and guarded show
     "git -C docs status", "git diff", "git diff --stat", "git show --stat HEAD", "git diff -- --stat", "git log -p",
+    "git diff --stat --no-ext-diff --no-textconv", "git show --no-ext-diff --stat HEAD",  # guard first, both flags
     "git log --format=oneline --format=short", "git log --pretty=short --format=oneline", "git log --date=iso --date=short",
     "git show --no-ext-diff --no-textconv --format=short --pretty=raw HEAD", "git status --format=short",
     "git ls-files --date=iso", "git diff --no-ext-diff --no-textconv --format=short", "git grep --format=short x",
@@ -154,6 +157,7 @@ AG_GRANTED = (
     "git log --date=short --format=%ad -2", "git log --format=fuller --date=iso",
     "git show --no-ext-diff --no-textconv --format=%s HEAD", "git show --no-ext-diff --no-textconv --stat HEAD",
     "git log --format=%H --date=iso -- docs", "git show --no-ext-diff --no-textconv --pretty=short HEAD -- docs",
+    "git diff --no-ext-diff --no-textconv --stat",
 )
 AG_DENIED = (
     # ag's static rules cannot see links, so rg takes one terminal `.` and nothing after it (#787, E3)
@@ -167,6 +171,7 @@ AG_DENIED = (
     # unguarded diff and show, pathspec spellings too
     "git diff", "git show HEAD", "git diff --stat", "git show --stat HEAD", "git diff -- --stat",
     "git show -- --name-only", "git show --stat HEAD:sample.txt",
+    "git diff --stat --no-ext-diff --no-textconv", "git show --no-ext-diff --stat HEAD",  # guard first, both flags
     # quoting: substitution, smart quotes, cmd variables
     'rg -n "$(whoami)" .', 'rg -n "`whoami`" .', "rg -n “B2” .", 'rg -n "%PATH%" .', "rg -n %PATH% .",
     # E4: a lone `%` only in a log or show placeholder
