@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -210,6 +211,34 @@ def creation_ticks(pid: int) -> int:
             k32.CloseHandle(handle)
 
     return -1
+
+
+_MACHINE_GUID: list[str | None] = []
+WINDOWS_IDENTITY = re.compile(r"win:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([1-9][0-9]{0,18})")
+
+
+def machine_guid() -> str | None:
+    """This Windows installation's MachineGuid (lowercase), or None when it cannot be read or elsewhere."""
+    if not _MACHINE_GUID:
+        value = None
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                    winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                    raw = winreg.QueryValueEx(key, "MachineGuid")[0]
+                value = raw.lower() if isinstance(raw, str) else None
+            except OSError:
+                pass
+        _MACHINE_GUID.append(value)
+    return _MACHINE_GUID[0]
+
+
+def windows_identity(pid: int) -> str | None:
+    """`win:<MachineGuid>:<creation FILETIME>`: one machine's kernel creation time for `pid`, or None."""
+    guid, ticks = machine_guid(), creation_ticks(pid)
+    identity = f"win:{guid}:{ticks}" if guid is not None and ticks > 0 else None
+    return identity if identity is not None and WINDOWS_IDENTITY.fullmatch(identity) else None
 
 
 class DeadlineSession:

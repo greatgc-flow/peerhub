@@ -767,6 +767,8 @@ def test_wrapper_and_provider_can_be_dead_while_parent_is_alive(monkeypatch: pyt
     from peerhub.extensions import caller, liveness, process_tree
     from peerhub.extensions.bridge_ledger import BridgeLedger
 
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)  # legacy evidence; Windows needs a `win:` identity
+
     monkeypatch.setattr(caller, "host_id", lambda: "local")
     monkeypatch.setattr(caller, "pid_namespace", lambda: "scope")
     monkeypatch.setattr(process_tree, "process_created", lambda pid: 1.0 if pid == 100 else None)

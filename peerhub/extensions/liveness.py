@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from contextlib import closing
 from typing import Callable, Literal, cast
 
@@ -35,6 +36,32 @@ def _local(host: object, ns: object, this_host: str | None, this_ns: str | None)
 
 def _linux_identity(value: object) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"linux:[0-9a-f-]{36}:[0-9]+", value) else None
+
+
+def windows_host() -> bool:
+    return sys.platform == "win32"
+
+
+def _this_machine(identity: object) -> re.Match[str] | None:
+    """A valid recorded `win:<MachineGuid>:<creation FILETIME>` identity whose MachineGuid is this machine's."""
+    match = process_tree.WINDOWS_IDENTITY.fullmatch(identity) if isinstance(identity, str) else None
+    return match if match is not None and match.group(1) == process_tree.machine_guid() else None
+
+
+def windows_owner_alive(pid: int, identity: object) -> bool | None:
+    """Judge a claim owner by its recorded `win:<MachineGuid>:<creation FILETIME>` identity.
+
+    Only this machine's own reading counts. A later creation time at the PID proves the owner exited and the PID was
+    reused. An unreadable, malformed, foreign or earlier reading stays unknown."""
+    match = _this_machine(identity)
+    if match is None:
+        return None
+    if process_tree.process_created(pid) is None:
+        return False
+    recorded, actual = int(match.group(2)), process_tree.creation_ticks(pid)
+    if actual <= 0:
+        return None
+    return True if actual == recorded else False if actual > recorded else None
 
 
 def _identity_alive(pid: int, created: float | None, stable: str | None, probe: ProcessInfo, *,
@@ -95,7 +122,15 @@ def claim_wrapper_alive(caller_detail: object, *, reused_is_gone: bool = False,
         created = _number(detail.get("ask_created"))
         if (detail.get("v") == 1 and pid is not None and (not require_creation or created is not None)
                 and _local(detail.get("host"), detail.get("ns"), None, None)):
-            stable = None if require_creation else _linux_identity(detail.get("ask_identity"))
+            identity = detail.get("ask_identity")
+            if not require_creation and windows_host():
+                # Only a valid `win:` identity read on the owner's machine may prove death on Windows. A host label
+                # can repeat across machines, so legacy or malformed evidence may still prove the owner alive, never dead.
+                if isinstance(identity, str) and process_tree.WINDOWS_IDENTITY.fullmatch(identity):
+                    return windows_owner_alive(pid, identity)
+                legacy = _identity_alive(pid, created, None, process_tree.process_created)
+                return True if legacy is True else None
+            stable = None if require_creation else _linux_identity(identity)
             return _identity_alive(pid, created, stable, process_tree.process_created, reused_is_gone=reused_is_gone)
     except Exception:
         pass
@@ -152,6 +187,8 @@ def ask_process_state(caller_detail: object, provider_detail: object, *, this_ho
         descendant = process_tree.provider_descendant(wrapper, wrapper_created, provider, provider_created, provider_identity)
         if descendant is True:
             return ORPHAN_RUNNING
-        return PROCESSES_DEAD if descendant is False else None
+        # A Windows host label can repeat across machines: absent PIDs prove exit only on the owner's own machine.
+        local = not windows_host() or _this_machine(detail.get("ask_identity")) is not None
+        return PROCESSES_DEAD if descendant is False and local else None
     except Exception:  # inaccessible or invalid process evidence cannot justify release
         return None

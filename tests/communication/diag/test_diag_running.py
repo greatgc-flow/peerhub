@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from peerhub.cli.app import main
-from peerhub.extensions import bridge_claims, bridge_registry, bridge_schema, caller, delivery_projections, process_tree
+from peerhub.extensions import bridge_claims, bridge_registry, bridge_schema, caller, delivery_projections, liveness, process_tree
 from peerhub.extensions.bridge_ledger import BridgeLedger
 from peerhub.extensions.diag_running import MAX_ROWS, format_running, running_report
 from peerhub.extensions.monitor_activity import read_activity_group
@@ -178,6 +178,7 @@ def abandoned_leases(lease_store: sqlite3.Connection, monkeypatch: pytest.Monkey
     monkeypatch.setattr(caller, "pid_namespace", lambda: "test-ns")
     monkeypatch.setattr(process_tree, "process_created", lambda pid: NOW - 30 if pid == 300 else None)
     monkeypatch.setattr(process_tree, "provider_descendant", lambda *_: False)
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)  # legacy evidence; Windows needs a `win:` identity
     seed_leases(lease_store, 4)
     with lease_store:
         for stmt in (*bridge_registry.DDL, *delivery_projections.DDL):
@@ -309,6 +310,7 @@ def test_preinvocation_claim_can_expire_without_delivery_evidence(lease_store: s
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     conn = lease_store
     monkeypatch.setattr(process_tree, "process_created", lambda pid: NOW if pid == 300 else None)
+    monkeypatch.setattr(liveness, "windows_host", lambda: False)  # legacy evidence; Windows needs a `win:` identity
     seed_leases(conn, 2)
     reader = caller.detect_caller()
     with conn:
