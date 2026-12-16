@@ -1,0 +1,1 @@
+- Fix cx asks that use tools with codex-cli 0.178.0+: the new `tool_call` wrapper item no longer withholds the reply as incomplete.
