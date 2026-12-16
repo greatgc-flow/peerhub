@@ -541,8 +541,8 @@ class ReadOnlyWorkspace:
         make a file vanish mid-walk. Causes that a retry cannot clear return at once. One overall deadline of
         WORKSPACE_SNAPSHOT_SECONDS stops later retries (`baseline_deadline`), but a complete first attempt always
         gets its confirming second attempt so a slow, stable workspace is not refused. An attempt is a snapshot()
-        plus verify_head, each with its own deadline, so the worst case is about two attempts beyond the overall
-        deadline, and at most MAX_BASELINE_SNAPSHOTS attempts with the pauses between them.
+        plus verify_head, each with its own deadline, so the worst case is about two attempts in total when the
+        first runs past the deadline, otherwise the deadline plus one attempt; never more than MAX_BASELINE_SNAPSHOTS.
         This is an interim for #1131; the snapshot scope is unchanged.
         """
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS

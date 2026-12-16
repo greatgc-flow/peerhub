@@ -582,14 +582,15 @@ def test_read_only_baseline_stops_retrying_at_the_overall_deadline(monkeypatch) 
     assert result["partial_causes"] == ["baseline_deadline"]
 
 
-def _slow_baseline(monkeypatch, samples: list[dict]) -> tuple[dict, list[int]]:
+def _slow_baseline(monkeypatch, samples: list[dict], step: float = 1.1) -> tuple[dict, list[int]]:
+    # Each snapshot alone runs past the overall deadline, so only the confirming-attempt exemption allows a second.
     clock = [0.0]
     monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
     calls: list[int] = []
 
     def snapshot(_):
         calls.append(1)
-        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS * 0.6
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS * step
         return dict(samples[len(calls) - 1])
 
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
@@ -606,7 +607,7 @@ def test_read_only_baseline_slow_unstable_workspace_stops_at_the_deadline(monkey
     """R-ro-baseline-retry"""
     result, calls = _slow_baseline(monkeypatch, [_sample(str(n)) for n in range(10)])
     assert len(calls) == 2 and result["partial"] is True
-    assert "baseline_deadline" in result["partial_causes"]
+    assert result["partial_causes"] == ["baseline_deadline"]
 
 
 @pytest.mark.parametrize("cause", ["alternates", "entry_limit", "venv_entry_limit", "time_limit", "alias_path",
