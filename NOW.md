@@ -2,18 +2,28 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md.
 
-Updated: 2026-12-13
+Updated: 2026-12-16
 
 ## State
 
-- Published [v0.47.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.0) on 2026-12-16: audit fixes #1132 #1135 #1136 #1137 #1138 #1139 #1141 #1142. Open notable work: #1093 needs live NW evidence; #1145 holds pre-release review follow-ups; #1144 refreshes the cc/ag CLI surface baseline.
-- Refactor, performance and monitor plan review loop is in progress; wave execution is next. Release target is approximately 2026-12-20.
-- W3 starts 2026-12-15 22:00. Host venv upgrade gates and the NW live checklist are documented in [release workflow](docs/release-workflow.md#2-tiers).
-- Design 08 is implemented except #796 E2/E4 (parked). Plan 10 holds carry resume conditions on each issue.
+- Released [v0.47.1](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.1) on 2026-12-16 as a hotfix. codex-cli 0.178.0 wraps tool runs in a new `tool_call` item, and every cx ask that used a tool ended with its reply withheld (`reply_complete=false`) until #1153. The host runs 0.47.1.
+- Merged since v0.47.0 (#1147-#1163): the cx `tool_call` fix (#1153) with the v0.47.1 cut (#1157); read-only baseline retry and lease budget (#1151 #1161); `claim_refused` records and claim holders in `diag running` (#1150); read-only cc `python -I -B` scripts (#1149); ag read-only binding from measured agy permission actions (#1163); and the #1154 prevention set: the `tools.event_shape_probe` upgrade gate (#1156), per-family drift and reply_complete spike alerts (#1158) and `unknown_event_types` (#1159). Docs: #1148 #1155 #1160.
+- Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
+- W3 started 2026-12-15 22:00. The host venv upgrade gates and the NW live checklist are in the [release workflow](docs/release-workflow.md#2-tiers).
+- Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
+
+## Open
+
+- #1154: the remaining non-blocking review EDGEs (listed on the issue). Packaged `observed_versions` (a6 drift) still lag: raising them needs a `tools.model_ping` run for every profile of the family at the new version (profile change checklist), which needs quota approval.
+- #1147: ag `--sandbox` bypass detection is in progress (#1164).
+- #1131: the ask reaper imports peerhub from the caller's cwd and writes `__pycache__` into read-only workspaces.
+- #1140: a live but slow ask wrapper holds the stream claim after the provider dies.
+- #1093: needs live NW evidence for ag read-only write-denial attribution.
+- #1145: v0.47.0 pre-release review follow-ups.
 
 ## Next (ordered)
 
-1. Complete plan review, then execute the refactor/performance/monitor waves toward the ~2026-12-20 release.
+1. Finish the plan review, then run the refactor, performance and monitor waves toward the release planned for about 2026-12-20.
 2. Gather live NW evidence for #1093.
-3. Retain #877 until a cut binds with no waived rows.
-4. Parked with triggers: #843 and #681 (NW live), #812 (pool mappings after deltas accrue), #676 umbrella, #551 #504. W8 requires W2-W4 and authorized E10 host-pact activation. W9 remains conditional on the named Engram receiver and G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
+3. Keep #877 open until a cut binds with no waived rows.
+4. Parked, each with a trigger: #843 and #681 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
