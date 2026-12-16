@@ -37,9 +37,10 @@ def _is_path(text: str) -> bool:
 
 
 def host_roots(roots: Iterable[str | Path]) -> list[str]:
-    """CLI roots made absolute by host rules without collapsing `..`, so `-w /work` on Windows names the current
-    drive's `\\work` and a `link/..` root keeps the spelling its resolution needs."""
-    return [os.path.join(os.getcwd(), root) for root in roots]
+    """CLI roots made absolute by host rules: on Windows `-w /work` names the current drive's `\\work`; on POSIX `..`
+    is not collapsed, so a `link/..` root keeps the spelling its resolution needs."""
+    # Windows collapses `..` before resolving links and must turn `//server/share` into its UNC spelling
+    return [os.path.abspath(root) if os.name == "nt" else os.path.join(os.getcwd(), root) for root in roots]
 
 
 def _root_keys(roots: Iterable[str | Path]) -> set[tuple[str, str]]:
@@ -50,6 +51,8 @@ def _root_keys(roots: Iterable[str | Path]) -> set[tuple[str, str]]:
         module = _syntax(root)
         if module is None or module.__name__ == os.path.__name__:
             root, module = os.path.join(os.getcwd(), root), os.path
+            if _syntax(root) is None:
+                continue  # a UNC root covers no drive or POSIX spelling; resolving it could touch the network
             canonical = os.path.realpath(root)
             lexical = os.path.normpath(root)
             forms = (canonical, lexical) if os.path.realpath(lexical) == canonical else (canonical,)

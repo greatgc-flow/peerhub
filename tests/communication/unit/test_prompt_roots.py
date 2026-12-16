@@ -11,7 +11,7 @@ import pytest
 from peerhub._model_config import BATCH_TIMEOUT_ENV, batch_timeout_scope, encode_batch_timeouts, resolve_ask_timeouts
 from peerhub.cli import ask_cmd
 from peerhub.cli.app import main
-from peerhub.cli.prompt_roots import outside_root_paths, outside_roots_warning
+from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
 
 OUTSIDE = "Z:/my dir (1)/notes.md"  # a drive path is outside every POSIX root and every other drive on any host
 
@@ -42,6 +42,12 @@ def test_scanner_reads_full_spellings_and_compares_lexically_per_syntax() -> Non
 ])
 def test_scanner_keeps_spelling_and_root_syntax(text: str, roots: list[str], expected: list[str]) -> None:
     assert outside_root_paths(text, roots) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows UNC root spelling")
+def test_windows_unc_root_covers_only_its_own_share() -> None:
+    assert outside_root_paths("Read `//server/other/report.md`", host_roots(["//server/share/.."])) == [
+        "//server/other/report.md"]
 
 
 @pytest.mark.parametrize("via", ["workspace", "add-dir", "manifest"])
