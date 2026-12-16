@@ -437,7 +437,8 @@ class CliRuntimeTarget:
         return parent
 
     def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
-        """#1025: a per-ask pytest basetemp outside the checkout and the configured Git filters pinned off."""
+        """#1025: a per-ask pytest basetemp, default temp directory and empty bytecode cache prefix outside the
+        monitored roots, and the configured Git filters pinned off."""
         drivers = common.git_filter_drivers(self._workspace, env)
         if drivers is None:
             raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
@@ -446,13 +447,15 @@ class CliRuntimeTarget:
             raise PrespawnError("cannot list the Git submodules to ignore for this read-only ask")
         try:
             parent = self._checked_temp_parent()
-            basetemp = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-pytest-", dir=parent,
-                                                                            ignore_cleanup_errors=True))
+            basetemp, temp, pycache = (
+                invocation.enter_context(tempfile.TemporaryDirectory(prefix=f"peerhub-{kind}-", dir=parent,
+                                                                     ignore_cleanup_errors=True))
+                for kind in ("pytest", "tmp", "pycache"))
         except ValueError as e:
             raise PrespawnError(str(e)) from e
         except OSError as e:
             raise PrespawnError("cannot allocate a system temp directory for read-only pytest") from e
-        return common.read_only_check_env(env, basetemp, drivers, submodules)
+        return common.read_only_check_env(env, basetemp, drivers, submodules, temp=temp, pycache=pycache)
 
     def _probe_workspace(self, base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str,
                          timeout_s: float, max_bytes: int) -> ProcessResult:
@@ -665,7 +668,11 @@ class CliRuntimeTarget:
                     display.mark_truncated()
 
             if not self._writable and self._spec.contains_read_only_checks:
-                peer_env.update(self._read_only_check_env(invocation, peer_env))
+                pins = self._read_only_check_env(invocation, peer_env)
+                # Windows names are case-insensitive: drop an inherited `Temp` or `tmpdir` the pin would not replace.
+                for name in [name for name in peer_env if name.upper() in pins and name not in pins]:
+                    del peer_env[name]
+                peer_env.update(pins)
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
             try:
                 settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
