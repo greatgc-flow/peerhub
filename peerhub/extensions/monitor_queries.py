@@ -132,7 +132,7 @@ def session_latency(conn: sqlite3.Connection, *, peer_id: str | None = None,
 
 
 # ---- activity (#374): running and recent asks from one claims-first statement --------------------------------------------
-ALERT_WINDOW_S = 1800  # ONE window: the a1 rule, the a2 overdue rule, the order of ended rows and the text selection
+from peerhub.core.monitor_rules import ALERT_WINDOW_S  # noqa: E402  ONE window (a1, a2 overdue, ended-row order, text selection, a8)
 ACTIVITY_SPAN_S = 86_400  # scopes whose claim expired (or was released) in the last 24 hours
 ACTIVITY_SCOPE_CAP = 1000
 SUPERSEDED_CAP = 50

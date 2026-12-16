@@ -173,9 +173,11 @@ def test_monitor_and_profile_check_share_current_version_evidence(quota_age_conn
     frame = monitor_read_model.render_monitor_frame(db, ["capacity"], read_at=now)
     assert main(["--db", db, "profile", "check", "--json"]) == 0  # observed-version drift is a warning
     checked = json.loads(capsys.readouterr().out)
-    drift = {peer: f"{peer}: version_drift" for peer in checked["version_drift"]}
-    subjects = [a["subject"] for a in frame["alerts"] if a["code"] == "a6"]
-    assert subjects == list(drift.values()) == (["cx: version_drift"] if mismatch else [])
+    # #1154: each drifted family is its own a6 alert (subject = the peer) carrying both versions, the same facts as profile check
+    drift = {peer: (found["installed"], found["expected"]) for peer, found in checked["version_drift"].items()}
+    shown = {a["peer"]: (a["installed"], a["tested"]) for a in frame["alerts"] if a["code"] == "a6" and a.get("fact") == "version_drift"}
+    assert [a["subject"] for a in frame["alerts"] if a["code"] == "a6"] == list(drift) == (["cx"] if mismatch else [])
+    assert shown == drift
     if mismatch:
         assert checked["installed_versions"]["cc"] is None and checked["version_failures"]["cc"] == "timed_out"
         report = monitor_read_model._current_version_facts(old, None)

@@ -17,6 +17,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub import _model_config
 from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import ag_transport
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
@@ -608,6 +609,41 @@ def test_read_only_baseline_slow_unstable_workspace_stops_at_the_deadline(monkey
     result, calls = _slow_baseline(monkeypatch, [_sample(str(n)) for n in range(10)])
     assert len(calls) == 2 and result["partial"] is True
     assert result["partial_causes"] == ["baseline_deadline"]
+
+
+_S = _model_config.WORKSPACE_SNAPSHOT_SECONDS
+
+
+@pytest.mark.parametrize("snapshot_cost, head_cost", [
+    (_S, _S), (_S / 2 - 0.01, _S / 2 - 0.01), (_S / 3, 0), (_S - 0.01, 0.001)])
+def test_lease_margin_covers_the_read_only_baseline_worst_case(monkeypatch, snapshot_cost, head_cost) -> None:
+    """R-ask-timeout-detection"""
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        clock[0] += snapshot_cost
+        return _sample(str(len(calls)))
+
+    def verify_head():
+        clock[0] += head_cost
+        return True
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    workspace_changes.ReadOnlyWorkspace((), verify_head=verify_head).baseline_snapshot()
+    assert clock[0] <= _model_config.WORKSPACE_BASELINE_SECONDS
+    if (snapshot_cost, head_cost) == (_S, _S):
+        assert clock[0] >= 4 * _S
+    fixed = (_model_config.QUOTA_HEAD_START_SECONDS + _model_config.COLD_PROVIDER_SETUP_SECONDS
+             + _model_config.NATIVE_TEARDOWN_SECONDS + _model_config.STORAGE_ADMISSION_SECONDS)
+    assert (_model_config.ASK_LEASE_MARGIN_SECONDS - fixed
+            >= _model_config.WORKSPACE_BASELINE_SECONDS + _model_config.WORKSPACE_SNAPSHOT_SECONDS)
 
 
 @pytest.mark.parametrize("cause", ["alternates", "entry_limit", "venv_entry_limit", "time_limit", "alias_path",

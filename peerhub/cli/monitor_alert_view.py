@@ -19,7 +19,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 
 
-_ALERT_SOURCES = {"activity": "asks", "capacity": "quota", "accounts": "accounts", "facts": "facts"}
+_ALERT_SOURCES = {"activity": "asks", "capacity": "quota", "accounts": "accounts", "facts": "facts", "spikes": "spikes"}
 _SOURCE_PHRASES = {
     "not_selected": ("not read", "not selected"),
     "error": ("read failed", "read failed"),
@@ -49,6 +49,8 @@ def unread_sources(payload: dict[str, Any]) -> list[str]:
     given = as_dict(sources.get("reasons"))
     rows: list[str] = []
     for key in _ALERT_SOURCES:
+        if key == "spikes" and key not in sources:
+            continue  # a payload from before the spike source existed
         status = sources.get(key)
         if status != "read":
             text = given.get(key)
@@ -94,14 +96,15 @@ def alert_section(payload: dict[str, Any], width: int, unicode: bool, keep: str 
                   disclose_unread: bool = False) -> list[str] | None:
     alerts = frame_alerts(payload)
     unread = unread_sources(payload) if disclose_unread else []
-    stopped = any(alert.get("code") == "a7" for alert in alerts)
-    if not (notices or stopped or (expand and (alerts or unread))):
+    # #1154: a per-family fact (version drift, reply spike) names its versions and counts in the compact view too.
+    shown = [alert for alert in alerts if alert.get("code") == "a7" or alert.get("fact")]
+    if not (notices or shown or (expand and (alerts or unread))):
         return None
     data = {"alerts": alerts, "unread": unread}
     sep = view_separator(unicode, rich)
     noun = "alert" if len(alerts) == 1 else "alerts"
     head = sep.join(("ATTN details", f"{len(alerts)} {noun}"))
-    visible = data if expand else {"alerts": [alert for alert in alerts if alert.get("code") == "a7"]}
+    visible = data if expand else {"alerts": shown}
     rows = [*alert_rows(visible, unicode, keep, sep), *(notices or [])]
     if rich and expand:
         return rich_section(head, rows, width, unicode, paint)

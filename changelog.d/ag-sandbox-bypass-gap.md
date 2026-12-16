@@ -1,0 +1,1 @@
+- Documented the ag `--sandbox` bypass gap (#1147): under agy 1.5.31 the model can rerun a granted command outside the sandbox (`BypassSandbox`) without approval, no agy flag or setting blocks it, and PeerHub cannot see it in the stream, so for granted commands the allow rules, not `--sandbox`, are the boundary.
