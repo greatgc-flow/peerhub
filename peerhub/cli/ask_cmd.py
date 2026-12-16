@@ -664,11 +664,20 @@ def run_ask(args: argparse.Namespace) -> int:
             if (venv_issue := base_interpreter_issue(workspace)) is not None:
                 warning = "WARNING " + format_issue(venv_issue)
                 args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
+        caller_text = "\n".join(filter(None, (args.brief_role if args.role_file is not None else None, args.prompt)))
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
 
             tools = spec.brief_tools_for(writable=args.writable) if spec else None
             args.prompt = assemble_brief(args.brief_role, args.prompt, tools, writable=args.writable)
+        if batch_timeouts is None:  # a validated batch worker leaves the advisory to its parent
+            from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
+            outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or [])]))
+            if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots",
+                                                action="add `--add-dir DIR` for each needed directory or inline the content"):
+                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
+                if not compact:  # visible before dispatch, --json included; --quiet keeps stderr clean
+                    print(warning, file=sys.stderr, flush=True)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],

@@ -30,5 +30,5 @@ Your role file (the brief names it; read only that one):
 Peer tool limits:
 
 - cx: read workspace files and run the read/test commands authorized for this ask. Use `git status` and the named `python -m pytest` node within the workspace. Run `python -m pyright` only when granted. Use web tools only with the [web grant](docs/permissions.md#web-access) and report any unavailable operation.
-- ag: read files with your file reader; shell commands are limited to those your brief lists for this grant; every file you need is inside your `-w`.
-- cc: read only inside `-w`; it cannot read workspace files outside the worktree and has no `gh` access.
+- ag: use the file reader in authorized roots, including trusted `--add-dir` roots; run only the shell commands granted by your brief.
+- cc: read only inside `-w` and the ask's `--add-dir` roots; `gh` read works as granted in [docs/permissions.md](docs/permissions.md#capability-policy-one-for-every-peer).
