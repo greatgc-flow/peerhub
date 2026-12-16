@@ -1,2 +1,0 @@
-- An ask refused with `ask_claim_held` now records a `claim_refused` observation (stream, request, holder owner, claim generation, lease expiry), so refusals can be counted.
-- `peerhub diag running` lists lease-active claim holders in a JSON `claims` list and a text CLAIMS section, so a wrapper that still holds the stream after its delivery settled is visible.
