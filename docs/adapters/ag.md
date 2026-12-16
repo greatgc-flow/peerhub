@@ -11,7 +11,7 @@
 - Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
 - [Named launch options](cli-options.md#named-options) list the approved ag switches and their verification requirements.
 - Structured verdicts (#979): `agy --help` for agy 1.5.29 lists `--json-schema` with an inline JSON schema or a schema file path. In stream-json mode the flag applies only to the final result. PeerHub uses the text verdict frame for ag votes and reviews. Schema enforcement and the response shape remain unverified.
-- Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
+- Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode. agy implements plan mode as an injected `/plan` prompt, so with this flag agy 1.5.32 warns `--mode plan has no effect while slash command expansion is disabled` and does not inject it. PeerHub keeps both flags: the flag stops prompt text expanding into slash commands, skills or workflows, and `--mode plan` pins the mode (2026-12-16).
 
 Create invocations are equivalent to:
 
@@ -40,8 +40,12 @@ pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Re
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
 mappings remain explicit; configured availability is not measured availability.
 
-A read-only `ag` ask runs in agy's plan mode with a restricted tool policy and requires a saved live probe PASS for
-the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
+A read-only `ag` ask passes `--mode plan` as the mode pin: without `--mode`, agy 1.5.32 runs a headless ask in Auto,
+which ran an out-of-grant command. Plan mode's planning prompt is not applied and was never a write boundary. What
+binds the ask is the `write_file(*)` deny, the pinned `toolPermission` `request-review`, the anchored command allow
+rules and the mode pin (agy 1.5.32, 2026-12-16). The settings allow only `read_file(*)` besides the commands, plus
+`read_url(*)` with `--web`; agy has no permission action for `search_web`, so it runs even without `--web`. The ask
+requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
 

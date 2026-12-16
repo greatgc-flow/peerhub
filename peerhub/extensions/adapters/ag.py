@@ -21,7 +21,10 @@ from peerhub.extensions.adapters.python_grant import shadowed_checks
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
 
-# Plan mode is provider policy. The agy 1.5.29 probe observed file writes in plan mode (#996).
+# Plan mode is provider policy, not a write boundary (the agy 1.5.29 probe observed writes in it, #996). agy implements
+# it as an injected `/plan` prompt, which is not injected while --disable-slash-commands is set (agy 1.5.32 warns
+# "--mode plan has no effect"). It stays as the mode pin: without --mode, agy 1.5.32 runs headless asks in Auto, which
+# ran an out-of-grant command (2026-12-16, #1147). Writes are bounded by the `write_file(*)` deny.
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
 # Windows command limits are measured in UTF-16 code units. Leave room for the NUL and cmd.exe wrapper syntax.
@@ -306,10 +309,16 @@ _TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "repla
                  "multi_replace_file_content": "replace"}
 # File edits are checked against the write_file permission rule (observed: edit_file denied by `write_file(*)`).
 _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
-_WEB_RULES = ("read_url(*)", "search_web(*)")
-_READ_ONLY_TOOLS = ("read_file(*)", "list_directory(*)", "grep_search(*)", "glob(*)")
+# agy 1.5.32 permission actions PeerHub may emit. agy logs `ignoring invalid allow entry ...: unknown action` for any
+# other name (list_directory, grep_search, glob, search_web were rejected, 2026-12-16). agy has no action for
+# search_web, so PeerHub cannot gate web search; listing and search go through the granted rg rules.
+AGY_PERMISSION_ACTIONS = frozenset({"command", "read_file", "write_file", "read_url"})
+_WEB_RULES = ("read_url(*)",)
+_READ_ONLY_TOOLS = ("read_file(*)",)
 READ_ONLY_PROBE = "read_only_tools"
-READ_ONLY_POLICY_VERSION = 10  # #1049: verified request-review init before the prompt and two-control isolated-home verification.
+# 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
+# glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
+READ_ONLY_POLICY_VERSION = 11
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"

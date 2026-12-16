@@ -10,6 +10,8 @@
         "--dangerously-skip-permissions": null,
         "--disable-slash-commands": null,
         "--effort": null,
+        "--hub": null,
+        "--hub-port": null,
         "--input-format": null,
         "--json-schema": null,
         "--log-file": null,
@@ -32,7 +34,7 @@
         "-p": null,
         "-r": null
       },
-      "help_sha256": "3b021e6e021b0694af2202493e7d8e1ba880806293e1e3666da6c7fca709830c"
+      "help_sha256": "271f520cb3d76614d9c00ba82851d2c6cd133fe8344de25ab22f09ef4d2c81d9"
     },
     "acp": {
       "env_vars": [
@@ -381,5 +383,5 @@
       "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
     }
   },
-  "version": "1.5.31"
+  "version": "1.5.32"
 }

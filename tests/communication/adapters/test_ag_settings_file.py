@@ -65,7 +65,7 @@ def test_settings_file_argv_and_cleanup(tmp_path: Path, monkeypatch: pytest.Monk
         assert path.parent.parent == tmp_path and path.parent.name.startswith("peerhub-ag-")
         permissions = json.loads(path.read_text(encoding="ascii"))["permissions"]
         assert permissions["deny"] == [*deny, "write_file(*)"]
-        assert ("search_web(*)" in permissions["allow"]) == web
+        assert ("read_url(*)" in permissions["allow"]) == web
         assert "command(*)" not in permissions["allow"]
         assert all(not arg.startswith('{"permissions":') and deny[0] not in arg for arg in argv)
         raise SpawnFailure("fixture launch refused")

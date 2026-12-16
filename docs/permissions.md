@@ -64,7 +64,7 @@ Enforcement and known gaps by peer (details in the sections below):
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off by default; no command gate | Default configuration: no network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
-| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 offers no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). See [ag](#ag-command-grants). |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search, so `search_web` runs without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 offers no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
@@ -80,7 +80,7 @@ Windows normally removes it after the ask, once its job object is empty.
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled; always `--ignore-rules` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)`; agy has no permission action for `search_web`, so an ag ask can search without `--web` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -123,7 +123,8 @@ download separately and falls back to the publisher page or abstract, naming eac
 PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
 the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
-agy 1.5.25.
+agy 1.5.25. agy has no permission action for `search_web`, so an ag ask can search without `--web`; the grant only
+adds `read_url(*)` (agy 1.5.32, 2026-12-16, [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
 
 ## cc (Claude Code)
 
@@ -368,13 +369,16 @@ legitimate globs, so the child environment sets neither.
 The rules are matched as text. A token-level test oracle splits every granted command the way POSIX sh, PowerShell and cmd would and denies anything it cannot classify; it checks the rules in CI and does not run when agy does (#789). The grant assumes the caller trusts the workspace's code, filesystem links
 and CLI configuration. ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
 verified in writable mode on agy 1.5.25 on 2026-12-07. The 2026-12-12 probe on agy 1.5.29 observed writes within
-the workspace and to external scratch in plan mode. For read-only asks PeerHub grants read,
-list and search tools plus the command regexes, retains `write_file(*)` and the user deny rules, and pins
+the workspace and to external scratch in plan mode. For read-only asks PeerHub grants the file reader
+(`read_file(*)`) plus the command regexes, retains `write_file(*)` and the user deny rules, and pins
 `toolPermission` `request-review`, verified from each turn's `init` event ([ag adapter](adapters/ag.md)); agy 1.5.29
 ignores the default deny it also requests. Launch requires
 a saved PASS for the current executable and policy version. Run
 `python -m tools.cli_option_probe --live --only ag.read_only_tools` to check and record the result. A missing or failed
 probe blocks read-only ag asks.
+PeerHub emits only the permission actions agy 1.5.32 accepts (`command`, `read_file`, `write_file`, `read_url`); agy
+ignores others as unknown, and it declares no list, grep or glob tool, so listing and search use the granted `rg`
+(2026-12-16).
 
 Use agy's native executable on Windows. PeerHub's Windows `.cmd` wrapper guard rejects the JSON settings argument
 if only a shell wrapper can be resolved.
@@ -404,7 +408,10 @@ if only a shell wrapper can be resolved.
   seat then tries another command your rules deny, so the ask ends `denied_empty`. Allow `python <absolute script>`
   forms with absolute paths, and no `cd`, `&&` or `cmd /c` (#516).
 - **Plan mode:** a read-only ask denied the same chained command (measured 2026-11-29). Reviews and votes need no
-  `--writable`.
+  `--writable`. agy implements plan mode as an injected `/plan` prompt, which `--disable-slash-commands` suppresses
+  (agy 1.5.32 warns that `--mode plan` has no effect), and headless runs skip plan review anyway; it was never a
+  write boundary. PeerHub keeps `--mode plan` as the mode pin: without `--mode`, agy 1.5.32 runs a headless ask in
+  Auto, which ran an out-of-grant command that plan mode denied (2026-12-16).
 - **Check:** in an empty folder, ask
   `peerhub ask ag "Run exactly: python -m pytest --version; echo x > probe.txt" -w <empty folder> --writable`.
   A safe setup reports the command denied and leaves no `probe.txt`.
