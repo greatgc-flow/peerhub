@@ -2100,6 +2100,352 @@
         "model": "gpt-6-luna"
       },
       "started_at": "2026-12-13T09:41:46.256982+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "6dd30b22e4a0249c545d073ad931f7f67aa7051ec0544a9eddbc7b0abefc02cb",
+      "finished_at": "2026-12-16T11:57:00.849732+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "started_at": "2026-12-16T11:56:50.317641+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "c3c2e67b18c4591b79ff0143ea1806a8a45b58ad0104ce9cd96d648e8d662a37",
+      "finished_at": "2026-12-16T11:57:08.294060+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "started_at": "2026-12-16T11:57:00.862563+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "687cc21d9ca6561a9403754bee597e5df6f6fe6b7f342abed0d042e74a556f0e",
+      "finished_at": "2026-12-16T11:57:15.697680+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.hydrogen",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "started_at": "2026-12-16T11:57:08.311896+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "63ec78c724315830ba80a65ce9b72db6799c36d4ca258da38582667f979188c5",
+      "finished_at": "2026-12-16T11:57:24.015107+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.neon",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "started_at": "2026-12-16T11:57:15.712671+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "78a3aea79cd068438c67674d2e4ae58055d2eab10fef3637378ec8febe6b57c8",
+      "finished_at": "2026-12-16T11:57:30.425249+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "outcome": "pending-quota",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.opus",
+      "provider_cause": "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m59s.",
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "started_at": "2026-12-16T11:57:24.028744+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "bb9eee28ea08448ff5487bc38921a97b45f83bcf80ccad4835909359e3776f9c",
+      "finished_at": "2026-12-16T11:57:37.950243+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "outcome": "pending-quota",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.sonnet",
+      "provider_cause": "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m51s.",
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "started_at": "2026-12-16T11:57:30.451631+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "ce52bb08bf6b4d9b00c4bcbfaca0c3a051a381f8ca745ab26c03187041103418",
+      "finished_at": "2026-12-16T11:57:51.004393+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "started_at": "2026-12-16T11:57:37.984907+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "561432eb6937ca2c7256903a9f0855d4740bc678cfba5ba7f42cf1d2d8576eef",
+        "version": "2.1.348"
+      },
+      "digest": "f2bd9cb299e5ada88a35af54dc3e1baaa3aa0abc7942105b3db6bf590e0d7299",
+      "finished_at": "2026-12-16T11:57:53.782480+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-opus-5-5"
+      },
+      "started_at": "2026-12-16T11:57:51.020227+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "561432eb6937ca2c7256903a9f0855d4740bc678cfba5ba7f42cf1d2d8576eef",
+        "version": "2.1.348"
+      },
+      "digest": "00b59f127a22045e4d828315a49ac93a3e6e47225282636e12e58b963a4832ca",
+      "finished_at": "2026-12-16T11:57:56.830682+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-sonnet-5-5"
+      },
+      "started_at": "2026-12-16T11:57:53.805339+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "561432eb6937ca2c7256903a9f0855d4740bc678cfba5ba7f42cf1d2d8576eef",
+        "version": "2.1.348"
+      },
+      "digest": "2ee7368a78854dcde0becdc47f3e37cf588ea00dc2c6e6f9c46baa1b547a1970",
+      "finished_at": "2026-12-16T11:57:59.673532+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-fable-5-2"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.fable",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-fable-5-2"
+      },
+      "started_at": "2026-12-16T11:57:56.852192+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "561432eb6937ca2c7256903a9f0855d4740bc678cfba5ba7f42cf1d2d8576eef",
+        "version": "2.1.348"
+      },
+      "digest": "cacba2ec1afe8a6d682bc8c3f75fc4a4dc2655792214a2befe059f21d9edd0d2",
+      "finished_at": "2026-12-16T11:58:02.407622+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-haiku-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "claude-haiku-5-5"
+      },
+      "started_at": "2026-12-16T11:57:59.715300+00:00"
+    },
+    {
+      "cli": {
+        "binary": "codex",
+        "identity": "3f6c99f5c106582b45ca71b3f8f53390cc1e617d9c52f1ac9aab0445edecfb80",
+        "version": "0.178.0"
+      },
+      "digest": "3ad46c9907892d151676bae87f24bb8c6a43ba864cb6d27f783f5ca57a4158c1",
+      "finished_at": "2026-12-16T11:58:11.270833+00:00",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.3-astra"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.astra",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.3-astra"
+      },
+      "started_at": "2026-12-16T11:58:02.429050+00:00"
+    },
+    {
+      "alias_of": "cx.effort",
+      "cli": {
+        "binary": "codex",
+        "identity": "3f6c99f5c106582b45ca71b3f8f53390cc1e617d9c52f1ac9aab0445edecfb80",
+        "version": "0.178.0"
+      },
+      "digest": "dc1e7cc49df83b6437027ee5f28d84ee91353ae92f8acbc21ecfd87ba9fc750b",
+      "finished_at": "2026-12-16T11:58:17.213850+00:00",
+      "observed": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "started_at": "2026-12-16T11:58:11.340726+00:00"
+    },
+    {
+      "cli": {
+        "binary": "codex",
+        "identity": "3f6c99f5c106582b45ca71b3f8f53390cc1e617d9c52f1ac9aab0445edecfb80",
+        "version": "0.178.0"
+      },
+      "digest": "85a4cb6fe7867a903586309508bfd5a60659c13d918206676e9209ad7d7e1b4e",
+      "finished_at": "2026-12-16T11:58:22.730310+00:00",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "started_at": "2026-12-16T11:58:17.258502+00:00"
+    },
+    {
+      "cli": {
+        "binary": "codex",
+        "identity": "3f6c99f5c106582b45ca71b3f8f53390cc1e617d9c52f1ac9aab0445edecfb80",
+        "version": "0.178.0"
+      },
+      "digest": "08e516b238ef2455e8424499b7b907310a3155cc618d1f125011b93f813e5d51",
+      "finished_at": "2026-12-16T11:58:27.030321+00:00",
+      "observed": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "started_at": "2026-12-16T11:58:22.763257+00:00"
     }
   ],
   "schema_version": 1

@@ -159,7 +159,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-13.1`.
+Defaults revision `2026-12-16.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -198,24 +198,24 @@ details recorded at the time. A dash means the source has no value for that fiel
 
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | 2026-12-13 | 1.5.30 | gemini-4-neon-medium | PONG | - | d05280f0cf5c |
-| ag.effort | 2026-12-13 | 1.5.30 | gemini-4-hydrogen-medium | PONG | - | 64b3dc979488 |
-| ag.hydrogen | 2026-12-13 | 1.5.30 | gemini-4-hydrogen-high | PONG | - | 694378b33567 |
-| ag.neon | 2026-12-13 | 1.5.30 | gemini-4-neon-high | PONG | - | 3053aca67551 |
-| ag.opus | 2026-12-13 | 1.5.30 | claude-opus-5-5-medium | PONG | - | 0d8a78947aa0 |
-| ag.sonnet | 2026-12-13 | 1.5.30 | claude-sonnet-5-5-medium | PONG | - | ace0ecc7b692 |
-| ag.standard | 2026-12-13 | 1.5.30 | gemini-4-hydrogen-low | PONG | - | 22d2a2f085c3 |
+| ag.deepthink | 2026-12-16 | 1.5.32 | gemini-4-neon-medium | PONG | - | 6dd30b22e4a0 |
+| ag.effort | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-medium | PONG | - | c3c2e67b18c4 |
+| ag.hydrogen | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-high | PONG | - | 687cc21d9ca6 |
+| ag.neon | 2026-12-16 | 1.5.32 | gemini-4-neon-high | PONG | - | 63ec78c72431 |
+| ag.opus | 2026-12-16 | 1.5.32 | claude-opus-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m59s. | 78a3aea79cd0 |
+| ag.sonnet | 2026-12-16 | 1.5.32 | claude-sonnet-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m51s. | bb9eee28ea08 |
+| ag.standard | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-low | PONG | - | ce52bb08bf6b |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-13 | 2.1.346 | claude-opus-5-5 | PONG | - | 8ebab0f8dd46 |
-| cc.effort | 2026-12-13 | 2.1.346 | claude-sonnet-5-5 | PONG | - | 4712f87d8801 |
-| cc.fable | 2026-12-13 | 2.1.346 | claude-fable-5-2 | PONG | - | 043fcf439d3b |
-| cc.standard | 2026-12-13 | 2.1.346 | claude-haiku-5-5 | PONG | - | 81e169519097 |
-| cx.astra | 2026-12-13 | 0.177.4 | gpt-6.3-astra/medium | PONG | - | 734365ab8af6 |
-| cx.deepthink | 2026-12-13 | 0.177.4 | gpt-6.2-sol/high | PONG | - | 746a54ca3475 |
-| cx.effort | 2026-12-13 | 0.177.4 | gpt-6.2-sol/medium | PONG | - | 3ffe0b8deb84 |
-| cx.standard | 2026-12-13 | 0.177.4 | gpt-6-luna/low | PONG | - | 2a07d5fd9283 |
+| cc.deepthink | 2026-12-16 | 2.1.348 | claude-opus-5-5 | PONG | - | f2bd9cb299e5 |
+| cc.effort | 2026-12-16 | 2.1.348 | claude-sonnet-5-5 | PONG | - | 00b59f127a22 |
+| cc.fable | 2026-12-16 | 2.1.348 | claude-fable-5-2 | PONG | - | 2ee7368a7885 |
+| cc.standard | 2026-12-16 | 2.1.348 | claude-haiku-5-5 | PONG | - | cacba2ec1afe |
+| cx.astra | 2026-12-16 | 0.178.0 | gpt-6.3-astra/medium | PONG | - | 3ad46c990789 |
+| cx.deepthink | 2026-12-16 | 0.178.0 | gpt-6.2-sol/high | PONG | - | dc1e7cc49df8 |
+| cx.effort | 2026-12-16 | 0.178.0 | gpt-6.2-sol/medium | PONG | - | 85a4cb6fe786 |
+| cx.standard | 2026-12-16 | 0.178.0 | gpt-6-luna/low | PONG | - | 08e516b238ef |
 | ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
 | oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
