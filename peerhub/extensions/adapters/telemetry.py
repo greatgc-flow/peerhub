@@ -16,7 +16,7 @@ _TELEMETRY_MAX_EVENT_BYTES = 262_144
 CC_EVENT_TYPES = ("system", "assistant", "user", "result", "error", "stream_event", "rate_limit_event")
 
 CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
-                           "collab_tool_call", "dynamic_tool_call"})
+                           "collab_tool_call", "dynamic_tool_call", "tool_call"})
 _CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
 
 

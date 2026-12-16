@@ -563,6 +563,51 @@ def test_cx_tool_only_turn_and_narration_segregation():
     assert p_phase.parse() == "Final answeronly"
 
 
+_CX_TOOL_CALL_TABLE = "| file | line count |\n|---|---:|\n| a.txt | 3 |\n| b.txt | 2 |"
+
+
+def _cx_tool_call_stream(wrapper_type: str) -> str:
+    """Sanitized codex-cli 0.178.0 capture: `tool_call` wrappers around command_execution items."""
+    def ev(event: dict) -> str:
+        return json.dumps(event) + "\n"
+
+    def cmd(item_id: str, done: bool) -> dict:
+        return {"id": item_id, "type": "command_execution", "command": "cmd", "aggregated_output": "3\n" if done else "",
+                "exit_code": 0 if done else None, "status": "completed" if done else "in_progress"}
+    out = ev({"type": "thread.started", "thread_id": "th-178"}) + ev({"type": "turn.started"})
+    out += ev({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Reading files.", "phase": "commentary"}})
+    for wrap, first, second in (("item_1", "item_2", "item_3"), ("item_4", "item_5", "item_6")):
+        out += ev({"type": "item.started", "item": {"id": wrap, "type": wrapper_type, "tool": "exec"}})
+        out += ev({"type": "item.started", "item": cmd(first, False)}) + ev({"type": "item.started", "item": cmd(second, False)})
+        out += ev({"type": "item.completed", "item": cmd(second, True)}) + ev({"type": "item.completed", "item": cmd(first, True)})
+        out += ev({"type": "item.completed", "item": {"id": wrap, "type": wrapper_type, "tool": "exec"}})
+    out += ev({"type": "item.completed", "item": {"id": "item_7", "type": "agent_message", "text": _CX_TOOL_CALL_TABLE, "phase": "final_answer"}})
+    return out + ev({"type": "turn.completed", "usage": {"input_tokens": 44652, "cached_input_tokens": 41186,
+                                                         "cache_write_input_tokens": 0, "output_tokens": 182,
+                                                         "reasoning_output_tokens": 0}})
+
+
+def test_cx_tool_call_wrapper_item_keeps_reply_complete():
+    """codex-cli 0.178.0 wraps command_execution items in `tool_call`; that is a tool item, not an answer gap."""
+    from peerhub.extensions.adapters.event_parser import IncrementalEventParser
+    from peerhub.extensions.adapters.telemetry import parse_provider_usage
+
+    stream = _cx_tool_call_stream("tool_call")
+    p = IncrementalEventParser("cx")
+    p.feed(stream.encode("utf-8"))
+    p.close()
+    assert not p.answer_loss
+    assert p.has_tool_calls
+    assert p.parse() == _CX_TOOL_CALL_TABLE
+    assert parse_provider_usage("cx", stream)["coverage"]["state"] != "UNKNOWN"
+
+    # Truly unknown item types still fail closed.
+    q = IncrementalEventParser("cx")
+    q.feed(_cx_tool_call_stream("future_item").encode("utf-8"))
+    q.close()
+    assert q.answer_loss
+
+
 def test_native_delivery_cc_oversized_tool_event_before_result_delivers(tmp_path):
     """#325: an oversized event before an intact cc result no longer voids the answer."""
     script = (
