@@ -15,8 +15,8 @@ Each peer is told its tools and that no approval exists; a denial never discards
 
 | Capability | Read-only ask (default) | `--writable` ask |
 |---|---|---|
-| Read, search, list files | yes | yes |
-| Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`) | yes | yes |
+| Read, search, list files | yes (cc: also rg on checked workspace paths; ag: rg on `.` only) | yes |
+| Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`; `git -C` is out) | yes | yes |
 | `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes | yes |
 | `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
 | Workspace edits | no | yes |
@@ -59,7 +59,7 @@ Enforcement and known gaps by peer (details in the sections below):
 
 | Peer | How the table is enforced | Gaps against the table |
 |---|---|---|
-| `cc` | Bash prefix rules in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
+| `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off | Read-only: no temp directory for pytest and no network for `gh` read. See [cx](#cx-codex). |
 | `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
 
@@ -127,7 +127,7 @@ agy 1.5.25.
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
 #676: the file holds no Bash allow rule. A PreToolUse hook (`cc_bash_gate`) is the only allow path: it splits each Bash
 command with the token classifier shared with ag's oracle (`grant_classifier`, #789, cc profile: POSIX reading, no
-quotes, `$ % ~ { }` or backslash, no rg/grep/findstr, relative arguments only) and prints an explicit `allow` for a
+quotes, `$ % ~ { }` or backslash, no grep or findstr, relative arguments only) and prints an explicit `allow` for a
 granted command; anything else, a malformed event or a gate failure exits 2 (deny). The hook sets `onFailure: block`
 (a timeout, failed start or malformed output blocks the call), and the file pins `disableAllHooks: false`.
 Writable asks load user settings. Read-only asks exclude user, project and local settings through
@@ -149,9 +149,25 @@ The grant covers `python -m pytest`, `python -m pyright`,
 GitHub CLI use for peers. These rules apply to cc.
 
 Claude Code checks each segment of a chain or pipeline separately. Use one plain
-command per call. `rg`, `grep` and `findstr` are denied: a path operand can name a symlink or junction that
-leads outside the workspace, and a Bash glob cannot tell a path from a pattern, so cc searches with its Grep
-and Glob tools ([#831](https://github.com/greatgc-flow/peerhub/issues/831)). PeerHub clears `RIPGREP_CONFIG_PATH` for those tools. Git denials cover
+command per call. A path operand can name a symlink or junction that leads outside the workspace, and a Bash glob
+cannot tell a path from a pattern ([#831](https://github.com/greatgc-flow/peerhub/issues/831)), so the gate checks each
+operand on disk. `rg` takes workspace-relative path operands after its flags and pattern, at least one (`.` for the
+workspace), so it never reads stdin. The gate reads each component with `lstat`, without following it. It denies an
+operand when a component is missing, is a symlink, junction or other reparse point, or a non-directory on the way, or
+when the target is neither an ordinary file nor a directory (FIFO, socket, device). It also denies `..`, `:` (drive,
+stream or `CON:`) and device names. rg is a native program with the same path semantics as the gate, and it does not
+follow links it meets while walking. So a path operand other than `.` is allowed only when the `rg` the gate finds on
+`PATH`, in order and with a relative entry read under the working directory, is a regular file outside the workspace
+and every added directory, and on Windows an `rg.exe` rather than an extensionless wrapper script. The gate cannot see
+PATH changes, aliases or functions made inside Bash, and it trusts the host `PATH`, as the `rg .` grant always has.
+A follow-up could bind rg to an absolute path at launch. `grep`, `cat`, `head`, `tail`, `wc`, `ls` and other Bash readers stay denied:
+on Windows they are MSYS programs, which can follow emulated links that Win32 `lstat` sees as ordinary files. Use
+Read, Grep and Glob for those reads, and Grep for quoted or regex patterns, since cc denies every quote. `findstr`
+(`/S` follows junctions) and `git -C` stay denied. The gate also requires the event's working directory to be the
+workspace directory itself (`samefile`, so a distinct case-sensitive sibling such as `WS` next to `ws` is denied). The
+check runs before Bash opens the path, so a link swapped in between is not caught. A read-only ask cannot create one.
+A writable ask could, but its granted scripts can already read outside the workspace. PeerHub clears
+`RIPGREP_CONFIG_PATH` for rg. Git denials cover
 config overrides, `--output`, `--ext-diff`, `--textconv`, `--show-signature`, `--no-index`,
 `git grep -O`/`--open-files-in-pager`, `git grep --untracked`, `git ls-files -o`/`--others`
 and `git status -u`/`--untracked-files`/`--ignored`, because Git for Windows walks junctions as directories when
@@ -160,7 +176,9 @@ the same Git display settings as ag (below). The grant names `git diff`, `git lo
 leading `--no-ext-diff --no-textconv` guard: their patches and log pickaxe searches (`-p`, option clusters such as
 `-wp`, `--diff-merges`, `-L`, `-G`, `-S`) otherwise run a configured `diff.external`, diff driver or textconv
 program, and a deny list of patch options cannot cover every spelling
-([#832](https://github.com/greatgc-flow/peerhub/issues/832)). A deny glob cannot require the guard, so if Claude
+([#832](https://github.com/greatgc-flow/peerhub/issues/832)). `log` and guarded `show` take one `--date=NAME`
+and one named `--format`/`--pretty` value (other Git commands take neither); cc denies `%`, so placeholders are
+ag-only. A deny glob cannot require the guard, so if Claude
 Code approves a plain read-only `git diff`, `git log` or `git show` on its own, such a program still runs: no
 environment setting can stop it, because an empty `GIT_EXTERNAL_DIFF` or `diff.external` makes `git diff` exit 128
 and any other value replaces every plain diff ([#838](https://github.com/greatgc-flow/peerhub/issues/838)).
@@ -272,12 +290,13 @@ exclude device names. Script arguments are bare relative words. ag omits `python
 because agy's launch-time regex rules cannot validate Python's module resolution at execution
 ([#1007](https://github.com/greatgc-flow/peerhub/issues/1007)). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
-(literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
+(literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b" .` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
 `--output`, `--ext-diff` and all-untracked status are outside the grant. `git diff` and `git show` must start with `--no-ext-diff --no-textconv`, because by default they run a configured `diff.external`, `GIT_EXTERNAL_DIFF`, diff driver or textconv program, and an empty `diff.external` override makes `git diff` fail ([#832](https://github.com/greatgc-flow/peerhub/issues/832)). `rg` accepts only allowlisted search and display flags, such as `-n -i -S -w -F -l -c -v -o`,
 `-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`. Every other flag is denied, including rg `--pre`, `-z` and
 `--hostname-bin`, which run programs (#780). A value attached to a flag (`-gNAME`, `--glob=NAME`) is a bare word without dots; other values follow the flag after a space, because Windows PowerShell splits a dash word at `.` or `:` (#789).
-`rg` takes no path argument other than `.` after the pattern: without a path rg searches stdin when stdin is a pipe, and agy leaves it open, so a pathless search hangs until the ask times out (#875). A path can name a symlink or junction that leads outside the workspace, and a static rule cannot see link targets. Without a path, or with `.`, it searches the working directory and does not follow links ([#787](https://github.com/greatgc-flow/peerhub/issues/787)). `findstr /S` follows junctions, so `findstr` is outside the grant. `grep` is outside it too: on Windows it is the Git-for-Windows MSYS binary, whose runtime glob-expands arguments after PowerShell drops their quotes, so `--include ".*"` becomes `. .. .git`.
+`git log` and guarded `git show` (no other Git command) take one `--date=NAME` and one `--format=`/`--pretty=` word that is a named format or a single placeholder such as `%H`. A second `%` would let cmd pair the two into a variable reference, and `%G` placeholders run gpg. ag has no `git -C` and no `ls`, `cat` or other reader commands. Its static rules cannot check a directory or file operand for links, so the file reader covers those reads.
+`rg` must end with exactly one path `.`, with nothing after it, and takes no other path: without a path rg searches stdin when stdin is a pipe, and agy leaves it open, so a pathless search hangs until the ask times out (#875). A path can name a symlink or junction that leads outside the workspace, and a static rule cannot see link targets. With `.`, it searches the working directory and does not follow links ([#787](https://github.com/greatgc-flow/peerhub/issues/787)). `findstr /S` follows junctions, so `findstr` is outside the grant. `grep` is outside it too: on Windows it is the Git-for-Windows MSYS binary, whose runtime glob-expands arguments after PowerShell drops their quotes, so `--include ".*"` becomes `. .. .git`.
 When a reviewer needs content that native discovery skips, provide explicit authorized files or a sanitized in-root packet; do not use a junction traversal as a workaround.
 Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` and `.` to list files, and `rg -g "DIR/**" TERM .` to search a subtree. Join alternatives into one pattern (`"B2|^## "`); `-e` does not repeat.
 Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.

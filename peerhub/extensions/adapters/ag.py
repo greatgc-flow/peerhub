@@ -15,6 +15,7 @@ from typing import Any, NamedTuple, cast
 
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import common
+from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.python_grant import shadowed_checks
 from peerhub.extensions.adapters.sanitize import Sanitizer
@@ -132,15 +133,15 @@ def _relative_path() -> str:
     return rf"(({head})?({last})|\.)(/+\.)*/*"
 
 
-# #787: rg follows a path operand that names a symlink or junction, and a static rule cannot see link targets.
-# Without a path operand it walks the working directory and skips links (measured with a Windows junction), so the
-# search takes no path operand and narrows with -g. findstr /S follows junctions, so it is outside the grant.
+# #787: rg follows a path operand that names a symlink or junction, and a static rule cannot see link targets. With
+# the path `.` it walks the working directory and skips links (measured with a Windows junction), so the search takes
+# no other path and narrows with -g. findstr /S follows junctions, so it is outside the grant.
 # #875: without a path rg searches stdin when stdin is a pipe, and agy leaves it open, so a pathless search hangs until
-# the ask times out. The working directory `.` is the one path allowed after the pattern (among the later flags).
+# the ask times out. The search therefore ends with exactly one `.`.
 def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, listing: str = "") -> str:
-    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags or the path `.`; no other path."""
+    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags and one terminal path `.`."""
     pattern = f"{_operand(bare_excluded, lead, value_flag)}{listing}"
-    return rf"( +({flags}))* +({pattern})( +({flags}|\.))* *"
+    return rf"( +({flags}))* +({pattern})( +({flags}))* +\. *"
 
 
 # #789: glob values are bare words without glob, brace or history characters, or quoted. Windows PowerShell splits a
@@ -169,6 +170,10 @@ _GIT_ARGS = (
     r"|--untracked-files=(no|normal)|-[0-9]+|-sb|-s|-b|-n|-uno"
     rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path()}|{_GIT_REV_PATH})))*"
 )
+# log and guarded show only: at most one --date and one --format or --pretty word (cmd pairs two `%` signs into a
+# variable reference), in either order.
+_GIT_FORMAT_SLOT = (rf"(( +({GIT_PRETTY})){_GIT_ARGS}(( +({GIT_DATE})){_GIT_ARGS})?"
+                    rf"|( +({GIT_DATE})){_GIT_ARGS}(( +({GIT_PRETTY})){_GIT_ARGS})?)?")
 # #787/#789: Windows grep is the Git-for-Windows MSYS binary, whose runtime glob-expands argv words even after
 # PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.
 # #832: diff and show run diff.external, diff drivers and textconv programs from config unless told not to, and an
@@ -211,7 +216,8 @@ _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
                        *_GH_READ_FORMS, _PYTEST_COMMAND)
 _COMMON_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
-    f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}|({'|'.join(_GIT_PATCH_COMMANDS)}) {_GIT_PATCH_GUARD}){_GIT_ARGS}$)",
+    f"command(regex:^git ((status|ls-files|diff {_GIT_PATCH_GUARD}){_GIT_ARGS}"
+    f"|(log|show {_GIT_PATCH_GUARD}){_GIT_ARGS}{_GIT_FORMAT_SLOT})$)",
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
     f"command(regex:^{_GH_READ_RULE}$)",
 )
@@ -497,7 +503,7 @@ class AgSpec(common.ProviderSpec):
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
         "No pipes, chaining, redirection, cd, cat, or ls. "
-        "Search with rg without a path argument. Use -g GLOB to narrow the search. "
+        "Search with rg and the path . only. Use -g GLOB to narrow the search. "
         "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
         "A denied command can end the turn. Approval is unavailable. If the conversation continues, "
         "skip the denied action and report what you completed."
@@ -532,7 +538,8 @@ class AgSpec(common.ProviderSpec):
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
             f"Write git diff {_GIT_PATCH_GUARD} ARGS and git show {_GIT_PATCH_GUARD} ARGS, guard first. "
-            "No * or ? in git arguments. End every rg with the path . and give no other path: "
+            "git log takes one --format=NAME or --format=%X (such as %H) and --date=NAME. "
+            "No * or ? in git arguments, no git -C. End every rg with the path . and give no other path: "
             "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
             "List files with rg --files -g GLOB ."
         )

@@ -89,8 +89,8 @@ def test_session_id_at_length_limit_and_missing_output(kind, sample):
 # #786: the cc Bash grant and its denies travel in the per-ask `--settings` file, not in argv.
 # #676: there is no allow rule; the PreToolUse gate (`cc_bash_gate`) is the only allow path.
 CC_BASE_DENY = [
-    # #831: search tools that follow a link operand are denied outright.
-    "Bash(rg:*)", "Bash(grep:*)", "Bash(findstr:*)",
+    # #831: findstr /S follows junctions and MSYS grep can follow emulated links; the gate checks rg path operands.
+    "Bash(grep:*)", "Bash(findstr:*)",
     "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
     "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
     "Bash(git grep -*O*)", "Bash(git grep * -*O*)", "Bash(git grep *--open-files-in-pager*)",
@@ -164,6 +164,14 @@ CC_PYTHON_DENY = [
     *(f"Bash(python {c}:**)" for c in ascii_letters),  # not `:*`, Claude's legacy prefix form (`python C`)
 ]
 _GATE_SCRIPT = gate_snapshot.gate_script()
+# The cc TOOLS grant literal shared by the brief tests (test_cc_rules pins the same text).
+CC_GRANT_TOOLS = (
+    "Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg takes a path (. "
+    "for the workspace, or existing workspace-relative files or directories that are not links); Bash grep, findstr, "
+    "cat, ls and other readers and git -C are denied. Git display, read-only gh, pytest (relative paths only), "
+    "Pyright. Write git diff, git log and git show as git log --no-ext-diff --no-textconv ARGS, guard first. Grep "
+    "and Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its target as "
+    "the search path, or Read by path.")
 
 
 def cc_settings(*, writable: bool, packages: tuple[str, ...] = (), workspace=None) -> dict:
@@ -263,7 +271,8 @@ def test_cc_denies_shell_helper_flags(command):
 
 
 @pytest.mark.parametrize("command", [
-    # #831: a search path operand can name a symlink or junction; a Bash glob cannot tell it from a pattern.
+    # #831: findstr /S follows junctions and grep is denied; rg needs an existing in-root path that is not a link (real
+    # links: test_read_breadth_grant). The scratch workspace holds no jlink.
     "rg x jlink", "rg -n x ./jlink", "rg --files jlink", "rg x", "grep -rn x jlink", "grep x f", "findstr /S x *.txt",
     # Git for Windows walks junctions as directories: untracked listings and searches read behind them.
     "git grep --untracked x", "git grep -n x --untracked", "git grep --untr x", "git grep --no-index x jlink",
@@ -861,10 +870,7 @@ def test_cc_brief_names_command_grant_classes() -> None:
     spec = CcSpec()
     writable = common.assemble_brief("Implementer", "Fix the adapter.", spec.brief_tools_for(writable=True), writable=True)
     read_only = common.assemble_brief("Reviewer", "Review the adapter.", spec.brief_tools_for(writable=False))
-    grant = ("TOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
-             "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
-             "git log --no-ext-diff --no-textconv ARGS, guard first. Grep and Glob may skip directory junctions "
-             "(#854): a miss there proves nothing; pass the junction or its target as the search path, or Read by path.")
+    grant = ("TOOLS: " + CC_GRANT_TOOLS)
     assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [
         grant + " Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, -p no:NAME, --maxfail=N, --tb=STYLE, "
         "--version, --collect-only and relative test paths."]

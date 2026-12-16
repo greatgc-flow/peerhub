@@ -1355,12 +1355,13 @@ def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool,
     ("gh pr create", True, "outside the writable grant"),
     ("gh issue view 1", True, "user deny rule or unknown"),  # #676: gh read is granted
     ("gh issue view 1", False, "user deny rule or unknown"),
-    ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
+    ('rg -n "pre-pr|ci_local" .', True, "user deny rule or unknown"),
     ("  git diff --no-ext-diff --no-textconv HEAD  ", True, "user deny rule or unknown"),
-    ("  rg -n pattern  ", False, "user deny rule or unknown"),
+    ("  rg -n pattern .  ", False, "user deny rule or unknown"),
+    ("rg -n pattern", False, "outside the read-only grant"),  # #875: a pathless rg reads stdin
     ("python -I -B -m pytest --version", False, "user deny rule or unknown"),  # #676: pytest is granted read-only
     ("python -I -B -m pyright", False, "outside the read-only grant"),
-    ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
+    ("rg -n 'def_truncated_display' .", False, "user deny rule or unknown"),  # #807
     ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
     ("rg --pre=helper pattern", True, "outside the writable grant"),
@@ -1372,16 +1373,16 @@ def test_ag_stream_classifies_denied_command(command, writable, reason):
 
 
 def test_ag_stream_names_denied_command_with_unknown_step_type():
-    events = _command_denial_events("rg -n pattern")
+    events = _command_denial_events("rg -n pattern .")
     events[2]["step_update"]["step_type"] = "future_step"
     observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer())
     assert observed["validation"]["unknown_step_types"] == ["future_step"]
-    assert observed["ag_command_denial"] == "rg -n pattern (user deny rule or unknown)"
+    assert observed["ag_command_denial"] == "rg -n pattern . (user deny rule or unknown)"
 
 
 def test_ag_stream_redacts_and_bounds_denied_command():
     secret = "secret-value-" + "x" * 250
-    events = _command_denial_events(f"rg {secret} -" + "n" * 250)
+    events = _command_denial_events(f"rg {secret} -" + "n" * 250 + " .")
     observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer([secret]), writable=True)
     command, reason = observed["ag_command_denial"].rsplit(" (", 1)
     assert reason == "user deny rule or unknown)"

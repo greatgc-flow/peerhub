@@ -24,7 +24,7 @@ AG_READ_COMMANDS = (
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
     "No pipes, chaining, redirection, cd, cat, or ls. "
-    "Search with rg without a path argument. Use -g GLOB to narrow the search. "
+    "Search with rg and the path . only. Use -g GLOB to narrow the search. "
     "Use only common search flags. Git paths are relative (no drive, leading slash or ..). "
     "A denied command can end the turn. Approval is unavailable. If the conversation continues, "
     "skip the denied action and report what you completed."
@@ -60,7 +60,8 @@ def test_ag_brief_literal(writable, mode, commands):
         line += (" Read-only asks get no scratch grant. Read-only pytest takes only -q, -v, -x, -s, -k WORD, -m WORD, "
                  "-p no:NAME, --maxfail=N, --tb=STYLE, --version, --collect-only and relative test paths.")
     line += ("\nWrite git diff --no-ext-diff --no-textconv ARGS and git show --no-ext-diff --no-textconv ARGS, guard first. "
-             "No * or ? in git arguments. End every rg with the path . and give no other path: "
+             "git log takes one --format=NAME or --format=%X (such as %H) and --date=NAME. "
+             "No * or ? in git arguments, no git -C. End every rg with the path . and give no other path: "
              "rg -n PATTERN -g \"DIR/**\" . searches a subtree, one pattern (join alternatives with |). "
              "List files with rg --files -g GLOB .")
     brief = assemble_brief(ROLE, TASK, tools)

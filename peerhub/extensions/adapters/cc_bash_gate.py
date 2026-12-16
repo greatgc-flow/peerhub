@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -28,7 +29,65 @@ def _deny(reason: str) -> int:
     return DENY_EXIT
 
 
-def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str, ...]) -> str | None:
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: symlinks, junctions and other Windows reparse points
+
+
+def path_check(workspace: str) -> Callable[[str], bool]:
+    """The classifier's `path_ok` (#787): a workspace-relative operand without a root, drive, `..`, `:` (drive, stream
+    or `CON:` device alias) or device name, whose every component exists and is read with lstat, never followed: no
+    symlink, junction or other reparse point, directories on the way, and an ordinary file or directory at the end (no
+    FIFO, socket or device, which could block). The operand is joined under the resolved workspace, so no case-folded
+    comparison is involved."""
+    import stat
+
+    from peerhub.extensions.adapters.grant_classifier import names_device
+
+    base = Path(workspace).resolve()
+
+    def ok(word: str) -> bool:
+        parts = [part for part in word.split("/") if part not in ("", ".")]
+        if word.startswith("/") or ":" in word or ".." in parts or names_device(word, "/"):
+            return False
+        current, mode = base, stat.S_IFDIR
+        for part in parts:
+            if not stat.S_ISDIR(mode):
+                return False
+            current = current / part
+            try:
+                info = os.lstat(current)
+            except OSError:
+                return False
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
+                return False
+            mode = info.st_mode
+        return stat.S_ISDIR(mode) or stat.S_ISREG(mode)
+
+    return ok
+
+
+def native_rg(cwd: str, roots: tuple[str, ...]) -> bool:
+    """S3c: whether the `rg` that Bash would run, found as close as the hook can (PATH in order, `rg` before
+    `rg.exe`, a relative or empty entry under the cwd), is a regular file outside every ask root. On Windows it must
+    be an `.exe`: an extensionless `rg` is a script whose MSYS shell can follow emulated links the lstat check passes.
+    The hook cannot see Bash's own PATH changes, aliases or functions; PATH itself is host-controlled."""
+    import stat
+
+    bases = [Path(root).resolve() for root in roots]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        for name in ("rg", "rg.exe") if os.name == "nt" else ("rg",):
+            try:
+                found = Path(cwd, entry, name).resolve(strict=True)
+                regular = stat.S_ISREG(os.stat(found).st_mode)
+            except (OSError, RuntimeError):
+                continue
+            if regular and (os.name == "nt" or os.access(found, os.X_OK)):
+                native = os.name != "nt" or found.suffix.lower() == ".exe"
+                return native and not any(found.is_relative_to(base) for base in bases)
+    return False
+
+
+def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str, ...],
+           roots: tuple[str, ...] = ()) -> str | None:
     """None when the policy grants the event's Bash command, else the reason to deny it."""
     from peerhub.extensions.adapters.grant_classifier import allows, command_words, python_command
     from peerhub.extensions.adapters.python_grant import (
@@ -44,11 +103,18 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
     if not isinstance(command, str) or not command:
         return "no command"
     cwd = fields.get("cwd")
-    if not isinstance(cwd, str) or Path(cwd).resolve() != Path(workspace).resolve():
+    try:
+        # Directory identity, not a case-folded path comparison: on case-sensitive NTFS `ws` and `WS` are distinct.
+        same = isinstance(cwd, str) and os.path.samefile(cwd, workspace)
+    except (OSError, ValueError):
+        same = False
+    if not same:
         return "commands run only in the workspace directory"
     # A package must exist now, not only at launch: a deleted one would fall back to an installed namesake.
     present = tuple(name for name in workspace_packages(workspace) if name in packages)
-    if not allows(command, writable=writable, packages=present, read_only_checks=True, bash_only=True):
+    checked = path_check(workspace)  # path operands other than `.` (rg only) also need a native rg outside the roots
+    if not allows(command, writable=writable, packages=present, read_only_checks=True, bash_only=True,
+                  path_ok=lambda word: checked(word) and native_rg(workspace, (workspace, *roots))):
         return "the command is outside this ask's grant (one plain command, unquoted relative arguments)"
     words = command_words(command, bash_only=True)
     if words is None:
@@ -84,8 +150,9 @@ def main(argv: list[str] | None = None) -> int:
         writable = "--writable" in args
         workspace = args[args.index("--workspace") + 1]
         packages = tuple(filter(None, args[args.index("--packages") + 1].split(","))) if "--packages" in args else ()
+        roots = tuple(args[index + 1] for index, arg in enumerate(args) if arg == "--root")
         event: object = json.loads(sys.stdin.read())
-        reason = decide(event, writable=writable, workspace=workspace, packages=packages)
+        reason = decide(event, writable=writable, workspace=workspace, packages=packages, roots=roots)
     except Exception as error:  # noqa: BLE001 - fail closed on anything
         return _deny(f"the PeerHub grant gate failed ({type(error).__name__})")
     if reason is not None:
