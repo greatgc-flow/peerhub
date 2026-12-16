@@ -551,6 +551,8 @@ def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
     # #1131: a .pth in a trusted dependency dir that exposes a checkout's sitecustomize.py, and a workspace
     # PYTHONUSERBASE whose user site is also on PYTHONPATH and sys.path (holding usercustomize.py and a psutil.py
     # namesake), never run; the helper still imports peerhub and the real dependencies.
+    import site
+    import sys
     import sysconfig
 
     from peerhub.core.helper_python import dependency_dirs
@@ -574,8 +576,12 @@ def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
     (user_site / "psutil.py").write_text(hook, encoding="utf-8")
     monkeypatch.setenv("PYTHONUSERBASE", str(userbase))
     monkeypatch.setenv("PYTHONPATH", str(user_site))
+    # The parent's user site is the workspace one, disabled but on sys.path: what a user-site launcher would forward.
+    monkeypatch.setattr(site, "USER_SITE", str(user_site))
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
     monkeypatch.syspath_prepend(str(user_site))
     monkeypatch.syspath_prepend(str(deps))
+    assert site.getusersitepackages() == str(user_site) and str(user_site) in sys.path
     monkeypatch.setattr(sysconfig, "get_paths", lambda: {**real, "purelib": str(deps)})
     argv = helper_python("import json, peerhub, psutil, pydantic, sys; "
                          "print(json.dumps([sys.flags.no_site, psutil.__file__, sys.path]))")
