@@ -127,7 +127,7 @@ class FakeRuntimeTarget:
         script = self._deliver.popleft() if self._deliver else [("started", f"x-{record.record_id}"), ("terminal", result)]
         for ev in script:
             if ev[0] == "prespawn_error":
-                raise PrespawnError(ev[1])
+                raise PrespawnError(ev[1], evidence_detail=ev[2] if len(ev) > 2 else None)
             if ev[0] == "context_lost":
                 raise ContextLostError(ev[1])
             if ev[0] == "runtime_error":

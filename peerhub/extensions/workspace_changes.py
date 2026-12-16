@@ -33,6 +33,17 @@ MAX_READ_ONLY_VENV_ENTRIES = 200_000  # shared by detected virtualenvs in one wo
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
 MAX_TOTAL_PACK_HASH_BYTES = 1024 * 1024 * 1024  # separate per-snapshot budget for objects/pack
+MAX_BASELINE_SNAPSHOTS = 4  # read-only baseline: snapshots taken while waiting for two consecutive to agree
+BASELINE_RETRY_PAUSE_SECONDS = 0.05  # scaled by the attempt number between baseline snapshots
+# A retry may clear these; every other partial cause is permanent for the baseline and returns at once.
+_RETRYABLE_PARTIAL_CAUSES = frozenset({"unreadable", "head_unstable"})
+_LIMIT_CAUSES = {
+    "read-only workspace entry limit": "entry_limit",
+    "read-only workspace directory limit": "entry_limit",
+    "read-only virtualenv entry limit": "venv_entry_limit",
+    "read-only virtualenv layout limit": "venv_entry_limit",
+    "read-only workspace snapshot limit": "time_limit",
+}
 SHOWN_FILES = 50  # changed files listed in a result
 _GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
 _INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
@@ -524,9 +535,33 @@ class ReadOnlyWorkspace:
                    git_dirs=frozenset({git_dir, common_dir}))
 
     def baseline_snapshot(self) -> Snapshot:
-        current = self.snapshot()
-        if self.verify_head is not None and not self.verify_head():
-            current.update(partial=True, paths_complete=False)
+        """Snapshot until two consecutive complete snapshots agree, or fail closed with a partial one.
+
+        Another lane's git activity (repack, ref update, fetch) in a shared common dir can change entries or
+        make a file vanish mid-walk. Causes that a retry cannot clear return at once. Worst case is
+        MAX_BASELINE_SNAPSHOTS snapshots of WORKSPACE_SNAPSHOT_SECONDS each plus the pauses between them.
+        This is an interim for #1131; the snapshot scope is unchanged.
+        """
+        previous: Snapshot | None = None
+        current: Snapshot = {"head": None, "entries": {}, "partial": True, "paths_complete": False,
+                             "partial_causes": []}
+        for attempt in range(MAX_BASELINE_SNAPSHOTS):
+            if attempt:
+                time.sleep(BASELINE_RETRY_PAUSE_SECONDS * attempt)
+            current = self.snapshot()
+            if self.verify_head is not None and not self.verify_head():
+                current["partial_causes"] = sorted({*current.get("partial_causes", ()), "head_unstable"})
+                current.update(partial=True, paths_complete=False)
+            if current["partial"]:
+                if not set(current["partial_causes"]) <= _RETRYABLE_PARTIAL_CAUSES:
+                    return current
+                previous = None
+                continue
+            if previous is not None and previous["entries"] == current["entries"]:
+                return current
+            previous = current
+        current["partial_causes"] = sorted({*current.get("partial_causes", ()), "unstable_after_retries"})
+        current.update(partial=True, paths_complete=False)
         return current
 
     def snapshot(self) -> Snapshot:
@@ -538,7 +573,10 @@ class ReadOnlyWorkspace:
         pack_budget = 0
         object_dirs = {d / "objects" for d in self.git_dirs}
         commit_graph_paths = {d / "info" / name for d in object_dirs for name in ("commit-graph", "commit-graphs")}
-        partial = any((d / "info" / "alternates").is_file() for d in object_dirs)
+        causes: set[str] = set()
+        if any((d / "info" / "alternates").is_file() for d in object_dirs):
+            causes.add("alternates")
+        partial = bool(causes)
         paths_complete = True
 
         def count_entry(*, venv: bool, record: bool = True) -> None:
@@ -595,9 +633,11 @@ class ReadOnlyWorkspace:
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
+                causes.add("alias_path")
                 paths_complete = False
             elif is_reparse:
                 partial = True
+                causes.add("alias_path")
                 paths_complete = False
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
@@ -608,6 +648,7 @@ class ReadOnlyWorkspace:
                         pack_budget += size
                     if digest is None:
                         partial = True
+                        causes.add("pack_hash_budget" if not 0 <= info.st_size <= allowance else "unreadable")
                     entries[entry_path] = (
                         "?",
                         digest,
@@ -633,6 +674,7 @@ class ReadOnlyWorkspace:
                         budget += size
                     if digest is None:
                         partial = True
+                        causes.add("hash_budget" if not 0 <= info.st_size <= allowance else "unreadable")
                     entries[entry_path] = (
                         _LOOSE_OBJECT if loose_object else "?",
                         # A loose object also records its size, which a skipped hash compares.
@@ -642,19 +684,23 @@ class ReadOnlyWorkspace:
                     )
             else:
                 partial = True
+                causes.add("special_file")
                 paths_complete = False
 
         try:
             for label, path in self.paths:
                 if path.resolve(strict=True) != path:
                     partial = True
+                    causes.add("alias_path")
                     paths_complete = False
                     continue
                 visit(path, label, own_git_dir=label == ".git/" and len(self.git_dirs) > 1, tree_root=True)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as error:  # TimeoutError is an OSError
             partial = True
+            causes.add(_LIMIT_CAUSES.get(str(error), "unreadable") if isinstance(error, TimeoutError) else "unreadable")
             paths_complete = False
-        return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete}
+        return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete,
+                "partial_causes": sorted(causes)}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:
