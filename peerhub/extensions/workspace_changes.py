@@ -687,6 +687,12 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
         return False  # Object creation can be incidental to a read-only provider turn.
     if before is None or after is None:
         return before != after
+    if before[0] == after[0] == _LOOSE_OBJECT and before[1] and after[1]:
+        if before[2] or after[2]:
+            return before[1] != after[1]  # no digest to compare: any stat change counts (fail closed)
+        old, new = before[1].split(":"), after[1].split(":")
+        if len(old) == len(new) == 5:  # a loose object file, not a fanout directory
+            return old[4] != new[4]  # #1133: Git freshens an existing object's mtime; only its content counts
     if before[2] or after[2]:  # a hash skipped by a limit: compare status, plus stat fingerprint when both have it
         if len(before) > 3 and len(after) > 3:
             return before[0] != after[0] or before[3] != after[3]
