@@ -392,6 +392,9 @@ def test_killed_ask_deadline_survives_caller_or_reaper(tmp_path, sweep):
         "import sys\n"
         "from peerhub.extensions.adapters import CliRuntimeTarget\n"
         "from peerhub.extensions.ask import ask\n"
+        "from peerhub.extensions.adapters import cx\n"
+        # R-cx-workspace-cwd: the conftest stub does not reach this child; the fake provider cannot answer the probe.
+        "cx._sandbox_cwd = lambda base, workspace, *args: workspace\n"
         # Writable: a contained read-only job dies with its caller. A non-Git workspace keeps the pre-launch snapshot cheap.
         f"runtime = CliRuntimeTarget('cx', sys.argv[3], command=[sys.executable, '-c', {provider!r}, sys.argv[2]], timeout_s=5,\n"
         "                           writable=True)\n"

@@ -17,13 +17,14 @@ Each peer is told its tools and that no approval exists; a denial never discards
 |---|---|---|
 | Read, search, list files (cc `rg` also on checked workspace paths; ag `rg` on `.` only) | yes | yes |
 | Git display (`status`, `log`, `ls-files`, guarded `diff` and `show`; `git -C` is out) | yes | yes |
-| `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes | yes |
+| `gh` read (`gh issue\|pr\|run view\|list`, `gh pr diff\|checks`) | yes; cx no: its sandbox has no network by default (below) | yes; cx no: its sandbox has no network by default (below) |
 | `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
 | Workspace edits | no | yes |
 | Per-ask scratch directory | no | yes |
 | Run a workspace script (`python <relative script>.py`) | yes (owner, 2026-12-16); ag withheld pending owner confirmation (below) | yes |
-| Run a workspace module (`python -m <workspace package>[.sub]*`) | cc only (owner, 2026-12-16) | cc only |
-| `python -c`, network writes, push or publish, writes outside workspace and scratch | never | never |
+| Run a workspace module (`python -m <workspace package>[.sub]*`) | cc only (owner, 2026-12-16); cx yes: sandbox-bound, no command gate (below) | cc only; cx yes: sandbox-bound, no command gate (below) |
+| `python -c` | never; cx yes: sandbox-bound, no command gate (below) | never; cx yes: sandbox-bound, no command gate (below) |
+| Network writes, push or publish, writes outside workspace and scratch | never | never |
 | `--web` research tools | only with `--web` | refused |
 
 Read-only pytest takes the same closed option set in cc and ag: `-q`, `-v`, `-x`, `-s` (each a separate word),
@@ -60,7 +61,7 @@ Enforcement and known gaps by peer (details in the sections below):
 | Peer | How the table is enforced | Gaps against the table |
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
-| `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off | Read-only: no temp directory for pytest and no network for `gh` read. See [cx](#cx-codex). |
+| `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off by default; no command gate | Default configuration: no network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
 | `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
 
 The script row and the writable scratch directory are
@@ -243,8 +244,19 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   ```
 
   Known gaps against the capability table (#676), not widened: a read-only cx ask has no writable temp directory,
-  so pytest fixtures that need `tmp_path` fail, and the read-only sandbox has no network, so `gh` read cannot run.
-  Opening the network for `gh` alone is not possible with the sandbox's all-or-nothing `network_access`.
+  so pytest fixtures that need `tmp_path` fail, and in the default configuration neither mode has network, so `gh`
+  read cannot run. Opening the network for `gh` alone is not possible with the sandbox's all-or-nothing `network_access`.
+  The table's `cx` cells describe that default: launch option `cx.disable_workspace_network` on and execpolicy
+  rules ignored. A writable ask with the option off inherits the Codex network setting, and
+  `PEERHUB_CX_KEEP_RULES=1` lets a matching rule run a command outside the sandbox.
+  cx has no command gate: only the sandbox bounds it, so it also runs `python -c` and workspace modules, reading
+  what the sandbox can read and writing only where the mode allows. The table marks those cells `cx yes`.
+  On Windows, PeerHub checks inside the sandbox, before each cx launch, that commands start in the workspace.
+  When the sandbox cannot enter it (for example an owner-only ACL), its commands start elsewhere, such as the pwsh
+  install folder. The ask then fails before launch with `cx_workspace_unreachable`, or with
+  `cx_workspace_unverified` when the check gives no complete answer, instead of replying about another folder.
+  To fix it, use a workspace folder the Codex sandbox can read whose access is approved for this material. If local
+  Users may read that tree, `peerhub sandbox grant-read WORKSPACE` is the alternative.
   A lane that must also write outside its workspace (a scratch folder next to the repository) uses
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   Without `--writable`, `--add-dir` names read-only inputs covered by workspace verification.

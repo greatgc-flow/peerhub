@@ -19,8 +19,9 @@ from peerhub.cli import ask_cmd
 from peerhub.cli.app import build_parser, main
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions.adapters import ag_transport, common
+from peerhub.extensions.adapters import cx as cx_module
 from peerhub.extensions.adapters.cx import CxSpec
-from peerhub.extensions.runtime_contract import reply_evidence
+from peerhub.extensions.runtime_contract import PrespawnError, reply_evidence
 
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
 COMPLETE = reply_evidence(terminal=True, answer_loss=False)
@@ -121,7 +122,7 @@ def test_compact_ask_classifies_outcomes(status: str, facts: dict[str, Any], exp
 
 
 def test_prespawn_failure_includes_reason_in_ask_result(monkeypatch: pytest.MonkeyPatch,
-                                                        capsys: pytest.CaptureFixture[str]) -> None:
+                                                        capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     cause = "The read-only workspace baseline exceeds its limits or could not be verified."
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: {
         "status": "failed_not_started", "certainty": "NOT_STARTED",
@@ -152,6 +153,27 @@ def test_prespawn_failure_includes_reason_in_ask_result(monkeypatch: pytest.Monk
         monkeypatch.setattr(ask_module, "ask", lambda *a, payload=non_prespawn, **kw: dict(payload))
         assert main(["--db", "unused.db", "ask", "cx", "brief", "--quiet"]) == 1
         assert "reason=" not in capsys.readouterr().out
+
+    # R-cx-workspace-cwd: both cx cwd refusals keep their whole action in the 200-character compact reason,
+    # even for a long workspace path with spaces.
+    workspace = tmp_path / ("a long workspace path with spaces " * 4).strip()
+    workspace.mkdir()
+    (tmp_path / "pwsh").mkdir()
+    monkeypatch.setattr(cx_module, "sys", SimpleNamespace(platform="win32"))
+    for observed, action in ((str(tmp_path / "pwsh"), "peerhub sandbox grant-read WORKSPACE."),
+                             (None, "approved for this material.")):
+        monkeypatch.setattr(cx_module, "_sandbox_cwd", lambda *a, observed=observed: observed)
+        with pytest.raises(PrespawnError) as caught:
+            CxSpec().workspace_preflight(base=["codex"], workspace=str(workspace), env={}, writable=False,  # pyright: ignore[reportAttributeAccessIssue]
+                                         note=lambda *a, **kw: None)
+        cause = str(caught.value)
+        monkeypatch.setattr(ask_module, "ask", lambda *a, cause=cause, **kw: {
+            "status": "failed_not_started", "certainty": "NOT_STARTED", "detail": {"error": cause},
+            "error": {"code": "delivery_failed", "message": cause}})
+        assert main(["--db", "unused.db", "ask", "cx", "brief", "--quiet"]) == 1
+        reason = json.loads(re.search(r' reason=("(?:[^"\\]|\\.)*")', capsys.readouterr().out)[1])  # pyright: ignore[reportOptionalSubscript]
+        assert reason.startswith(cause[:cause.index(action) + len(action)]), reason
+        assert "use a workspace folder the Codex sandbox can read whose access is approved" in reason
 
 
 def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

@@ -100,9 +100,13 @@ _BASH_DENIES = (
 # A deny glob has only `*`, so the set is closed by a prefix tree: at each prefix of an allowed option every next
 # character that leaves the set is denied. Short options and option values range over printable ASCII; long option
 # names over the characters an option name (or an argparse abbreviation of one) can hold. Words ending in `=` or `:`
-# take any value: pytest validates --maxfail and --tb, and `no:NAME` only blocks a plugin. Tabs are denied so every
-# option word follows a space. This shuts out -p MODULE, -c, --rootdir, --confcutdir, -o/--override-ini, @argfile and
-# the writing options (--basetemp, --junitxml, --log-file, cache_dir). Writable asks keep the open pytest grant.
+# take any value: pytest validates --maxfail and --tb, and `no:NAME` only blocks a plugin. This shuts out -p MODULE,
+# -c, --rootdir, --confcutdir, -o/--override-ini, @argfile and the writing options (--basetemp, --junitxml, --log-file,
+# cache_dir). Writable asks keep the open pytest grant.
+# No glob here relies on exact whitespace: Claude Code matched the former `-p  *` (two spaces) as `-p *` and denied
+# the granted `-p no:NAME` (live probe, #1137), so it collapses whitespace in a rule; a tab may fold the same way.
+# A tab or doubled space between words therefore has no backstop glob; the gate splits such a command into the same
+# words and decides (R-cc-ro-pytest-backstop).
 _PYTEST_READ_ONLY_OPTIONS = ("-q", "-v", "-x", "-s", "-k", "-m", "-p no:", "--version", "--collect-only",
                              "--maxfail=", "--tb=")
 _PRINTABLE = tuple(chr(code) for code in range(0x21, 0x7f) if chr(code) not in (*_SHELL_CHARS, "*"))
@@ -125,7 +129,7 @@ def _closed_option_denies(command: str, allowed: tuple[str, ...]) -> tuple[str, 
     # so any quote, backslash, `$` or backtick denies the command; -k and -m take bare-word expressions only.
     # The global `*"*`-style denies already cover these; this keeps the closed set self-contained.
     quoting = tuple(f"{command}*{char}*" for char in ('"', "'", "\\", "$", "`"))
-    return (*denies, f"{command}* -p  *", f"{command}*\t*", f"{command}* @*", *quoting)
+    return (*denies, f"{command}* @*", *quoting)
 
 
 # `python *-m` also matches interpreter flags before the check (`python -B -m pytest`); the gate enforces the options
