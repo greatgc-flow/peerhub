@@ -595,7 +595,7 @@ class BridgeLedger(BridgeControl):
                 raise InvocationMarkerError(f"no unresolved invocation marker to resolve on a {row['certainty']} delivery")
             self._evidence(conn, row["stream_id"], row["peer_id"], kind, delivery_id, NOT_STARTED, error=error,
                            invocation_no=n, **({"usage": usage} if usage is not None else {}),
-                           **{k: v for k, v in (extra or {}).items() if k not in {"error", "invocation_no", "usage"}})
+                           **{k: v for k, v in (extra or {}).items() if k in {"reason", "partial_causes"}})
             conn.execute("INSERT INTO bridge_invocation_resolutions (delivery_id, invocation_no, reason, claim_generation) VALUES (?,?,?,?)",
                          (delivery_id, n, reason, token.generation))
         self._fire("bridge.after_invocation_resolved")

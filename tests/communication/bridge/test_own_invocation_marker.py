@@ -131,6 +131,22 @@ def test_prespawn_failure_evidence_carries_reason_and_partial_causes(tmp_path):
     assert stored["partial_causes"] == ["alternates", "unstable_after_retries"]
 
 
+@pytest.mark.fault
+@pytest.mark.catalog_id("BRG-011")
+def test_prespawn_evidence_detail_only_allows_reason_and_partial_causes(tmp_path):
+    """R-ro-baseline-partial-causes: clashing keys never raise inside the fenced transaction."""
+    h = BridgeHarness(tmp_path / "ws")
+    (rec,) = bseed(h)
+    rt = FakeRuntimeTarget()
+    rt.script_deliver(("prespawn_error", "text", {"kind": "x", "certainty": "y", "error": "z", "reason": "r"}))
+    assert h.delivery_cycle("b", "s", rt).status == "failed_not_started"
+    (d,) = delivery_rows(h, rec.record_id)
+    assert resolutions(h) == [(d[0], 1, "prespawn_failure")]
+    (raw,) = sql(h, "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure'", (d[0],))[0]
+    stored = json.loads(raw)
+    assert stored["error"] == "text" and stored["reason"] == "r" and "kind" not in stored and "certainty" not in stored
+
+
 @pytest.mark.catalog_id("BRG-008")
 @pytest.mark.parametrize("kind", ["control.pause", "control.cancel"])
 def test_control_halt_after_marker_resolves_without_downgrade(tmp_path, kind):

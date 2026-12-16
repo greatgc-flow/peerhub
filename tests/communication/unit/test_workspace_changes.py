@@ -508,7 +508,8 @@ def test_read_only_baseline_is_partial_when_head_chain_changes_during_capture(mo
     assert result["partial"] and not result["paths_complete"]
 
 
-def _baseline_tree(monkeypatch, samples: list[dict]) -> tuple[workspace_changes.ReadOnlyWorkspace, list[int]]:
+def _baseline_tree(monkeypatch, samples: list[dict], verify_head=None
+                   ) -> tuple[workspace_changes.ReadOnlyWorkspace, list[int]]:
     monkeypatch.setattr(workspace_changes, "BASELINE_RETRY_PAUSE_SECONDS", 0)
     calls: list[int] = []
 
@@ -517,7 +518,7 @@ def _baseline_tree(monkeypatch, samples: list[dict]) -> tuple[workspace_changes.
         return dict(samples[min(len(calls), len(samples)) - 1])
 
     monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
-    return workspace_changes.ReadOnlyWorkspace(()), calls
+    return workspace_changes.ReadOnlyWorkspace((), verify_head=verify_head), calls
 
 
 def _sample(entry: str, **extra) -> dict:
@@ -548,6 +549,39 @@ def test_read_only_baseline_retries_a_transient_unreadable_snapshot(monkeypatch)
     assert not tree.baseline_snapshot()["partial"] and len(calls) == 3
 
 
+def test_read_only_baseline_partial_resets_agreement(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    flaky = _sample("1", partial=True, paths_complete=False, partial_causes=["unreadable"])
+    tree, calls = _baseline_tree(monkeypatch, [_sample("1"), flaky, _sample("1"), _sample("1")])
+    assert not tree.baseline_snapshot()["partial"] and len(calls) == 4
+
+
+def test_read_only_baseline_retries_an_unstable_head_once(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    heads = iter((False, True, True))
+    tree, calls = _baseline_tree(monkeypatch, [_sample("1")], verify_head=lambda: next(heads))
+    assert not tree.baseline_snapshot()["partial"] and len(calls) == 3
+
+
+def test_read_only_baseline_stops_retrying_at_the_overall_deadline(monkeypatch) -> None:
+    """R-ro-baseline-retry"""
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    samples = [_sample(str(n)) for n in range(10)]
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS / 2
+        return dict(samples[len(calls) - 1])
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    result = workspace_changes.ReadOnlyWorkspace(()).baseline_snapshot()
+    assert len(calls) == 2 < workspace_changes.MAX_BASELINE_SNAPSHOTS
+    assert result["partial"] and not result["paths_complete"]
+    assert result["partial_causes"] == ["unstable_after_retries"]
+
+
 @pytest.mark.parametrize("cause", ["alternates", "entry_limit", "venv_entry_limit", "time_limit", "alias_path",
                                    "pack_hash_budget", "hash_budget"])
 def test_read_only_baseline_does_not_retry_permanent_causes(monkeypatch, cause: str) -> None:
@@ -568,6 +602,24 @@ def test_read_only_snapshot_records_partial_causes(tmp_path: Path, monkeypatch) 
         assert tree.snapshot()["partial_causes"] == ["entry_limit"]
     monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 0)
     assert tree.snapshot()["partial_causes"] == ["hash_budget"]
+
+
+def test_read_only_failed_digest_past_the_deadline_is_a_permanent_time_limit(tmp_path: Path, monkeypatch) -> None:
+    """R-ro-baseline-partial-causes"""
+    (tmp_path / "f.txt").write_text("x")
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    monkeypatch.setattr(workspace_changes, "BASELINE_RETRY_PAUSE_SECONDS", 0)
+    digests: list[int] = []
+
+    def digest(*_, **__):
+        digests.append(1)
+        clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS + 1
+        return None, 0
+
+    monkeypatch.setattr(workspace_changes, "_bounded_digest", digest)
+    result = workspace_changes.ReadOnlyWorkspace((("", tmp_path),)).baseline_snapshot()
+    assert result["partial_causes"] == ["time_limit"] and len(digests) == 1
 
 
 def test_read_only_begin_raises_prespawn_with_partial_causes(monkeypatch) -> None:

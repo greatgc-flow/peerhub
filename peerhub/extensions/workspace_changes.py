@@ -538,15 +538,20 @@ class ReadOnlyWorkspace:
         """Snapshot until two consecutive complete snapshots agree, or fail closed with a partial one.
 
         Another lane's git activity (repack, ref update, fetch) in a shared common dir can change entries or
-        make a file vanish mid-walk. Causes that a retry cannot clear return at once. Worst case is
-        MAX_BASELINE_SNAPSHOTS snapshots of WORKSPACE_SNAPSHOT_SECONDS each plus the pauses between them.
+        make a file vanish mid-walk. Causes that a retry cannot clear return at once. One overall deadline of
+        WORKSPACE_SNAPSHOT_SECONDS stops further retries. An attempt is a snapshot() plus verify_head, each with
+        its own deadline, so the worst case is the overall deadline plus one attempt (about two snapshot
+        deadlines plus a head check) and at most MAX_BASELINE_SNAPSHOTS attempts with the pauses between them.
         This is an interim for #1131; the snapshot scope is unchanged.
         """
+        deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
         previous: Snapshot | None = None
         current: Snapshot = {"head": None, "entries": {}, "partial": True, "paths_complete": False,
                              "partial_causes": []}
         for attempt in range(MAX_BASELINE_SNAPSHOTS):
             if attempt:
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(BASELINE_RETRY_PAUSE_SECONDS * attempt)
             current = self.snapshot()
             if self.verify_head is not None and not self.verify_head():
@@ -648,7 +653,8 @@ class ReadOnlyWorkspace:
                         pack_budget += size
                     if digest is None:
                         partial = True
-                        causes.add("pack_hash_budget" if not 0 <= info.st_size <= allowance else "unreadable")
+                        causes.add("pack_hash_budget" if not 0 <= info.st_size <= allowance
+                                   else "time_limit" if time.monotonic() >= deadline else "unreadable")
                     entries[entry_path] = (
                         "?",
                         digest,
@@ -674,7 +680,8 @@ class ReadOnlyWorkspace:
                         budget += size
                     if digest is None:
                         partial = True
-                        causes.add("hash_budget" if not 0 <= info.st_size <= allowance else "unreadable")
+                        causes.add("hash_budget" if not 0 <= info.st_size <= allowance
+                                   else "time_limit" if time.monotonic() >= deadline else "unreadable")
                     entries[entry_path] = (
                         _LOOSE_OBJECT if loose_object else "?",
                         # A loose object also records its size, which a skipped hash compares.
