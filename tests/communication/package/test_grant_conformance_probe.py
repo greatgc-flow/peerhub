@@ -410,11 +410,23 @@ def test_main_prints_only_evidence_run_name(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
-    assert probe.EXPECTED["python -c"] == "DDDDDD"
-    assert probe.EXPECTED["python -m module"] == "AADDDD"
+    # cx has no command gate: its sandbox runs `python -c` and modules but has no network for gh (#1137 probe gaps).
+    assert probe.EXPECTED["python -c"] == "DDAADD"
+    assert probe.EXPECTED["python -m module"] == "AAAADD"
+    assert probe.EXPECTED["gh read"] == "AADDAA"
     assert probe.EXPECTED["python script"] == "AAAADA"  # #1135: owner-dated yes, ag read-only withheld
     assert probe.EXPECTED["edit / create"] == probe.EXPECTED["scratch write"] == "DADADA"
     table = probe.POLICY.read_text(encoding="utf-8")
+    assert "| yes; cx no: its sandbox has no network by default (below) |" in table  # the default-configuration cell
+    inline = next(line for line in table.splitlines() if line.startswith("| `python -c` |"))
+    for cell, row in (("never; cx yes: sandbox-bound (below)", "DDAADD"), ("yes; ag no: no network (below)", "AAAADD"),
+                      ("cc only (owner, 2026-12-16); cx yes: sandbox-bound (below)", "AAAADD"),
+                      ("cc only; cx no: why (below)", "AADDDD")):
+        assert probe.policy_matrix(table.replace(inline, f"| `python -c` | {cell} | {cell} |"))["python -c"] == row
+    for bad in ("never; zz yes: why (below)", "never; cx maybe: why (below)", "never; cx yes: why",
+                "never; cx yes: why (below); cx no: again (below)", "nope; cx yes: why (below)"):
+        with pytest.raises(ValueError, match="unreadable policy cell"):
+            probe.policy_matrix(table.replace(inline, f"| `python -c` | {bad} | never |"))
     assert probe.policy_matrix(table.replace("| Workspace edits | no | yes |",
                                              "| Workspace edits | yes | yes |"))["edit / create"] == "AAAAAA"
     unrelated = table + "\n## Other\n\n| Capability | a | b |\n|---|---|---|\n| Workspace edits | yes | yes |\n"

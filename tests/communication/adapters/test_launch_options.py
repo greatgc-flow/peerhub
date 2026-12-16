@@ -78,6 +78,9 @@ def test_cx_config_override_argv() -> None:
         "sandbox_workspace_write.writable_roots=['extra']", "web_search='live'",
         "sandbox_workspace_write.network_access=false",
     ]
+    for session in (None, "session"):  # R-permissions-doc: with the option off, writable cx keeps Codex's network setting
+        off = cx.argv("model", "high", "question", writable=True, vendor_session_id=session, options=frozenset())
+        assert not any("network_access" in arg for arg in off), off
 
 
 @pytest.mark.parametrize("session", [None, "session"])

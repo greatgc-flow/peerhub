@@ -473,6 +473,8 @@ class BridgeDelivery(BridgeSessions):
             if unfenced_slot is not None and not started:
                 last_termination_confirmed = True
             detail = {"error": str(e)}
+            if e.reason is not None:  # a machine-readable refusal code, e.g. cx_workspace_unreachable
+                detail["reason"] = e.reason
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
             if started:

@@ -19,6 +19,7 @@ from peerhub.extensions.adapters.cx_rules import (
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
+from peerhub.extensions.runtime_contract import PrespawnError
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
 # notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
@@ -69,6 +70,43 @@ def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, e
         raise
     return (result.returncode == 0 and not result.timed_out and not result.drain_timed_out
             and nonce.hex().encode("ascii") in result.stdout.splitlines())
+
+
+WORKSPACE_UNREACHABLE = "cx_workspace_unreachable"
+WORKSPACE_UNVERIFIED = "cx_workspace_unverified"
+# The action comes first and fits the 200-character compact receipt; explanations and paths follow it.
+_FOLDER_ACTION = "use a workspace folder the Codex sandbox can read whose access is approved for this material"
+
+
+def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
+                 probe: Callable[..., ProcessResult] | None = None) -> str | None:
+    """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None without
+    a complete answer. `cmd /u /c cd` needs no interpreter grant and prints the directory as UTF-16LE. `probe` is the
+    runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited."""
+    mode = "workspace-write" if writable else "read-only"
+    args = ["-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+    if probe is not None:
+        result = probe(base, args, env=env, cwd=workspace, timeout_s=15, max_bytes=8192)
+    else:
+        proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
+        proc.start(suspended=True, contain_tree=True)
+        try:
+            proc.release_launch()
+            result = proc.wait()
+        except BaseException:
+            proc.abort()
+            raise
+    if (result.returncode != 0 or result.timed_out or result.drain_timed_out or not result.tree_exited
+            or result.aborted or not (result.stdout_eof and result.stderr_eof)  # a complete capture only
+            or result.stdout_truncated or result.output_truncated or result.output_exceeded):
+        return None
+    try:
+        text = result.stdout.decode("utf-16-le")
+    except UnicodeDecodeError:
+        return None
+    # Exactly one CRLF-terminated record, taken verbatim: a path may end in or hold Unicode spaces (U+00A0).
+    path = text.removesuffix("\r\n")
+    return path if text.endswith("\r\n") and not {"\r", "\n"} & set(path) and Path(path).is_absolute() else None
 
 
 class CxSpec(ProviderSpec):
@@ -134,6 +172,32 @@ class CxSpec(ProviderSpec):
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
         return options if writable else options - {"disable_workspace_network"}
+
+    def workspace_preflight(self, *, base: list[str], workspace: str, env: dict[str, str], writable: bool,
+                            note: Callable[..., None], probe: Callable[..., ProcessResult] | None = None) -> None:
+        """Dispatch a Windows cx ask only on affirmative evidence that its sandbox starts commands in the workspace
+        (R-cx-workspace-cwd). A sandbox identity that cannot enter the folder (for example an owner-only ACL) starts
+        them elsewhere, such as the pwsh install folder, and the reply would describe that folder. A confirmed other
+        directory refuses with WORKSPACE_UNREACHABLE; a check without a complete answer with WORKSPACE_UNVERIFIED."""
+        if sys.platform != "win32":
+            return
+        observed: str | None = None
+        same = False
+        try:
+            observed = _sandbox_cwd(base, workspace, env, writable, probe)
+            same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
+            note("workspace_preflight", status="unverified", error=type(e).__name__)
+            observed = None
+        if observed is None:
+            raise PrespawnError(f"{WORKSPACE_UNVERIFIED}: Next: retry the ask; if it repeats, {_FOLDER_ACTION}. "
+                                "cx was not launched: no complete check that the Codex sandbox starts in the workspace.",
+                                reason=WORKSPACE_UNVERIFIED)
+        if not same:
+            raise PrespawnError(f"{WORKSPACE_UNREACHABLE}: Next: {_FOLDER_ACTION}, or if local Users may read it: "
+                                "peerhub sandbox grant-read WORKSPACE. cx was not launched: the Codex sandbox cannot "
+                                f"enter the workspace {workspace}; its commands start in {observed}",
+                                reason=WORKSPACE_UNREACHABLE)
 
     def prepare_test_scratch(
         self, stack: ExitStack, *, base: list[str], workspace: str, env: dict[str, str],

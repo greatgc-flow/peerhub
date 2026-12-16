@@ -582,6 +582,11 @@ class CliRuntimeTarget:
             scratch: AskScratch | None = None
             scratch_reason: str | None = None
             allocation: str | None = None
+            workspace_preflight = getattr(self._spec, "workspace_preflight", None)
+            if workspace_preflight is not None:  # R-cx-workspace-cwd: PrespawnError unless the cwd is confirmed
+                workspace_preflight(base=base, workspace=self._workspace, env=peer_env, writable=self._writable,
+                                    note=self._note,
+                                    probe=self._probe_workspace if self.workspace_probe_scope is not None else None)
             prepare_scratch = getattr(self._spec, "prepare_test_scratch", None)
             if prepare_scratch is not None:
                 roots, scratch, scratch_reason, allocation = prepare_scratch(
