@@ -74,8 +74,8 @@ def _db(home: Path, rows: list[tuple[int, int, int, bytes | None]], *, cid: str 
 USER_INPUT = _ld(2, b"user input")  # every measured row has a metadata blob
 
 
-def _bypass_rows() -> list[tuple[int, int, int, bytes | None]]:
-    bypassed = _call("call_16704318219080562563", "rg --files .", True)
+def _bypass_rows(command: str = "rg --files .") -> list[tuple[int, int, int, bytes | None]]:
+    bypassed = _call("call_16704318219080562563", command, True)
     return [(0, 14, 3, USER_INPUT), (1, 15, 3, _ld(2, b"model response")), (2, 132, 3, _metadata(bypassed)),
             (3, 132, 3, _metadata(bypassed))]  # the same call id twice counts once
 
@@ -147,6 +147,19 @@ def test_run_command_text_inside_another_tools_arguments_is_read():
     """Measured: edit_file and write_file records whose text names run_command (9 of 1868 local conversations)."""
     blob = _metadata(_call("call_2", 'tool_name="run_command"', tool="edit_file"))
     assert ag_bypass._calls(blob, [1 << 20]) == ([], None)
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_run_command_text_inside_its_own_command_line_is_read(tmp_path, bypass):
+    command = "rg -n run_command peerhub"
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", command, bypass)))])
+    result = _check(tmp_path, 1)
+    assert result["status"] == "verified"
+    assert result["run_commands"] == 1
+    if bypass:
+        assert result["bypassed"] == [{"command": command, "step_status": 3}]
+    else:
+        assert "bypassed" not in result
 
 
 @pytest.mark.parametrize("levels", [13, 40])
@@ -227,7 +240,7 @@ def test_count_drift_either_way_is_unverified(tmp_path, stream):
 
 
 def test_baseline_excludes_earlier_turns_and_unreadable_baseline_is_unverified(tmp_path):
-    rows = [(2, 132, 3, _metadata(_call("call_old", "rg --files .", True))),
+    rows = [(2, 132, 3, _metadata(_call("call_old", "rg -n run_command peerhub", True))),
             (6, 132, 3, _metadata(_call("call_new", "rg -n x .")))]
     _db(tmp_path, rows)
     assert ag_bypass.call_ids(CID, VERSION, home=tmp_path) == {"call_old", "call_new"}
@@ -396,11 +409,11 @@ def test_run_command_steps_counts_distinct_tool_steps():
 # ---- runtime: the fake agy replays a sandboxed stream; the conversation database is synthetic
 
 
-def _events(response: str = "the answer") -> list[dict]:
+def _events(response: str = "the answer", *, command: str = "rg --files .") -> list[dict]:
     def step(index, step_type, state="DONE", **extra):
         return {"event": "step_update", "step_update": {"conversation_id": CID, "step_index": index, "state": state,
                                                         "step_type": step_type, **extra}}
-    tool = {"tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "rg --files ."}}}
+    tool = {"tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": command}}}
     return [{"event": "init", "conversation_id": CID, "init": {"permission_mode": "request-review"}},
             step(0, "user_input"), step(1, "agent_response"), step(2, "tool", "ACTIVE", **tool), step(2, "tool", **tool),
             step(3, "agent_response"),
@@ -408,12 +421,13 @@ def _events(response: str = "the answer") -> list[dict]:
                                            "usage": {"input_tokens": 3, "output_tokens": 1}}}]
 
 
-def _runtime(kit, tmp_path, monkeypatch, *, options=ag_bypass.SANDBOX_OPTIONS, version=VERSION) -> tuple[list[str], Path]:
+def _runtime(kit, tmp_path, monkeypatch, *, options=ag_bypass.SANDBOX_OPTIONS, version=VERSION,
+             command: str = "rg --files .") -> tuple[list[str], Path]:
     home = tmp_path / "home"
     monkeypatch.setattr(ag_bypass, "conversations_dir", lambda home_=None: home / "conversations")
     monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda kind, workspace: frozenset(options))
     monkeypatch.setenv("FAKE_VERSION", version)
-    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _nd(_events()), True)
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _nd(_events(command=command)), True)
     return argv, home
 
 
@@ -433,21 +447,22 @@ def _launch_argv(kit) -> list[str]:
 @READ_ONLY_HOST
 def test_read_only_sandboxed_bypass_withholds_the_reply(kit, tmp_path, monkeypatch, capsys):
     subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
-    argv, home = _runtime(kit, tmp_path, monkeypatch)
-    _home_db(home, _bypass_rows())
+    command = "rg -n run_command peerhub"
+    argv, home = _runtime(kit, tmp_path, monkeypatch, command=command)
+    _home_db(home, _bypass_rows(command))
     code, result = _ask(argv, capsys)
     assert "--sandbox" in _launch_argv(kit)
     assert (code, result["status"], result["response"], result["reply_complete"]) == (1, "ag_sandbox_bypass", None, False)
-    assert result["ag_sandbox_bypass"] == ["rg --files ."]
-    assert result["ag_bypass_check"]["bypassed"] == [{"command": "rg --files .", "step_status": 3}]
-    assert result["error"]["code"] == "ag_sandbox_bypass" and "rg --files ." in result["error"]["message"]
+    assert result["ag_sandbox_bypass"] == [command]
+    assert result["ag_bypass_check"]["bypassed"] == [{"command": command, "step_status": 3}]
+    assert result["error"]["code"] == "ag_sandbox_bypass" and command in result["error"]["message"]
     assert result["guidance"]["code"] == "ag_sandbox_bypass"
     code, replay = _ask(argv, capsys, "--request-id", result["request_id"])
     assert (code, replay["status"], replay["response"], replay["ag_sandbox_bypass"]) == (1, "ag_sandbox_bypass", None,
-                                                                                       ["rg --files ."])
+                                                                                       [command])
     assert main([*argv, "--receipt-only", "--request-id", result["request_id"]]) == 1
     row = json.loads(capsys.readouterr().out)["rows"][0]
-    assert (row["ag_sandbox_bypass"], row["ag_bypass_check"], row["inspect"]) == (["rg --files ."], "verified", True)
+    assert (row["ag_sandbox_bypass"], row["ag_bypass_check"], row["inspect"]) == ([command], "verified", True)
 
 
 def test_writable_sandboxed_bypass_keeps_the_reply_with_evidence(kit, tmp_path, monkeypatch, capsys):

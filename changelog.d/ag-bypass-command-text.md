@@ -1,0 +1,1 @@
+- Read-only ag asks now withhold replies when a detected sandbox bypass command contains `run_command` in its command line. PeerHub treats that text as part of the parsed arguments when checking the current turn and resumed conversation baselines (#1147).
