@@ -328,30 +328,43 @@ the only boundary; `--sandbox` bounds only the runs the model does not mark for 
 
 **Detection (after the fact).** agy records each tool call's arguments, `BypassSandbox` included, only in its private
 per-conversation SQLite database `~/.gemini/antigravity-cli/conversations/<conversation_id>.db`. After every ag stream
-ask under `--sandbox`, PeerHub opens that file read-only (`mode=ro`, a 1-second busy timeout, one short read, never a
-write; un-checkpointed WAL content is read). It decodes the `steps.metadata` protobuf of each step with a bounded parser,
-takes every `run_command` call whose JSON arguments hold `BypassSandbox: true`, and reports it in the ask result:
-`ag_sandbox_bypass` names each command (redacted, up to 200 characters) and `ag_bypass_check` records the check. Calls
-recorded before a resumed turn are read first and do not count for that turn; a bypass in either turn of a denial
-continuation counts. This detects after the fact; it never blocks a command.
+ask under `--sandbox` that reaches a terminal reply, PeerHub opens that file read-only (`mode=ro`, a 1-second busy
+timeout, one short read, never a write; un-checkpointed WAL content is read). It decodes the `steps.metadata` protobuf of
+each step with a bounded parser, takes every `run_command` call whose JSON arguments hold `BypassSandbox: true`, and
+reports it in the ask result: `ag_sandbox_bypass` names each command (redacted, up to 200 characters) and
+`ag_bypass_check` records the check. Calls recorded before a resumed turn are read first and do not count for that
+turn; a bypass in either turn of a denial continuation counts, and records of the same call id count as bypassed when
+any of them is. This detects after the fact; it never blocks a command.
 
-- **Read-only asks** withhold the reply: status and reason `ag_sandbox_bypass`, `response` null, `reply_complete`
-  false, exit 1, and an error message naming the commands. The bypassed command ran outside the sandbox, so its
-  effects outside the workspace are unverified; `workspace_changes` still covers the workspace. See
-  `peerhub explain ag_sandbox_bypass`.
+- **Terminal replies only.** The check runs when the ask reaches a terminal reply. A timed-out or failed ask carries
+  no `ag_bypass_check` and no bypass evidence, even if agy ran a bypassed command before it stopped.
+- **Read-only asks** withhold the reply when the check finds a bypass: status and reason `ag_sandbox_bypass`,
+  `response` null, `reply_complete` false, exit 1, and an error message naming the commands. The bypassed command ran
+  outside the sandbox, so its effects outside the workspace are unverified; `workspace_changes` still covers the
+  workspace. A workspace change takes precedence (`workspace_changed`), and a bypass takes precedence over
+  `workspace_check_unavailable`. See `peerhub explain ag_sandbox_bypass`. A read-only ask whose check is `unverified`
+  delivers its reply and only reports the check state.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
 - **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32
   (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`). Any other or unknown version reports
   `ag_bypass_check.status` `unverified` without reading the file.
-- **Unverified states** never withhold or fail an ask and are never reported as clean. The reason is a fixed phrase
-  with the agy version: version not measured, conversation id not a UUID, database missing or unreadable (including
-  locked), `steps` table or column missing, read bounds exceeded, resume baseline unreadable, or fewer run_command
-  calls in the database than run_command steps in the stream (`run_command count drift`, a schema change).
+- **Unverified states** never withhold or fail an ask and are never reported as clean. Only a full read of the
+  measured schema is `verified`. The reason is a fixed phrase with the agy version: version not measured,
+  conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
+  database partly unreadable (a row without a metadata blob or with a non-integer index, a blob that is not one whole
+  protobuf message, a message nested deeper than 12 levels, a `run_command` record whose call id or JSON arguments do
+  not decode or whose arguments exceed 64 KiB, or the bytes `run_command` outside a parsed call record),
+  `BypassSandbox` value not boolean, read bounds exceeded (4096 rows, 1 MiB per blob, one 32 MiB parse budget shared by
+  all rows, a 2-second deadline for the whole read), stream unreadable (the stream-json output was truncated or not
+  UTF-8 JSON lines), resume baseline unreadable, or a run_command call count in the database that differs from the
+  stream's distinct run_command steps in either direction (`run_command count drift`, a schema change).
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
-  `ag bypass check: verified schema (agy 1.5.32)` or `ag bypass check: unverified (agy X not measured; measured
-  1.5.32)`, also when the conversations directory is missing, so an agy update cannot silently disable detection. The
-  line is a fact and does not change either command's status.
+  `ag bypass check: measured version (agy 1.5.32), conversations directory present`, or an `unverified` line such as
+  `ag bypass check: unverified (agy X not measured; measured 1.5.32)` or `ag bypass check: unverified (agy 1.5.32;
+  conversations directory missing)`, so an agy update cannot silently disable detection. The line reads no
+  conversation, so it never says the schema is verified; only each ask's check does. It is a fact and does not change
+  either command's status.
 - Without `--sandbox` no check runs and neither field appears. A new agy version needs a fresh measurement before it
   joins `MEASURED_AGY_VERSIONS`.
 

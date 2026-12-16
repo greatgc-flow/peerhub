@@ -1081,14 +1081,17 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
     return detail
 
 
-def run_command_steps(stdout: bytes) -> int:
-    """The number of distinct run_command tool steps in a captured stream (0 when it cannot be split)."""
+def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
+    """The number of distinct run_command tool steps in a captured stream, or None when the capture is truncated,
+    not UTF-8 or cannot be split into events (the count is then unknown, never zero)."""
+    if truncated:
+        return None
     try:
         reason, events = _split_events(stdout.decode("utf-8"))
     except UnicodeDecodeError:
-        return 0
+        return None
     if reason is not None:
-        return 0
+        return None
     steps: set[int] = set()
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None

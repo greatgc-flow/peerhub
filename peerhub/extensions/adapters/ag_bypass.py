@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterator
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
@@ -24,13 +24,17 @@ MEASURED_AGY_VERSIONS = frozenset({"1.5.32"})
 SANDBOX_OPTIONS = frozenset({"sandbox_read_only", "sandbox_writable"})
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _RUN_COMMAND = b"run_command"
+_TOOL_NAME = re.compile(rb"[a-z][a-z0-9_]{0,63}")
 _REQUIRED_COLUMNS = frozenset({"idx", "status", "metadata"})
 _MAX_ROWS = 4096
 _MAX_BLOB_BYTES = 1 << 20  # one step's metadata
-_MAX_WALK_BYTES = 8 << 20  # bytes parsed per blob across all nesting levels
+_MAX_WALK_BYTES = 32 << 20  # bytes parsed across all rows and nesting levels
 _MAX_DEPTH = 12
 _MAX_ARGS_BYTES = 64 << 10
-_TIMEOUT_S = 1.0
+_TIMEOUT_S = 1.0  # sqlite busy timeout
+_DEADLINE_S = 2.0  # the whole read
+_PARTLY = "conversation database partly unreadable"
+_BOUNDS = "conversation database exceeds the read bounds"
 
 
 def conversations_dir(home: Path | None = None) -> Path:
@@ -90,32 +94,43 @@ def _fields(buf: bytes, start: int, end: int) -> list[tuple[int, int, int, int]]
     return out
 
 
-def _calls(blob: bytes) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Each (call id, arguments) of a sub-message whose field 2 is `run_command` and field 3 a JSON object."""
-    budget = [_MAX_WALK_BYTES]
+def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, Any]]], str | None]:
+    """Each (call id, arguments) of a sub-message whose field 2 is `run_command` and field 3 a JSON object, and a
+    failure phrase when the blob was not read in full: it is not one whole message, a call-shaped message does not
+    decode, a bound is hit, or the bytes `run_command` appear outside a parsed call record. `budget` is shared by all
+    rows. A mention counts as read only inside the name of a parsed run_command call or inside the parsed JSON
+    arguments of a call to another tool (measured: an edit_file or write_file whose text names run_command)."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    covered: list[tuple[int, int]] = []  # spans proven to hold the bytes run_command as data
 
-    def walk(start: int, end: int, depth: int) -> Iterator[tuple[str, dict[str, Any]]]:
+    def walk(start: int, end: int, depth: int) -> str | None:
         budget[0] -= end - start
-        if depth > _MAX_DEPTH or budget[0] < 0:
-            return
+        if budget[0] < 0:
+            return _BOUNDS
         fields = _fields(blob, start, end)
-        if not fields:
-            return
+        if fields is None:
+            return _PARTLY if depth == 0 else None  # a nested string that is not a message
+        if depth > _MAX_DEPTH:
+            return _PARTLY if fields else None  # a message too deep to read
         spans: dict[int, tuple[int, int]] = {}
         for field, wire, s, e in fields:
             if wire == 2 and field in (1, 2, 3) and field not in spans:
                 spans[field] = (s, e)
-        call = _call(spans)
-        if call is not None:
-            yield call
+        if 2 in spans and blob[slice(*spans[2])] == _RUN_COMMAND:
+            call = _call(spans, _MAX_ARGS_BYTES)
+            if call is None:
+                return _PARTLY
+            calls.append(call)
+            covered.append(spans[2])
+        elif 2 in spans and _TOOL_NAME.fullmatch(blob[slice(*spans[2])]) and _call(spans, _MAX_BLOB_BYTES) is not None:
+            covered.append(spans[3])  # another tool's call: its JSON arguments are data
         for _field, wire, s, e in fields:
-            if wire == 2 and e > s:
-                yield from walk(s, e, depth + 1)
+            if wire == 2 and e > s and (failure := walk(s, e, depth + 1)) is not None:
+                return failure
+        return None
 
-    def _call(spans: dict[int, tuple[int, int]]) -> tuple[str, dict[str, Any]] | None:
-        if 2 not in spans or 1 not in spans or 3 not in spans or blob[slice(*spans[2])] != _RUN_COMMAND:
-            return None
-        if spans[3][1] - spans[3][0] > _MAX_ARGS_BYTES:
+    def _call(spans: dict[int, tuple[int, int]], limit: int) -> tuple[str, dict[str, Any]] | None:
+        if 1 not in spans or 3 not in spans or spans[3][1] - spans[3][0] > limit:
             return None
         try:
             call_id = blob[slice(*spans[1])].decode("utf-8")
@@ -126,35 +141,60 @@ def _calls(blob: bytes) -> Iterator[tuple[str, dict[str, Any]]]:
             return None
         return call_id, cast(dict[str, Any], args)  # JSON object keys are always strings
 
-    yield from walk(0, len(blob), 0)
+    failure = walk(0, len(blob), 0)
+    at = blob.find(_RUN_COMMAND)
+    while failure is None and at >= 0:
+        if not any(start <= at and at + len(_RUN_COMMAND) <= end for start, end in covered):
+            failure = _PARTLY  # a run_command record PeerHub did not parse
+        at = blob.find(_RUN_COMMAND, at + 1)
+    return calls, failure
 
 
-def _read(path: Path) -> tuple[list[tuple[int, int, bytes]], str | None]:
-    """(idx, status, metadata) rows, or a fixed failure phrase. One short read on a read-only connection."""
+def _read(path: Path) -> tuple[dict[str, tuple[str, int, bool]], str | None]:
+    """Call id -> (CommandLine, step status, BypassSandbox), or a fixed failure phrase. One short read on a read-only
+    connection; rows stream from the cursor under a row limit, a shared walk budget and a deadline."""
     uri = path.absolute().as_uri() + "?mode=ro"
+    deadline = time.monotonic() + _DEADLINE_S
+    budget = [_MAX_WALK_BYTES]
+    calls: dict[str, tuple[str, int, bool]] = {}
     with closing(sqlite3.connect(uri, uri=True, timeout=_TIMEOUT_S, isolation_level=None)) as conn:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").fetchone() is None:
-            return [], "steps table missing"
+            return {}, "steps table missing"
         columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(steps)")}
         if not _REQUIRED_COLUMNS <= columns:
-            return [], "steps columns missing"
-        rows = conn.execute(
-            "SELECT idx, status, CASE WHEN length(metadata) <= ? THEN metadata END, length(metadata) "
-            "FROM steps ORDER BY idx LIMIT ?", (_MAX_BLOB_BYTES, _MAX_ROWS + 1)).fetchall()
-    if len(rows) > _MAX_ROWS:
-        return [], "conversation database exceeds the read bounds"
-    out: list[tuple[int, int, bytes]] = []
-    for idx, status, metadata, size in rows:
-        if isinstance(size, int) and size > _MAX_BLOB_BYTES:
-            return [], "conversation database exceeds the read bounds"
-        if isinstance(metadata, bytes) and type(idx) is int:
-            out.append((idx, status if type(status) is int else -1, metadata))
-    return out, None
+            return {}, "steps columns missing"
+        cursor = conn.execute("SELECT idx, status, CASE WHEN length(metadata) <= ? THEN metadata END, length(metadata) "
+                              "FROM steps ORDER BY idx", (_MAX_BLOB_BYTES,))
+        for count, (idx, status, metadata, size) in enumerate(cursor):
+            if count >= _MAX_ROWS or time.monotonic() > deadline:
+                return {}, _BOUNDS
+            if isinstance(size, int) and size > _MAX_BLOB_BYTES:
+                return {}, _BOUNDS
+            if type(idx) is not int or not isinstance(metadata, bytes):
+                return {}, _PARTLY  # a NULL or TEXT record, or a non-integer index
+            found, failure = _calls(metadata, budget)
+            if failure is not None:
+                return {}, failure
+            for call_id, args in found:
+                bypass = args.get("BypassSandbox", False)
+                if type(bypass) is not bool:
+                    return {}, "BypassSandbox value not boolean"
+                command = args.get("CommandLine")
+                prior = calls.get(call_id)
+                if prior is None:
+                    calls[call_id] = (command if isinstance(command, str) else "", status if type(status) is int else -1,
+                                      bypass)
+                elif bypass and not prior[2]:  # a later record of the same call with the bypass wins
+                    calls[call_id] = (prior[0] or (command if isinstance(command, str) else ""),
+                                      status if type(status) is int else prior[1], True)
+        if time.monotonic() > deadline:
+            return {}, _BOUNDS
+    return calls, None
 
 
 def _scan(conversation_id: str, version: str | None, home: Path | None
           ) -> tuple[dict[str, tuple[str, int, bool]], dict[str, Any] | None]:
-    """Call id -> (CommandLine, step status, BypassSandbox is True), or the unverified result."""
+    """Call id -> (CommandLine, step status, BypassSandbox), or the unverified result."""
     if version not in MEASURED_AGY_VERSIONS:
         return {}, _unverified("agy version not measured", version)
     if _UUID.fullmatch(conversation_id) is None:
@@ -163,20 +203,13 @@ def _scan(conversation_id: str, version: str | None, home: Path | None
     try:
         if not path.is_file():
             return {}, _unverified("conversation database missing", version)
-        rows, failure = _read(path)
+        calls, failure = _read(path)
     except sqlite3.Error:
         return {}, _unverified("conversation database unreadable", version)
     except OSError:
         return {}, _unverified("conversation database unreadable", version)
     if failure is not None:
         return {}, _unverified(failure, version)
-    calls: dict[str, tuple[str, int, bool]] = {}
-    for _idx, status, metadata in rows:
-        for call_id, args in _calls(metadata):
-            if call_id in calls:
-                continue
-            command = args.get("CommandLine")
-            calls[call_id] = (command if isinstance(command, str) else "", status, args.get("BypassSandbox") is True)
     return calls, None
 
 
@@ -192,20 +225,23 @@ def call_ids(conversation_id: str, agy_version: str | None, *, home: Path | None
     return frozenset(calls)
 
 
-def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int, home: Path | None = None,
+def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int | None, home: Path | None = None,
           baseline: frozenset[str] | None = frozenset()) -> dict[str, Any]:
     """Report the run_command calls agy ran with `BypassSandbox: true` in this conversation.
 
+    `stream_run_commands` is the stream's distinct run_command step count (None: the stream could not be read).
     `baseline` holds the call ids recorded before this turn (a resumed conversation); those calls are not this
     turn's. None means the baseline could not be read. Never raises."""
     try:
+        if stream_run_commands is None:
+            return _unverified("stream unreadable", agy_version)
         if baseline is None:
             return _unverified("conversation baseline unreadable", agy_version)
         calls, failure = _scan(conversation_id, agy_version, home)
         if failure is not None:
             return failure
         turn = {call_id: call for call_id, call in calls.items() if call_id not in baseline}
-        if len(turn) < stream_run_commands:
+        if len(turn) != stream_run_commands:  # measured equal on 6 real conversations, a denied command included
             return _unverified("run_command count drift", agy_version)
         result: dict[str, Any] = {"status": "verified", "agy_version": agy_version, "run_commands": len(turn)}
         bypassed = [{"command": command, "step_status": status} for command, status, bypass in turn.values() if bypass]
@@ -232,15 +268,17 @@ def merge(first: dict[str, Any] | None, second: dict[str, Any] | None) -> dict[s
 
 
 def detection_state(version: str | None, *, home: Path | None = None) -> dict[str, Any]:
-    """Whether a check could read the measured schema on this host (diag and profile check). Facts only."""
+    """Whether the installed version is measured and the conversations directory exists (diag and profile check).
+
+    Facts only: it reads no conversation, so it never says the schema is verified; each ask's check does that."""
     measured = ", ".join(sorted(MEASURED_AGY_VERSIONS))
     if version is None:
         text = f"unverified (agy version unknown; measured {measured})"
     elif version not in MEASURED_AGY_VERSIONS:
         text = f"unverified (agy {version} not measured; measured {measured})"
     elif not conversations_dir(home).is_dir():
-        text = f"unverified (agy conversations directory missing; agy {version})"
+        text = f"unverified (agy {version}; conversations directory missing)"
     else:
-        text = f"verified schema (agy {version})"
+        text = f"measured version (agy {version}), conversations directory present"
     return {"status": text.split(" ", 1)[0], "agy_version": version, "measured_versions": sorted(MEASURED_AGY_VERSIONS),
             "text": f"ag bypass check: {text}"}

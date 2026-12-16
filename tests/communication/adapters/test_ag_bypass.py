@@ -71,15 +71,22 @@ def _db(home: Path, rows: list[tuple[int, int, int, bytes | None]], *, cid: str 
     return path
 
 
+USER_INPUT = _ld(2, b"user input")  # every measured row has a metadata blob
+
+
 def _bypass_rows() -> list[tuple[int, int, int, bytes | None]]:
     bypassed = _call("call_16704318219080562563", "rg --files .", True)
-    return [(0, 1, 3, None), (1, 15, 3, _ld(2, b"model response")), (2, 132, 3, _metadata(bypassed)),
+    return [(0, 14, 3, USER_INPUT), (1, 15, 3, _ld(2, b"model response")), (2, 132, 3, _metadata(bypassed)),
             (3, 132, 3, _metadata(bypassed))]  # the same call id twice counts once
 
 
-def _check(home: Path, stream_run_commands: int = 1, **kw):
+def _check(home: Path, stream_run_commands: int | None = 1, **kw):
     return ag_bypass.check(kw.pop("cid", CID), kw.pop("version", VERSION), stream_run_commands=stream_run_commands,
                            home=home, **kw)
+
+
+PARTLY = {"status": "unverified", "reason": f"conversation database partly unreadable (agy {VERSION})",
+          "agy_version": VERSION}
 
 
 def test_bypassed_run_command_is_reported_with_its_command(tmp_path):
@@ -88,29 +95,95 @@ def test_bypassed_run_command_is_reported_with_its_command(tmp_path):
                                 "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
-@pytest.mark.parametrize("bypass", [None, False, "true", 1])
-def test_only_bypass_sandbox_exactly_true_counts(tmp_path, bypass):
+@pytest.mark.parametrize("bypass", [None, False])
+def test_only_bypass_sandbox_true_counts(tmp_path, bypass):
     _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", bypass))),
                    (4, 132, 7, _metadata(_call("call_2", "rg -n x .", bypass), _call("call_3", "x", True, tool="write_file")))])
     assert _check(tmp_path, 2) == {"status": "verified", "agy_version": VERSION, "run_commands": 2}
 
 
+@pytest.mark.parametrize("bypass", ["true", 1, 0, "yes", [True], {"on": True}])
+def test_non_boolean_bypass_sandbox_is_unverified(tmp_path, bypass):
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", bypass)))])
+    assert _check(tmp_path)["reason"] == f"BypassSandbox value not boolean (agy {VERSION})"
+
+
+def test_json_null_bypass_sandbox_is_unverified(tmp_path):
+    args = b'{"BypassSandbox": null, "CommandLine": "rg --files ."}'
+    _db(tmp_path, [(2, 132, 3, _ld(4, _ld(1, b"call_1") + _ld(2, b"run_command") + _ld(3, args)))])
+    assert _check(tmp_path)["reason"] == f"BypassSandbox value not boolean (agy {VERSION})"
+
+
+def test_duplicate_call_id_takes_the_bypass_from_a_later_record(tmp_path):
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", False))),
+                   (3, 132, 3, _metadata(_call("call_1", "rg --files .", True)))])
+    assert _check(tmp_path) == {"status": "verified", "agy_version": VERSION, "run_commands": 1,
+                                "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+
+
 @pytest.mark.parametrize("blob", [
     _metadata(_call("call_1", "rg --files .", True))[:-20],  # truncated
     b"\xff" * 64,  # an unterminated varint
-    _ld(4, _call("call_1", "rg", True))[:-1] + b"\x0f",  # a group wire type
+    _ld(4, _call("call_1", "rg", True))[:-1] + b"\x0f",  # the JSON's closing brace replaced
+    _ld(4, _call("call_1", "rg", True)) + b"\x0b",  # a group wire type after a valid call
     b"".join([_varint(1 << 3 | 2), _varint(5)]) * 2000,  # nested length prefixes running past the end
+    _metadata(_call("call_1", "rg --files .", True)) + b"\x00",  # a field-0 tag after a valid call
     _ld(4, _ld(1, b"call_1") + _ld(2, b"run_command") + _ld(3, b'{"BypassSandbox": true')),  # JSON cut off
     _ld(4, _ld(1, b"call_1") + _ld(2, b"run_command") + _ld(3, b'["BypassSandbox", true]')),  # not an object
     _ld(4, _ld(1, b"\xff\xfe") + _ld(2, b"run_command") + _ld(3, b'{"BypassSandbox": true}')),  # id not UTF-8
+    _ld(4, _ld(1, b"") + _ld(2, b"run_command") + _ld(3, b'{"BypassSandbox": true}')),  # empty call id
+    _ld(4, _ld(2, b"run_command") + _ld(3, b'{"BypassSandbox": true}')),  # no call id
+    _ld(4, _ld(1, b"call_1") + _ld(2, b"run_command") + _ld(3, b'{"Pad": "' + b"x" * 70_000 + b'"}')),  # 70 KB args
+    _ld(9, b"a run_command record in a shape PeerHub does not know"),  # the bytes without a parsed call
+    _metadata(_call("call_2", "echo run_command", tool="write_file")) + _ld(9, b"run_command"),  # one stray mention
 ])
-def test_malformed_blob_yields_no_match_and_never_raises(tmp_path, blob):
-    nested = blob
-    for _ in range(40):  # deeper than the walker's bound
+def test_unread_or_malformed_blob_is_partly_unreadable_and_never_raises(tmp_path, blob):
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, blob)])
+    for count in (0, 1):
+        assert _check(tmp_path, count) == PARTLY
+
+
+def test_run_command_text_inside_another_tools_arguments_is_read():
+    """Measured: edit_file and write_file records whose text names run_command (9 of 1868 local conversations)."""
+    blob = _metadata(_call("call_2", 'tool_name="run_command"', tool="edit_file"))
+    assert ag_bypass._calls(blob, [1 << 20]) == ([], None)
+
+
+@pytest.mark.parametrize("levels", [13, 40])
+def test_a_call_nested_beyond_the_depth_bound_is_partly_unreadable(tmp_path, levels):
+    nested = _call("call_1", "rg --files .", True)
+    for _ in range(levels):
         nested = _ld(4, nested)
-    _db(tmp_path, [(2, 132, 3, blob), (3, 132, 3, nested)])
-    assert _check(tmp_path, 0) == {"status": "verified", "agy_version": VERSION, "run_commands": 0}
-    assert _check(tmp_path, 1)["status"] == "unverified"
+    _db(tmp_path, [(2, 132, 3, nested)])
+    assert _check(tmp_path) == PARTLY
+
+
+def test_a_call_at_the_depth_bound_is_read(tmp_path):
+    nested = _call("call_1", "rg --files .", True)
+    for _ in range(ag_bypass._MAX_DEPTH):
+        nested = _ld(4, nested)
+    _db(tmp_path, [(2, 132, 3, nested)])
+    assert _check(tmp_path)["bypassed"] == [{"command": "rg --files .", "step_status": 3}]
+
+
+@pytest.mark.parametrize("metadata", [None, "text metadata"])
+def test_a_row_without_a_metadata_blob_is_partly_unreadable(tmp_path, metadata):
+    _db(tmp_path, [(0, 14, 3, metadata), (2, 132, 3, _metadata(_call("call_1", "rg --files .", True)))])
+    assert _check(tmp_path) == PARTLY
+
+
+def test_a_non_integer_index_is_partly_unreadable(tmp_path):
+    path = _db(tmp_path, [], columns=COLUMNS.replace("idx integer primary key", "idx"))
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO steps (idx, status, metadata) VALUES ('2', 3, ?)",
+                     (_metadata(_call("call_1", "rg --files .", True)),))
+    conn.close()
+    assert _check(tmp_path) == PARTLY
+
+
+def test_unreadable_stream_count_is_unverified(tmp_path):
+    _db(tmp_path, _bypass_rows())
+    assert _check(tmp_path, None)["reason"] == f"stream unreadable (agy {VERSION})"
 
 
 def test_missing_database(tmp_path):
@@ -145,10 +218,12 @@ def test_conversation_id_must_be_a_uuid(tmp_path, cid):
     assert _check(tmp_path, cid=cid)["reason"] == f"conversation id is not a UUID (agy {VERSION})"
 
 
-def test_count_drift_is_unverified(tmp_path):
+@pytest.mark.parametrize("stream", [0, 2])
+def test_count_drift_either_way_is_unverified(tmp_path, stream):
+    """The database must hold exactly the stream's run_command calls: more (stream 0) or fewer (stream 2) is drift."""
     _db(tmp_path, _bypass_rows())
-    assert _check(tmp_path, 2) == {"status": "unverified", "reason": f"run_command count drift (agy {VERSION})",
-                                   "agy_version": VERSION}
+    assert _check(tmp_path, stream) == {"status": "unverified", "reason": f"run_command count drift (agy {VERSION})",
+                                        "agy_version": VERSION}
 
 
 def test_baseline_excludes_earlier_turns_and_unreadable_baseline_is_unverified(tmp_path):
@@ -188,7 +263,7 @@ def test_check_never_writes_the_database(tmp_path):
 
 
 def test_uncheckpointed_wal_steps_are_read(tmp_path):
-    path = _db(tmp_path, [(0, 1, 3, None)])
+    path = _db(tmp_path, [(0, 14, 3, USER_INPUT)])
     writer = sqlite3.connect(path, isolation_level=None)
     try:
         assert writer.execute("PRAGMA journal_mode=wal").fetchone()[0] == "wal"
@@ -210,6 +285,25 @@ def test_bounds_turn_oversized_records_unverified(tmp_path, monkeypatch):
     assert _check(tmp_path)["reason"] == f"conversation database exceeds the read bounds (agy {VERSION})"
 
 
+def test_walk_budget_is_shared_by_all_rows(tmp_path, monkeypatch):
+    """Each row fits on its own; together they exceed the one walk budget."""
+    big = _metadata(_call("call_1", "rg --files .", True)) + _ld(9, b"x" * 4000)
+    rows = [(0, 14, 3, big)] + [(i, 15, 3, _ld(9, b"y" * 4000)) for i in range(1, 40)]
+    _db(tmp_path, rows)
+    assert _check(tmp_path)["status"] == "verified"
+    monkeypatch.setattr(ag_bypass, "_MAX_WALK_BYTES", 64_000)  # above any one row, below the 40 rows together
+    assert _check(tmp_path)["reason"] == f"conversation database exceeds the read bounds (agy {VERSION})"
+
+
+def test_deadline_bounds_the_whole_read(tmp_path, monkeypatch):
+    _db(tmp_path, [(0, 14, 3, USER_INPUT)] + [(i, 15, 3, _ld(9, b"y" * 4000)) for i in range(1, 40)]
+        + [(40, 132, 3, _metadata(_call("call_1", "rg --files .", True)))])
+    monkeypatch.setattr(ag_bypass, "_DEADLINE_S", -1.0)  # already past at the first row
+    assert _check(tmp_path)["reason"] == f"conversation database exceeds the read bounds (agy {VERSION})"
+    monkeypatch.setattr(ag_bypass, "_DEADLINE_S", 2.0)
+    assert _check(tmp_path)["status"] == "verified"
+
+
 def test_merge_counts_a_bypass_in_either_turn_and_unverified_wins():
     clean = {"status": "verified", "agy_version": VERSION, "run_commands": 1}
     found = {**clean, "bypassed": [{"command": "rg --files .", "step_status": 3}]}
@@ -226,10 +320,20 @@ def test_detection_state_names_the_version_gate(tmp_path):
 
     assert text("1.5.33") == "ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32)"
     assert text(None) == "ag bypass check: unverified (agy version unknown; measured 1.5.32)"
-    assert text(VERSION) == "ag bypass check: unverified (agy conversations directory missing; agy 1.5.32)"
+    assert text(VERSION) == "ag bypass check: unverified (agy 1.5.32; conversations directory missing)"
     ag_bypass.conversations_dir(tmp_path).mkdir(parents=True)
-    assert text(VERSION) == "ag bypass check: verified schema (agy 1.5.32)"
-    assert ag_bypass.detection_state(VERSION, home=tmp_path)["status"] == "verified"
+    assert text(VERSION) == "ag bypass check: measured version (agy 1.5.32), conversations directory present"
+    assert ag_bypass.detection_state(VERSION, home=tmp_path)["status"] == "measured"
+
+
+@pytest.mark.parametrize("version", [None, "", "1.5.31", "1.5.33", VERSION])
+@pytest.mark.parametrize("present", [False, True])
+def test_detection_state_never_says_verified(tmp_path, version, present):
+    """It reads no conversation, so it can never claim what only a per-ask check proves."""
+    if present:
+        ag_bypass.conversations_dir(tmp_path).mkdir(parents=True)
+    state = ag_bypass.detection_state(version or None, home=tmp_path)
+    assert "verified" not in state["text"].replace("unverified", "") and state["status"] in {"measured", "unverified"}
 
 
 @pytest.mark.parametrize("cached", [None, "1.5.33", VERSION])
@@ -247,7 +351,7 @@ def test_diag_permissions_shows_the_detection_state_as_a_fact(tmp_path, monkeypa
                         lambda base, env: None if cached is None or base != ["ag-bin"] else common.CliVersion(cached, cached))
     expected = {None: "unverified (agy version unknown; measured 1.5.32)",
                 "1.5.33": "unverified (agy 1.5.33 not measured; measured 1.5.32)",
-                VERSION: "verified schema (agy 1.5.32)"}[cached]
+                VERSION: "measured version (agy 1.5.32), conversations directory present"}[cached]
     status = permissions_report()["status"]
     code = main(["diag", "permissions", "--json"])
     report = json.loads(capsys.readouterr().out)
@@ -284,7 +388,9 @@ def test_run_command_steps_counts_distinct_tool_steps():
     events = [{"event": "init", "conversation_id": CID, "init": {}}, step(2, "ACTIVE", "run_command"),
               step(2, "DONE", "run_command"), step(3, "ERROR", "run_command"), step(4, "DONE", "write_to_file")]
     assert ag.run_command_steps(_nd(events).encode()) == 2
-    assert ag.run_command_steps(b"\xff") == 0
+    assert ag.run_command_steps(_nd(events).encode(), truncated=True) is None  # a cut stream may hide a step
+    assert ag.run_command_steps(b"\xff") is None
+    assert ag.run_command_steps(_nd(events).encode() + b"\xff\n") is None
 
 
 # ---- runtime: the fake agy replays a sandboxed stream; the conversation database is synthetic
@@ -361,7 +467,7 @@ def test_writable_sandboxed_bypass_keeps_the_reply_with_evidence(kit, tmp_path, 
 def test_unverified_check_leaves_the_ask_ok_and_visible(kit, tmp_path, monkeypatch, capsys, version):
     argv, home = _runtime(kit, tmp_path, monkeypatch, version=version)
     if version == VERSION:  # the right version, but the stream's run_command is missing from the record
-        _home_db(home, [(0, 1, 3, None)])
+        _home_db(home, [(0, 14, 3, USER_INPUT)])
     code, result = _ask(argv, capsys, "--writable")
     assert (code, result["status"], result["response"]) == (0, "delivered", "the answer")
     assert result["ag_bypass_check"]["status"] == "unverified" and "ag_sandbox_bypass" not in result
@@ -378,6 +484,27 @@ def test_unverified_read_only_check_never_withholds():
     assert checked["response"] == "ok" and "error" not in checked
 
 
+def test_read_only_withholding_precedence():
+    """workspace_changed > ag_sandbox_bypass > workspace_check_unavailable when all three apply."""
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    bypass = {"status": "verified", "agy_version": VERSION, "run_commands": 1,
+              "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+
+    def code(workspace):
+        terminal = {"response": "ok", "ag_bypass_check": bypass, "ag_sandbox_bypass": ["rg --files ."]}
+        checked = _check_read_only_terminal(terminal, workspace)
+        assert checked["response"] is None and checked["reply_complete"] is False
+        return checked["error"]["code"]
+
+    changed = {"status": "unavailable", "count": 1, "partial": True, "files": [{"path": "a.txt"}]}
+    assert code(changed) == "workspace_changed"  # changed, bypassed and only partly observed: the change wins
+    assert code({"status": "unavailable", "reason": "not a git repo"}) == "ag_sandbox_bypass"
+    assert code({"status": "observed", "count": 0, "partial": False}) == "ag_sandbox_bypass"
+    plain = _check_read_only_terminal({"response": "ok"}, {"status": "unavailable", "reason": "not a git repo"})
+    assert plain["error"]["code"] == "workspace_check_unavailable"
+
+
 def test_without_sandbox_option_no_check_runs(kit, tmp_path, monkeypatch, capsys):
     argv, home = _runtime(kit, tmp_path, monkeypatch, options=frozenset())
     _home_db(home, _bypass_rows())
@@ -390,6 +517,9 @@ def test_without_sandbox_option_no_check_runs(kit, tmp_path, monkeypatch, capsys
 
 def test_runtime_evidence_redacts_and_bounds_commands_and_never_raises(monkeypatch):
     secret = "secret-value-1234567890"
+    truncated = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, frozenset(), Sanitizer(), truncated=True)
+    assert truncated == {"ag_bypass_check": {"status": "unverified", "reason": f"stream unreadable (agy {VERSION})",
+                                             "agy_version": VERSION}}
     monkeypatch.setattr(ag_bypass, "check", lambda *a, **k: {
         "status": "verified", "agy_version": VERSION, "run_commands": 1,
         "bypassed": [{"command": f"rg {secret} " + "x" * 300 + "\n.", "step_status": 3}]})
