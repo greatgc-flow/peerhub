@@ -101,7 +101,27 @@ def script_entry(root: str | Path, relative: str) -> bool:
         path = path / name
         if not _plain_dir(base, path):
             return False
-    return bool(parts) and _plain_file(base, path / parts[-1])
+    return bool(parts) and _plain_file(base, path / parts[-1]) and not _archive(path / parts[-1])
+
+
+def _archive(path: Path) -> bool:
+    """Python runs a file holding a ZIP end-of-central-directory record as an archive (its `__main__.py`), whatever
+    its name; zipimport requires that signature, so a source file without it runs as source."""
+    try:
+        return b"PK\x05\x06" in path.read_bytes()
+    except OSError:
+        return True
+
+
+def private_cache(root: str | Path, prefix: str | None) -> bool:
+    """A read-only `-m` run reads bytecode only from PeerHub's fresh cache prefix: absolute, outside `root` and
+    empty, so no cached code (`__pycache__` or an inherited prefix) replaces the checked sources (-B only stops writes)."""
+    try:
+        path = Path(prefix or "")
+        return (path.is_absolute() and path.is_dir() and not path.resolve().is_relative_to(Path(root).resolve())
+                and next(path.iterdir(), None) is None)
+    except OSError:
+        return False
 
 
 def module_entry(root: str | Path, dotted: str) -> bool:

@@ -2,7 +2,9 @@
 provider is called."""
 import ast
 import json
+import os
 import re
+import sys
 import tomllib
 from pathlib import Path
 
@@ -498,6 +500,14 @@ def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypat
     monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ("lfs", "My.Crypt"))
     monkeypatch.setenv("PYTEST_ADDOPTS", "--basetemp=inside")
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    # S2 review: inherited temp settings into the checkout that PeerHub's own temp choice ignores (Windows reads TMP,
+    # POSIX TMPDIR first) still reach Python, which reads TMPDIR first; any casing is replaced.
+    inside = str(Path(__file__).parent / "tmp")
+    for name in (("TMPDIR",) if sys.platform == "win32" else ("TEMP", "TMP")) + ("PYTHONPYCACHEPREFIX",):
+        monkeypatch.setenv(name, inside)
+    launch_environment = common.launch_environment
+    monkeypatch.setattr(common, "launch_environment",  # mixed-case names a Windows env block treats as the same
+                        lambda *a, **kw: {**launch_environment(*a, **kw), "Temp": inside, "tmpdir": inside})
 
     def pairs(env: dict[str, str]) -> list[tuple[str, str]]:
         return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
@@ -513,11 +523,45 @@ def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypat
     basetemp = Path(options[2].removeprefix("--basetemp="))
     assert basetemp.is_absolute() and not basetemp.resolve().is_relative_to(workspace.resolve().parents[2])
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    temp_names = ("TMPDIR", "TEMP", "TMP")
+    assert sorted(name for name in env if name.upper() in temp_names) == sorted(temp_names)  # no `Temp` left over
+    paths = {Path(env[name]) for name in (*temp_names, "PYTHONPYCACHEPREFIX")}
+    assert len({env[name] for name in temp_names}) == 1 and len(paths | {basetemp}) == 3
+    assert all(path.is_absolute() and not path.resolve().is_relative_to(workspace.resolve().parents[2]) for path in paths)
     assert pairs(env)[-8:] == [*((f"filter.{name}.{key}", "") for name in ("lfs", "My.Crypt")
                                  for key in ("clean", "smudge", "process")),
                                ("filter.lfs.required", "false"), ("filter.My.Crypt.required", "false")]
     assert pairs(env)[:-8] == [*pairs(writable), ("diff.ignoreSubmodules", "all"),
                               ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
+
+
+@pytest.mark.parametrize("kind", ["cc", "ag"])
+def test_read_only_python_temp_files_land_outside_the_checkout(kind, tmp_path, monkeypatch):
+    """S2 review: with an inherited TMPDIR, TEMP and TMP inside the checkout, a harmless `tempfile` script (both
+    providers) and workspace module (cc) under the read-only pins write their temp file outside it."""
+    import subprocess
+    from contextlib import ExitStack
+
+    from peerhub.extensions.adapters import cli_runtime, common
+
+    workspace = tmp_path / "ws"
+    (workspace / "pkg").mkdir(parents=True)
+    code = "import tempfile\nwith tempfile.NamedTemporaryFile(delete=False) as f:\n    print(f.name)\n"
+    for relative in ("probe.py", "pkg/__init__.py", "pkg/__main__.py"):
+        (workspace / relative).write_text(code if relative != "pkg/__init__.py" else "")
+    before = sorted(workspace.rglob("*"))
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ())
+    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env: ())
+    inherited = {name: value for name, value in os.environ.items()
+                 if name.upper() not in ("TMPDIR", "TEMP", "TMP") and not name.upper().startswith("PYTHON")}
+    inherited.update(TMPDIR=str(workspace), TEMP=str(workspace), TMP=str(workspace))
+    with ExitStack() as stack:
+        pins = cli_runtime.CliRuntimeTarget(kind, workspace)._read_only_check_env(stack, inherited)
+        for command in (["probe.py"], ["-m", "pkg"]) if kind == "cc" else (["probe.py"],):
+            out = subprocess.run([sys.executable, "-B", *command], cwd=workspace, env={**inherited, **pins},
+                                 capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+            assert Path(out).is_file() and not Path(out).resolve().is_relative_to(workspace.resolve()), command
+    assert sorted(workspace.rglob("*")) == before  # no temp file, bytecode or cache in the checkout
 
 
 def test_read_only_ask_refuses_when_git_filters_cannot_be_listed(monkeypatch):

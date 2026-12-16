@@ -30,8 +30,9 @@ def _deny(reason: str) -> int:
 
 def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str, ...]) -> str | None:
     """None when the policy grants the event's Bash command, else the reason to deny it."""
-    from peerhub.extensions.adapters.grant_classifier import allows, command_words
-    from peerhub.extensions.adapters.python_grant import module_entry, script_entry, shadowed_checks, workspace_packages
+    from peerhub.extensions.adapters.grant_classifier import allows, command_words, python_command
+    from peerhub.extensions.adapters.python_grant import (
+        module_entry, private_cache, script_entry, shadowed_checks, workspace_packages)
 
     if not isinstance(event, dict):
         return "malformed hook event"
@@ -52,14 +53,24 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
     words = command_words(command, bash_only=True)
     if words is None:
         return "the command cannot be read"
-    if words[:1] == ["python"] and words[1:2] != ["-m"] and not script_entry(workspace, words[1]):
+    if (python := python_command(words)) is None:
+        return None
+    flags, words = python  # `allows` granted it, so words is `-m MODULE ...` or `SCRIPT ...`
+    # Withheld pending owner confirmation (the 2026-12-16 decision allows -I): isolated mode ignores the private
+    # PYTHONPYCACHEPREFIX, so a read-only run could load stale checkout bytecode (-B stops writes only).
+    if not writable and "-I" in flags:
+        return "-I ignores the private bytecode cache prefix of read-only asks; run without -I"
+    if words[:1] != ["-m"] and not script_entry(workspace, words[0]):
         return "the script is not a plain file inside the workspace"
-    if words[:2] == ["python", "-m"] and words[2] in shadowed_checks(workspace):
-        return f"a workspace file or directory shadows the installed {words[2]}"
-    if words[:2] == ["python", "-m"] and words[2] not in ("pytest", "pyright"):
+    # Isolated mode (-I) keeps the working directory off sys.path, so only a plain run can import a namesake.
+    if words[:1] == ["-m"] and "-I" not in flags and words[1] in shadowed_checks(workspace):
+        return f"a workspace file or directory shadows the installed {words[1]}"
+    if words[:1] == ["-m"] and words[1] not in ("pytest", "pyright"):
         # -P or PYTHONSAFEPATH would drop the workspace from the front of sys.path and run an installed namesake.
-        if os.environ.get("PYTHONSAFEPATH") or not module_entry(workspace, words[2]):
+        if os.environ.get("PYTHONSAFEPATH") or not module_entry(workspace, words[1]):
             return "the module does not resolve to plain files inside the workspace"
+        if not writable and not private_cache(workspace, os.environ.get("PYTHONPYCACHEPREFIX")):
+            return "cached bytecode could replace the module's sources (no private PYTHONPYCACHEPREFIX)"
     return None
 
 

@@ -161,8 +161,11 @@ def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ..
 
 
 def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[str, ...],
-                        submodules: tuple[str, ...] = ()) -> dict[str, str]:
-    """Keep pytest writes outside the checkout, pin launch-repo filters off, and suppress submodule inspection."""
+                        submodules: tuple[str, ...] = (), temp: str | None = None,
+                        pycache: str | None = None) -> dict[str, str]:
+    """Keep pytest writes outside the checkout, pin launch-repo filters off, and suppress submodule inspection.
+    `temp` replaces the default temp directories and `pycache` is a fresh, private bytecode cache prefix, so no
+    cached code replaces a workspace source."""
     count = env.get("GIT_CONFIG_COUNT", "0")
     start = int(count) if count.isdigit() else 0
     pins = [("diff.ignoreSubmodules", "all"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false")]
@@ -170,7 +173,9 @@ def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[st
     pins.extend((f"filter.{name}.{key}", "") for name in drivers for key in ("clean", "smudge", "process"))
     pins.extend((f"filter.{name}.required", "false") for name in drivers)
     out = {"PYTEST_ADDOPTS": f"-p no:cacheprovider {shlex.quote('--basetemp=' + basetemp)}",
-           "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": str(start + len(pins))}
+           "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_COUNT": str(start + len(pins)),
+           **({"TMPDIR": temp, "TEMP": temp, "TMP": temp} if temp else {}),
+           **({"PYTHONPYCACHEPREFIX": pycache} if pycache else {})}
     for offset, (key, value) in enumerate(pins):
         out[f"GIT_CONFIG_KEY_{start + offset}"] = key
         out[f"GIT_CONFIG_VALUE_{start + offset}"] = value
