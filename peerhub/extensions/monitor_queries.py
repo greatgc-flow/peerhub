@@ -44,6 +44,8 @@ def read_ask_unknown_event_types(db_path: str, short_id: str) -> list[str]:
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         if conn.execute("PRAGMA user_version").fetchone()[0] > SUPPORTED_SCHEMA_VERSION:
             return []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bridge_deliveries'").fetchone() is None:
+            return []  # a Core-only store has prompts but no deliveries
         rows = conn.execute("SELECT result_json FROM bridge_deliveries WHERE record_id=? AND certainty='TERMINAL' "
                             "AND json_valid(result_json) ORDER BY rowid DESC LIMIT 1", (record_id,)).fetchall()
     document: Any = json.loads(rows[0][0]) if rows else None
