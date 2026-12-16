@@ -468,15 +468,79 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> b
     return True
 
 
+# #1171: one saved result per agy executable fingerprint, under `binaries` in the `ag.read_only_tools` row. The row's
+# own fields (status, evidence, checked_at, binary, policy_version) stay the newest valid PASS, the only part 0.47.2
+# and older read; a row with only those fields (written by them) still counts for its `binary`.
+READ_ONLY_PROBE_BINARIES = "binaries"
+READ_ONLY_PROBE_KEEP = 32  # newest saved executables at the current policy; a policy bump drops the rest
+_PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version")
+
+
+def _probe_pass(entry: Mapping[str, object] | None) -> bool:
+    evidence = entry.get("evidence") if entry is not None else None
+    return (entry is not None and entry.get("status") == "PASS" and entry.get("policy_version") == READ_ONLY_POLICY_VERSION
+            and isinstance(evidence, str) and bool(evidence.strip()))
+
+
+def read_only_probe_entries(row: Mapping[str, object]) -> dict[str, dict[str, Any]]:
+    """Each saved `ag.read_only_tools` result by executable fingerprint; the per-executable map wins over the legacy row."""
+    entries: dict[str, dict[str, Any]] = {}
+    for key, value in (_mapping(row.get(READ_ONLY_PROBE_BINARIES)) or {}).items():
+        if key and isinstance(value, dict):
+            entries[key] = {field: value[field] for field in _PROBE_FIELDS if field in value}
+    binary = row.get("binary")
+    if isinstance(binary, str) and binary and binary not in entries:
+        entries[binary] = {field: row[field] for field in _PROBE_FIELDS if field in row}
+    return entries
+
+
+def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result: Mapping[str, object]) -> dict[str, Any]:
+    """The `ag.read_only_tools` row after saving `result` for one executable. Other executables keep their results;
+    the row's own fields mirror the most recently saved valid PASS, else this result."""
+    entries = read_only_probe_entries(row or {})
+    entries.pop(binary, None)
+    others = sorted(((key, entry) for key, entry in entries.items()
+                     if entry.get("policy_version") == READ_ONLY_POLICY_VERSION),
+                    key=lambda item: str(item[1].get("checked_at", "")))
+    saved = {field: result[field] for field in _PROBE_FIELDS if field in result}
+    kept = [*others[-(READ_ONLY_PROBE_KEEP - 1):], (binary, saved)]
+    top_binary, top = next(((key, entry) for key, entry in reversed(kept) if _probe_pass(entry)), kept[-1])
+    return {**top, "binary": top_binary, READ_ONLY_PROBE_BINARIES: dict(kept)}
+
+
+def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
+                            entries: Mapping[str, Mapping[str, object]]) -> str:
+    """Why no saved PASS covers this agy. The path appears only in this text, never in saved evidence."""
+    shown = base[0] if base else "none found on PATH"
+    own = entries.get(fingerprint) if fingerprint is not None else None
+    others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
+    if fingerprint is None:
+        cause = "PeerHub cannot fingerprint it."
+    elif own is not None and own.get("policy_version") != READ_ONLY_POLICY_VERSION:
+        version = own.get("policy_version")
+        cause = (f"Its saved result is for probe policy {version if isinstance(version, int) else 'unknown'}; "
+                 f"this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
+    elif own is not None:
+        cause = "Its last saved probe did not PASS."
+    elif not others:
+        cause = "No PASS is saved for any agy executable."
+    else:
+        cause = ""
+    if others:
+        cause += (" " if cause else "") + (f"The saved PASS covers {others} other agy executable"
+                                         f"{'s' if others != 1 else ''}, not this one.")
+    finder = "Get-Command agy -All" if sys.platform == "win32" else "which -a agy"
+    return (f"Read-only ag requires a saved tool-denial PASS for this agy executable ({shown}). {cause} "
+            f"Check which agy PATH finds first ({finder}): put a probed agy first on PATH, or probe this one with "
+            "python -m tools.cli_option_probe --live --only ag.read_only_tools from the same PATH.")
+
+
 def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
     saved = _mapping(results.get("ag")) or {}
-    row = _mapping(saved.get(READ_ONLY_PROBE)) or {}
+    entries = read_only_probe_entries(_mapping(saved.get(READ_ONLY_PROBE)) or {})
     fingerprint = common.executable_fingerprint(base, env) if base else None
-    evidence = row.get("evidence")
-    if (fingerprint is None or row.get("status") != "PASS" or row.get("binary") != fingerprint
-            or row.get("policy_version") != READ_ONLY_POLICY_VERSION or not isinstance(evidence, str) or not evidence.strip()):
-        raise PrespawnError("Read-only ag requires a saved tool-denial PASS for this agy executable. "
-                            "Run python -m tools.cli_option_probe --live --only ag.read_only_tools.")
+    if fingerprint is None or not _probe_pass(entries.get(fingerprint)):
+        raise PrespawnError(read_only_probe_refusal(base, fingerprint, entries))
 
 
 def stream_next_action(source: str | None, version: str | None) -> str:

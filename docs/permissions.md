@@ -416,7 +416,8 @@ the workspace and to external scratch in plan mode. For read-only asks PeerHub g
 (`read_file(*)`) plus the command regexes, retains `write_file(*)` and the user deny rules, and pins
 `toolPermission` `request-review`, verified from each turn's `init` event ([ag adapter](adapters/ag.md)); agy 1.5.29
 ignores the default deny it also requests. Launch requires
-a saved PASS for the current executable and policy version. Run
+a saved PASS for the current executable and policy version; each agy executable keeps its own PASS, and the refusal
+names the agy it resolved ([procedure](adapters/ag.md#read-only-probe-pass)). Run
 `python -m tools.cli_option_probe --live --only ag.read_only_tools` to check and record the result. A missing or failed
 probe blocks read-only ag asks.
 PeerHub emits only the permission actions agy 1.5.32 accepts (`command`, `read_file`, `write_file`, `read_url`); agy
