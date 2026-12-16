@@ -1000,7 +1000,7 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
         return run_monitor_repair(args)
     if args.monitor_action == "open":
         from peerhub.core.schema_version import SchemaVersionError
-        from peerhub.extensions.monitor_queries import read_ask_prompt
+        from peerhub.extensions.monitor_queries import read_ask_prompt, read_ask_unknown_event_types
 
         db_source = getattr(args, "db_source", None)
         is_explicit = db_source in ("explicit", "env")
@@ -1028,6 +1028,9 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             found, prompt = read_ask_prompt(args.db, ask_id)
             decoded = json.loads(prompt) if prompt is not None else None  # validate in both output modes
             payload = {"id": args.id, "prompt": decoded} if args.json and prompt is not None else None
+            unknown_types = read_ask_unknown_event_types(args.db, ask_id) if prompt is not None else []
+            if payload is not None and unknown_types:
+                payload["unknown_event_types"] = unknown_types  # why the reply was withheld (#1154)
         except SchemaVersionError:
             error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
             return 6
@@ -1043,5 +1046,7 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             error_line("invalid_arguments", "Ask ID has no stored prompt", _OPEN_NEXT)
             return INVALID_ARGUMENTS_EXIT
         print(json.dumps(payload, ensure_ascii=True) if args.json else prompt)
+        if unknown_types and not args.json:
+            print(f"unknown_event_types: {', '.join(unknown_types)} (peerhub explain unknown-event-types)", file=sys.stderr)
         return 0
     return run_monitor(args, parser)

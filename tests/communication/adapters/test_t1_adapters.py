@@ -608,6 +608,63 @@ def test_cx_tool_call_wrapper_item_keeps_reply_complete():
     assert q.answer_loss
 
 
+def _cx_parser(*events: object):
+    from peerhub.extensions.adapters.event_parser import IncrementalEventParser
+
+    p = IncrementalEventParser("cx")
+    for event in events:
+        p.feed((json.dumps(event) + "\n").encode("utf-8"))
+    p.close()
+    return p
+
+
+def test_unknown_event_types_record_each_answer_gap_name():
+    """#1154: unknown cx event and item type names that set the answer gap are recorded, sorted and unique."""
+    p = _cx_parser({"type": "thread.started", "thread_id": "th-1"}, {"type": "future.event"},
+                   {"type": "item.completed", "item": {"id": "i1", "type": "future_item"}},
+                   {"type": "item.started", "item": {"id": "i2", "type": "future_item"}}, {"type": "future.event"})
+    assert p.answer_loss
+    assert p.unknown_event_types == ["future.event", "item:future_item"]
+
+
+def test_unknown_event_types_ignore_known_and_non_string_types():
+    """A known tool_call item records nothing; a non-string or missing type keeps the gap but is not a name."""
+    ok = _cx_parser({"type": "item.completed", "item": {"id": "i1", "type": "tool_call", "tool": "exec"}})
+    assert ok.unknown_event_types == []
+    odd = _cx_parser({"type": 7}, {"type": "item.completed", "item": {"id": "i2", "type": 5}},
+                     {"type": "item.completed", "item": {"id": "i3"}}, {"item": {}})
+    assert odd.answer_loss
+    assert odd.unknown_event_types == []
+
+
+def test_unknown_event_types_are_capped_and_truncated():
+    from peerhub.extensions.adapters.event_parser import MAX_UNKNOWN_EVENT_TYPE_CHARS, MAX_UNKNOWN_EVENT_TYPES
+
+    assert (MAX_UNKNOWN_EVENT_TYPES, MAX_UNKNOWN_EVENT_TYPE_CHARS) == (8, 64)
+    p = _cx_parser(*({"type": f"future.{i:02d}"} for i in range(20, 0, -1)), {"type": "z" * 200})
+    assert p.unknown_event_types == [f"future.{i:02d}" for i in range(1, 9)]
+    q = _cx_parser({"type": "z" * 200})
+    assert q.unknown_event_types == ["z" * 64]
+
+
+def test_unknown_event_types_persist_in_terminal_evidence_only_when_non_empty(tmp_path):
+    """The delivery result carries unknown_event_types next to reply_complete only when a name was recorded."""
+    def run(items):
+        lines = [{"type": "thread.started", "thread_id": "th-1"}, {"type": "turn.started"}, *items,
+                 {"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": "done"}},
+                 {"type": "turn.completed"}]
+        script = "import sys, json; [sys.stdout.write(json.dumps(e) + '\\n') for e in " + repr(lines) + "]; sys.exit(0)"
+        target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", drain_stdin(script)])
+        return list(target.deliver("sess-1", rec("hello"), []))[-1][1]
+
+    withheld = run([{"type": "item.completed", "item": {"id": "x", "type": "future_item"}}])
+    assert withheld["reply_complete"] is False
+    assert withheld["unknown_event_types"] == ["item:future_item"]
+    known = run([{"type": "item.completed", "item": {"id": "x", "type": "tool_call", "tool": "exec"}}])
+    assert known["reply_complete"] is True
+    assert "unknown_event_types" not in known
+
+
 def test_native_delivery_cc_oversized_tool_event_before_result_delivers(tmp_path):
     """#325: an oversized event before an intact cc result no longer voids the answer."""
     script = (

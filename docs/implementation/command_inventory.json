@@ -2414,6 +2414,7 @@
     "setup",
     "store-and-upgrade",
     "store-missing",
+    "unknown-event-types",
     "writes-and-uncertain"
   ],
   "global_options": [
