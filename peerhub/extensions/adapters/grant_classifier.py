@@ -380,10 +380,12 @@ def _git_grep_allowed(args: list[str]) -> bool:
 
 
 def _display_args(args: list[str]) -> list[str] | None:
-    """log and guarded show: at most one `--date=` and one `--format=`/`--pretty=` word, removed; None for a second."""
+    """log and guarded show: at most one `--date=` and one `--format=`/`--pretty=` word, removed; None for a second
+    or for one after the first `--` (E6: Git reads it as a pathspec there)."""
     pretty = [arg for arg in args if re.fullmatch(GIT_PRETTY, arg)]
     dates = [arg for arg in args if re.fullmatch(GIT_DATE, arg)]
-    if len(pretty) > 1 or len(dates) > 1:
+    after = args[args.index("--") + 1:] if "--" in args else []
+    if len(pretty) > 1 or len(dates) > 1 or set(after) & {*pretty, *dates}:
         return None
     return [arg for arg in args if arg not in (*pretty, *dates)]
 

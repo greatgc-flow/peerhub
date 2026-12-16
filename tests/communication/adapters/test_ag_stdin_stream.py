@@ -1372,6 +1372,46 @@ def test_ag_stream_classifies_denied_command(command, writable, reason):
     assert observed["ag_command_denial"] == f"{command.strip()} ({reason})"
 
 
+GUARD = "--no-ext-diff --no-textconv"
+OPERANDS = " a" * 40  # `a` is both a relative path and a revision path
+
+
+@pytest.mark.parametrize(("head", "tail"), [
+    ("git log --format=short", " -- --date=iso"), (f"git show {GUARD} --format=short", " -- --date=iso"),
+    ("git log --date=iso", " -- --pretty=short"), ("git status", " --bogus"), ("git ls-files", " --bogus"),
+    (f"git diff {GUARD}", " --bogus"),
+])
+@pytest.mark.parametrize("writable", [False, True])
+def test_ag_git_denial_settles_in_linear_time(head, tail, writable):
+    """S5: the denial diagnostic matches a long denied Git command without exponential backtracking, and the same
+    command without its denied tail stays granted."""
+    patterns = ag._WRITABLE_COMMAND_PATTERNS if writable else ag._READ_ONLY_COMMAND_PATTERNS
+    mode = "writable" if writable else "read-only"
+    for command, reason in ((head + OPERANDS + tail, f"outside the {mode} grant"),
+                            (head + OPERANDS + " -- docs", "user deny rule or unknown")):
+        start = time.perf_counter()
+        matched = any(pattern.fullmatch(command) for pattern in patterns)
+        assert time.perf_counter() - start < 0.1, command
+        assert matched is (reason == "user deny rule or unknown")
+        start = time.perf_counter()
+        observed = terminal_result(_nd(_command_denial_events(command)).encode(),
+                                   denial_sanitizer=Sanitizer(), writable=writable)
+        assert time.perf_counter() - start < 0.5, command
+        assert observed["ag_command_denial"].endswith(f" ({reason})")
+
+
+def test_ag_git_rule_diagnostic_copy_accepts_what_agy_accepts():
+    """S5: the linear-time diagnostic copy of the Git rule accepts exactly what the rule sent to agy accepts."""
+    plain = re.compile(ag._GIT_RULE.removeprefix("command(regex:")[:-1])
+    atomic = re.compile(ag._git_rule(atomic=True).removeprefix("command(regex:")[:-1])
+    commands = [f"git {verb}{args}" for verb in ("status", "ls-files", "log", f"diff {GUARD}", f"show {GUARD}")
+                for args in ("", " -s", "  --stat  a", " a -- b", " -- --", " HEAD~1:docs/a.md", " -- --format=short",
+                             " --format=short a", " --date=iso --pretty=raw -- a", " --pretty=raw a --date=iso -- b",
+                             " --format=x --format=y", " con", " a/./", " -5 --oneline", " --bogus", " a b ", " --")]
+    for command in commands:
+        assert (plain.fullmatch(command) is None) is (atomic.fullmatch(command) is None), command
+
+
 def test_ag_stream_names_denied_command_with_unknown_step_type():
     events = _command_denial_events("rg -n pattern .")
     events[2]["step_update"]["step_type"] = "future_step"

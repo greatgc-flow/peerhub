@@ -112,13 +112,14 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
         return "commands run only in the workspace directory"
     # A package must exist now, not only at launch: a deleted one would fall back to an installed namesake.
     present = tuple(name for name in workspace_packages(workspace) if name in packages)
-    checked = path_check(workspace)  # path operands other than `.` (rg only) also need a native rg outside the roots
     if not allows(command, writable=writable, packages=present, read_only_checks=True, bash_only=True,
-                  path_ok=lambda word: checked(word) and native_rg(workspace, (workspace, *roots))):
+                  path_ok=path_check(workspace)):
         return "the command is outside this ask's grant (one plain command, unquoted relative arguments)"
     words = command_words(command, bash_only=True)
     if words is None:
         return "the command cannot be read"
+    if words[:1] == ["rg"] and not native_rg(workspace, (workspace, *roots)):
+        return "the rg on PATH is not a native program outside the ask's roots"
     if (python := python_command(words)) is None:
         return None
     flags, words = python  # `allows` granted it, so words is `-m MODULE ...` or `SCRIPT ...`

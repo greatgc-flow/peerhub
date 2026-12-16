@@ -164,16 +164,33 @@ _RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e +", _RG_BARE_EXCLUDED, "-", f"
 _GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"
 # #815: a revision or path operand ends in a segment that is not a device (see _SAFE_RUN).
 _GIT_REV_PATH = rf"({_GIT_REV}/)*({_NAME}+[~@-][a-zA-Z0-9_.~@-]*|{_SAFE_RUN}(\.[a-zA-Z0-9_.~@-]*)?)"
-_GIT_ARGS = (
-    r"( +(--|--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
+_GIT_ARG = (
+    r"--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
     r"|--check|--summary|--no-color|--no-ext-diff|--no-textconv|--max-count(=[0-9]+)?"
     r"|--untracked-files=(no|normal)|-[0-9]+|-sb|-s|-b|-n|-uno"
-    rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path()}|{_GIT_REV_PATH})))*"
+    rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path()}|{_GIT_REV_PATH})"
 )
-# log and guarded show only: at most one --date and one --format or --pretty word (cmd pairs two `%` signs into a
-# variable reference), in either order.
-_GIT_FORMAT_SLOT = (rf"(( +({GIT_PRETTY})){_GIT_ARGS}(( +({GIT_DATE})){_GIT_ARGS})?"
-                    rf"|( +({GIT_DATE})){_GIT_ARGS}(( +({GIT_PRETTY})){_GIT_ARGS})?)?")
+
+
+def _git_rule(atomic: bool = False) -> str:
+    """The Git display rule. log and guarded show take at most one --date and one --format or --pretty word (cmd pairs
+    two `%` signs into a variable reference), in either order, before the first `--` (E6: after it Git reads them as
+    pathspecs); the operands after it hang off a literal `--`, so no operand run splits two ways (S5).
+
+    `atomic` is the copy PeerHub's own diagnostic matches with Python `re` (S5): a path operand such as `a` matches
+    both the relative-path and the revision-path form, so a backtracking match of a denied command doubles in time per
+    operand. Each whole token is committed once matched, which accepts the same commands in linear time. agy gets the
+    plain form: Go's RE2 `regexp` has no atomic groups and already matches in linear time."""
+    def tokens(arg: str) -> str:
+        return rf"(?>( +({arg}))(?= |$))*" if atomic else rf"( +({arg}))*"
+
+    args, options = tokens(f"--|{_GIT_ARG}"), tokens(_GIT_ARG)
+    slot = (rf"{options}(( +({GIT_PRETTY})){options}(( +({GIT_DATE})){options})?"
+            rf"|( +({GIT_DATE})){options}(( +({GIT_PRETTY})){options})?)?( +--{args})?")
+    return (f"command(regex:^git ((status|ls-files|diff {_GIT_PATCH_GUARD}){args}"
+            f"|(log|show {_GIT_PATCH_GUARD}){slot})$)")
+
+
 # #787/#789: Windows grep is the Git-for-Windows MSYS binary, whose runtime glob-expands argv words even after
 # PowerShell strips their quotes (`--include ".*"` becomes `. .. .git`), so grep is outside the grant; rg covers it.
 # #832: diff and show run diff.external, diff drivers and textconv programs from config unless told not to, and an
@@ -214,10 +231,10 @@ _GH_READ_RULE = rf"gh ((issue|pr|run) (view|list)|pr (diff|checks))( +({_GH_ARG}
 _READ_ONLY_COMMANDS = ("rg", *(f"git {command}" for command in _GIT_COMMANDS),
                        *(f"git {command} {_GIT_PATCH_GUARD}" for command in _GIT_PATCH_COMMANDS), _GH_VERSION_COMMAND,
                        *_GH_READ_FORMS, _PYTEST_COMMAND)
+_GIT_RULE = _git_rule()
 _COMMON_COMMAND_RULES = (
     f"command(regex:^rg({_RG_ARGS})$)",
-    f"command(regex:^git ((status|ls-files|diff {_GIT_PATCH_GUARD}){_GIT_ARGS}"
-    f"|(log|show {_GIT_PATCH_GUARD}){_GIT_ARGS}{_GIT_FORMAT_SLOT})$)",
+    _GIT_RULE,
     f"command(regex:^{_GH_VERSION_COMMAND}$)",
     f"command(regex:^{_GH_READ_RULE}$)",
 )
@@ -255,10 +272,16 @@ _READ_ONLY_COMMAND_RULES = (*_COMMON_COMMAND_RULES, _READ_ONLY_PYTEST_RULE)
 
 def _read_only_command_rules(shadowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
     return (*_COMMON_COMMAND_RULES, *(() if "pytest" in shadowed else (_READ_ONLY_PYTEST_RULE,)))
-_READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
-                                    for rule in _READ_ONLY_COMMAND_RULES)
-_WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
-                                   for rule in _WRITABLE_COMMAND_RULES)
+
+
+def _command_patterns(rules: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """The rules as the denial diagnostic matches them, with the linear-time Git copy (S5)."""
+    diagnostic = {_GIT_RULE: _git_rule(atomic=True)}
+    return tuple(re.compile(diagnostic.get(rule, rule).removeprefix("command(regex:")[:-1]) for rule in rules)
+
+
+_READ_ONLY_COMMAND_PATTERNS = _command_patterns(_READ_ONLY_COMMAND_RULES)
+_WRITABLE_COMMAND_PATTERNS = _command_patterns(_WRITABLE_COMMAND_RULES)
 COMMAND_DENIAL_UNKNOWN = "command text unavailable (user deny rule or unknown)"
 _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"

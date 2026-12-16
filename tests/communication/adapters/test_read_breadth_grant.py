@@ -64,6 +64,14 @@ CC_GRANTED = (
     "rg -n B2 docs", "rg -n B2 docs/a.md", "rg -n B2 .", "rg --files docs", "rg -n B2 docs docs/a.md",
     "git log -1 --format=oneline", "git log --date=short --pretty=fuller -2",
     "git log --no-ext-diff --no-textconv -p --format=oneline -1", "git show --no-ext-diff --no-textconv --format=short HEAD",
+    "git log --format=oneline --date=iso -- docs", "git show --no-ext-diff --no-textconv --pretty=short HEAD -- docs",
+)
+# E6: after the first `--` Git reads display options as pathspecs
+AFTER_SEPARATOR = (
+    "git log -- --format=oneline", "git log -- --pretty=short", "git log -- --date=iso",
+    "git log --format=oneline -- docs --date=iso", "git log --no-ext-diff --no-textconv -p -- --format=oneline",
+    "git show --no-ext-diff --no-textconv HEAD -- --format=short", "git show --no-ext-diff --no-textconv HEAD -- --date=iso",
+    "git show --no-ext-diff --no-textconv HEAD -- --pretty=raw",
 )
 CC_DENIED = (
     # #787: a link or junction anywhere in the path, `..`, absolute, drive, stream or device operands
@@ -84,6 +92,7 @@ CC_DENIED = (
     # E1: cc denies every quote and percent sign (the headless note); quoted patterns go to native Grep
     'rg -n "B2" .', "rg -n 'B2' .", "git log -1 --format=%H",
     "git show --no-ext-diff --no-textconv --format=%s HEAD",  # E5: placeholders are ag-only
+    *AFTER_SEPARATOR,
 )
 
 
@@ -117,9 +126,9 @@ def test_cc_gate_checks_the_cwd_identity(workspace, monkeypatch):
 
 
 def test_cc_rg_paths_need_a_native_rg_outside_the_ask_roots(workspace, monkeypatch):
-    """S3c: rg path operands other than `.` are allowed only when the rg the hook resolves from PATH (as Bash would,
-    in order, a relative entry under the cwd) is a regular file outside the workspace and every added root, and on
-    Windows a native `.exe` rather than an extensionless wrapper script. `rg .` keeps the pre-existing grant."""
+    """S3c: every cc rg command, `.` and listings included, is allowed only when the rg the hook resolves from PATH (as
+    Bash would, in order, a relative entry under the cwd) is a regular file outside the workspace and every added root,
+    and on Windows a native `.exe` rather than an extensionless wrapper script."""
     added = _put_rg(workspace.parent / "added")
     settings = CcSpec().launch_settings(writable=False, workspace=workspace, roots=(str(added),))
     bin_dir = str(workspace.parent / "bin")
@@ -135,16 +144,16 @@ def test_cc_rg_paths_need_a_native_rg_outside_the_ask_roots(workspace, monkeypat
         cases[os.pathsep.join([str(_put_rg(workspace.parent / "wrap", "rg")), bin_dir])] = False
     for path, allowed in cases.items():
         monkeypatch.setenv("PATH", path)
-        for command in ("rg -n B2 docs/a.md", "rg --files docs"):
+        for command in ("rg -n B2 docs/a.md", "rg --files docs", "rg -n B2 .", "rg --files .", "rg -n B2 . ."):
             code, out = _gate_run(settings, _bash_event(command, workspace))
             assert (code == 0) is allowed, (path, command, out)
-        assert _gate_run(settings, _bash_event("rg -n B2 .", workspace))[0] == 0, path
 
 
 AG_GRANTED = (
     'rg -n "a|b" .', 'rg -n "B2" .', "rg -n 'B2' .", "rg -i needle .", "git log -1 --format=%H", "git log --pretty=oneline -3",
     "git log --date=short --format=%ad -2", "git log --format=fuller --date=iso",
     "git show --no-ext-diff --no-textconv --format=%s HEAD", "git show --no-ext-diff --no-textconv --stat HEAD",
+    "git log --format=%H --date=iso -- docs", "git show --no-ext-diff --no-textconv --pretty=short HEAD -- docs",
 )
 AG_DENIED = (
     # ag's static rules cannot see links, so rg takes one terminal `.` and nothing after it (#787, E3)
@@ -162,6 +171,7 @@ AG_DENIED = (
     'rg -n "$(whoami)" .', 'rg -n "`whoami`" .', "rg -n “B2” .", 'rg -n "%PATH%" .', "rg -n %PATH% .",
     # E4: a lone `%` only in a log or show placeholder
     'rg "100%" .', "rg 100% .", "rg -g %x .", "git status %", "git log -1 %H", "git log --format=%H main%",
+    "git log -- --format=%H", *AFTER_SEPARATOR,
 )
 
 
