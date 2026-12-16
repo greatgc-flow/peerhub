@@ -548,10 +548,20 @@ def test_store_backup_and_bound_helpers_ignore_namesakes(tmp_path, monkeypatch):
 
 
 def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
-    # #1131: a .pth in a trusted dependency dir that exposes a checkout's sitecustomize.py, and a usercustomize.py
-    # under PYTHONUSERBASE, never run; the helper still imports peerhub and its dependencies.
+    # #1131: a .pth in a trusted dependency dir that exposes a checkout's sitecustomize.py, and a workspace
+    # PYTHONUSERBASE whose user site is also on PYTHONPATH and sys.path (holding usercustomize.py and a psutil.py
+    # namesake), never run; the helper still imports peerhub and the real dependencies.
     import sysconfig
 
+    from peerhub.core.helper_python import dependency_dirs
+
+    real = sysconfig.get_paths()
+    assert set(dependency_dirs()) <= {real["purelib"], real["platlib"]}
+    # A helper that launches another (a batch worker starting the reaper) resolves the same dirs under -I -S.
+    nested = subprocess.run(helper_python("import json; from peerhub.core.helper_python import dependency_dirs; "
+                                          "print(json.dumps(dependency_dirs()))"),
+                            capture_output=True, text=True, timeout=60)
+    assert json.loads(nested.stdout) == dependency_dirs(), nested.stderr
     marker, checkout, deps, userbase = (tmp_path / name for name in ("imported", "checkout", "deps", "userbase"))
     hook = f"open({str(marker)!r}, 'a').close()\n"
     checkout.mkdir()
@@ -561,14 +571,21 @@ def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
     user_site = Path(sysconfig.get_path("purelib", f"{os.name}_user", vars={"userbase": str(userbase)}))
     user_site.mkdir(parents=True)
     (user_site / "usercustomize.py").write_text(hook, encoding="utf-8")
+    (user_site / "psutil.py").write_text(hook, encoding="utf-8")
     monkeypatch.setenv("PYTHONUSERBASE", str(userbase))
+    monkeypatch.setenv("PYTHONPATH", str(user_site))
+    monkeypatch.syspath_prepend(str(user_site))
     monkeypatch.syspath_prepend(str(deps))
-    real = sysconfig.get_paths()
     monkeypatch.setattr(sysconfig, "get_paths", lambda: {**real, "purelib": str(deps)})
-    argv = helper_python("import peerhub, psutil, pydantic, sys; print(sys.flags.no_site)")
-    assert str(deps) in json.loads(bytes.fromhex(argv[argv.index("-c") + 2]))  # the child gets the trusted dir
+    argv = helper_python("import json, peerhub, psutil, pydantic, sys; "
+                         "print(json.dumps([sys.flags.no_site, psutil.__file__, sys.path]))")
+    passed = json.loads(bytes.fromhex(argv[argv.index("-c") + 2]))
+    assert str(deps) in passed and str(user_site) not in passed  # only the interpreter's own site-packages
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-    assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
+    assert done.returncode == 0, done.stderr
+    no_site, psutil_file, child_path = json.loads(done.stdout)
+    assert no_site == 1 and not Path(psutil_file).is_relative_to(tmp_path)
+    assert not any(Path(entry).is_relative_to(userbase) for entry in child_path if entry)
     assert not marker.exists()
 
 

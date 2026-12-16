@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
-import site
 import sys
 import sysconfig
 from pathlib import Path
 
 PACKAGE_DIR = str(Path(__file__).resolve().parents[1])
 # -I ignores PYTHON* variables, the user site and the current directory, -S skips `site` (no .pth files,
-# sitecustomize or usercustomize) and -B writes no bytecode. The bind code then appends only the dependency
-# directories passed by the launcher and registers the `peerhub` package from its absolute directory: the directory
+# sitecustomize or usercustomize) and -B writes no bytecode. The bind code then appends only the interpreter's own
+# site-packages passed by the launcher and registers the `peerhub` package from its absolute directory: the directory
 # that holds it (a source checkout may be the caller's cwd) never joins sys.path, and no other installation can win.
 _BIND = ("import sys, json, importlib.util as u; d, *p = json.loads(bytes.fromhex(sys.argv.pop(1))); sys.path.extend(p); "
          "s = u.spec_from_file_location('peerhub', d + '/__init__.py', submodule_search_locations=[d]); "
@@ -20,12 +18,11 @@ MAIN_MODULE_CODE = "import runpy; runpy.run_module('peerhub', run_name='__main__
 
 
 def dependency_dirs() -> list[str]:
-    """This interpreter's purelib and platlib, plus the user site, each only when this process has it on sys.path.
-    PeerHub's runtime dependencies need no .pth processing."""
+    """Only this interpreter's own site-packages (sysconfig purelib and platlib), never a directory that PYTHONPATH,
+    PYTHONUSERBASE or the user site selects. Helpers therefore do not support a `pip install --user` PeerHub; pipx,
+    uv tool, venv and source-checkout-with-venv installs keep their dependencies here. They need no .pth processing."""
     paths = sysconfig.get_paths()
-    candidates = [paths["purelib"], paths["platlib"], site.getusersitepackages()]
-    on_path = {os.path.normcase(os.path.abspath(entry)) for entry in sys.path if entry}
-    return list(dict.fromkeys(c for c in candidates if os.path.normcase(os.path.abspath(c)) in on_path))
+    return list(dict.fromkeys((paths["purelib"], paths["platlib"])))
 
 
 def helper_python(code: str, *args: str) -> list[str]:
