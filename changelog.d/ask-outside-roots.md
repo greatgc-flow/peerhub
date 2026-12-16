@@ -1,1 +1,0 @@
-- `peerhub ask` and `peerhub batch run` now warn before dispatch when the prompt names absolute paths outside the workspace and `--add-dir` roots, listing up to five. Ask suggests `--add-dir DIR` or inlining the content; a `--prompt-file --to` batch suggests inlining; a manifest batch suggests the row's `workspace` field or inlining. The ask still runs.
