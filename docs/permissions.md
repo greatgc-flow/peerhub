@@ -313,16 +313,17 @@ PeerHub's read-only ask settings, `--sandbox` and model `gemini-4-hydrogen-low`,
 `gh issue view` with `BypassSandbox: true`. agy ran it outside the sandbox without approval: the sandboxed run failed
 on gh's config file, and the rerun succeeded. The ungranted `whoami` was refused. No agy control blocks the bypass.
 `agy --help` has no flag for it, and the settings `agy -p /settings` (alias `/config`) prints have no bypass key.
-`toolPermission` `proceed-in-sandbox` still ran the granted bypass and also auto-ran the ungranted `whoami` inside
-the sandbox; it widens the grant, so PeerHub keeps `request-review`. `strict` refused granted commands too. An `unsandboxed(*)` deny
-rule is ignored: agy logs that `unsandboxed` rules are invalid, ignored and grant nothing. The internal tool setting
-that disables the bypass (`disable_sandbox_bypass`) is not reachable from `settings.json` or the CLI. PeerHub cannot
-detect the bypass either: agy's stream-json `run_command` step carries only `CommandLine`, and the output of a
-bypassed run looks like a sandboxed one. PeerHub records no denial and does not flag the reply. So under `--sandbox`
-(`ag.sandbox_read_only`, `ag.sandbox_writable`; measured read-only in plan mode, writable `accept-edits` inferred
-from the same `--sandbox` flag and the same pinned `request-review`), a granted command can run outside the sandbox
-at the model's choice, with the caller's environment and network. Treat the allow rules as the only boundary; `--sandbox` bounds only the runs
-the model does not mark for bypass. Writable grants include `python <relative>.py` and pytest, which run workspace code.
+`toolPermission` `proceed-in-sandbox` still ran the granted bypass and also auto-ran the ungranted `whoami` inside the
+sandbox; it widens the grant, so PeerHub keeps `request-review`. `strict` refused granted commands too. An
+`unsandboxed(*)` deny rule is ignored: agy logs that `unsandboxed` rules are invalid, ignored and grant nothing. The
+internal tool setting that disables the bypass (`disable_sandbox_bypass`) is not reachable from `settings.json` or the
+CLI. PeerHub cannot detect the bypass either: agy's stream-json `run_command` step carries only `CommandLine`, and the
+output of a bypassed run looks like a sandboxed one. PeerHub records no denial and does not flag the reply. So under
+`--sandbox` (`ag.sandbox_read_only`, `ag.sandbox_writable`; measured read-only in plan mode, writable `accept-edits`
+inferred from the same `--sandbox` flag and the same pinned `request-review`), a granted command can run outside the
+sandbox at the model's choice, with the caller's environment and network. Treat the allow rules as the only boundary;
+`--sandbox` bounds only the runs the model does not mark for bypass. Writable grants include `python <relative>.py`
+and pytest, which run workspace code.
 
 Read-only pytest takes only the common closed option set above; writable
 pytest keeps the check-argument grammar below. `--web` (opens a browser), `--watch`, `--jq`, `--template`, `gh api` and every write form are outside
