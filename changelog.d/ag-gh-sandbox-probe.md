@@ -1,0 +1,2 @@
+- Documented the ag `gh` read probe: under agy's `--sandbox`, an empty workspace `GH_CONFIG_DIR` plus a caller `GH_TOKEN` clears the config denial, but the sandboxed run still failed to reach api.github.com; the command ran only when the model bypassed the sandbox (`BypassSandbox`, #1147), which agy ran for the granted `gh` command without approval (the ungranted `whoami` was refused). Not wired.
+- Pinned the guarded `git diff --stat` and `git show --stat` grants for cc and ag, and the refusal of `--stat` before or without both guard flags.
