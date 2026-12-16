@@ -295,7 +295,7 @@ def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
         return target
 
     monkeypatch.setattr(ask_module, "build_ask_target", build)
-    assert main([*worker[3:], "--dry-run"]) == 0
+    assert main([*worker[worker.index("--db"):], "--dry-run"]) == 0
     assert json.loads(capsys.readouterr().out)["web"] is True
     assert not launched and not db.exists()
     [target] = targets

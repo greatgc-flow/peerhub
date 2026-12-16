@@ -749,6 +749,58 @@ def test_read_only_workspace_reports_git_object_payload(tmp_path: Path, monkeypa
         assert (result["reason"], result["response"]) == ("workspace_changed", None)
 
 
+@pytest.mark.parametrize("skipped", [False, True])
+def test_read_only_workspace_ignores_freshened_loose_object(tmp_path: Path, monkeypatch, skipped: bool) -> None:
+    # #1133: Git freshens an existing object's mtime; same content is incidental, changed content is not.
+    git_dir = tmp_path / ".git"
+    data = zlib.compress(b"blob 3\0old")
+    oid = hashlib.sha1(b"blob 3\0old", usedforsecurity=False).hexdigest()
+    existing = git_dir / "objects" / oid[:2] / oid[2:]
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(data)
+    os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+    if skipped:
+        monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 1)
+    tree = _read_only_fixture_tree(tmp_path, git_dir, git_dir, monkeypatch)
+    before = tree.baseline_snapshot()
+
+    os.utime(existing)
+    freshened = workspace_changes.changed_paths(before, tree.snapshot())
+    # Without a digest, a stat change still counts.
+    assert freshened == ({".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"} if skipped else {})
+    if skipped:  # a size-only change with the baseline mtime restored still counts
+        os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+        assert workspace_changes.changed_paths(before, tree.snapshot()) == {}
+        existing.write_bytes(data + b"\0")
+        os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+        assert workspace_changes.changed_paths(before, tree.snapshot()) == {
+            ".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"}
+    existing.write_bytes(b"different bytes")
+    assert workspace_changes.changed_paths(before, tree.snapshot()) == {
+        ".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"}
+    existing.unlink()
+    assert workspace_changes.changed_paths(before, tree.snapshot()) == {
+        ".git/objects/" + oid[:2] + "/" + oid[2:]: "deleted"}
+
+
+def test_read_only_linked_worktree_ignores_freshened_shared_object(repo: Path) -> None:
+    # #1133: another worktree re-writes an existing loose object; Git only freshens its mtime.
+    sibling, asked = repo.parent / "sibling", repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    oid = subprocess.check_output(["git", "hash-object", "kept.txt"], cwd=sibling, text=True).strip()
+    loose = repo / ".git" / "objects" / oid[:2] / oid[2:]
+    os.utime(loose, ns=(1_000_000_000, 1_000_000_000))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+    _git(sibling, "hash-object", "-w", "kept.txt")
+    assert loose.stat().st_mtime_ns != 1_000_000_000
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {}
+
+
 def test_read_only_workspace_ignores_commit_graph_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.extensions.ask import _check_read_only_terminal
 

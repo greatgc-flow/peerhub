@@ -635,7 +635,9 @@ class ReadOnlyWorkspace:
                         partial = True
                     entries[entry_path] = (
                         _LOOSE_OBJECT if loose_object else "?",
-                        f"{fingerprint}:{info.st_mtime_ns}:{digest}",
+                        # A loose object also records its size, which a skipped hash compares.
+                        f"{fingerprint}:{info.st_size}:{info.st_mtime_ns}:{digest}" if loose_object
+                        else f"{fingerprint}:{info.st_mtime_ns}:{digest}",
                         digest is None,
                     )
             else:
@@ -677,6 +679,12 @@ def _differs(before: Entry | None, after: Entry | None) -> bool:
         return False  # Object creation can be incidental to a read-only provider turn.
     if before is None or after is None:
         return before != after
+    if before[0] == after[0] == _LOOSE_OBJECT and before[1] and after[1]:
+        if before[2] or after[2]:
+            return before[1] != after[1]  # no digest to compare: any stat change counts (fail closed)
+        old, new = before[1].split(":"), after[1].split(":")
+        if len(old) == len(new) == 6:  # a loose object file, not a fanout directory
+            return old[5] != new[5]  # #1133: Git freshens an existing object's mtime; only its content counts
     if before[2] or after[2]:  # a hash skipped by a limit: compare status, plus stat fingerprint when both have it
         if len(before) > 3 and len(after) > 3:
             return before[0] != after[0] or before[3] != after[3]

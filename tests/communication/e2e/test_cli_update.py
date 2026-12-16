@@ -17,6 +17,7 @@ import pytest
 
 from peerhub import _console
 from peerhub.cli.app import main
+from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 from peerhub.core.models import Peer
 from peerhub.core.store import CoreStore, StoreReplacedError
 from peerhub.core.workspace import Workspace
@@ -382,9 +383,9 @@ def test_plan_prints_restore_after_backup(shell, monkeypatch, capsys):
     commands = json.loads(capsys.readouterr().out)["commands"]
     backup, upgrade, *_ = commands
     restore = backup["restore"]
-    health = update._shell("peerhub", "--db", str(db), "diag", "health")
+    health = update._python(helper_python(MAIN_MODULE_CODE, "--db", str(db), "diag", "health"))  # #1131: bound
     health_suffix = f"; if ($?) {{ {health} }}" if shell == "nt" else f" && {health}"
-    assert restore["command"].startswith(update._python("-c").rsplit("-c", 1)[0] + "-c ")
+    assert restore["command"].startswith(update._python(helper_python("")).split(" -c ", 1)[0] + " -c ")
     assert restore["command"].endswith(health_suffix)
     assert "stop all clients" in restore["step"].lower()
     timestamp = _PLAN_TIME.strftime(update.UPDATE_BACKUP_TIMESTAMP_FORMAT)
@@ -461,8 +462,8 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
     assert main(["--db", str(db), "update", "--plan", "--json"]) == 0
     backup = json.loads(capsys.readouterr().out)["commands"][0]
     separator = "; if ($?) { " if os.name == "nt" else " && "
-    restore, delimiter, _ = backup["restore"]["command"].partition(separator)
-    assert delimiter and restore.startswith(update._python("-c").rsplit("-c", 1)[0] + "-c ")
+    restore, delimiter, health = backup["restore"]["command"].partition(separator)
+    assert delimiter and restore.startswith(update._python(helper_python("")).split(" -c ", 1)[0] + " -c ")
 
     result = _run_printed_python(backup["command"])
     assert result.returncode == 0, result.stderr
@@ -483,6 +484,8 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
         store.get_peer(original.peer_id)
     assert CoreStore(db, readonly=True).get_peer(original.peer_id) == original
     assert snapshot.read_bytes() == backup_bytes
+    checked = _run_printed_python(health.removesuffix(" }"))  # #1131: the bound health check starts and reads the store
+    assert checked.stdout and "Traceback" not in checked.stderr, checked.stderr
 
 
 def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
@@ -508,6 +511,88 @@ def test_the_plan_checks_store_health_before_the_monitor_restart(tmp_path, monke
     steps = [step["step"] for step in json.loads(capsys.readouterr().out)["commands"]]
     assert steps.index("Check the upgraded store.") < steps.index("Restart the monitor if you use it.")
     assert steps.index("Verify the upgraded CLI.") < steps.index("Check the upgraded store.")
+
+
+def test_store_backup_and_bound_helpers_ignore_namesakes(tmp_path, monkeypatch):
+    # #1131: no stdlib namesake in the cwd, PYTHONPATH or the launching source root is imported, and the upgrade scan
+    # still recognizes a batch worker started through helper_python.
+    from peerhub.cli import update
+
+    marker, src = tmp_path / "imported", tmp_path / "src"
+    (src / "peerhub").mkdir(parents=True)
+    (src / "peerhub" / "__init__.py").write_text("BOUND = True\n", encoding="utf-8")
+    (src / "sqlite3.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.chdir(src)
+    monkeypatch.setenv("PYTHONPATH", str(src))
+    db = tmp_path / "core.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE t (v)")
+    printed: list[list[str]] = []
+    monkeypatch.setattr(update, "_python", lambda argv: printed.append(argv) or "")
+    update._upgrade_commands(db)
+    _restore, _health, backup = printed
+    subprocess.run(backup, check=True, capture_output=True, timeout=60)
+    assert Path(backup[-1]).stat().st_size > 0 and not marker.exists()
+
+    # A source checkout as the launching package: its root holds a stdlib namesake but never joins sys.path.
+    bound = helper_python("import peerhub, sqlite3; print(peerhub.BOUND, sqlite3.__name__)")
+    dirs = bound.index("-c") + 2
+    bound[dirs] = json.dumps([str(src / "peerhub"), *json.loads(bytes.fromhex(bound[dirs]))[1:]]).encode().hex()
+    done = subprocess.run(bound, capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == ["True", "sqlite3"], done.stderr
+    assert not marker.exists() and not (src / "peerhub" / "__pycache__").exists()
+
+    worker = [*helper_python(MAIN_MODULE_CODE), "--db", str(db), "ask", "cx"]
+    assert update._python_runs_peerhub(worker, tmp_path)
+    assert update._process_command("python", worker) == "peerhub ask"
+
+
+def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
+    # #1131: a .pth in a trusted dependency dir that exposes a checkout's sitecustomize.py, and a workspace
+    # PYTHONUSERBASE whose user site is also on PYTHONPATH and sys.path (holding usercustomize.py and a psutil.py
+    # namesake), never run; the helper still imports peerhub and the real dependencies.
+    import site
+    import sys
+    import sysconfig
+
+    from peerhub.core.helper_python import dependency_dirs
+
+    real = sysconfig.get_paths()
+    assert set(dependency_dirs()) <= {real["purelib"], real["platlib"]}
+    # A helper that launches another (a batch worker starting the reaper) resolves the same dirs under -I -S.
+    nested = subprocess.run(helper_python("import json; from peerhub.core.helper_python import dependency_dirs; "
+                                          "print(json.dumps(dependency_dirs()))"),
+                            capture_output=True, text=True, timeout=60)
+    assert json.loads(nested.stdout) == dependency_dirs(), nested.stderr
+    marker, checkout, deps, userbase = (tmp_path / name for name in ("imported", "checkout", "deps", "userbase"))
+    hook = f"open({str(marker)!r}, 'a').close()\n"
+    checkout.mkdir()
+    deps.mkdir()
+    (checkout / "sitecustomize.py").write_text(hook, encoding="utf-8")
+    (deps / "editable.pth").write_text(f"{checkout}\n", encoding="utf-8")
+    user_site = Path(sysconfig.get_path("purelib", f"{os.name}_user", vars={"userbase": str(userbase)}))
+    user_site.mkdir(parents=True)
+    (user_site / "usercustomize.py").write_text(hook, encoding="utf-8")
+    (user_site / "psutil.py").write_text(hook, encoding="utf-8")
+    monkeypatch.setenv("PYTHONUSERBASE", str(userbase))
+    monkeypatch.setenv("PYTHONPATH", str(user_site))
+    # The parent's user site is the workspace one, disabled but on sys.path: what a user-site launcher would forward.
+    monkeypatch.setattr(site, "USER_SITE", str(user_site))
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    monkeypatch.syspath_prepend(str(user_site))
+    monkeypatch.syspath_prepend(str(deps))
+    assert site.getusersitepackages() == str(user_site) and str(user_site) in sys.path
+    monkeypatch.setattr(sysconfig, "get_paths", lambda: {**real, "purelib": str(deps)})
+    argv = helper_python("import json, peerhub, psutil, pydantic, sys; "
+                         "print(json.dumps([sys.flags.no_site, psutil.__file__, sys.path]))")
+    passed = json.loads(bytes.fromhex(argv[argv.index("-c") + 2]))
+    assert str(deps) in passed and str(user_site) not in passed  # only the interpreter's own site-packages
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    no_site, psutil_file, child_path = json.loads(done.stdout)
+    assert no_site == 1 and not Path(psutil_file).is_relative_to(tmp_path)
+    assert not any(Path(entry).is_relative_to(userbase) for entry in child_path if entry)
+    assert not marker.exists()
 
 
 def test_plan_ends_with_the_permission_self_check_and_the_lessons_catch_up():

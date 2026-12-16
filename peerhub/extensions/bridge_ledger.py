@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Mapping, cast
 
 from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, storage_timeout, storage_wait
+from peerhub.core.helper_python import helper_python
 from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
@@ -177,9 +178,10 @@ def arm_ask_reaper(db_path: str, token: ClaimToken, delivery: str, invocation: i
                    caller: dict[str, Any]) -> None:
     """Require the detached observer to verify the reserved tree before opening the launch gate."""
     identity = {key: caller.get(key) for key in ("v", "host", "ns", "ask_pid", "ask_created", "ask_identity")}
-    command = [sys.executable, "-c", "from peerhub.extensions.bridge_ledger import run_ask_reaper; run_ask_reaper()",
-               str(Path(db_path).resolve()), token.workspace_generation, token.stream_id, token.peer_id,
-               delivery, str(invocation), json.dumps(process), json.dumps(identity)]
+    # #1131: both spawn paths below run this argv, which never imports from the caller's cwd or PYTHONPATH.
+    command = helper_python("from peerhub.extensions.bridge_ledger import run_ask_reaper; run_ask_reaper()",
+                            str(Path(db_path).resolve()), token.workspace_generation, token.stream_id, token.peer_id,
+                            delivery, str(invocation), json.dumps(process), json.dumps(identity))
     flags = (CREATE_BREAKAWAY_FROM_JOB | subprocess.DETACHED_PROCESS) if sys.platform == "win32" else 0
     try:
         worker = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

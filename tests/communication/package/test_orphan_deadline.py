@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Generator
 from contextlib import closing, nullcontext
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from typing import cast
@@ -87,6 +88,27 @@ def test_launch_gate_blocks_provider_until_approval(staged):
     finally:
         runner.cancel_launch()
         runner.abort()
+
+
+def test_ask_reaper_ignores_peerhub_package_in_caller_cwd(tmp_path, monkeypatch):
+    # #1131: an ask started inside a PeerHub checkout must not import that checkout or write bytecode into it.
+    marker = tmp_path / "decoy-imported"
+    decoy = tmp_path / "workspace" / "peerhub"
+    (decoy / "extensions").mkdir(parents=True)
+    (decoy / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    (decoy / "extensions" / "__init__.py").write_text("", encoding="utf-8")
+    (decoy / "extensions" / "bridge_ledger.py").write_text("def run_ask_reaper():\n    print('ready')\n",
+                                                           encoding="utf-8")
+    monkeypatch.chdir(decoy.parent)
+    # The decoy also comes first on PYTHONPATH, ahead of the real root; -E ignores both.
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(decoy.parent),
+                                                      str(Path(bridge_ledger.__file__).resolve().parents[2])]))
+    token = bridge_claims.ClaimToken("workspace", 1, "owner", "cx", "lane")
+    with pytest.raises(OSError, match="could not verify"):  # the real reaper refuses an unreadable launch
+        bridge_ledger.arm_ask_reaper("unused.db", token, "delivery", 1, {}, caller.detect_caller())
+    assert not marker.exists()
+    assert sorted(path.name for path in decoy.rglob("*")) == ["__init__.py", "__init__.py", "bridge_ledger.py",
+                                                             "extensions"]
 
 
 def test_supervised_ask_delivers_provider_reply(tmp_path):

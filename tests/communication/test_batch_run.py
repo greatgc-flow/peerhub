@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub._reply_completeness import reply_evidence
+from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 from peerhub.core.load_limits import ResourceSample
 from peerhub.extensions import batch
 from peerhub.extensions.ask import provider_traits
@@ -776,7 +777,7 @@ def test_argv_builder_receives_derived_ids_and_prompt_file(tmp_path):
 def test_default_argv_passes_absolute_db_and_ask_flags(tmp_path):
     t = Task("a", "cx", "p", tmp_path, "cx.standard", True, 90.0)
     argv = batch.default_argv_builder(t, stream="S", request_id="R", db=str(tmp_path / "x.db"), query_file=tmp_path / "q.txt")
-    assert argv[:3] == [sys.executable, "-m", "peerhub"]
+    assert argv[:argv.index("--db")] == helper_python(MAIN_MODULE_CODE)  # #1131: no cwd or PYTHONPATH namesake
     assert argv[argv.index("--db") + 1] == str(tmp_path / "x.db") and os.path.isabs(argv[argv.index("--db") + 1])
     assert argv.index("--db") < argv.index("ask")  # global option precedes the subcommand
     for flag, val in (("--stream", "S"), ("--request-id", "R"), ("--profile", "cx.standard"), ("--query-file", str(tmp_path / "q.txt")),
@@ -785,12 +786,29 @@ def test_default_argv_passes_absolute_db_and_ask_flags(tmp_path):
     assert "--writable" in argv and "--json" in argv and "cx" in argv
 
 
+def test_worker_interpreter_ignores_peerhub_namesakes(tmp_path, monkeypatch):
+    # #1131: a `peerhub/` package in the worker's cwd or on PYTHONPATH neither runs nor gets bytecode.
+    import subprocess
+
+    from peerhub import __version__
+
+    marker, decoy = tmp_path / "imported", tmp_path / "workspace" / "peerhub"
+    decoy.mkdir(parents=True)
+    (decoy / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    (decoy / "__main__.py").write_text("print('decoy')\n", encoding="utf-8")
+    monkeypatch.chdir(decoy.parent)
+    monkeypatch.setenv("PYTHONPATH", str(decoy.parent))
+    done = subprocess.run([*helper_python(MAIN_MODULE_CODE), "--version"], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and __version__ in done.stdout, done.stderr
+    assert not marker.exists() and not (decoy / "__pycache__").exists()
+
+
 def test_worker_parser_accepts_hyphen_prefixed_profile():
     from peerhub.cli.app import build_parser
 
     task = Task("a", "cx", "p", None, "-review", False, 30.0)
     argv = batch.default_argv_builder(task, stream="S", request_id="R", db="D:/x.db", query_file=Path("q"))
-    assert build_parser().parse_args(argv[3:]).profile == task.profile
+    assert build_parser().parse_args(argv[argv.index("--db"):]).profile == task.profile
 
 
 def test_default_argv_omits_optional_flags():
