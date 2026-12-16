@@ -772,7 +772,10 @@ class ReleaseFlow:
         diff = release_classify.read_diff(self.root, intake["base"], self.head)
         health = self.main_pushes(self.main_sha())
         conclusion = health[0].get("conclusion") if health else None
-        main_health = "green" if conclusion == "success" else ("red" if conclusion else "unknown")
+        main_health = (
+            "green" if conclusion == "success"
+            else ("unknown" if not conclusion or conclusion == "cancelled" else "red")
+        )
         classification = release_classify.classify(diff, labels, main_health=main_health, promotion_approval=promotion)
         if classification.tier == 0:
             raise FlowError("Tier 0 changes integrate without a package release")
