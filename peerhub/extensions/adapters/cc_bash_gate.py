@@ -123,9 +123,10 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
     if (python := python_command(words)) is None:
         return None
     flags, words = python  # `allows` granted it, so words is `-m MODULE ...` or `SCRIPT ...`
-    # Owner decision 2026-12-16: a read-only `-I -B SCRIPT` runs. Isolated mode ignores the private PYTHONPYCACHEPREFIX,
-    # so a stale checkout `__pycache__` .pyc could load for the script's imports; accepted because -B stops writes and
-    # a read-only ask cannot plant a .pyc. `-I` with `-m` (pytest, Pyright, modules) stays denied for read-only asks.
+    # Owner decision 2026-12-16: a read-only `-I -B SCRIPT` runs. -I keeps the script's directory and the working
+    # directory off sys.path. If the script adds the workspace to sys.path itself, checkout `__pycache__` bytecode (for
+    # example from an earlier writable ask) may load, because -I ignores the private PYTHONPYCACHEPREFIX. Accepted: -B
+    # stops writes, so the read-only ask adds no bytecode. `-I` with `-m` (pytest, Pyright, modules) stays denied.
     if not writable and "-I" in flags and words[:1] == ["-m"]:
         return "-I ignores the private bytecode cache prefix of read-only asks; run -m without -I"
     if words[:1] != ["-m"] and not script_entry(workspace, words[0]):

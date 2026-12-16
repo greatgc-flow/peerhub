@@ -394,9 +394,10 @@ def test_cc_python_grant_denials(command, tmp_path):
     "python -I -B probe.py", "python -B -I tools/probe.py", "python -u -I -B -X utf8 probe.py",
 ])
 def test_cc_read_only_allows_isolated_scripts(command, tmp_path, private_cache):
-    """R-read-only-python-run: owner decision 2026-12-16 lets read-only cc run `python -I -B SCRIPT`. -I ignores the
-    private PYTHONPYCACHEPREFIX, so a stale checkout .pyc could load for the script's imports; accepted because -B
-    stops writes and a read-only ask cannot plant a .pyc."""
+    """R-read-only-python-run: owner decision 2026-12-16 lets read-only cc run `python -I -B SCRIPT`. -I keeps the
+    script's directory and the working directory off sys.path. If the script adds the workspace itself, checkout
+    `__pycache__` bytecode (for example from an earlier writable ask) may load, because -I ignores the private prefix.
+    Accepted: -B stops writes, so the read-only ask adds no bytecode."""
     workspace = _python_workspace(tmp_path)
     for writable in (False, True):
         assert _cc_grant_allows(command, writable=writable, workspace=workspace), (command, writable)
@@ -525,12 +526,17 @@ def test_cc_gate_rejects_linked_entry_points(gated):
     for command in ("python linkdir/x.py", "python -m tools.sub", "python -m tools.sub.mod", "python -m tools.hard",
                     "python tools/hard.py", "python -m peerhub.extensions"):
         assert not _gate_allows(settings, command), command
+    # R-read-only-python-run: read-only `-I -B` scripts get the same plain-file check (junction, hard link, symlink).
+    read_only = CcSpec().launch_settings(writable=False, workspace=workspace)
+    for command in ("python -I -B linkdir/x.py", "python -I -B tools/hard.py"):
+        assert not _gate_allows(read_only, command), command
     try:
         (workspace / "tools" / "filelink.py").symlink_to(outside / "x.py")
     except OSError:
         pass  # file symlinks need a privilege on Windows; the directory cases above use junctions
     else:
         assert not _gate_allows(settings, "python -m tools.filelink") and not _gate_allows(settings, "python tools/filelink.py")
+        assert not _gate_allows(read_only, "python -I -B tools/filelink.py")
 
 
 def test_cc_gate_follows_python_module_resolution(gated, monkeypatch):
