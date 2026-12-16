@@ -1,2 +1,0 @@
-- The ask claim lease margin now covers the read-only baseline retry worst case and the exit snapshot (#1152), 345 s -> 436 s.
-- Reviewer role doc: the review frame fence must be `` ``` `` (not `~~~`), and a frame marker line is rejected even after a list, quote or heading marker.

@@ -1,1 +1,0 @@
-- Reviewer role doc: a review reply is exactly one frame with no blank lines, never wrapped or nested; a structured `verdict`/`score`/`report` answer puts only the report body in `report`, because peerhub adds the frame. Replaces the misleading "transport envelope" sentence.
