@@ -1128,6 +1128,18 @@ def test_docs_only_cut_stops_before_bootstrap_tier_override(monkeypatch):
         flow.classify_head([], None)
 
 
+def test_classify_head_treats_cancelled_main_push_as_unknown_health(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(flow, "intake", lambda: {"base_tag": "v0.46.0", "base": OTHER_SHA})
+    monkeypatch.setattr(flow, "main_sha", lambda: SHA)
+    monkeypatch.setattr(flow, "main_pushes", lambda _: [{"conclusion": "cancelled"}])
+    entry = release_flow.release_classify.DiffEntry(b"peerhub/cli/main.py", "100644", OTHER_SHA, "100644", SHA)
+    monkeypatch.setattr(release_flow.release_classify, "read_diff", lambda *_: [entry])
+    record = flow.classify_head([], None)
+    assert record["scope"]["main_health"] == "unknown"
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_select_ci_dispatches_after_ordinary_sharded_push(monkeypatch, existing):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)

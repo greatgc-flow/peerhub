@@ -52,6 +52,7 @@ RETRY_POLLS = 18
 DRAFT_READ_POLLS = 6
 DRAFT_READ_SECONDS = 5
 FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
+PREPARE_TITLE_PREFIX = "chore(release): prepare "
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
 HOST_UPGRADE_PENDING_EXIT = 3
@@ -661,7 +662,7 @@ class ReleaseFlow:
         self.check_remote_tag()
         branch = f"rel/{self.version}-prepare"
         ref = f"refs/heads/{branch}"
-        title = f"chore(release): prepare {self.tag}"
+        title = f"{PREPARE_TITLE_PREFIX}{self.tag}"
         owner = self.repo.split("/")[0]
         # The list endpoint reports merged PRs as closed without `merged`, so read each PR.
         pull_pages = self.api(
@@ -771,7 +772,10 @@ class ReleaseFlow:
         diff = release_classify.read_diff(self.root, intake["base"], self.head)
         health = self.main_pushes(self.main_sha())
         conclusion = health[0].get("conclusion") if health else None
-        main_health = "green" if conclusion == "success" else ("red" if conclusion else "unknown")
+        main_health = (
+            "green" if conclusion == "success"
+            else ("unknown" if not conclusion or conclusion == "cancelled" else "red")
+        )
         classification = release_classify.classify(diff, labels, main_health=main_health, promotion_approval=promotion)
         if classification.tier == 0:
             raise FlowError("Tier 0 changes integrate without a package release")
