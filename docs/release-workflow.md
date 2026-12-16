@@ -160,7 +160,9 @@ Use the release SHA and the run ID and attempt shown by the flow to inspect
   title) run in their own concurrency group, so later pushes do not cancel them
   and `gh run rerun RUN_ID` does not cancel newer `main` runs. Rerunning an
   ordinary `main` run rejoins the shared group and cancels the newer in-progress
-  `main` run, so prefer letting the newest `main` run finish.
+  `main` run, so prefer letting the newest `main` run finish. A release head
+  that does not change the version file shares the main group; rerun it once
+  `main` is quiet. After a rerun, resume the flow on the pinned SHA.
 - **Missing or failed main push.** If absent after discovery retries, check that
   the push workflow ran for the pinned SHA. If failed, inspect the failed jobs
   and rerun after resolving the failure. If the fix changes the tree, prepare
