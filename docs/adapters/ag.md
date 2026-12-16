@@ -116,8 +116,8 @@ another probe policy.
    replaces only that executable's saved result.
 
 The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
-there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries` map. A probe run by 0.47.2 or older rewrites
-the row without that map, leaving only its own executable's result. The result file is `launch-option-probes.json`
+there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries`
+map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result. The result file is `launch-option-probes.json`
 in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default `~/.peerhub/config`).
 
 ## Empty responses and denied tools
