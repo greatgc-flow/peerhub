@@ -539,18 +539,21 @@ class ReadOnlyWorkspace:
 
         Another lane's git activity (repack, ref update, fetch) in a shared common dir can change entries or
         make a file vanish mid-walk. Causes that a retry cannot clear return at once. One overall deadline of
-        WORKSPACE_SNAPSHOT_SECONDS stops further retries. An attempt is a snapshot() plus verify_head, each with
-        its own deadline, so the worst case is the overall deadline plus one attempt (about two snapshot
-        deadlines plus a head check) and at most MAX_BASELINE_SNAPSHOTS attempts with the pauses between them.
+        WORKSPACE_SNAPSHOT_SECONDS stops later retries (`baseline_deadline`), but a complete first attempt always
+        gets its confirming second attempt so a slow, stable workspace is not refused. An attempt is a snapshot()
+        plus verify_head, each with its own deadline, so the worst case is about two attempts beyond the overall
+        deadline, and at most MAX_BASELINE_SNAPSHOTS attempts with the pauses between them.
         This is an interim for #1131; the snapshot scope is unchanged.
         """
         deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+        stop_cause = "unstable_after_retries"
         previous: Snapshot | None = None
         current: Snapshot = {"head": None, "entries": {}, "partial": True, "paths_complete": False,
                              "partial_causes": []}
         for attempt in range(MAX_BASELINE_SNAPSHOTS):
             if attempt:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline and not (attempt == 1 and previous is not None):
+                    stop_cause = "baseline_deadline"
                     break
                 time.sleep(BASELINE_RETRY_PAUSE_SECONDS * attempt)
             current = self.snapshot()
@@ -565,7 +568,7 @@ class ReadOnlyWorkspace:
             if previous is not None and previous["entries"] == current["entries"]:
                 return current
             previous = current
-        current["partial_causes"] = sorted({*current.get("partial_causes", ()), "unstable_after_retries"})
+        current["partial_causes"] = sorted({*current.get("partial_causes", ()), stop_cause})
         current.update(partial=True, paths_complete=False)
         return current
 
