@@ -294,7 +294,7 @@ denied gh its own config file (`failed to load config: open ...: Access is denie
 recorded ([#1137](https://github.com/greatgc-flow/peerhub/pull/1137)). Without `--sandbox` this was not measured.
 A probe on 2026-12-16 (agy read-only ask settings with `--sandbox`) gave gh an empty workspace-local `GH_CONFIG_DIR`
 and a caller `GH_TOKEN`. The config denial went away, but the sandboxed run then failed with `error connecting to
-api.github.com`: the sandbox also blocks gh's network. The command succeeded only when the model reran it with
+api.github.com`; the same environment succeeded when bypassed, which points to the sandbox's network block. It succeeded only when the model reran it with
 agy's `run_command` parameter `BypassSandbox` set, which agy ran outside the sandbox without approval
 ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). The granted `gh` command took that route; an
 ungranted one (`whoami`) was still refused, so the allow rules stay the boundary. That setup therefore does not give ag a
