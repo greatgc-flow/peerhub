@@ -311,6 +311,56 @@ def test_downstream_collision_and_replay(tmp_path, monkeypatch):
     assert stream_health(db, old)["downstream"]["children"] == [child]
 
 
+def _held_store(tmp_path):
+    from peerhub.core.workspace import Workspace
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "one"), ("terminal", {"response": "reply"}))
+    ask(db, "worker", "Question", stream_id="held-lane", request_id="one", runtime=runtime)
+    claims = ClaimStore(db, Workspace(db.parent).generation)
+    return db, claims, claims.acquire("worker", "held-lane", "live-wrapper", 60), runtime
+
+
+def _claim_refused(db):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(db)) as conn:
+        return [(row[0], row[1], row[2], json.loads(row[3])) for row in conn.execute(
+            "SELECT subject_ref,source,state,payload_json FROM observations WHERE kind='claim_refused'")]
+
+
+def test_claim_held_refusal_records_one_observation(tmp_path):  # R-claim-refused-observation
+    from peerhub.extensions.bridge_claims import ClaimHeldError
+
+    db, _claims, token, runtime = _held_store(tmp_path)
+    with pytest.raises(ClaimHeldError) as held:
+        ask(db, "worker", "Again", stream_id="held-lane", request_id="two", runtime=runtime)
+    assert held.value.owner_id == "live-wrapper"
+    (subject, source, state, payload), = _claim_refused(db)
+    assert (subject, source, state) == ("worker", "session_bridge.ask", "MEASURED")
+    assert payload["stream_id"] == "held-lane" and payload["request_id"] == "two"
+    assert payload["owner_id"] == "live-wrapper" and payload["claim_generation"] == token.generation
+    assert isinstance(payload["lease_expires_at"], float)
+
+
+def test_claim_refused_observation_failure_keeps_claim_held_error(tmp_path, monkeypatch):  # R-claim-refused-observation
+    from peerhub.extensions.bridge_claims import ClaimHeldError
+    from peerhub.extensions.observation import ObservationStore
+
+    db, _claims, _token, runtime = _held_store(tmp_path)
+
+    def broken(self, obs):
+        raise OSError("observation store down")
+
+    monkeypatch.setattr(ObservationStore, "persist", broken)
+    with pytest.raises(ClaimHeldError) as held:
+        ask(db, "worker", "Again", stream_id="held-lane", request_id="two", runtime=runtime)
+    assert held.value.owner_id == "live-wrapper"
+    assert _claim_refused(db) == []
+
+
 def test_caller_loss_recovery(tmp_path, monkeypatch, capsys):
     import io
     from peerhub.extensions import bridge_ledger

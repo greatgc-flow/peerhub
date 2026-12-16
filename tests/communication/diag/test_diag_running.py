@@ -663,7 +663,34 @@ def test_report_has_no_progress_or_staleness_fields(db):
     rep = report(db)
     assert set(rep["rows"][0]) == {"peer_id", "profile", "binding", "stream_id", "request_id", "delivery_id", "certainty",
                                    "started_at", "elapsed_s", "lease_expires_in_s", "relation", "relation_basis", "caller"}  # M10: ownership facts
-    assert set(rep) == {"schema_version", "status", "read_at", "rows", "truncated", "error", "basis", "limit", "peer", "reader_identified"}
+    assert set(rep) == {"schema_version", "status", "read_at", "rows", "claims", "truncated", "error", "basis", "limit", "peer",
+                        "reader_identified"}
+
+
+def test_settled_delivery_claim_holder_is_listed(db):  # R-diag-running-claim-holder
+    add(db, 1, certainty="TERMINAL", acked=1)  # settled delivery, lease still held by the wrapper
+    add(db, 2)
+    add(db, 3, peer="ag", certainty="TERMINAL", acked=1)
+    rep = report(db)
+    assert [r["delivery_id"] for r in rep["rows"]] == ["d2"]
+    by_stream = {c["stream_id"]: c for c in rep["claims"]}
+    assert set(by_stream) == {"s1", "s2", "s3"}
+    assert by_stream["s1"] == {"stream_id": "s1", "peer_id": "cx", "owner_id": "owner", "claim_generation": 1,
+                               "lease_expires_in_s": 60.0, "request_id": "req-1", "delivery_id": "d1", "shown_in_rows": False}
+    assert by_stream["s2"]["shown_in_rows"] is True
+    assert [c["stream_id"] for c in report(db, peer="ag")["claims"]] == ["s3"]
+    text = format_running(rep)
+    assert "CLAIMS" in text and "s1" in text and "owner=owner" in text and "delivery=d1" in text
+    assert "s2 owner" not in text
+    json.dumps(rep)
+
+
+def test_claims_exclude_expired_and_other_generation_and_missing_table(db, tmp_path):  # R-diag-running-claim-holder
+    add(db, 1, claim_expires=NOW - 1, certainty="TERMINAL", acked=1)
+    add(db, 2, workspace_generation="other", certainty="TERMINAL", acked=1)
+    assert report(db)["claims"] == []
+    assert "CLAIMS" not in format_running(report(db))
+    assert report(CoreHarness(tmp_path / "bare").db_path)["claims"] == []
 
 
 def test_missing_bridge_tables_is_empty_not_an_error(tmp_path):
