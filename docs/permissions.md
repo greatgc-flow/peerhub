@@ -21,8 +21,8 @@ Each peer is told its tools and that no approval exists; a denial never discards
 | `python -m pytest` | yes, closed options, bare-word `-k`/`-m` (below) | yes |
 | Workspace edits | no | yes |
 | Per-ask scratch directory | no | yes |
-| Run a workspace script (`python <relative script>.py`) | no | yes |
-| Run a workspace module (`python -m <workspace package>[.sub]*`) | no | cc only |
+| Run a workspace script (`python <relative script>.py`) | yes (owner, 2026-12-16); ag withheld pending owner confirmation (below) | yes |
+| Run a workspace module (`python -m <workspace package>[.sub]*`) | cc only (owner, 2026-12-16) | cc only |
 | `python -c`, network writes, push or publish, writes outside workspace and scratch | never | never |
 | `--web` research tools | only with `--web` | refused |
 
@@ -35,6 +35,25 @@ files (`--basetemp`, which wipes its target, `--junitxml`, `--log-file`, `cache_
 pytest grant. Read-only cc and ag asks also set `PYTEST_ADDOPTS` to `-p no:cacheprovider` and a per-ask
 `--basetemp` outside the checkout (replacing any inherited value) and `PYTHONDONTWRITEBYTECODE=1`; tests still run
 workspace code, so the post-ask workspace comparison stays the backstop ([#1025](https://github.com/greatgc-flow/peerhub/issues/1025)).
+They also replace `TMPDIR`, `TEMP` and `TMP` (any casing) with a per-ask directory outside the monitored roots, and
+set `PYTHONPYCACHEPREFIX` to a fresh, empty per-ask directory there, so no cached bytecode replaces a workspace source.
+That guarantee does not cover isolated mode (`-I`), which ignores the prefix and reads the checkout's `__pycache__`
+(`-B` only stops writes). ag's read-only `python -I -B -m pytest` form therefore ignores the prefix. That behaviour
+predates this change and is unchanged here.
+Read-only cc scripts and modules run with the same environment and backstop (owner decision 2026-12-16). The cc gate
+runs a script only when it is a plain workspace source file: no link, hard link, directory or ZIP archive. It runs a
+read-only module only while that cache prefix is outside the workspace and empty. The owner decision of 2026-12-16
+grants read-only ag workspace scripts too. This change withholds that rule: agy matches the command text only and
+cannot validate the script target when the command runs (junction, symlink, hard link, `.py` directory or archive),
+and a script that only reads outside the workspace would leave the comparison clean. The narrower scope awaits owner
+confirmation or an execution-time validator.
+Wherever Python is granted, the interpreter flags `-B`, `-u`, `-I` and `-X utf8` (no other `-X` value) may precede
+the script or module. `-I` needs `-B`, because isolated mode ignores `PYTHONDONTWRITEBYTECODE`. `-I` with a workspace
+module is denied, because isolated mode drops the workspace from `sys.path` and an installed namesake would run.
+The owner decision of 2026-12-16 allows `-I`. This change withholds it from every read-only cc python form (script,
+pytest, Pyright and module) pending owner confirmation, because `-I` ignores the private cache prefix and could read
+stale checkout bytecode. Writable cc keeps `-I`.
+ag keeps its fixed `python -I -B -m pytest` and `python -I -B -m pyright` forms.
 
 Enforcement and known gaps by peer (details in the sections below):
 
@@ -44,7 +63,7 @@ Enforcement and known gaps by peer (details in the sections below):
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off | Read-only: no temp directory for pytest and no network for `gh` read. See [cx](#cx-codex). |
 | `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Whether plan mode honors the allow rules is unverified. |
 
-The writable rows `python <relative script>.py` and the scratch directory are
+The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
 
 On POSIX, PeerHub cannot prove a writable worker has exited (it can escape with `setsid`), so it keeps each
@@ -121,8 +140,8 @@ loads and written outside the workspace, under `python -I -S`, so checkout edits
 snapshot would land inside the workspace or an added directory (TEMP inside them), PeerHub refuses the launch. Without a
 known workspace there is no gate and no Bash grant. `python -m pytest` and `python -m pyright` are denied while the
 workspace holds a namesake (`pytest.py`, `pytest/`, `_pytest`, `pyright.py`, any module suffix, any case), since `-m`
-would run it; agy rules cannot see files, so ag grants `python -I -B -m pytest` and `python -I -B -m pyright` (Python `-I` / isolated mode keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables such as `PYTHONPATH` and `PYTHONDONTWRITEBYTECODE`, so `-B` is passed explicitly to prevent `__pycache__` writes) and also drops those check rules at launch when a namesake exists. Writable asks add `python -m <workspace package>` and
-`python <relative path>.py`: the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
+would run it; agy rules cannot see files, so ag grants `python -I -B -m pytest` and `python -I -B -m pyright` (Python `-I` / isolated mode keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables such as `PYTHONPATH` and `PYTHONDONTWRITEBYTECODE`, so `-B` is passed explicitly to prevent `__pycache__` writes) and also drops those check rules at launch when a namesake exists. Both modes add `python -m <workspace package>` and
+`python <relative path>.py` (read-only since 2026-12-16): the gate resolves the files Python would run (regular packages, `__main__.py`, no same-name
 extension or bytecode module, no link, junction or hard link, all inside the workspace), requires the package to still
 exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set
 (`python_grant.DEVICE_NAMES`, including COM0, LPT0 and superscript digits).
@@ -172,8 +191,9 @@ rule has only `*`, so at each prefix of an allowed option every next character t
 Bash quoting and escaping can rebuild an option from pieces the tree never sees (`"-p" x`, `-q"o"`), so a
 read-only pytest command with any `"`, `'`, backslash, `$` or backtick is denied outright; `-k` and `-m` therefore
 take bare-word expressions only.
-The exception extends (#676) to `python <relative path>.py` in writable cc and ag asks. The writable
-`python -m <top-level workspace package>[.sub]*` grant applies only to cc. The cc gate checks workspace packages
+The exception extends (#676) to `python <relative path>.py` in writable cc and ag asks and read-only cc asks
+(owner, 2026-12-16).
+The `python -m <top-level workspace package>[.sub]*` grant applies only to cc, in both modes. The cc gate checks workspace packages
 and module resolution on every call. Packages are directories at the workspace root with an `__init__.py`,
 an identifier name, and no link, stdlib or device name. Both grants exclude `python -c` and absolute, `..`,
 drive or device paths. The network, push and outside-write limits stay policy, not enforcement.
@@ -248,7 +268,8 @@ and `pol` are denied too. Git revision expressions such as `main..CON` are not c
 and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
 `-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
-`python -I -B -m pyright` and `python <relative>.py` (#676, #1080; `-I` keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables so a workspace namesake created at launch or during the turn is never imported, and `-B` prevents `__pycache__` writes). Script paths use letters, digits and `_` per segment and
+`python <relative>.py`, after the flags `-B`, `-u`, `-I` (with `-B`) and `-X utf8` (2026-12-16), and
+`python -I -B -m pyright` (#676, #1080; `-I` keeps the working directory off `sys.path` and ignores `PYTHON*` environment variables so a workspace namesake created at launch or during the turn is never imported, and `-B` prevents `__pycache__` writes). Script paths use letters, digits and `_` per segment and
 exclude device names. Script arguments are bare relative words. ag omits `python -m <workspace package>[.sub]*`
 because agy's launch-time regex rules cannot validate Python's module resolution at execution
 ([#1007](https://github.com/greatgc-flow/peerhub/issues/1007)). Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,

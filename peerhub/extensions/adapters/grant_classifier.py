@@ -391,9 +391,14 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
         return len(words) == 2
     if words[:1] == ["gh"]:
         return _gh_allowed(words[1:])
+    if (python := python_command(words)) is None:
+        return False
+    flags, check_words = python
+    # -I ignores PYTHONDONTWRITEBYTECODE, so it needs -B to keep __pycache__ out of the workspace (#1080).
+    if "-I" in flags and "-B" not in flags:
+        return False
     # #676: pytest is granted in both modes, with a closed option set when read-only (common to cc and ag); Pyright
     # when writable, and for cc read-only asks without its file-writing options. #1080: ag passes -I -B (isolated mode, no bytecode).
-    check_words = words[3:] if words[:3] == ["python", "-I", "-B"] else words[1:] if words[:1] == ["python"] else []
     if check_words[:2] == ["-m", "pytest"] and not writable:
         return _pytest_read_only_allowed(check_words[2:])
     if check_words[:2] == ["-m", "pyright"] and not writable:
@@ -401,16 +406,39 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
                 and all(_check_argument(word, windows) for word in check_words[2:]))
     if len(check_words) > 1 and check_words[0] == "-m" and check_words[1] in ("pytest", "pyright"):
         return all(_check_argument(word, windows) for word in check_words[2:])
-    if writable and words[:1] == ["python"] and len(words) > 1:
-        # #676: `python -m <workspace package>[.sub]*` and `python <relative script>.py`, never `-c` or another module.
-        if words[1] == "-m":
-            names = (words[2] if len(words) > 2 else "").split(".")
-            known = (names[0] in packages and all(_IDENTIFIER.fullmatch(name) for name in names)
-                     and not any(DEVICE.fullmatch(name) for name in names[1:]))
-            return known and all(_script_argument(word, windows) for word in words[3:])
-        if script_path(words[1]):
-            return all(_script_argument(word, windows) for word in words[2:])
+    # #676 (read-only too, owner 2026-12-16): `python -m <workspace package>[.sub]*` and `python <relative script>.py`,
+    # never `-c` or another module. -I drops the workspace from sys.path, so -m would run an installed namesake.
+    if check_words[:1] == ["-m"] and "-I" not in flags:
+        names = (check_words[1] if len(check_words) > 1 else "").split(".")
+        known = (names[0] in packages and all(_IDENTIFIER.fullmatch(name) for name in names)
+                 and not any(DEVICE.fullmatch(name) for name in names[1:]))
+        return known and all(_script_argument(word, windows) for word in check_words[2:])
+    if check_words and script_path(check_words[0]):
+        return all(_script_argument(word, windows) for word in check_words[1:])
     return False
+
+
+# #676 owner decision 2026-12-16: interpreter flags that change no grant, allowed before the script or module.
+_PYTHON_FLAGS = frozenset({"-B", "-u", "-I"})
+
+
+def python_command(words: list[str]) -> tuple[frozenset[str], list[str]] | None:
+    """For `python [-B|-u|-I|-X utf8]... REST`: the flags given (`-X` for `-X utf8`) and REST; None for another
+    command. Any other option, including another `-X` value, starts REST, where nothing grants it."""
+    if words[:1] != ["python"]:
+        return None
+    flags: set[str] = set()
+    i = 1
+    while i < len(words):
+        if words[i] in _PYTHON_FLAGS:
+            flags.add(words[i])
+            i += 1
+        elif words[i:i + 2] == ["-X", "utf8"]:
+            flags.add("-X")
+            i += 2
+        else:
+            break
+    return frozenset(flags), words[i:]
 
 
 # #786: report, cache and config options that write files, denied to read-only check runs; `-o` (ini override) and
@@ -505,8 +533,8 @@ def command_words(command: str, *, bash_only: bool = False) -> list[str] | None:
 
 def allows(command: str, *, writable: bool, packages: Collection[str] = (), read_only_checks: bool = False,
            bash_only: bool = False) -> bool:
-    """True when every runner reading of `command` is a granted command. `packages` are the workspace packages a
-    writable ask may run with `python -m`; `read_only_checks` also grants Pyright to read-only asks (cc).
+    """True when every runner reading of `command` is a granted command. `packages` are the workspace packages the
+    ask may run with `python -m`; `read_only_checks` also grants Pyright to read-only asks (cc).
 
     `bash_only` is the cc profile. cc's Bash tool always runs a POSIX shell, so the command is read only as POSIX sh,
     with the Windows device checks still on (Git Bash on Windows opens devices too), and cc's stricter shell rules

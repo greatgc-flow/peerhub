@@ -25,7 +25,7 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import (
-    CC_BASE_DENY, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
+    CC_BASE_DENY, CC_PYTHON_DENY, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
 )
 from tests.communication.helpers import READ_ONLY_HOST
 
@@ -124,14 +124,15 @@ def test_ag_writable_command_grant():
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" -g "tools/**"', r'rg -n "def ask\(" -g peerhub/ask.py',
     )
-    # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable
+    # #676: pytest and gh read are granted in both modes; pyright and relative scripts only when writable (ag cannot
+    # check a script's target at run time, 2026-12-16 review)
     commands += ("python -I -B -m pytest --version", 'python -I -B -m pytest "tests/x.py::test_a[b-c]" -q',
                  "python -I -B -m pytest -q -p no:cacheprovider tests/x.py",
                  "gh issue view 676", "gh issue list --state open --limit 5", "gh pr view 12 --comments",
                  "gh pr list -R owner/repo", "gh pr diff 12 --name-only", "gh pr checks 12", "gh run view 99 --log-failed",
                  "gh run list --json status", 'gh pr view 12 --json "title,state"')
     writable_only = ("python -I -B -m pyright peerhub", "python tools/probe.py", "python probe.py -q",
-                     "python tests/helpers/run_it.py arg")
+                     "python tests/helpers/run_it.py arg", "python -I -B -X utf8 tools/probe.py")
     for writable, mode, rule_count in ((True, "accept-edits", 7), (False, "plan", 5)):
         for argv in (ag.argv(None, None, "task", writable=writable), ag.stream_argv(None, None, writable=writable)):
             assert argv[argv.index("--mode") + 1] == mode
@@ -357,7 +358,7 @@ def test_cc_readonly_preapproves_only_the_enumerated_shell_grant_and_claims_no_c
     permissions = SPECS["cc"].launch_settings(writable=False)["permissions"]
     # #676: no allow rule at all; the PreToolUse gate's explicit allow is the only shell approval.
     assert permissions["allow"] == []
-    assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY]
+    assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY, *CC_PYTHON_DENY]
     note = argv[end + 1]
     assert "one plain command per call" in note
     assert "compound" not in note.lower() and "compound" not in CcSpec().brief_tools_for(writable=False).lower()
