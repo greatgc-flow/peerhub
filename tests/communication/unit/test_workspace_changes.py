@@ -752,12 +752,10 @@ def test_read_only_workspace_reports_git_object_payload(tmp_path: Path, monkeypa
 def test_read_only_workspace_ignores_commit_graph_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.extensions.ask import _check_read_only_terminal
 
-    root = tmp_path / "checkout"
-    root.mkdir()
-    common_dir = tmp_path / "main" / ".git"
-    git_dir = common_dir / "worktrees" / "checkout"
-    git_dir.mkdir(parents=True)
-    info = common_dir / "objects" / "info"
+    # A main checkout keeps its objects in scope; a linked worktree drops the shared objects (#1131).
+    root = tmp_path / "main"
+    git_dir = root / ".git"
+    info = git_dir / "objects" / "info"
     split = info / "commit-graphs"
     split.mkdir(parents=True)
     single = info / "commit-graph"
@@ -766,7 +764,7 @@ def test_read_only_workspace_ignores_commit_graph_refresh(tmp_path: Path, monkey
     old_layer.write_bytes(b"old layer")
     packs = info / "packs"
     packs.write_bytes(b"previous pack list")
-    tree = _read_only_fixture_tree(root, git_dir, common_dir, monkeypatch)
+    tree = _read_only_fixture_tree(root, git_dir, git_dir, monkeypatch)
     before = tree.baseline_snapshot()
     terminal = {"response": "reply", "reply_complete": True}
 
@@ -780,7 +778,7 @@ def test_read_only_workspace_ignores_commit_graph_refresh(tmp_path: Path, monkey
 
     packs.write_bytes(b"changed pack list")
     evidence = workspace_changes.changes(before, tree.snapshot())
-    assert evidence["files"] == [{"path": "../.git-common/objects/info/packs", "change": "modified"}]
+    assert evidence["files"] == [{"path": ".git/objects/info/packs", "change": "modified"}]
     result = _check_read_only_terminal(terminal, evidence)
     assert (result["reason"], result["response"]) == ("workspace_changed", None)
 
@@ -1076,6 +1074,41 @@ def test_read_only_workspace_ignores_sibling_git_bookkeeping(repo: Path, monkeyp
     after = tree.snapshot()
     _git(asked, "symbolic-ref", "HEAD", "refs/heads/new-sibling")
     assert workspace_changes.changed_paths(after, tree.snapshot())[".git/HEAD"] == "modified"
+
+
+def test_read_only_linked_worktree_ignores_other_lanes_git_activity(repo: Path) -> None:
+    # #1131: other lanes commit, fetch, repack, pack refs and refresh the main index during a linked lane's ask.
+    sibling, asked, other = (repo.parent / name for name in ("sibling", "asked", "other"))
+    _git(repo, "worktree", "add", "-qb", "sibling", str(sibling))
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    _git(repo, "init", "-q", str(other))
+    _git(other, "-c", "commit.gpgSign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+         "commit", "-q", "--allow-empty", "-m", "unrelated")
+    bundle = str(repo.parent / "other.bundle")
+    _git(other, "bundle", "create", "-q", bundle, "HEAD")
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None
+    before = tree.snapshot()
+
+    commit = ("-c", "commit.gpgSign=false", "commit", "-q", "-a", "-m")
+    (sibling / "kept.txt").write_text("sibling work\n", encoding="utf-8")
+    _git(sibling, *commit, "sibling commit")
+    _git(sibling, "-c", "fetch.unpackLimit=1", "fetch", "-q", "--no-tags", bundle, "HEAD:refs/remotes/other/main")
+    _git(sibling, "tag", "lane-tag")
+    _git(sibling, "pack-refs")
+    _git(sibling, "repack", "-q", "-a", "-d")
+    (repo / "edited.txt").write_text("main work\n", encoding="utf-8")
+    _git(repo, *commit, "main commit")
+    _git(repo, "update-index", "--refresh")
+    after = tree.snapshot()
+    assert not before["partial"] and not after["partial"]
+    assert workspace_changes.changed_paths(before, after) == {}
+
+    (asked / "kept.txt").write_text("asked work\n", encoding="utf-8")
+    _git(asked, *commit, "own commit")
+    (repo / ".git" / "hooks" / "pre-commit").write_text("exit 0\n", encoding="utf-8")
+    assert {"kept.txt", ".git/index", ".git/logs/HEAD", "../.git-common/refs/heads/asked",
+            "../.git-common/hooks/pre-commit"} <= workspace_changes.changed_paths(after, tree.snapshot()).keys()
 
 
 def test_read_only_workspace_tracks_symbolic_head_chain(repo: Path) -> None:

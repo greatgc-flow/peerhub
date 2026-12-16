@@ -776,7 +776,7 @@ def test_argv_builder_receives_derived_ids_and_prompt_file(tmp_path):
 def test_default_argv_passes_absolute_db_and_ask_flags(tmp_path):
     t = Task("a", "cx", "p", tmp_path, "cx.standard", True, 90.0)
     argv = batch.default_argv_builder(t, stream="S", request_id="R", db=str(tmp_path / "x.db"), query_file=tmp_path / "q.txt")
-    assert argv[:3] == [sys.executable, "-m", "peerhub"]
+    assert argv[:4] == [sys.executable, "-P", "-m", "peerhub"]  # #1131: the cwd stays off the worker's sys.path
     assert argv[argv.index("--db") + 1] == str(tmp_path / "x.db") and os.path.isabs(argv[argv.index("--db") + 1])
     assert argv.index("--db") < argv.index("ask")  # global option precedes the subcommand
     for flag, val in (("--stream", "S"), ("--request-id", "R"), ("--profile", "cx.standard"), ("--query-file", str(tmp_path / "q.txt")),
@@ -790,7 +790,7 @@ def test_worker_parser_accepts_hyphen_prefixed_profile():
 
     task = Task("a", "cx", "p", None, "-review", False, 30.0)
     argv = batch.default_argv_builder(task, stream="S", request_id="R", db="D:/x.db", query_file=Path("q"))
-    assert build_parser().parse_args(argv[3:]).profile == task.profile
+    assert build_parser().parse_args(argv[4:]).profile == task.profile
 
 
 def test_default_argv_omits_optional_flags():

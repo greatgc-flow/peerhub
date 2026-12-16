@@ -173,11 +173,17 @@ class DeadlineWitnesses(ExitStack):
         return self.handles[fence]
 
 
+# #1131: -P keeps the caller's cwd (a read-only workspace may hold a PeerHub checkout) off sys.path and -B writes no
+# bytecode; the first argument pins the import to the package root this process runs.
+_REAPER_PROGRAM = ("import sys; root = sys.argv.pop(1); sys.path[:0] = [] if root in sys.path else [root]; "
+                   "from peerhub.extensions.bridge_ledger import run_ask_reaper; run_ask_reaper()")
+
+
 def arm_ask_reaper(db_path: str, token: ClaimToken, delivery: str, invocation: int, process: dict[str, Any],
                    caller: dict[str, Any]) -> None:
     """Require the detached observer to verify the reserved tree before opening the launch gate."""
     identity = {key: caller.get(key) for key in ("v", "host", "ns", "ask_pid", "ask_created", "ask_identity")}
-    command = [sys.executable, "-c", "from peerhub.extensions.bridge_ledger import run_ask_reaper; run_ask_reaper()",
+    command = [sys.executable, "-P", "-B", "-c", _REAPER_PROGRAM, str(Path(__file__).resolve().parents[2]),
                str(Path(db_path).resolve()), token.workspace_generation, token.stream_id, token.peer_id,
                delivery, str(invocation), json.dumps(process), json.dumps(identity)]
     flags = (CREATE_BREAKAWAY_FROM_JOB | subprocess.DETACHED_PROCESS) if sys.platform == "win32" else 0

@@ -231,7 +231,7 @@ def test_batch_vote_argv_reaches_the_ask_with_ephemeral_enabled(monkeypatch, cap
         return target
 
     monkeypatch.setattr(ask_module, "build_ask_target", build)
-    assert main([*argv[3:], "--dry-run"]) == 0
+    assert main([*argv[4:], "--dry-run"]) == 0
     assert json.loads(capsys.readouterr().out)["store_exists"] is False
     [target] = targets
     assert "ephemeral" in target.execution_metadata()["launch_options"]

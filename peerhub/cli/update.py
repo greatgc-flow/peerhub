@@ -320,8 +320,9 @@ def _shell(*argv: str) -> str:
 
 
 def _python(*argv: str) -> str:
-    """Run the interpreter that runs this PeerHub (a pipx or uv tool venv has peerhub; a bare `python` may not)."""
-    return ("& " if os.name == "nt" else "") + _shell(sys.executable, *argv)
+    """Run the interpreter that runs this PeerHub (a pipx or uv tool venv has peerhub; a bare `python` may not).
+    `-P` keeps a `peerhub/` checkout in the current directory from shadowing the installed package (#1131)."""
+    return ("& " if os.name == "nt" else "") + _shell(sys.executable, "-P", *argv)
 
 
 def _caller_cwd(caller: dict[str, Any], host: str | None) -> str | None:
