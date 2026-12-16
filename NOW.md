@@ -2,11 +2,11 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md.
 
-Updated: 2026-12-16
+Updated: 2026-12-17
 
 ## State
 
-- Released [v0.47.1](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.1) on 2026-12-16 as a hotfix. codex-cli 0.178.0 wraps tool runs in a new `tool_call` item, and every cx ask that used a tool ended with its reply withheld (`reply_complete=false`) until #1153. The host runs 0.47.1.
+- Released [v0.47.2](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.2) on 2026-12-16: the ag `run_command` argument fix and agy sandbox bypass detection (#1147, #1164 #1168), ag settings limited to the permission actions agy 1.5.32 accepts (read-only policy 11, so rerun the `ag.read_only_tools` probe), and the #1154 upgrade gate and alerts. The host runs 0.47.2. v0.47.1 (same day) was the hotfix for codex-cli 0.178.0 `tool_call` items (#1153).
 - Merged since v0.47.0 (#1147-#1163): the cx `tool_call` fix (#1153) with the v0.47.1 cut (#1157); read-only baseline retry and lease budget (#1151 #1161); `claim_refused` records and claim holders in `diag running` (#1150); read-only cc `python -I -B` scripts (#1149); ag read-only binding from measured agy permission actions (#1163); and the #1154 prevention set: the `tools.event_shape_probe` upgrade gate (#1156), per-family drift and reply_complete spike alerts (#1158) and `unknown_event_types` (#1159). Docs: #1148 #1155 #1160.
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - W3 started 2026-12-15 22:00. The host venv upgrade gates and the NW live checklist are in the [release workflow](docs/release-workflow.md#2-tiers).
