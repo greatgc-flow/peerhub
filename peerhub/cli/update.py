@@ -449,7 +449,7 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
     restore = f"{restore}; if ($?) {{ {health} }}" if os.name == "nt" else f"{restore} && {health}"
     return [
         dict(step="Copy the selected store. Continue after the copy succeeds.",
-             command=_python([sys.executable, "-I", "-c", backup, db_path, backup_path]),  # stdlib only
+             command=_python([sys.executable, "-I", "-S", "-B", "-c", backup, db_path, backup_path]),  # stdlib only
              restore=dict(step="To restore, stop all clients first.", command=restore)),
         dict(step="Upgrade PeerHub with the installer you originally used. Choose one."
                   + (" On Windows, retry the upgrade after closing blockers from this installation." if os.name == "nt" else ""),

@@ -768,6 +768,13 @@ def test_read_only_workspace_ignores_freshened_loose_object(tmp_path: Path, monk
     freshened = workspace_changes.changed_paths(before, tree.snapshot())
     # Without a digest, a stat change still counts.
     assert freshened == ({".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"} if skipped else {})
+    if skipped:  # a size-only change with the baseline mtime restored still counts
+        os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+        assert workspace_changes.changed_paths(before, tree.snapshot()) == {}
+        existing.write_bytes(data + b"\0")
+        os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+        assert workspace_changes.changed_paths(before, tree.snapshot()) == {
+            ".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"}
     existing.write_bytes(b"different bytes")
     assert workspace_changes.changed_paths(before, tree.snapshot()) == {
         ".git/objects/" + oid[:2] + "/" + oid[2:]: "modified"}

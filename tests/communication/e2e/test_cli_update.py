@@ -17,7 +17,7 @@ import pytest
 
 from peerhub import _console
 from peerhub.cli.app import main
-from peerhub.core.helper_python import MAIN_MODULE_CODE, PACKAGE_DIR, helper_python
+from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python
 from peerhub.core.models import Peer
 from peerhub.core.store import CoreStore, StoreReplacedError
 from peerhub.core.workspace import Workspace
@@ -462,7 +462,7 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
     assert main(["--db", str(db), "update", "--plan", "--json"]) == 0
     backup = json.loads(capsys.readouterr().out)["commands"][0]
     separator = "; if ($?) { " if os.name == "nt" else " && "
-    restore, delimiter, _ = backup["restore"]["command"].partition(separator)
+    restore, delimiter, health = backup["restore"]["command"].partition(separator)
     assert delimiter and restore.startswith(update._python(helper_python("")).split(" -c ", 1)[0] + " -c ")
 
     result = _run_printed_python(backup["command"])
@@ -484,6 +484,8 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
         store.get_peer(original.peer_id)
     assert CoreStore(db, readonly=True).get_peer(original.peer_id) == original
     assert snapshot.read_bytes() == backup_bytes
+    checked = _run_printed_python(health.removesuffix(" }"))  # #1131: the bound health check starts and reads the store
+    assert checked.stdout and "Traceback" not in checked.stderr, checked.stderr
 
 
 def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
@@ -534,7 +536,8 @@ def test_store_backup_and_bound_helpers_ignore_namesakes(tmp_path, monkeypatch):
 
     # A source checkout as the launching package: its root holds a stdlib namesake but never joins sys.path.
     bound = helper_python("import peerhub, sqlite3; print(peerhub.BOUND, sqlite3.__name__)")
-    bound[bound.index(PACKAGE_DIR)] = str(src / "peerhub")
+    dirs = bound.index("-c") + 2
+    bound[dirs] = json.dumps([str(src / "peerhub"), *json.loads(bytes.fromhex(bound[dirs]))[1:]]).encode().hex()
     done = subprocess.run(bound, capture_output=True, text=True, timeout=60)
     assert done.stdout.split() == ["True", "sqlite3"], done.stderr
     assert not marker.exists() and not (src / "peerhub" / "__pycache__").exists()
@@ -542,6 +545,31 @@ def test_store_backup_and_bound_helpers_ignore_namesakes(tmp_path, monkeypatch):
     worker = [*helper_python(MAIN_MODULE_CODE), "--db", str(db), "ask", "cx"]
     assert update._python_runs_peerhub(worker, tmp_path)
     assert update._process_command("python", worker) == "peerhub ask"
+
+
+def test_bound_helper_runs_no_startup_hooks(tmp_path, monkeypatch):
+    # #1131: a .pth in a trusted dependency dir that exposes a checkout's sitecustomize.py, and a usercustomize.py
+    # under PYTHONUSERBASE, never run; the helper still imports peerhub and its dependencies.
+    import sysconfig
+
+    marker, checkout, deps, userbase = (tmp_path / name for name in ("imported", "checkout", "deps", "userbase"))
+    hook = f"open({str(marker)!r}, 'a').close()\n"
+    checkout.mkdir()
+    deps.mkdir()
+    (checkout / "sitecustomize.py").write_text(hook, encoding="utf-8")
+    (deps / "editable.pth").write_text(f"{checkout}\n", encoding="utf-8")
+    user_site = Path(sysconfig.get_path("purelib", f"{os.name}_user", vars={"userbase": str(userbase)}))
+    user_site.mkdir(parents=True)
+    (user_site / "usercustomize.py").write_text(hook, encoding="utf-8")
+    monkeypatch.setenv("PYTHONUSERBASE", str(userbase))
+    monkeypatch.syspath_prepend(str(deps))
+    real = sysconfig.get_paths()
+    monkeypatch.setattr(sysconfig, "get_paths", lambda: {**real, "purelib": str(deps)})
+    argv = helper_python("import peerhub, psutil, pydantic, sys; print(sys.flags.no_site)")
+    assert str(deps) in json.loads(bytes.fromhex(argv[argv.index("-c") + 2]))  # the child gets the trusted dir
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
+    assert not marker.exists()
 
 
 def test_plan_ends_with_the_permission_self_check_and_the_lessons_catch_up():
