@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, S
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
-from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
+from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
@@ -68,6 +68,25 @@ class _AgContinuation:
     settings_path: Path
     deadline: float
     scratch: AskScratch | None
+
+
+def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str | None,
+                        baseline: frozenset[str] | None, san: Sanitizer, *, truncated: bool = False) -> dict[str, Any]:
+    """`ag_bypass_check` and, when agy recorded a BypassSandbox run, `ag_sandbox_bypass` (#1147). Never raises.
+    A truncated capture gives no run_command count, so its check is unverified."""
+    try:
+        check = ag_bypass.check(conversation_id or "", version,
+                                stream_run_commands=ag.run_command_steps(stdout, truncated=truncated), baseline=baseline)
+        bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
+                    for item in check.get("bypassed", [])]
+    except Exception:  # evidence must never fail the ask
+        check, bypassed = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
+                           "agy_version": version}, []
+    evidence: dict[str, Any] = {"ag_bypass_check": dict(check, bypassed=bypassed) if bypassed else check}
+    if bypassed:
+        evidence["ag_sandbox_bypass"] = list(dict.fromkeys(item["command"] or "command text unavailable"
+                                                           for item in bypassed))
+    return evidence
 
 
 class CliRuntimeTarget:
@@ -555,6 +574,13 @@ class CliRuntimeTarget:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
         if continuation is not None:
             requested_vendor_session = continuation.session_id
+        # #1147: under --sandbox, read agy's own record of BypassSandbox runs after the turn. A resumed conversation's
+        # earlier calls are read first so that only this turn's calls count.
+        bypass_check = is_ag and stream and bool(self._launch_options & ag_bypass.SANDBOX_OPTIONS)
+        agy_version = decision.version if decision is not None else None
+        bypass_baseline: frozenset[str] | None = frozenset()
+        if bypass_check and requested_vendor_session is not None:
+            bypass_baseline = ag_bypass.call_ids(requested_vendor_session, agy_version)
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
@@ -1044,6 +1070,9 @@ class CliRuntimeTarget:
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
+        if bypass_check:
+            payload.update(_ag_bypass_evidence(res.stdout, vendor_session_id, agy_version, bypass_baseline, san,
+                                               truncated=bool(res.stdout_truncated or parser.truncated)))
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
                 and workspace_clean
                 and (self.workspace_activity is None or res.tree_exited)
@@ -1060,6 +1089,12 @@ class CliRuntimeTarget:
                             first_detail = payload.get("ag_command_denial")
                             if first_detail and (first_detail != ag.COMMAND_DENIAL_UNKNOWN or "ag_command_denial" not in answer):
                                 answer["ag_command_denial"] = first_detail
+                            # #1147: a bypass in either turn counts; an unverified check in either turn wins.
+                            if (check := ag_bypass.merge(payload.get("ag_bypass_check"), answer.get("ag_bypass_check"))) is not None:
+                                answer["ag_bypass_check"] = check
+                            if bypassed := list(dict.fromkeys([*payload.get("ag_sandbox_bypass", []),
+                                                               *answer.get("ag_sandbox_bypass", [])])):
+                                answer["ag_sandbox_bypass"] = bypassed
                             # It is unverified whether resumed ag counters are cumulative.
                             answer.pop("usage", None)
                             answer["provider_telemetry"] = unknown_usage("denial_continuation")

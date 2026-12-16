@@ -2,9 +2,10 @@ usage: peerhub diag permissions [-h] [--json]
 
 Static check of the tool rules each peer CLI reads: agy command rules that can chain a second
 command or read any path, a writable Codex sandbox with network, broad Claude allow rules that
-write or publish, and whether this workspace is under agy trustedWorkspaces. Never runs a provider
-or edits a file. Exit: 0 OK, 4 WARN (permission findings). See `peerhub explain cc-allow-rules`
-and `peerhub explain ag-recipe` for per-ask grants.
+write or publish, and whether this workspace is under agy trustedWorkspaces. It also states
+whether the after-ask agy BypassSandbox check reads a measured agy version (cached --version
+only). Never runs a provider or edits a file. Exit: 0 OK, 4 WARN (permission findings). See
+`peerhub explain cc-allow-rules` and `peerhub explain ag-recipe` for per-ask grants.
 
 options:
   -h, --help  show this help message and exit

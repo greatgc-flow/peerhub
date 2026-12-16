@@ -70,6 +70,13 @@ class ResultStatusEntry:
 
 
 RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
+    "ag_sandbox_bypass": ResultStatusEntry(
+        status="ag_sandbox_bypass",
+        exit_code=1,
+        guidance_code="ag_sandbox_bypass",
+        meaning="A read-only ag ask ran a command outside agy's sandbox (BypassSandbox); the reply is withheld.",
+        safe_action="Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace, use workspace_changes for the workspace, then rerun in a new stream.",
+    ),
     "abandoned": ResultStatusEntry("abandoned", 1, "abandoned", "An operator closed a STARTED ask with a recorded cause.",
                                    "Review the closure and workspace evidence before continuing."),
     "cancelled": ResultStatusEntry("cancelled", 1, "abandoned (operator closure)", "The queued prompt was cancelled before invocation.",
@@ -491,6 +498,24 @@ REGISTRY: dict[str, GuidanceEntry] = {
         exits=[
             {"code": 1, "context": "Empty response with denied tool action(s) (denied_empty result status)."}
         ],
+    ),
+    "ag_sandbox_bypass": GuidanceEntry(
+        code="ag_sandbox_bypass",
+        meaning="agy ran a granted command outside its sandbox (BypassSandbox) during a read-only ask; the reply is withheld.",
+        why=("Under --sandbox (ag.sandbox_read_only, ag.sandbox_writable) an agy model can set the run_command argument "
+             "BypassSandbox, and agy runs that granted command outside the sandbox without approval, with the caller's "
+             "environment and network. PeerHub reads agy's own conversation record after the ask and names each such "
+             "command in ag_sandbox_bypass (redacted, up to 200 characters). It detects after the fact and does not block. "
+             "A writable ask keeps its reply and reports the same evidence. ag_bypass_check states whether the check "
+             "could read agy's record; unverified never withholds a reply."),
+        recover=[{
+            "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],
+            "purpose": "Rerun the question on a new stream after checking what the named commands could have touched outside the workspace",
+            "prereqs": "Inspect ag_sandbox_bypass; for the workspace itself, use workspace_changes from this ask.",
+        }],
+        avoid="Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.",
+        docs="docs/permissions.md#ag-sandbox-bypass-gap",
+        exits=[{"code": 1, "context": "Read-only ag reply withheld after a BypassSandbox run (ag_sandbox_bypass result status)."}],
     ),
     "ask_idempotency_conflict": GuidanceEntry(
         code="ask_idempotency_conflict",

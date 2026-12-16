@@ -112,6 +112,8 @@ def test_ag_settings_emit_only_measured_agy_actions(monkeypatch, writable, scrat
         assert any(rule.startswith("write_file(regex:") for rule in permissions["allow"])
     for rule in [*permissions["allow"], *added_denies]:
         assert rule.partition("(")[0] in ag.AGY_PERMISSION_ACTIONS, rule
+    # Pinned literally so a name added to the constant alone fails here (measured on agy 1.5.32).
+    assert ag.AGY_PERMISSION_ACTIONS == {"command", "read_file", "write_file", "read_url"}
 
 
 @pytest.mark.parametrize("web", [False, True])

@@ -204,7 +204,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
-                  "empty_response", "task_effects", "denied_actions", "ag_command_denial", "env_scrubbed", "partial_response", "usage",
+                  "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
+                  "env_scrubbed", "partial_response", "usage",
                   "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
@@ -758,13 +759,18 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
 _READ_ONLY_WORKSPACE_ERRORS = {
     "workspace_changed": "The workspace changed during a read-only ask.",
     "workspace_check_unavailable": "PeerHub could not verify the workspace after a read-only ask.",
+    # #1147: agy ran a granted command outside its sandbox; its effects outside the workspace are unverified.
+    "ag_sandbox_bypass": "agy ran a command outside its sandbox (BypassSandbox) during a read-only ask.",
 }
 
 
 def _check_read_only_terminal(terminal: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
     result = dict(terminal, workspace_changes=evidence)
+    bypassed = terminal.get("ag_sandbox_bypass")
     if evidence.get("count", 0) > 0 or evidence.get("head_changed"):
         reason = "workspace_changed"
+    elif isinstance(bypassed, list) and bypassed:
+        reason = "ag_sandbox_bypass"
     elif evidence["status"] == "observed" and not evidence.get("partial"):
         return result
     else:
@@ -776,6 +782,8 @@ def _check_read_only_terminal(terminal: dict[str, Any], evidence: dict[str, Any]
             paths.append("HEAD")
         if paths:
             message += " Changed paths include " + ", ".join(paths) + "."
+    elif reason == "ag_sandbox_bypass":
+        message += " Commands: " + "; ".join(clean_text(str(command)) for command in cast(list[object], bypassed)) + "."
     result.pop("partial_response", None)
     return dict(result, reason=reason, error={"code": reason, "message": message}, response=None, reply_complete=False)
 

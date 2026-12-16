@@ -9,6 +9,7 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 | Status | Exit Code | Guidance Code | Meaning | Safe Action |
 |---|---|---|---|---|
 | `abandoned` | 1 | `abandoned` | An operator closed a STARTED ask with a recorded cause. | Review the closure and workspace evidence before continuing. |
+| `ag_sandbox_bypass` | 1 | `ag_sandbox_bypass` | A read-only ag ask ran a command outside agy's sandbox (BypassSandbox); the reply is withheld. | Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace, use workspace_changes for the workspace, then rerun in a new stream. |
 | `blocked_uncertain` | 1 | `ask_blocked_uncertain` | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | Run `peerhub diag health --stream STREAM_ID` for the scoped preview of a stranded STARTED ask. |
 | `cancelled` | 1 | `abandoned (operator closure)` | The queued prompt was cancelled before invocation. | Review the queue decision recorded against the abandoned ask. |
 | `delivered` | 0 | (none) | Request executed successfully and terminal response was committed to the stream. | None required. Continue subsequent turns on the same stream to reuse the active session. |
@@ -42,6 +43,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 |---|---|---|---|---|
 | `abandoned` | 1 | An operator closed the stranded ask and recorded the queue decision. | `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID` (Read the workspace evidence, queued prompts and any recorded closure) | Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. Closure never authorizes a retry of the abandoned delivery. |
 | `account_invalid` | 1 | Account binding or launch validation failed before provider execution. | `peerhub account show --peer PEER_ID --show-root` (Inspect the binding and correct the reported validation problem) | Do not overwrite or reuse a binding for another login; bind a new peer and root. |
+| `ag_sandbox_bypass` | 1 | agy ran a granted command outside its sandbox (BypassSandbox) during a read-only ask; the reply is withheld. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID` (Rerun the question on a new stream after checking what the named commands could have touched outside the workspace) | Do not treat the withheld reply as a sandboxed answer, and do not resume this stream. |
 | `ancestry_unbounded` | 0 | A queued follow-up holds: more than 64 turns separate its anchor from the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `ask_blocked_uncertain` | 1 | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | `peerhub diag health --stream STREAM_ID` (Inspect the blocked stream and review uncommitted evidence) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. For the stranded STARTED ask, review the closure preview before deciding how to continue. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more). |
 | `ask_cas_conflict` | 3 | A compare-and-swap revision check failed. | `peerhub diag health --stream STREAM_ID` (Inspect current stream state before retrying the original request) | Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first. |
@@ -123,6 +125,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub account show --peer PEER_ID --show-root`: Inspect the binding and correct the reported validation problem (Prerequisites: Use the intended peer and selected store.)
 - **Avoid**: Do not overwrite or reuse a binding for another login; bind a new peer and root.
 - **Documentation**: [docs/accounts.md](accounts.md)
+
+#### `ag_sandbox_bypass`
+
+- **Exit Code**: 1
+- **Meaning**: agy ran a granted command outside its sandbox (BypassSandbox) during a read-only ask; the reply is withheld.
+- **Why**: Under --sandbox (ag.sandbox_read_only, ag.sandbox_writable) an agy model can set the run_command argument BypassSandbox, and agy runs that granted command outside the sandbox without approval, with the caller's environment and network. PeerHub reads agy's own conversation record after the ask and names each such command in ag_sandbox_bypass (redacted, up to 200 characters). It detects after the fact and does not block. A writable ask keeps its reply and reports the same evidence. ag_bypass_check states whether the check could read agy's record; unverified never withholds a reply.
+- **Safe Recovery Actions**:
+  1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID`: Rerun the question on a new stream after checking what the named commands could have touched outside the workspace (Prerequisites: Inspect ag_sandbox_bypass; for the workspace itself, use workspace_changes from this ask.)
+- **Avoid**: Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.
+- **Documentation**: [docs/permissions.md#ag-sandbox-bypass-gap](permissions.md#ag-sandbox-bypass-gap)
 
 #### `ancestry_unbounded`
 

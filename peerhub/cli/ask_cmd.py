@@ -360,6 +360,36 @@ def _prespawn_reason(result: dict[str, Any], detail_error: str | None = None,
     return one_line_cause(raw) or None
 
 
+def _bypass_text(result: dict[str, Any]) -> str | None:
+    """The commands agy ran outside its sandbox (#1147), joined for one output line."""
+    from peerhub.core.text import clean_text
+
+    commands = result.get("ag_sandbox_bypass")
+    if not isinstance(commands, list) or not commands:
+        return None
+    return "; ".join(clean_text(str(command)) for command in cast("list[object]", commands))
+
+
+def _bypass_check_status(result: dict[str, Any]) -> str | None:
+    check = result.get("ag_bypass_check")
+    status = cast("dict[str, object]", check).get("status") if isinstance(check, dict) else None
+    return status if isinstance(status, str) else None
+
+
+def _bypass_notices(result: dict[str, Any]) -> list[str]:
+    """Text-mode lines that keep the #1147 detection state visible: the bypassed commands and an unverified check."""
+    from peerhub.core.text import clean_text
+
+    lines: list[str] = []
+    if bypass := _bypass_text(result):
+        lines.append(f"ag sandbox bypass: {bypass}")
+    check = result.get("ag_bypass_check")
+    if _bypass_check_status(result) == "unverified":
+        reason = cast("dict[str, object]", check).get("reason")
+        lines.append("ag bypass check: unverified" + (f" ({clean_text(reason)})" if isinstance(reason, str) else ""))
+    return lines
+
+
 def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: dict[str, Any],
                       rc: int, hint: str | None = None, *, reply_chars: int = 0,
                       metrics: dict[str, Any] | None = None,
@@ -402,6 +432,10 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" cc_local_settings={value(rules)}"
         if (denial := result.get("ag_command_denial")) is not None:
             detail += f" ag_command_denial={value(denial)}"
+        if bypass := _bypass_text(result):
+            detail += f" ag_sandbox_bypass={value(bypass)}"
+        if (check := _bypass_check_status(result)) is not None:
+            detail += f" ag_bypass_check={value(check)}"
         if prespawn_reason is not None:
             detail += f" reason={value(prespawn_reason)}"
         if timing is not None:
@@ -424,6 +458,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None, "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
+              "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
               "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
@@ -917,6 +952,9 @@ def run_ask(args: argparse.Namespace) -> int:
     if advice and is_success and isinstance(denied, list) and denied:
         from peerhub.core.text import clean_text
         print(f"denied: {', '.join(clean_text(str(action)) for action in cast(list[object], denied))}", file=sys.stderr)
+    if advice and not summary:
+        for line in _bypass_notices(result):
+            print(line, file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = action_hint or (render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}")

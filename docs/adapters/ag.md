@@ -152,6 +152,19 @@ and checks the raw command against the grant used for the ask. A command that
 matches the grant is reported as `user deny rule or unknown`. The argv
 transport and streams without matching permission evidence report that the
 command text is unavailable.
+
+Under `--sandbox` (`ag.sandbox_read_only`, `ag.sandbox_writable`) agy lets the model rerun a granted command outside
+the sandbox with `BypassSandbox`, and the stream does not show it (#1147). After each such stream ask that reaches a
+terminal reply, PeerHub reads agy's own conversation record
+(`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
+`ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
+`ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32) are
+read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
+differs from the stream's is `unverified`: the ask delivers its reply and reports the state. A timed-out or failed ask
+gets no check. `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
+and the conversations directory is present; they never say the schema is verified. Details:
+[ag sandbox bypass](../permissions.md#ag-sandbox-bypass-gap).
+
 **COMMANDS** in a worker brief lists the exact commands the task authorizes.
 PeerHub never passes `--dangerously-skip-permissions` (#195). Use direct asks for writable
 `ag` work so every turn can carry `--writable` and `--expect-paths`. Batch

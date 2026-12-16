@@ -159,7 +159,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
         description=(
             "Static check of the tool rules each peer CLI reads: agy command rules that can chain a second command or "
             "read any path, a writable Codex sandbox with network, broad Claude allow rules that write or publish, and "
-            "whether this workspace is under agy trustedWorkspaces. Never runs a provider or edits a file. "
+            "whether this workspace is under agy trustedWorkspaces. It also states whether the after-ask agy "
+            "BypassSandbox check reads a measured agy version (cached --version only). Never runs a provider or edits a file. "
             "Exit: 0 OK, 4 WARN (permission findings). "
             "See `peerhub explain cc-allow-rules` and `peerhub explain ag-recipe` for per-ask grants."
         ),
@@ -387,6 +388,23 @@ def _brief_json(fields: dict[str, Any], limit: int) -> str:
     return output
 
 
+def _sandbox_bypass_check_state(peer: str) -> dict[str, Any] | None:
+    """The after-ask sandbox-bypass check state from the cached CLI version only: no probe, no provider (#1147)."""
+    from peerhub.extensions.adapters.common import read_cached_cli_version
+    from peerhub.extensions.adapters.registry import SPECS
+    from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
+
+    spec = SPECS.get(peer)
+    if spec is None:
+        return None
+    try:
+        command = real_command(peer, resolve_sys_dir())
+        cached = read_cached_cli_version(command, launch_env(peer)) if command else None
+    except Exception:  # an unreadable cache is an unknown version, never a diag failure
+        cached = None
+    return spec.sandbox_bypass_check_state(cached.version if cached is not None and cached.failure is None else None)
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     brief_json = args.brief and args.json
     brief_text = args.brief and not args.json
@@ -586,6 +604,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.action == "permissions":  # static: reads the CLIs' settings files, no store, no provider
         from peerhub.extensions.diag_permissions import format_permissions, permissions_report
         rep = permissions_report()
+        for peer in rep["peers"]:
+            if (state := _sandbox_bypass_check_state(str(peer["peer"]))) is not None:
+                peer["sandbox_bypass_check"] = state  # #1147: a fact; it never changes the status or exit code
         print(json.dumps(rep, separators=(",", ":"), ensure_ascii=True) if args.json else format_permissions(rep))
         return 0 if rep["status"] == "OK" else 4
     if args.action == "readiness":
