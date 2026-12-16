@@ -142,6 +142,9 @@ class CliRuntimeTarget:
         self.read_only_workspace_paths: tuple[Path, ...] = ()
         self.workspace_tree_exited: bool | None = None
         self.workspace_root_exited = True
+        # #676: the live grant probe (tools/grant_conformance_probe) reads each turn's raw provider result and per-ask
+        # scratch here; best-effort, after the turn's finalization.
+        self.on_provider_result: Callable[[ProcessResult, Path | None], None] | None = None
         self._account = account
         self._parent_env = dict(os.environ)
         self._env_extra = dict(env_extra or {})
@@ -821,6 +824,11 @@ class CliRuntimeTarget:
             finished = True
             if capture is not None:
                 capture.finish(parser.parse_session_id())
+            if self.on_provider_result is not None:  # after finalization, before the per-ask scratch is removed
+                try:
+                    self.on_provider_result(res, scratch.path if scratch is not None else None)
+                except Exception:  # best-effort observer: it never changes the ask
+                    self._note("provider_result_observer_failed")
         finally:
             try:
                 proc.cancel_launch()
