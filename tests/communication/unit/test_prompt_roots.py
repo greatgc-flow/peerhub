@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from peerhub._model_config import BATCH_TIMEOUT_ENV, batch_timeout_scope, encode_batch_timeouts, resolve_ask_timeouts
-from peerhub.cli import ask_cmd
+from peerhub.cli import ask_cmd, prompt_roots
 from peerhub.cli.app import main
 from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
 
@@ -44,8 +46,9 @@ def test_scanner_keeps_spelling_and_root_syntax(text: str, roots: list[str], exp
     assert outside_root_paths(text, roots) == expected
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows UNC root spelling")
-def test_windows_unc_root_covers_only_its_own_share() -> None:
+def test_windows_unc_root_does_not_cover_another_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows host rules on any host: no filesystem or network access is needed for a UNC root
+    monkeypatch.setattr(prompt_roots, "os", SimpleNamespace(name="nt", path=ntpath, getcwd=lambda: "C:\\cwd"))
     assert outside_root_paths("Read `//server/other/report.md`", host_roots(["//server/share/.."])) == [
         "//server/other/report.md"]
 
