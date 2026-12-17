@@ -351,14 +351,135 @@ def test_claim_refused_observation_failure_keeps_claim_held_error(tmp_path, monk
 
     db, _claims, _token, runtime = _held_store(tmp_path)
 
-    def broken(self, obs):
+    def broken(conn, obs, **_):
         raise OSError("observation store down")
 
-    monkeypatch.setattr(ObservationStore, "persist", broken)
+    monkeypatch.setattr(ObservationStore, "append", staticmethod(broken))
     with pytest.raises(ClaimHeldError) as held:
         ask(db, "worker", "Again", stream_id="held-lane", request_id="two", runtime=runtime)
     assert held.value.owner_id == "live-wrapper"
     assert _claim_refused(db) == []
+
+
+def test_claim_refused_record_has_a_short_busy_budget(tmp_path, monkeypatch):  # R-claim-refused-observation
+    """A writer holding the store lock delays the refusal by at most the short busy budget; the record is skipped."""
+    import sqlite3
+    import time
+    from contextlib import closing
+    from peerhub.extensions import ask as ask_module
+    from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
+
+    from peerhub.extensions.observation import ObservationStore
+
+    db, claims, token, runtime = _held_store(tmp_path)
+    acquire, append = ClaimStore.acquire, ObservationStore.append
+    locked: list[float] = []
+    appended_while_locked: list[bool] = []
+    with closing(sqlite3.connect(db, isolation_level=None)) as locker:
+        def acquire_then_lock(self, *args, **kwargs):
+            try:
+                return acquire(self, *args, **kwargs)
+            except ClaimHeldError:
+                if not locked:
+                    locker.execute("BEGIN IMMEDIATE")  # another writer takes the lock right as the refusal is recorded
+                    locked.append(time.monotonic())
+                raise
+
+        def spy(conn, obs, **kwargs):
+            appended_while_locked.append(locker.in_transaction)
+            return append(conn, obs, **kwargs)
+
+        monkeypatch.setattr(ClaimStore, "acquire", acquire_then_lock)
+        monkeypatch.setattr(ObservationStore, "append", staticmethod(spy))
+        with pytest.raises(ClaimHeldError):
+            ask(db, "worker", "Again", stream_id="held-lane", request_id="two", runtime=runtime)
+        elapsed = time.monotonic() - locked[0]
+        assert appended_while_locked == []  # the busy store refused the write transaction before any append
+        locker.execute("ROLLBACK")
+        # each lock wait (snapshot, schema, WAL, write tx) is capped; never the 30 s shared busy timeout
+        assert elapsed < 4 * ask_module.CLAIM_REFUSED_BUSY_SECONDS + 1.0
+        assert _claim_refused(db) == []  # best effort: the busy record is skipped, not queued
+        with pytest.raises(ClaimHeldError):  # the lock is gone: the next refusal records (the skip is not permanent)
+            ask(db, "worker", "Again", stream_id="held-lane", request_id="three", runtime=runtime)
+    assert appended_while_locked == [False]
+    (_, _, _, payload), = _claim_refused(db)
+    assert (payload["branch"], payload["request_id"]) == ("claim_held", "three")
+    with claims.snapshot() as conn:
+        row = ClaimStore.read_claim(conn, "worker", "held-lane")
+    assert (row["owner_id"], row["generation"]) == ("live-wrapper", token.generation)
+
+
+def test_downstream_initial_refusal_records_its_own_branch(tmp_path):  # R-claim-refused-observation
+    from peerhub.core.models import Stream
+    from peerhub.core.store import CoreStore
+    from peerhub.core.workspace import Workspace
+    from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "one"), ("terminal", {"response": "reply"}))
+    ask(db, "worker", "Question", stream_id="old-lane", request_id="one", runtime=runtime)
+    CoreStore(db).create_stream(Stream(stream_id="child-lane", members=["user", "worker"]))
+    claims = ClaimStore(db, Workspace(db.parent).generation)
+    claims.acquire("worker", "child-lane", "child-ask", 60, caller={"downstream_initial_from": "old-lane"})
+    for request in ("two", "three"):
+        with pytest.raises(ClaimHeldError, match="downstream ask") as refused:
+            ask(db, "worker", "Again", stream_id="old-lane", request_id=request, runtime=runtime)
+        assert refused.value.owner_id is None
+    (_, _, _, payload), = _claim_refused(db)
+    assert (payload["branch"], payload["owner_id"], payload["stream_id"]) == ("downstream_initial", None, "old-lane")
+
+
+@pytest.mark.parametrize("change", ["branch", "stream", "generation_unknown"])
+def test_claim_refused_dedup_key_keeps_distinct_refusals(tmp_path, monkeypatch, change):  # R-claim-refused-observation
+    from peerhub.extensions.ask import record_claim_refused
+    from peerhub.extensions.bridge_claims import ClaimHeldError
+
+    db, claims, token, _ = _held_store(tmp_path)
+    exc = ClaimHeldError("held", owner_id="live-wrapper")
+    record_claim_refused(db, claims, "worker", "held-lane", "a", exc)
+    record_claim_refused(db, claims, "worker", "held-lane", "b", exc)  # identical key: coalesced
+    assert [p["request_id"] for *_, p in _claim_refused(db)] == ["a"]
+    sid, branch = "held-lane", "claim_held"
+    if change == "branch":
+        branch = "blocked_uncertain"
+    elif change == "stream":
+        sid = "other-lane"
+    else:
+        def unreadable():
+            raise OSError("snapshot unavailable")
+
+        monkeypatch.setattr(claims, "snapshot", unreadable)
+    record_claim_refused(db, claims, "worker", sid, "c", exc, branch=branch)
+    first, second = (p for *_, p in _claim_refused(db))
+    assert (first["claim_generation"], second["request_id"], second["stream_id"], second["branch"]) == (
+        token.generation, "c", sid, branch)
+    if change == "generation_unknown":
+        assert second["claim_generation"] is None
+
+
+def test_repeated_claim_refusals_coalesce_within_the_window(tmp_path, monkeypatch):  # R-claim-refused-observation
+    import sqlite3
+    from contextlib import closing
+    from peerhub.extensions import ask as ask_module
+    from peerhub.extensions.bridge_claims import ClaimHeldError
+
+    db, claims, token, runtime = _held_store(tmp_path)
+    for request in ("two", "three", "four"):  # a retry loop against one holder adds one row
+        with pytest.raises(ClaimHeldError):
+            ask(db, "worker", "Again", stream_id="held-lane", request_id=request, runtime=runtime)
+    (_, _, _, first), = _claim_refused(db)
+    assert (first["request_id"], first["branch"], first["claim_generation"]) == ("two", "claim_held", token.generation)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE bridge_claims SET expires_at=0")  # the holder's lease ends; another wrapper takes over
+    successor = claims.acquire("worker", "held-lane", "next-wrapper", 60)
+    with pytest.raises(ClaimHeldError):
+        ask(db, "worker", "Again", stream_id="held-lane", request_id="five", runtime=runtime)
+    assert [(p["owner_id"], p["claim_generation"]) for *_, p in _claim_refused(db)] == [
+        ("live-wrapper", token.generation), ("next-wrapper", successor.generation)]
+    monkeypatch.setattr(ask_module, "CLAIM_REFUSED_DEDUP_SECONDS", 0.0)  # the window lapsed: the same holder records again
+    with pytest.raises(ClaimHeldError):
+        ask(db, "worker", "Again", stream_id="held-lane", request_id="six", runtime=runtime)
+    assert [p["request_id"] for *_, p in _claim_refused(db)] == ["two", "five", "six"]
 
 
 def test_caller_loss_recovery(tmp_path, monkeypatch, capsys):

@@ -228,6 +228,23 @@ def test_empty_but_unobservable_offers_fresh_stream(hold: OrphanTape, blocked_as
     provider.assert_not_called()
 
 
+def test_blocked_uncertain_records_claim_refused_without_touching_the_hold(hold: OrphanTape, blocked_ask):
+    # R-claim-refused-observation: the held-invocation receipt branch records once, read-only against the claim (#1065).
+    ask, runtime, provider, _ = blocked_ask
+    with hold.conn:
+        hold.conn.execute("UPDATE bridge_claims SET expires_at=90")
+    before = hold.state()
+    for _ in range(2):
+        result = ask(DB, "cx", "question", stream_id="s", request_id="new", runtime=runtime, orphan_receipts=True)
+        assert result["status"] == "blocked_uncertain"
+    rows = hold.conn.execute("SELECT source,payload_json FROM observations WHERE kind='claim_refused'").fetchall()
+    assert [(source, json.loads(payload)["branch"], json.loads(payload)["owner_id"]) for source, payload in rows] == [
+        ("session_bridge.ask", "blocked_uncertain", "owner")]
+    assert hold.state() == before  # claim, delivery, invocation and evidence unchanged
+    hold.tree.terminate.assert_not_called()
+    provider.assert_not_called()
+
+
 def test_original_request_stays_uncertain(hold: OrphanTape, blocked_ask):
     ask, runtime, provider, store = blocked_ask
     preview = orphan_override(DB, "d", 1)

@@ -252,6 +252,28 @@ def test_workers_stay_busy_while_a_direct_ask_runs_and_resume_once_after_it(env)
     assert starts(runtime.counter) == 3
 
 
+def test_claim_taken_after_scan_records_claim_refused_and_stays_busy(env):  # R-claim-refused-observation
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    claims = ClaimStore(db, generation=Workspace(db.parent).generation)
+    taken: list[Any] = []
+
+    def race(point: str) -> None:
+        if point == "scanned" and not taken:  # a direct ask claims the stream between the scan and the acquire
+            taken.append(claims.acquire(PEER, STREAM, "live-wrapper", 60))
+
+    outcome = deliver(env, _fault=race)
+    assert (outcome.status, outcome.reason) == ("busy", "stream_claimed")
+    payloads = [(source, json.loads(raw)) for source, raw in
+                rows(db, "SELECT source,payload_json FROM observations WHERE kind='claim_refused'")]
+    assert [(source, p["branch"], p["stream_id"], p["owner_id"], p["claim_generation"], p["request_id"])
+            for source, p in payloads] == [
+        ("followup_delivery", "followup_claim_held", STREAM, "live-wrapper", taken[0].generation, None)]
+    assert rows(db, "SELECT owner_id,generation FROM bridge_claims WHERE stream_id=? AND peer_id=?", STREAM, PEER) == [
+        ("live-wrapper", taken[0].generation)]  # the live holder is untouched
+    assert states(db) == ["pending"] and starts(runtime.counter) == 1
+
+
 def test_frontier_cas_loss_rereads_proof_and_dispatches_after_the_new_turn(env):
     db, runtime, scope, anchor = env
     stage(db, scope, ["queued"], anchor)

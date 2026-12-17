@@ -459,26 +459,44 @@ def _check_downstream_reservation(conn: sqlite3.Connection, db: Path, sid: str, 
                                      {**candidate, "suggested_stream": suggestion, "reason": "collision"})
 
 
-def _record_claim_refused(db_path: str | Path, claims: ClaimStore, peer_id: str, sid: str, rid: str,
-                          exc: ClaimHeldError) -> None:
-    """Persist one best-effort `claim_refused` observation in its own connection, outside any claim tx. Never raises."""
+CLAIM_REFUSED_BUSY_SECONDS = 0.25  # lock wait for the best-effort record; never meaningfully delays the refusal
+CLAIM_REFUSED_DEDUP_SECONDS = 60.0  # one row per (peer, stream, holder, claim generation, branch) within this window
+
+
+def record_claim_refused(db_path: str | Path, claims: ClaimStore, peer_id: str, sid: str, rid: str | None,
+                         exc: ClaimHeldError, *, branch: str = "claim_held", source: str = "session_bridge.ask") -> None:
+    """Persist one best-effort `claim_refused` observation in its own short-busy connection, outside any claim tx.
+
+    Read-only against claims: it never takes over, renews or releases a claim. A repeat of the same refusal (peer, stream,
+    holder owner, claim generation, branch) within CLAIM_REFUSED_DEDUP_SECONDS is skipped, because observations are
+    immutable and cannot carry a counter. Never raises."""
     try:
         from peerhub.extensions.observation import ObservationStore
-        from peerhub.extensions.observation_model import EvidenceState, Observation
-        payload: dict[str, Any] = {"stream_id": sid, "request_id": rid, "owner_id": exc.owner_id,
+        from peerhub.extensions.observation_model import EvidenceState, Observation, epoch_to_iso
+        payload: dict[str, Any] = {"stream_id": sid, "request_id": rid, "owner_id": exc.owner_id, "branch": branch,
                                    "claim_generation": None, "lease_expires_at": None}
-        try:
-            with claims.snapshot() as conn:
-                row = conn.execute("SELECT owner_id,generation,expires_at FROM bridge_claims WHERE stream_id=? AND peer_id=?",
-                                   (sid, peer_id)).fetchone()
-            if row is not None and row[0] == exc.owner_id:
-                payload.update(claim_generation=row[1], lease_expires_at=row[2])
-        except Exception:
-            pass  # the snapshot is optional detail
-        now = utc_now_iso()
-        ObservationStore(db_path).persist(Observation(
-            observation_id=uuid.uuid4().hex, subject_ref=peer_id, kind="claim_refused", source="session_bridge.ask",
-            observed_at=now, captured_at=now, state=EvidenceState.MEASURED, payload=payload))
+        with storage_wait_budget(CLAIM_REFUSED_BUSY_SECONDS):
+            try:
+                with claims.snapshot() as conn:
+                    row = conn.execute("SELECT owner_id,generation,expires_at FROM bridge_claims WHERE stream_id=? AND peer_id=?",
+                                       (sid, peer_id)).fetchone()
+                if row is not None and row[0] == exc.owner_id:
+                    payload.update(claim_generation=row[1], lease_expires_at=row[2])
+            except Exception:
+                pass  # the snapshot is optional detail
+        now = time.time()
+        stamp = epoch_to_iso(now)
+        store = ObservationStore(db_path, busy_timeout=CLAIM_REFUSED_BUSY_SECONDS)
+        with store.write_tx() as conn:
+            since_us = round((now - CLAIM_REFUSED_DEDUP_SECONDS) * 1_000_000)
+            for (raw,) in conn.execute("SELECT payload_json FROM observations WHERE subject_ref=? AND kind='claim_refused' "
+                                       "AND effective_at_us>?", (peer_id, since_us)):
+                seen = json.loads(raw)
+                if all(seen.get(key) == payload[key] for key in ("stream_id", "owner_id", "claim_generation", "branch")):
+                    return  # coalesced into the earlier row
+            ObservationStore.append(conn, Observation(
+                observation_id=uuid.uuid4().hex, subject_ref=peer_id, kind="claim_refused", source=source,
+                observed_at=stamp, captured_at=stamp, state=EvidenceState.MEASURED, payload=payload))
     except Exception:
         pass  # the refusal itself stays authoritative
 
@@ -1544,8 +1562,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         held = exc.invocation
         requested = previous["record_id"] if previous is not None else None
         if held is None or (not orphan_receipts and requested != held["record_id"]):
-            _record_claim_refused(db_path, claims, peer_id, sid, rid, exc)
+            # prepare_claim's raise names no holder: a downstream initial ask claims this predecessor (not a holder refusal)
+            branch = ("held_invocation" if held is not None
+                      else "downstream_initial" if exc.owner_id is None else "claim_held")
+            record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch=branch)
             raise
+        record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch="blocked_uncertain")
         blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
         failure = asdict(blocked)
         failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
