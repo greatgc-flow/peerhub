@@ -87,6 +87,12 @@ Manual upgrade procedure:
    restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: each outcome
    replaces that executable's saved result (other agy copies keep theirs), and read-only ag asks with the restored
    executable refuse until its PASS is saved again ([procedure](ag.md#read-only-probe-pass)).
+
+   Claude Code's auto-updater is off host-wide the same way: the owner set the user environment variable
+   `DISABLE_AUTOUPDATER=1` on 2026-12-17. Claude Code had replaced itself from 2.1.348 with 2.1.351 at
+   2026-12-16T23:24Z, outside the manual procedure (gated afterwards in #1173). It takes effect in new shells and
+   sessions only. Undo it with `reg delete HKCU\Environment /v DISABLE_AUTOUPDATER /f` and open a new shell.
+   Upgrade Claude Code only through the documented manual gate.
 2. On PASS, bump the host pin by hand. On an Engram host, edit `version` and `source.url` for the tool in
    `_sys/tool-catalog.v1.json`, keep `discovery_provider: "manual"`, then run
    `python _sys/core/provisioner.py ensure-peer-cli codex` (or `claude`) from the Engram root. Then, in a new shell

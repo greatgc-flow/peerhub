@@ -120,6 +120,8 @@ there is none), which is the only one PeerHub 0.47.2 and older can read; the oth
 map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result. The result file is `launch-option-probes.json`
 in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default `~/.peerhub/config`).
 
+Follow-up (0.47.3): the ag read-only probe was re-saved from v0.47.3 at 2026-12-17T03:52Z. The `binaries` map now holds the host agy PASS, and the legacy fields stay valid for 0.47.2 readers.
+
 ## Empty responses and denied tools
 
 PeerHub's `--writable` flag and agy's tool permissions are separate. Reviews and votes need no `--writable`:
