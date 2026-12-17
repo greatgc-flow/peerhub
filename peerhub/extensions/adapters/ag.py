@@ -503,7 +503,8 @@ def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result:
     # Other policy versions stay (another PeerHub install may share this file) until the cap needs their room.
     others = sorted(entries.items(), key=lambda item: (_probe_pass(item[1]), str(item[1].get("checked_at", ""))))
     saved = {field: result[field] for field in _PROBE_FIELDS if field in result}
-    kept = [*others[-(READ_ONLY_PROBE_KEEP - 1):], (binary, saved)]  # passes sort last, newest last
+    # A start index, not `others[-(KEEP - 1):]`, which keeps every entry when KEEP is 1 (a -0 slice).
+    kept = [*others[max(0, len(others) - READ_ONLY_PROBE_KEEP + 1):], (binary, saved)]  # passes sort last, newest last
     top_binary, top = next(((key, entry) for key, entry in reversed(kept) if _probe_pass(entry)), kept[-1])
     return {**top, "binary": top_binary, READ_ONLY_PROBE_BINARIES: dict(kept)}
 
@@ -518,14 +519,24 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
         cause = "PeerHub cannot fingerprint it."
     elif own is not None and own.get("policy_version") != READ_ONLY_POLICY_VERSION:
         version = own.get("policy_version")
-        cause = (f"Its saved result is for probe policy {version if isinstance(version, int) else 'unknown'}; "
+        shown_version = version if isinstance(version, int) and not isinstance(version, bool) else "unknown"
+        cause = (f"Its saved result is for probe policy {shown_version}; "
                  f"this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
     elif own is not None and own.get("status") == "PASS":
         cause = "Its saved PASS has no evidence."
     elif own is not None:
         cause = "Its last saved probe did not PASS."
     elif not others:
-        cause = "No PASS is saved for any agy executable."
+        # A PASS saved under another probe policy, or a current-policy PASS without evidence.
+        versions = [entry.get("policy_version") for entry in entries.values() if entry.get("status") == "PASS"]
+        known = sorted({v for v in versions if isinstance(v, int) and not isinstance(v, bool)} - {READ_ONLY_POLICY_VERSION})
+        stale = [str(v) for v in known]
+        stale += ["unknown"] if any(not isinstance(v, int) or isinstance(v, bool) for v in versions) else []
+        causes = [f"A PASS is saved only for probe policy {', '.join(stale)}; "
+                  f"this PeerHub needs {READ_ONLY_POLICY_VERSION}."] if stale else []
+        if any(v == READ_ONLY_POLICY_VERSION and not isinstance(v, bool) for v in versions):
+            causes.append("A saved PASS for another agy executable has no evidence.")
+        cause = " ".join(causes) or "No PASS is saved for any agy executable."
     else:
         cause = ""
     if others:

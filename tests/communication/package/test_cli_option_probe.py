@@ -764,6 +764,17 @@ def test_ag_read_only_probe_cap_drops_non_passes_before_any_pass():
     assert row["binary"] == f"pass{probe.ag.READ_ONLY_PROBE_KEEP:02d}"
 
 
+@pytest.mark.parametrize("keep", [1, 2, 3])
+def test_ag_read_only_probe_cap_holds_at_small_keep(monkeypatch, keep):
+    """The cap holds at every size; a -0 slice once kept every other executable when the cap was 1."""
+    monkeypatch.setattr(probe.ag, "READ_ONLY_PROBE_KEEP", keep)
+    row = None
+    for index in range(keep + 3):
+        row = _merge(row, f"pass{index:02d}", "PASS", index)
+    assert sorted(row["binaries"]) == [f"pass{index:02d}" for index in range(3, keep + 3)]
+    assert row["binary"] == f"pass{keep + 2:02d}"
+
+
 def test_ag_read_only_probe_merge_keeps_other_policy_versions():
     """Another PeerHub install sharing the config home may write a newer or older policy; neither wipes the other."""
     current = probe.ag.READ_ONLY_POLICY_VERSION
@@ -785,6 +796,19 @@ def test_ag_read_only_probe_merge_keeps_other_policy_versions():
                    "b": {"status": "PASS", "evidence": "x", "policy_version": 11}}},
      "Its last saved probe did not PASS. The saved PASS covers 2 other agy executables, not this one."),
     ({"binaries": {"current": {"status": "PASS", "evidence": " ", "policy_version": 11}}}, "Its saved PASS has no evidence."),
+    ({"binaries": {"a": {"status": "PASS", "evidence": "x", "policy_version": 12},
+                   "b": {"status": "PASS", "evidence": "x", "policy_version": 10},
+                   "c": {"status": "PASS", "evidence": "x", "policy_version": "11"},
+                   "d": {"status": "FAIL", "evidence": "x", "policy_version": 9}}},
+     "A PASS is saved only for probe policy 10, 12, unknown; this PeerHub needs 11."),
+    ({"binaries": {"current": {"status": "PASS", "evidence": "x", "policy_version": True}}},
+     "Its saved result is for probe policy unknown; this PeerHub needs 11."),
+    ({"binaries": {"a": {"status": "PASS", "evidence": " ", "policy_version": 11}}},
+     "A saved PASS for another agy executable has no evidence."),
+    ({"binaries": {"a": {"status": "PASS", "evidence": "x", "policy_version": True}}},
+     "A PASS is saved only for probe policy unknown; this PeerHub needs 11."),
+    ({"binary": "z", "status": "PASS", "evidence": "x"},
+     "A PASS is saved only for probe policy unknown; this PeerHub needs 11."),
 ])
 def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, saved, cause):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
