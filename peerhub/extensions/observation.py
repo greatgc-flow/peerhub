@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, cast
 
-from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_SECONDS, enable_wal
+from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, enable_wal
 from peerhub.core.migrations import rollback_quietly
 from .observation_model import (
     EvidenceState,
@@ -136,9 +136,11 @@ def _canon(d: dict[str, Any]) -> str:
 class ObservationStore:
     def __init__(self, db_path: str | Path, *, clock: Callable[[], float] | None = None, policy: FreshnessPolicy | None = None,
                  id_source: Callable[[], str] | None = None, fault_hook: Callable[[str], None] | None = None,
-                 require_existing: bool = False) -> None:
-        """`clock()` = epoch seconds (ManualClock in tests); `fault_hook(point)` fires `<op>.before_commit` (CrashInjector seam)."""
+                 require_existing: bool = False, busy_timeout: float | None = None) -> None:
+        """`clock()` = epoch seconds (ManualClock in tests); `fault_hook(point)` fires `<op>.before_commit` (CrashInjector seam).
+        `busy_timeout` (seconds) shortens this store's lock wait for best-effort writers; None keeps the shared default."""
         self.db_path = str(db_path)
+        self.busy_seconds = SQLITE_BUSY_TIMEOUT_SECONDS if busy_timeout is None else busy_timeout
         self.require_existing = require_existing
         self.clock = clock or time.time
         self.policy = policy or FreshnessPolicy()
@@ -150,13 +152,13 @@ class ObservationStore:
     # ------------------------------------------------------------------ plumbing
     def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         target = Path(self.db_path).resolve().as_uri() + "?mode=rw" if self.require_existing else self.db_path
-        conn = sqlite3.connect(target, timeout=SQLITE_BUSY_TIMEOUT_SECONDS, uri=self.require_existing)
+        conn = sqlite3.connect(target, timeout=self.busy_seconds, uri=self.require_existing)
         conn.row_factory = sqlite3.Row
         conn.isolation_level = None
-        enable_wal(conn)
+        enable_wal(conn, wait_seconds=min(30.0, self.busy_seconds))
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA recursive_triggers = ON;")
-        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
+        conn.execute(f"PRAGMA busy_timeout = {int(self.busy_seconds * 1000)};")
         if read_only:
             conn.execute("PRAGMA query_only = ON;")  # reads can never write (freshness is derived, not persisted)
             conn.set_authorizer(read_only_authorizer())  # installed last: statement-level deny of everything but reads
@@ -206,7 +208,7 @@ class ObservationStore:
         path = Path(self.db_path)
         if path.is_file():
             uri = path.resolve().as_uri() + "?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True, timeout=30.0)) as conn:
+            with closing(sqlite3.connect(uri, uri=True, timeout=min(30.0, self.busy_seconds))) as conn:
                 conn.execute("BEGIN")
                 objects, triggers = self._schema_state(conn)
                 if _REQUIRED_OBJECTS <= objects and triggers == _EXPECTED_TRIGGERS:

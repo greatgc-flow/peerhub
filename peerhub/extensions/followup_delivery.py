@@ -42,7 +42,7 @@ from uuid import uuid4
 
 from peerhub.core.store import UnknownReferenceError
 from peerhub.core.workspace import Workspace
-from peerhub.extensions.ask import ask
+from peerhub.extensions.ask import ask, record_claim_refused
 from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, StaleClaimError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
     ASK_KEY_PREFIX, BridgeLedger, InvocationReservationRefused, Turn, delivery_request_key, earlier_pending_record, invocation_turn,
@@ -358,7 +358,9 @@ def deliver_next(db: str | Path, scope: FollowupScope, stream: str, peer: str, *
 
         try:
             claims.acquire(peer, stream, owner, lease_sec, prepare=prepare)
-        except ClaimHeldError:
+        except ClaimHeldError as exc:  # recorded after the claim tx rolled back; the outcome is unchanged
+            record_claim_refused(path, claims, peer, stream, None, exc, branch="followup_claim_held",
+                                 source="followup_delivery")
             return Outcome("busy", "stream_claimed")
         except UnknownReferenceError:
             return Outcome("refused", "unknown_stream")
