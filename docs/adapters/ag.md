@@ -99,8 +99,8 @@ needs a new one. Each executable keeps its own saved result, so probing one copy
 the oldest PASS.
 
 The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
-executables only, the last probe of this executable did not PASS, its PASS has no evidence, or its result is for
-another probe policy.
+executables only, the last probe of this executable did not PASS, its PASS has no evidence, its result is for
+another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions).
 
 1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
    that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH
@@ -117,10 +117,12 @@ another probe policy.
 
 The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
 there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries`
-map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result. The result file is `launch-option-probes.json`
-in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default `~/.peerhub/config`).
+map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result.
+The result file is `launch-option-probes.json` in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default
+`~/.peerhub/config`).
 
-Follow-up (0.47.3): the ag read-only probe was re-saved from v0.47.3 at 2026-12-17T03:52Z. The `binaries` map now holds the host agy PASS, and the legacy fields stay valid for 0.47.2 readers.
+Follow-up (0.47.3): the ag read-only probe was re-saved from v0.47.3 at 2026-12-17T03:52Z. The `binaries` map now
+holds the host agy PASS, and the legacy fields stay valid for 0.47.2 readers.
 
 ## Empty responses and denied tools
 

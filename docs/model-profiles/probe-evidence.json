@@ -2538,6 +2538,52 @@
         "model": "claude-haiku-5-5"
       },
       "started_at": "2026-12-16T23:33:47.728270+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "4064b242bb015bf57810b7a935fb2236488b56fe66805df441fc72c23a7d7d0b",
+      "finished_at": "2026-12-17T13:14:14.755307+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.opus",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "started_at": "2026-12-17T13:14:07.160988+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "c6f3fe0b8a04ae209494446c7aa462a32c47869e16d2c578d763a4977ac63b47",
+        "version": "1.5.32"
+      },
+      "digest": "0180173a1d89a95b9abb04db5f8a3440d000cfe7187370d1902c94b3b5f564d3",
+      "finished_at": "2026-12-17T13:14:22.606569+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.sonnet",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "started_at": "2026-12-17T13:14:14.795715+00:00"
     }
   ],
   "schema_version": 1

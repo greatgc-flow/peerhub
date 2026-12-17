@@ -1,0 +1,1 @@
+- When the only saved read-only ag PASS is from another probe policy, the refusal now names those policy versions and the one this PeerHub needs, instead of saying no PASS is saved; see [the procedure](docs/adapters/ag.md#read-only-probe-pass).
