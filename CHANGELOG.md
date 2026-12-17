@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.4] - 2026-12-17
+
+- When the only saved read-only ag PASS is from another probe policy, the refusal now names those policy versions and the one this PeerHub needs, instead of saying no PASS is saved; a saved PASS for another agy without evidence is named as such; see [the procedure](docs/adapters/ag.md#read-only-probe-pass).
+- A `claim_refused` observation no longer meaningfully delays the refusal: each lock wait of the record is capped at `CLAIM_REFUSED_BUSY_SECONDS` (0.25 s), and the record is skipped when the store stays busy.
+- Repeated refusals by the same claim holder (same peer, stream, holder, claim generation and branch) within 60 s add no new `claim_refused` row, so a retry loop no longer grows the table.
+- `claim_refused` observations now carry a `branch` (`claim_held`, `downstream_initial`, `held_invocation`, `blocked_uncertain`, `followup_claim_held`) and are also recorded for a held-invocation `blocked_uncertain` receipt and for a follow-up delivery that finds the stream claimed after its scan.
+
 ## [0.47.3] - 2026-12-16
 
 - The `ag.read_only_tools` probe now keeps one saved result per agy executable, so a host with several agy copies can hold a PASS for each, and probing one copy no longer drops another copy's PASS (#1171). The row's own fields stay the newest PASS, which 0.47.2 and older read; an existing PASS keeps working without a re-probe.
