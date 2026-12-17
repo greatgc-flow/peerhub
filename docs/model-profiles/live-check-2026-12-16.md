@@ -8,7 +8,7 @@ also reported the requested effort; agy and Claude Code do not expose observed
 effort. A later `claude` 2.1.351 check is in
 [claude 2.1.351 re-check](#claude-21351-re-check-2333z).
 
-- `ag.opus` and `ag.sonnet` showed the requested model selection on `agy` 1.5.32 but the 3P pool was out (`pending-quota`, "Third-party quota reached"; 3P-7D exhausted), so PONG is pending. Their last PONG was on 2026-12-13 (`agy` 1.5.30); the bindings are unchanged and stay active.
+- `ag.opus` and `ag.sonnet` showed the requested model selection on `agy` 1.5.32 but the 3P pool was out (`pending-quota`, "Third-party quota reached"; 3P-7D exhausted), so PONG is pending. Their last PONG was on 2026-12-13 (`agy` 1.5.30); the bindings are unchanged and stay active. PONG passed on 2026-12-17 (`agy` 1.5.32) after the 3P pool reset; see the [structured probe evidence](probe-evidence.json).
 
 ## Packaged binding evidence
 
