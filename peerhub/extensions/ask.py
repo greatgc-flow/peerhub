@@ -1562,8 +1562,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         held = exc.invocation
         requested = previous["record_id"] if previous is not None else None
         if held is None or (not orphan_receipts and requested != held["record_id"]):
-            record_claim_refused(db_path, claims, peer_id, sid, rid, exc,
-                                 branch="claim_held" if held is None else "held_invocation")
+            # prepare_claim's raise names no holder: a downstream initial ask claims this predecessor (not a holder refusal)
+            branch = ("held_invocation" if held is not None
+                      else "downstream_initial" if exc.owner_id is None else "claim_held")
+            record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch=branch)
             raise
         record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch="blocked_uncertain")
         blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])

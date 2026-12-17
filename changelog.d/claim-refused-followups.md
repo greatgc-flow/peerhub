@@ -1,3 +1,3 @@
-- A `claim_refused` observation no longer delays the refusal: the record waits at most 0.25 s for a busy store and is skipped otherwise.
+- A `claim_refused` observation no longer meaningfully delays the refusal: each lock wait of the record is capped at `CLAIM_REFUSED_BUSY_SECONDS` (0.25 s), and the record is skipped when the store stays busy.
 - Repeated refusals by the same claim holder (same peer, stream, holder, claim generation and branch) within 60 s add no new `claim_refused` row, so a retry loop no longer grows the table.
-- `claim_refused` observations now carry a `branch` (`claim_held`, `held_invocation`, `blocked_uncertain`, `followup_claim_held`) and are also recorded for a held-invocation `blocked_uncertain` receipt and for a follow-up delivery that finds the stream claimed after its scan.
+- `claim_refused` observations now carry a `branch` (`claim_held`, `downstream_initial`, `held_invocation`, `blocked_uncertain`, `followup_claim_held`) and are also recorded for a held-invocation `blocked_uncertain` receipt and for a follow-up delivery that finds the stream claimed after its scan.
