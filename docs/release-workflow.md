@@ -132,6 +132,19 @@ peer review before the lead ticks its box.
 
 A lane is a bounded work unit with its own owner, file scope and acceptance checks. A release cut binds lane B from completed ingests plus the waiver file. Waivers are tracked in [#877](https://github.com/greatgc-flow/peerhub/issues/877) and retire at the next cut whose binding has no waived rows.
 
+Accepted dispositions are owner decisions that a row shows intended behavior. They are neither defects nor waivers.
+Put this list in every lane B reader brief. A reader returns pass for these cases while the output matches the
+disposition, and reports a defect only when the output departs from it:
+
+- `B:explain:cx-plan-windows`: the alias opens `monitor-states`, which holds the plan-windows content after the
+  rename to `plan-windows` and the merge into `monitor-states`.
+- `B:explain:review-scores-to-100`: the alias opens `independent-peer-votes`, which holds the review recipe that
+  absorbed `review-scores-to-100`.
+
+Both were accepted by the owner on 2026-12-18 ([#877](https://github.com/greatgc-flow/peerhub/issues/877), after the
+won't-fix in [#1061](https://github.com/greatgc-flow/peerhub/issues/1061)). `tests/communication/e2e/test_cli_lessons.py`
+pins both alias targets.
+
 ## Prepare the release notes
 
 Keep `## [Unreleased]` empty in `CHANGELOG.md`. Put pending notes in
