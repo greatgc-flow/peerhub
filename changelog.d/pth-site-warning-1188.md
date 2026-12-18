@@ -1,1 +1,0 @@
-- `peerhub diag`, `diag --plan` and ask start now warn (`helper_python_site_forced`) when PeerHub runs on an embedded Python whose `._pth` imports `site`, so helpers run `.pth` startup code; install PeerHub in a venv. Nothing is refused, and `diag --json` carries a `helper_python` key (#1188).

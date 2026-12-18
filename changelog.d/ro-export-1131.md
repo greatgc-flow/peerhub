@@ -1,1 +1,0 @@
-- Read-only reviews should point `-w` at a Git-free export of the files under review, not a linked worktree or live checkout. The read-only baseline refusal now points to the [read-only reviews](docs/permissions.md#read-only-reviews-of-a-checkout) section. Linked-worktree read-only support is not planned (#1131).

@@ -8,6 +8,17 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.6] - 2026-12-18
+
+- `peerhub ask` argument errors (for example an `--add-dir` that is not a directory, or an unknown option with `--json`) now carry guidance `invalid_arguments` instead of `ask_unexpected_failure`, so the next step is to fix the argument rather than inspect `peerhub diag health`. The exit code (2) and `error.code` (`invalid_arguments`) are unchanged, and `ask_unexpected_failure` now documents exit 1 only (#1061).
+- `peerhub explain cc-allow-rules` no longer advises a `Bash(peerhub:*)` settings rule for headless cc denials: as `docs/adapters/cc.md` says, editing Claude Code settings does not widen the PeerHub grant, so the lesson now says to rephrase the ask to a granted form or use a writable ask (#1145).
+- `docs/adapters/ag.md` records how agy selects the effort: the packaged ag profiles pass an effort-suffixed slug (such as `gemini-4-hydrogen-low`), which agy 1.5.32 resolves to that effort, so the agy 1.5.31 change that gives a bare model slug the server's default effort does not affect them. A suffixed slug with a different `--effort` is rejected by agy (#1145).
+- cc adapter docs now list workspace scripts (`python <relative>.py`) and workspace modules (`python -m <workspace package>`) in the read-only and writable cc grant, and no longer advise a `Bash(python pt.py:*)` settings rule, which never widened the grant (the script grant already covers a `pt.py` launcher). They also note that since Claude Code 2.1.347 bound accounts (`CLAUDE_CONFIG_DIR`) no longer load `~/.claude/CLAUDE.md` (#1145).
+- Packaged model defaults `2026-12-18.1`: the observed claude version is now 2.1.352, which clears the cc version drift alert. Claude Code 2.1.352 passed the event-shape probe, its CLI surface changed only in the version line, and all four Claude Code profiles returned exact PONG from the requested model on 2026-12-18 (see the [live check](docs/model-profiles/live-check-2026-12-18.md)). Per the upstream 2.1.352 changelog (#1183), Claude Code now returns the whole `claude -p` result, which PeerHub reads as the reply text; older versions could keep only the last part of the answer.
+- On an embedded Python whose `._pth` file enables `import site`, Claude Code asks no longer install the instructions capture hook, which would have run `.pth` startup code despite `-S`. Instruction diagnostics then report no capture for those asks (#1188).
+- `peerhub diag`, `diag --plan` and ask start now warn (`helper_python_site_forced`) when PeerHub runs on an embedded Python whose `._pth` imports `site`, so helpers run `.pth` startup code; install PeerHub in a venv. Nothing is refused, and `diag --json` carries a `helper_python` key (#1188).
+- Read-only reviews should point `-w` at a Git-free export of the files under review, not a linked worktree or live checkout. The read-only baseline refusal now points to the [read-only reviews](docs/permissions.md#read-only-reviews-of-a-checkout) section. Linked-worktree read-only support is not planned (#1131).
+
 ## [0.47.5] - 2026-12-18
 
 - `diag running` now reports `claims_error` (null, or the error text) when the claim holders cannot be read, for example a legacy `bridge_claims` schema, and prints `CLAIMS unreadable: ... (holders unknown, not none)` instead of looking like no holders. `status`, `rows` and `error` are unchanged (#1140).
