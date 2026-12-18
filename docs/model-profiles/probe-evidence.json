@@ -2584,6 +2584,98 @@
         "model": "claude-sonnet-5-5-medium"
       },
       "started_at": "2026-12-17T13:14:14.795715+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "935a03e3bb3f096f3c6b3ccd87d16049391fc6bfcc54ffbaaef3c0b179f187b6",
+        "version": "2.1.352"
+      },
+      "digest": "624bf737d2d6a645fe923d9592679462e66cb7a128a2ca987cb17167f32f235f",
+      "finished_at": "2026-12-18T07:36:26.409146+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-opus-5-5"
+      },
+      "started_at": "2026-12-18T07:36:24.219347+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "935a03e3bb3f096f3c6b3ccd87d16049391fc6bfcc54ffbaaef3c0b179f187b6",
+        "version": "2.1.352"
+      },
+      "digest": "bee142ae421f4878e7f57cc6292aea29bb67ebc015ffe27b7ce0090060b20e9b",
+      "finished_at": "2026-12-18T07:36:29.036044+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-sonnet-5-5"
+      },
+      "started_at": "2026-12-18T07:36:26.428156+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "935a03e3bb3f096f3c6b3ccd87d16049391fc6bfcc54ffbaaef3c0b179f187b6",
+        "version": "2.1.352"
+      },
+      "digest": "301734025db55aa9251b215518954d0876f5b274872fe12a418174da53d5de5e",
+      "finished_at": "2026-12-18T07:36:31.397396+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-fable-5-2"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.fable",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-fable-5-2"
+      },
+      "started_at": "2026-12-18T07:36:29.049371+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "935a03e3bb3f096f3c6b3ccd87d16049391fc6bfcc54ffbaaef3c0b179f187b6",
+        "version": "2.1.352"
+      },
+      "digest": "68e1eafc82dbb6da729df3a472cbe9253d7a6547f7993133b3ec862c636dc3ec",
+      "finished_at": "2026-12-18T07:36:33.740554+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-haiku-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "claude-haiku-5-5"
+      },
+      "started_at": "2026-12-18T07:36:31.417088+00:00"
     }
   ],
   "schema_version": 1
