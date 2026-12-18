@@ -244,8 +244,8 @@ the sandbox with `BypassSandbox`, and the stream does not show it (#1147). After
 terminal reply, PeerHub reads agy's own conversation record
 (`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
-`ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32) are
-read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
+`ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32,
+1.6.0) are read; a subagent's calls are in the subagent's own record, which is not read (known gap, #1206). Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
 differs from the stream's is `unverified`: the ask delivers its reply and reports the state. A timed-out or failed ask
 gets no check. `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:

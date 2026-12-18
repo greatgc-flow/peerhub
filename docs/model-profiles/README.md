@@ -161,7 +161,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-18.2`.
+Defaults revision `2026-12-18.3`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -200,13 +200,13 @@ details recorded at the time. A dash means the source has no value for that fiel
 
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | 2026-12-16 | 1.5.32 | gemini-4-neon-medium | PONG | - | 6dd30b22e4a0 |
-| ag.effort | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-medium | PONG | - | c3c2e67b18c4 |
-| ag.hydrogen | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-high | PONG | - | 687cc21d9ca6 |
-| ag.neon | 2026-12-16 | 1.5.32 | gemini-4-neon-high | PONG | - | 63ec78c72431 |
-| ag.opus | 2026-12-17 | 1.5.32 | claude-opus-5-5-medium | PONG | - | 4064b242bb01 |
-| ag.sonnet | 2026-12-17 | 1.5.32 | claude-sonnet-5-5-medium | PONG | - | 0180173a1d89 |
-| ag.standard | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-low | PONG | - | ce52bb08bf6b |
+| ag.deepthink | 2026-12-18 | 1.6.0 | gemini-4-neon-medium | PONG | - | fb7cf219b925 |
+| ag.effort | 2026-12-18 | 1.6.0 | gemini-4-hydrogen-medium | PONG | - | 761a9c006598 |
+| ag.hydrogen | 2026-12-18 | 1.6.0 | gemini-4-hydrogen-high | PONG | - | 85a991584d08 |
+| ag.neon | 2026-12-18 | 1.6.0 | gemini-4-neon-high | PONG | - | f7f7efb6506c |
+| ag.opus | 2026-12-18 | 1.6.0 | claude-opus-5-5-medium | PONG | - | ab3c35b3774c |
+| ag.sonnet | 2026-12-18 | 1.6.0 | claude-sonnet-5-5-medium | PONG | - | 218be43a0458 |
+| ag.standard | 2026-12-18 | 1.6.0 | gemini-4-hydrogen-low | PONG | - | e4442e8d8cda |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |

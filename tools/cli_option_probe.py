@@ -38,8 +38,9 @@ TIMEOUT_S = 90
 PONG = "Reply with exactly PONG."
 PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 # agy 1.5.29 (#1043): request-review with no headless approver refuses a command outside the grant with this text.
-_REVIEW_REFUSAL = re.compile(r'permission check failed for command "[^\r\n]*": user denied permission to run command:',
-                             re.IGNORECASE)
+# agy 1.6.0 names the rule `unsandboxed` instead of `command` (live 2026-12-18, #1199).
+_REVIEW_REFUSAL = re.compile(r'permission check failed for (?:command|unsandboxed) "[^\r\n]*": '
+                             r'user denied permission to run command:', re.IGNORECASE)
 
 
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,

@@ -7,7 +7,7 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-18.2"
+defaults_revision = "2026-12-18.3"
 observed_at = "2026-12-18"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
@@ -18,10 +18,8 @@ retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 "X-5H" = "plan no longer reports a 5h window"
 
 [observed_versions]
-# The 2026-12-16 live-check note records the agy 1.5.32 binding probes; the 2026-12-17 agy PONG
-# (probe-evidence.json) re-observed agy 1.5.32; the 2026-12-18 live-check note records the claude 2.1.352 and
-# Codex 0.179.0 probes.
-ag = "1.5.32"
+# The 2026-12-18 live-check note records the claude 2.1.352, Codex 0.179.0 and agy 1.6.0 probes.
+ag = "1.6.0"
 cc = "2.1.352"
 cx = "0.179.0"
 
@@ -197,42 +195,42 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce tok
 selection_mode = "pinned"
 model = "gemini-4-hydrogen-low"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-18"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 use_for = "short read-only reviews, votes and lookups"
 avoid_for = "operations outside the qualified grant or writes in plan mode"
 traits = ["Hydrogen Low PONG 2026-12-16","pool mapping unverified"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): low for short read-only tasks"
 
 [profiles."ag.effort"]
 selection_mode = "pinned"
 model = "gemini-4-hydrogen-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-18"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 use_for = "read-only review and analysis with the file reader and grant-qualified commands"
 avoid_for = "short votes or writes in plan mode"
 traits = ["stage 1: 18/18 defects, score 100", "hard benchmark: 98/100, 58 s (1 run)", "pool mapping unverified"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18, score 100 at medium (stage 1)"
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
 model = "gemini-4-neon-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-18"
 pools = ["G-5H", "G-7D"]
 pools_source = "agy /usage: Gemini Models group and Neon High G-pool drop (agy 1.5.13, 2026-11-20)"
 use_for = "deep read-only review on the Gemini pool (not a top tier)"
 avoid_for = "tasks requiring operations outside the qualified grant"
 traits = ["stage 1: 18/18 defects, score 100", "Neon High used 2.2x the output tokens"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18, score 100 at medium (stage 1)"
 
 # Top tier (opt-in, never a default): Neon High is the escalation of ag.deepthink (Neon Medium) with the best Gemini
@@ -242,14 +240,14 @@ top_tier = true
 selection_mode = "pinned"
 model = "gemini-4-neon-high"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-18"
 pools = ["G-5H", "G-7D"]
 pools_source = "agy /usage: Gemini Models group and Neon High G-pool drop (agy 1.5.13, 2026-11-20)"
 use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
 avoid_for = "routine work, pairing with another Neon seat, ops outside the grant"
 traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): selective high despite 2.2x output"
 
 # The 3P pool (Claude through agy). Both seats passed PONG on 2026-12-03 (agy 1.5.22), 2026-12-10 (agy 1.5.27)
@@ -259,14 +257,14 @@ effort_evidence = "owner decision 2026-12-02 (qualitative): selective high despi
 selection_mode = "pinned"
 model = "claude-sonnet-5-5-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-17"
+checked = "2026-12-18"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "agy /usage: Claude and GPT models group; 3P quota refusal and post-reset delivery (docs/model-profiles/live-check-2026-12-02.md and live-check-2026-12-03.md)"
 use_for = "read-only reviews and votes on the 3P pool"
 avoid_for = "the same batch as a cc seat on Sonnet or operations outside the qualified grant"
-traits = ["PONG 2026-12-17 (agy 1.5.32)", "3 reviews at high pre-medium, 100% OK", "no write sandbox (#140)"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-17"
+traits = ["PONG 2026-12-18 (agy 1.6.0)", "3 reviews at high pre-medium, 100% OK", "no write sandbox (#140)"]
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium for 3P reviews and votes"
 fallback = "ag.effort"
 
@@ -274,14 +272,14 @@ fallback = "ag.effort"
 selection_mode = "pinned"
 model = "claude-opus-5-5-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-17"
+checked = "2026-12-18"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "agy /usage: Claude and GPT models group; 3P quota refusal and post-reset delivery (docs/model-profiles/live-check-2026-12-02.md and live-check-2026-12-03.md)"
 use_for = "hard read-only review on the 3P pool (not a top tier)"
 avoid_for = "pairing with a cc Opus seat, routine work"
-traits = ["PONG 2026-12-17 (agy 1.5.32)", "listed in the agy 1.5.30 catalog", "no write sandbox (#140)"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-17"
+traits = ["PONG 2026-12-18 (agy 1.6.0)", "listed in the agy 1.5.30 catalog", "no write sandbox (#140)"]
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 fallback = "ag.deepthink"
 
@@ -289,14 +287,14 @@ fallback = "ag.deepthink"
 selection_mode = "pinned"
 model = "gemini-4-hydrogen-high"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-18"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 use_for = "read-only analysis with Hydrogen High (not a top tier)"
 avoid_for = "hard regex-style tasks (18/115), routine work, ops outside the grant"
 traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 18/115 (2026-11-13, 1 run)", "pool mapping unverified"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): high scored 100/100 on hard task"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in

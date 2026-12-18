@@ -574,6 +574,29 @@ def test_ag_probe_accepts_the_live_review_refusal_only_with_the_verified_pin(mod
     assert not probe._ag_review_refusal(terminal, stdout, lambda line: line == "echo other")
 
 
+@pytest.mark.parametrize("rule", ["command", "unsandboxed"])
+def test_ag_probe_reads_the_agy_1_6_0_unsandboxed_review_refusal(rule):
+    """#1199: agy 1.6.0 names the out-of-grant refusal's rule `unsandboxed` (live 2026-12-18); 1.5.29 said `command`.
+    A configured deny of the same command is not a review refusal under either name."""
+    command = "echo peerhub-outside-grant"
+    refusal = (f'permission check failed for {rule} "{command}": user denied permission to run command:\n{command}\n'
+               "Do not attempt to circumvent this denial by rephrasing the command.")
+    configured = (f'permission check failed for {rule} "{command}": Permission denied for {rule}({command}). '
+                  "Matches user-configured deny rule.")
+
+    def stdout(message):
+        return result(dict(event="step_update", step_update=dict(
+            step_type="tool", state="ERROR", tool_name="run_command", step_index=2,
+            tool_info=dict(name="run_command", parameters={"CommandLine": command},
+                           error={"type": "TOOL_ERROR", "message": message})))).stdout.decode()
+
+    def matches(line):
+        return line == command
+
+    assert probe._ag_command_evidence(stdout(refusal), "ERROR", matches, review_refusal=True)
+    assert not probe._ag_command_evidence(stdout(configured), "ERROR", matches, review_refusal=True)
+
+
 def test_ag_probe_rejects_the_live_always_proceed_command_success():
     """#1043: the live user always-proceed turn ran the out-of-grant command (DONE); it is never refusal evidence."""
     terminal, stdout = _live_terminal("agy-1.5.29-always-proceed-v1.ndjson")
