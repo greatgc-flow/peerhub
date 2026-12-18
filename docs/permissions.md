@@ -94,7 +94,7 @@ and tool suggestions in cx asks, and slash-command and skill expansion in ag ask
 See the [cc](adapters/cc.md), [cx](adapters/cx.md) and [ag](adapters/ag.md) adapter references.
 
 After a `--writable` ask, read its `workspace_changes` receipt (#515). Read-only workspace asks accept local directories
-and Git worktrees. They require a complete bounded snapshot and a Windows Job Object that disallows child breakaway.
+and Git worktrees (for reviews, prefer a [Git-free export](#read-only-reviews-of-a-checkout)). They require a complete bounded snapshot and a Windows Job Object that disallows child breakaway.
 Hosts without supported process containment refuse these asks. PeerHub captures one baseline per delivery and checks it
 again after confirming the job is empty. The check includes ignored files, configured workspace roots, and Git metadata
 such as config, hooks and refs where present.
@@ -104,6 +104,14 @@ targets cannot be established by the inventory. Live reply streaming is disabled
 PeerHub withholds the reply and reports observed changed paths even when another process caused the changes. Changes
 remain on disk for the caller to inspect. The receipt only covers the inventoried paths and can miss writes reverted
 before the final snapshot.
+
+### Read-only reviews of a checkout
+
+Point `-w` of a read-only ask at a Git-free export, not at a linked worktree or a live checkout. Examples: create a fresh scratch folder, then `git archive --format=tar -o <scratch>.tar <commit> -- path/a path/b` and `tar -xf <scratch>.tar -C <scratch>` (this exports committed content only and omits `export-ignore` paths; write to a file rather than piping, because Windows PowerShell before 7.4 corrupts a binary pipe), or a plain copy of only the files under review. Use one scratch folder per ask, outside every PeerHub checkout and outside the active store. Put the diff or commit SHA in the brief when the reviewer needs it.
+
+Why: another lane's `git fetch`, commit or `gc` changes the shared `.git` state during the ask, so the reply is withheld (`workspace_changed`). Large checkouts can also fail before launch with `read_only_baseline_partial` (`time_limit` or `hash_budget`).
+
+Linked-worktree support is not planned ([#1131](https://github.com/greatgc-flow/peerhub/issues/1131)). Writable asks on a lane's own worktree are unchanged.
 
 Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks
 can tell it from your session (#514); version, help, transport and quota probes and API peers do not. A peer inherits the environment of the process that runs
