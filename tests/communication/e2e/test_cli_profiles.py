@@ -96,7 +96,8 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         assert card["checked"] == card["card_checked"] == "2026-12-17" and "PONG 2026-12-17 (agy 1.5.32)" in card["traits"]
         assert not any("pending" in trait for trait in card["traits"])
         assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == "1.5.32"
-                   and row["started_at"].startswith("2026-12-17") for row in ping_attempts)
+                   and row["started_at"].startswith("2026-12-17")
+                   and row["observed"]["model"] == row["requested"]["model"] == model for row in ping_attempts)
         assert {catalog_path, probe_path, pending_path, last_pong_path, current_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")

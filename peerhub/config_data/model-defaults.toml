@@ -19,7 +19,7 @@ retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
 [observed_versions]
 # The 2026-12-16 live-check note records the agy 1.5.32, claude 2.1.351 and Codex 0.178.0 binding probes;
-# the 2026-12-17 agy 1.5.32 PONG (probe-evidence.json) left the versions unchanged.
+# the 2026-12-17 agy PONG (probe-evidence.json) re-observed agy 1.5.32; the claude and Codex versions are from 2026-12-16.
 ag = "1.5.32"
 cc = "2.1.351"
 cx = "0.178.0"
