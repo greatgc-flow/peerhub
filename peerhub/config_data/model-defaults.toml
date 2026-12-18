@@ -7,8 +7,8 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-16.2"
-observed_at = "2026-12-16"
+defaults_revision = "2026-12-17.1"
+observed_at = "2026-12-17"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
 # Quota pools PeerHub knows (agy, claude and codex probes) that no packaged profile maps, with the reason.
@@ -18,7 +18,8 @@ retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 "X-5H" = "plan no longer reports a 5h window"
 
 [observed_versions]
-# The 2026-12-16 live-check note records the agy 1.5.32, claude 2.1.351 and Codex 0.178.0 binding probes.
+# The 2026-12-16 live-check note records the agy 1.5.32, claude 2.1.351 and Codex 0.178.0 binding probes;
+# the 2026-12-17 agy PONG (probe-evidence.json) re-observed agy 1.5.32; the claude and Codex versions are from 2026-12-16.
 ag = "1.5.32"
 cc = "2.1.351"
 cx = "0.178.0"
@@ -251,20 +252,20 @@ card_checked = "2026-12-16"
 effort_evidence = "owner decision 2026-12-02 (qualitative): selective high despite 2.2x output"
 
 # The 3P pool (Claude through agy). Both seats passed PONG on 2026-12-03 (agy 1.5.22), 2026-12-10 (agy 1.5.27)
-# 2026-12-12 (agy 1.5.29) and 2026-12-13 (agy 1.5.30); on 2026-12-06 (agy 1.5.25) and 2026-12-16 (agy 1.5.32) both
-# showed selection but the 3P pool was out, so PONG is pending.
+# 2026-12-12 (agy 1.5.29), 2026-12-13 (agy 1.5.30) and 2026-12-17 (agy 1.5.32); on 2026-12-06 (agy 1.5.25) and
+# 2026-12-16 (agy 1.5.32) both showed selection but the 3P pool was out, so PONG was pending until 2026-12-17.
 [profiles."ag.sonnet"]
 selection_mode = "pinned"
 model = "claude-sonnet-5-5-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-17"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "agy /usage: Claude and GPT models group; 3P quota refusal and post-reset delivery (docs/model-profiles/live-check-2026-12-02.md and live-check-2026-12-03.md)"
 use_for = "read-only reviews and votes on the 3P pool"
 avoid_for = "the same batch as a cc seat on Sonnet or operations outside the qualified grant"
-traits = ["PONG pending (3P out 2026-12-16)", "3 reviews at high pre-medium, 100% OK", "no write sandbox (#140)"]
+traits = ["PONG 2026-12-17 (agy 1.5.32)", "3 reviews at high pre-medium, 100% OK", "no write sandbox (#140)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-17"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium for 3P reviews and votes"
 fallback = "ag.effort"
 
@@ -272,14 +273,14 @@ fallback = "ag.effort"
 selection_mode = "pinned"
 model = "claude-opus-5-5-medium"
 source = "cli:agy.exe models@1.5.30 2026-12-13"
-checked = "2026-12-16"
+checked = "2026-12-17"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "agy /usage: Claude and GPT models group; 3P quota refusal and post-reset delivery (docs/model-profiles/live-check-2026-12-02.md and live-check-2026-12-03.md)"
 use_for = "hard read-only review on the 3P pool (not a top tier)"
 avoid_for = "pairing with a cc Opus seat, routine work"
-traits = ["PONG pending (3P out 2026-12-16)", "listed in the agy 1.5.30 catalog", "no write sandbox (#140)"]
+traits = ["PONG 2026-12-17 (agy 1.5.32)", "listed in the agy 1.5.30 catalog", "no write sandbox (#140)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-17"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 fallback = "ag.deepthink"
 

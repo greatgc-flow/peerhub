@@ -159,7 +159,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-16.2`.
+Defaults revision `2026-12-17.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -202,8 +202,8 @@ details recorded at the time. A dash means the source has no value for that fiel
 | ag.effort | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-medium | PONG | - | c3c2e67b18c4 |
 | ag.hydrogen | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-high | PONG | - | 687cc21d9ca6 |
 | ag.neon | 2026-12-16 | 1.5.32 | gemini-4-neon-high | PONG | - | 63ec78c72431 |
-| ag.opus | 2026-12-16 | 1.5.32 | claude-opus-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m59s. | 78a3aea79cd0 |
-| ag.sonnet | 2026-12-16 | 1.5.32 | claude-sonnet-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 13h2m51s. | bb9eee28ea08 |
+| ag.opus | 2026-12-17 | 1.5.32 | claude-opus-5-5-medium | PONG | - | 4064b242bb01 |
+| ag.sonnet | 2026-12-17 | 1.5.32 | claude-sonnet-5-5-medium | PONG | - | 0180173a1d89 |
 | ag.standard | 2026-12-16 | 1.5.32 | gemini-4-hydrogen-low | PONG | - | ce52bb08bf6b |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |

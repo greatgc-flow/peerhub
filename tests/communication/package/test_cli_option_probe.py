@@ -809,6 +809,13 @@ def test_ag_read_only_probe_merge_keeps_other_policy_versions():
      "A PASS is saved only for probe policy unknown; this PeerHub needs 11."),
     ({"binary": "z", "status": "PASS", "evidence": "x"},
      "A PASS is saved only for probe policy unknown; this PeerHub needs 11."),
+    ({"binaries": {"current": {"status": "PASS", "evidence": "x", "policy_version": 10.0}}},
+     "Its saved result is for probe policy 10; this PeerHub needs 11."),
+    ({"binaries": {"current": {"status": "PASS", "evidence": "x", "policy_version": 10.5}}},
+     "Its saved result is for probe policy unknown; this PeerHub needs 11."),
+    ({"binaries": {"a": {"status": "PASS", "evidence": "x", "policy_version": 10.0},
+                   "b": {"status": "PASS", "evidence": "x", "policy_version": 10.5}}},
+     "A PASS is saved only for probe policy 10, unknown; this PeerHub needs 11."),
 ])
 def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, saved, cause):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "current")
@@ -819,6 +826,27 @@ def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, sa
     assert text.startswith(f"Read-only ag requires a saved tool-denial PASS for this agy executable ({agy}). {cause}")
     assert "first on PATH" in text and "--only ag.read_only_tools" in text
     assert ("Get-Command agy -All" if sys.platform == "win32" else "which -a agy") in text
+
+
+def test_ag_probe_policy_version_reads_whole_floats_and_never_a_bool():
+    """#1178: 11.0 passes as 11 (as `==` always did) and displays as 11; a bool or a fraction is never a version."""
+    current = probe.ag.READ_ONLY_POLICY_VERSION
+    entry = {"status": "PASS", "evidence": "x"}
+    assert probe.ag._probe_pass({**entry, "policy_version": float(current)})
+    assert not probe.ag._probe_pass({**entry, "policy_version": current + 0.5})
+    assert not probe.ag._probe_pass({**entry, "policy_version": True})
+    assert probe.ag._policy_version(10.0) == 10 and probe.ag._policy_version(10.5) is None
+    assert probe.ag._policy_version(True) is None and probe.ag._policy_version(False) is None
+    assert probe.ag._policy_version(float("nan")) is None and probe.ag._policy_version("11") is None
+
+
+def test_ag_read_only_probe_keep_guard_raises_below_one():
+    """#1178: the module cap guard is a raise (kept under -O), and the shipped constant passes it."""
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            probe.ag._check_probe_keep(bad)
+    assert probe.ag._check_probe_keep(1) == 1
+    assert probe.ag._check_probe_keep(probe.ag.READ_ONLY_PROBE_KEEP) == probe.ag.READ_ONLY_PROBE_KEEP >= 1
 
 
 def test_ag_read_only_probe_without_a_fingerprint_saves_nothing(monkeypatch, capsys):
