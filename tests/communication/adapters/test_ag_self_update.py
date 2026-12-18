@@ -103,7 +103,8 @@ def test_text_names_exactly_one_value_on_any_console():
     shown = ag_self_update._shown  # pyright: ignore[reportPrivateUsage]
     assert shown("D:\\agy\\.new") == "D:\\agy\\.new"  # plain paths stay readable
     assert shown("a\x07b") == "'a\\x07b'" and shown("'quoted") == ascii("'quoted")
-    assert shown("C:\\a\u00e9\\.new") != shown("C:\\a\\xe9\\.new")  # two real spellings never collide
+    spellings = ["C:\\a\u00e9\\.new", "C:\\a\\xe9\\.new", "'\u00e9/agy", "\"'\\xe9/agy\"", "'\\xe9/agy'", ascii("\u00e9")]
+    assert len({shown(text) for text in spellings}) == len(spellings)  # two real spellings never collide
     assert all(shown(text).isascii() and shown(text).isprintable() for text in ("a\x07", "\u5de5", "C:\\a\\xe9"))
 
 

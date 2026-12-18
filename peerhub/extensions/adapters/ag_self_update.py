@@ -20,10 +20,10 @@ _SHIM_SUFFIXES = (".cmd", ".bat")
 
 
 def _shown(value: Path | str) -> str:
-    """Text any console encoding can print that still names exactly one value: plain printable ASCII as is, anything
-    else as its quoted Python `ascii()` form (JSON keeps the original value)."""
+    """Text any console encoding can print that names exactly one value: printable ASCII that does not start with a
+    quote as is, anything else as its quoted Python `ascii()` form (JSON keeps the original value)."""
     text = str(value)
-    plain = text.isascii() and text.isprintable() and not text.startswith("'")
+    plain = text.isascii() and text.isprintable() and not text.startswith(("'", '"'))  # ascii() always starts with one
     return text if plain else ascii(text)
 
 
