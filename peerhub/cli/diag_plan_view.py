@@ -265,8 +265,10 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
             for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))]
     if alerts is not None:
         alerts[:0] = _cap_alerts(rows, candidates)
-    if plan_alert_rows:
-        alerts = [*(alerts or []), *plan_alert_rows]
+    if plan_alert_rows:  # a local fact never hides an unread monitor alert source
+        unread = [] if alerts is not None else [{"code": "alerts_unread", "subject": "alerts", "kind": "unread",
+                                                 "severity": "high", "action": "peerhub monitor"}]
+        alerts = [*(alerts or []), *unread, *plan_alert_rows]
     shared = (frame or {}).get("decision")
     leads = shared.get("leads") if shared else None
     pools = [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered]

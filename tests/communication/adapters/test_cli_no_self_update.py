@@ -255,3 +255,31 @@ def test_peerhub_update_launches_the_clis_untouched(monkeypatch, capsys):
     for argv, env in launched:
         assert set(argv).isdisjoint({"-c", "check_for_update_on_startup=false", "--strict-mcp-config", "--disable-slash-commands", "--disable"}), argv
         assert all(name not in env for name in (*ENV_NAMES, *CC_TURN_ENV_NAMES)), argv
+
+
+def test_the_agy_usage_and_credits_probes_carry_the_switch(spawned):
+    """#1201: the quota launches that spawned agy's updater (`-p /usage`) do carry the switch; agy 1.5.32 ignores it in
+    print mode, which diag reports (test_ag_self_update.py)."""
+    sys_dir = Path(__file__).parent / "_sys"
+    agy.poll_agy_usage(_Ids(), "i", "p", sys_dir=sys_dir)
+    agy.poll_agy_account(sys_dir=sys_dir)
+    assert [command[:3] for command, _ in spawned] == [["ag-bin", "-p", "/usage"], ["ag-bin", "-p", "/credits"]]
+    assert all(env is not None and env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" for _, env in spawned)
+
+
+def test_the_instruction_diag_version_probe_carries_the_switch(monkeypatch, tmp_path):
+    from peerhub.extensions import diag_instructions
+    from peerhub.extensions.adapters.common import CliVersion
+
+    seen: list[Mapping[str, str]] = []
+
+    def probe(command, *, env, **_options):
+        seen.append(env)
+        return CliVersion("1.5.32")
+
+    monkeypatch.setattr(diag_instructions, "resolve_binary", lambda spec: ["ag-bin"])
+    monkeypatch.setattr(diag_instructions, "read_cached_cli_version", lambda command, env: None)
+    monkeypatch.setattr(diag_instructions, "cached_cli_version", lambda command, env, run, **_options: run())
+    monkeypatch.setattr(diag_instructions, "run_version_probe", probe)
+    assert diag_instructions._ag_version(tmp_path, {"AGY_CLI_DISABLE_AUTO_UPDATE": "0"}) == "1.5.32"  # pyright: ignore[reportPrivateUsage]
+    assert [env["AGY_CLI_DISABLE_AUTO_UPDATE"] for env in seen] == ["1"]

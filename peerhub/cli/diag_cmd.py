@@ -409,6 +409,36 @@ def _sandbox_bypass_check_state(peer: str) -> dict[str, Any] | None:
     return spec.sandbox_bypass_check_state(cached.version if cached is not None and cached.failure is None else None)
 
 
+def _ag_self_update_alerts() -> list[dict[str, Any]]:
+    """#1201: ALERT rows for an agy `.new` staging file and an unmeasured agy. Display only: no process is launched.
+
+    The ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH) resolve agy separately, so both are
+    inspected; a resolver failure becomes an unchecked row, and a version-cache failure affects only the version row."""
+    from peerhub.extensions.adapters.ag_self_update import self_update_alerts
+    from peerhub.extensions.adapters.common import read_cached_cli_version
+    from peerhub.extensions.adapters.registry import AG_SPEC, resolve_binary
+    from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
+
+    commands: list[list[str]] = []
+    unchecked: list[str] = []
+    for label, resolve in (("ask", lambda: resolve_binary(AG_SPEC)), ("quota", lambda: real_command("ag", resolve_sys_dir()))):
+        try:
+            command = resolve()
+        except Exception as exc:  # a broken override or wrapper refusal: say so, never fail diag
+            unchecked.append(f"the {label} path could not resolve agy ({type(exc).__name__})")
+            continue
+        if command:
+            commands.append(list(command))
+    versions: list[tuple[str, str | None]] = []
+    for command in commands:  # each executable's own cached evidence; one never stands in for another
+        try:
+            cached = read_cached_cli_version(command, launch_env("ag"))
+        except Exception:  # unknown version evidence; the staging rows stand
+            cached = None
+        versions.append((command[0], cached.version if cached is not None and cached.failure is None else None))
+    return self_update_alerts([command[0] for command in commands], versions, unchecked)
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     brief_json = args.brief and args.json
     brief_text = args.brief and not args.json
@@ -550,8 +580,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
                                          include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
                                          pool_filter=bool(peers),
-                                         plan_alert_rows=plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
-                                                                     rep.read_at))
+                                         plan_alert_rows=[*plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
+                                                                       rep.read_at), *_ag_self_update_alerts()])
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":
@@ -593,9 +623,12 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         rep = ReadonlyDiag(args.db, quota_scope=probe_quota_scope).render(
             ["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
         _, profiles_by_pool = _diagnostic_profiles()
+        self_update = _ag_self_update_alerts()  # #1201: display only; the status and exit code are unchanged
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
             data["streams"] = _stream_summary(data)
+            if self_update:
+                data["agy_self_update"] = self_update
             if venv_issue is not None:
                 data["venv"] = venv_issue
             if helper_issue is not None:
@@ -607,6 +640,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if helper_issue is not None:
                     fields["helper_python"] = {"class": helper_issue["class"], "path": helper_issue["path"]}
                 fields["sections"] = {name: section.status for name, section in rep.sections.items()}
+                if self_update:
+                    fields["agy_self_update"] = [alert["code"] for alert in self_update]
                 print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
             else:
                 data["store_selection"] = store
@@ -615,6 +650,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         else:
             print(render_view(rep, width=FrameOutput.width(), store_path=store["path"],
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
+            for alert in self_update:
+                print(f"ALERT ag: {clean_text(alert['kind'])} -> {alert['action']}", flush=True)
             if venv_issue is not None:
                 print(f"WARNING {venv_issue['class']}: {venv_issue['path']}; {venv_issue['remediation']}", file=sys.stderr)
             print(_instruction_section(args)[1], flush=True)

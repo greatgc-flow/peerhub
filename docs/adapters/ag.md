@@ -8,7 +8,7 @@
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
 - Artifact references: not supported
-- Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
+- Self-update: every launch PeerHub makes (ask, transport probes, catalog and quota reads) sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). agy 1.5.32 ignores it on `-p` launches, so the switch alone does not stop a self-update; see [Self-update](#self-update) (#1201). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
 - [Named launch options](cli-options.md#named-options) list the approved ag switches and their verification requirements.
 - Structured verdicts (#979): `agy --help` for agy 1.5.29 lists `--json-schema` with an inline JSON schema or a schema file path. In stream-json mode the flag applies only to the final result. PeerHub uses the text verdict frame for ag votes and reviews. Schema enforcement and the response shape remain unverified.
 - Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode. agy implements plan mode as an injected `/plan` prompt, so with this flag agy 1.5.32 warns `--mode plan has no effect while slash command expansion is disabled` and does not inject it. PeerHub keeps both flags: the flag stops prompt text expanding into slash commands, skills or workflows, and `--mode plan` pins the mode (2026-12-16).
@@ -104,6 +104,39 @@ and stays uncertain. A turn that stops on a transport break or a content stop (h
 interrupted", the output token limit, the safety filter) stays uncertain and names that cause first. When the
 `--version` or `--help` transport probe times out, PeerHub falls back to argv and applies its inline prompt limit.
 Ask JSON records `ag_transport_source: timeout_fallback`. The compact receipt shows `transport=argv_fallback`.
+
+<a id="self-update"></a>
+### Self-update
+
+agy 1.5.32 starts its background updater on `-p` launches even with `AGY_CLI_DISABLE_AUTO_UPDATE=1` set. PeerHub's
+`-p /usage` quota probe is one such launch (#1201). A scratch copy run with an isolated `USERPROFILE` measured this on
+2026-12-18: the log showed `auto_updater.go:372 Spawned background update process`, and the copy was swapped to 1.6.0
+14 seconds later. The updater checks at most once in 15 minutes per user profile (the mtime of
+`~/.gemini/antigravity-cli/last_check.timestamp`). It downloads to `.new` beside the executable and then swaps it in,
+leaving `agy.EXE.<n>.old`. A swap moves agy to a version the [read-only bypass check](../permissions.md) may not have
+measured.
+
+`peerhub diag` and `peerhub diag --plan` (text and JSON) show `ALERT ag:` rows:
+
+- `ag_self_update_staged`: a `.new` file sits beside an agy executable that an ask or a quota probe would launch. Diag
+  checks both the ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH), in the real executable's
+  folder only.
+- `ag_self_update_unchecked`: diag could not fully inspect agy. For example, an override points at a missing file, the
+  launcher is a batch file, agy is started through a link (the link's own folder is not inspected), or `.new` cannot be
+  read.
+- `ag_version_unmeasured`: an executable's own cached version is not a measured one. The row names the executable.
+  The version cache identifies an executable by its path (case-folded on Windows), size and mtime.
+
+The rows are display only and leave the exit code unchanged. Collecting them launches no process. The plain `diag`
+instruction section can still run `agy --version` when its version cache is empty. The version row needs a cached
+version for the current executable, so a freshly swapped agy shows no version row until something has read its version.
+The staging row does not depend on that cache. `diag --plan --pick`, text `diag --plan --brief` and `diag --plan --all` do not show the rows.
+
+To block the updater for one Windows user, replace the `~/.gemini/antigravity-cli/updater` directory with an empty file
+of the same name. Measured on scratch copies of agy 1.5.32 and 1.6.0, the updater then logs
+`auto_updater.go:325 Failed to create updater directory`, spawns nothing, and the launch continues. A manual
+`agy update` fails with the same error, so delete the file before updating by hand and create it again afterwards.
+PeerHub does not create this file: it is a host change for the owner.
 
 <a id="read-only-probe-pass"></a>
 ### "Read-only ag requires a saved tool-denial PASS"
