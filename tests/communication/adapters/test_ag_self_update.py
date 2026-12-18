@@ -57,37 +57,29 @@ def test_two_launchers_of_one_folder_report_the_stage_once(tmp_path):
         "ag_self_update_staged"]
 
 
-def test_a_stage_beside_the_link_target_is_found(tmp_path):
+def test_a_link_is_disclosed_and_only_its_target_folder_is_inspected(tmp_path):
     target = _agy(tmp_path / "install", staged=True)
     link = tmp_path / "bin" / "agy.exe"
     link.parent.mkdir()
+    (link.parent / ".new").write_bytes(b"beside the link only")
     try:
         link.symlink_to(target)
     except OSError:
         pytest.skip("symlinks need a privilege this host lacks")
     alerts = ag_self_update.self_update_alerts([str(link)])
-    assert _codes(alerts) == ["ag_self_update_staged"] and alerts[0]["path"] == str(tmp_path / "install" / ".new")
-    Path(alerts[0]["path"]).unlink()
-    (link.parent / ".new").write_bytes(b"MZ")  # only beside the link: reported, and named as the link's folder
-    alerts = ag_self_update.self_update_alerts([str(link)])
-    assert _codes(alerts) == ["ag_self_update_staged"] and "beside the agy link" in alerts[0]["kind"]
+    assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_unchecked"]
+    assert alerts[0]["path"] == str(tmp_path / "install" / ".new") and "started through the link" in alerts[1]["kind"]
 
 
-def test_a_recognizable_shim_is_followed_to_its_target(tmp_path):
+@pytest.mark.parametrize("content", ['@"{target}" %*\r\n', "@node %~dp0\\agy.js %*\r\n"])
+def test_a_batch_launcher_is_unchecked_and_never_followed(tmp_path, content):
     target = _agy(tmp_path / "install", staged=True)
     shim = tmp_path / "bin" / "agy.cmd"
     shim.parent.mkdir()
-    shim.write_text(f'@"{target}" %*\r\n', encoding="utf-8", newline="")
-    (shim.parent / ".new").write_bytes(b"unrelated")  # beside the shim, not beside agy
+    shim.write_text(content.format(target=target), encoding="utf-8", newline="")
+    (shim.parent / ".new").write_bytes(b"unrelated")
     alerts = ag_self_update.self_update_alerts([str(shim)])
-    assert _codes(alerts) == ["ag_self_update_staged"] and alerts[0]["path"] == str(tmp_path / "install" / ".new")
-
-
-def test_an_opaque_shim_is_reported_as_unchecked(tmp_path):
-    shim = tmp_path / "agy.cmd"
-    shim.write_text("@node %~dp0\\agy.js %*\r\n", encoding="utf-8", newline="")
-    alerts = ag_self_update.self_update_alerts([str(shim)])
-    assert _codes(alerts) == ["ag_self_update_unchecked"] and "batch shim" in alerts[0]["kind"]
+    assert _codes(alerts) == ["ag_self_update_unchecked"] and "is a batch file" in alerts[0]["kind"]
 
 
 def test_a_denied_read_is_unchecked_and_keeps_the_other_evidence(tmp_path, monkeypatch):
@@ -103,7 +95,12 @@ def test_a_denied_read_is_unchecked_and_keeps_the_other_evidence(tmp_path, monke
     monkeypatch.setattr(Path, "stat", stat)
     alerts = ag_self_update.self_update_alerts([denied, readable])
     assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_unchecked"]
-    assert alerts[0]["path"] == str(tmp_path / "readable" / ".new") and "(PermissionError)" in alerts[1]["kind"]
+    assert alerts[0]["path"] == str(tmp_path / "readable" / ".new")
+    assert str(tmp_path / "denied" / ".new") in alerts[1]["kind"] and "(PermissionError)" in alerts[1]["kind"]
+
+
+def test_control_characters_are_escaped_in_text():
+    assert ag_self_update._shown("a\x07b\u5de5c") == "a\\x07b\\u5de5c"  # pyright: ignore[reportPrivateUsage]
 
 
 def test_text_fields_stay_ascii_for_any_console(tmp_path):

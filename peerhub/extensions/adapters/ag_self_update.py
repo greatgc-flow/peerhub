@@ -8,65 +8,52 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from peerhub.extensions.adapters.ag_bypass import MEASURED_AGY_VERSIONS
-from peerhub.extensions.adapters.common import _launcher_target  # pyright: ignore[reportPrivateUsage]
 
 STAGING_NAME = ".new"  # agy's download target beside the executable before the swap
 SELF_UPDATE_DOC = "docs/adapters/ag.md#self-update"
 _SHIM_SUFFIXES = (".cmd", ".bat")
 
 
-def _shown(path: Path | str) -> str:
-    """Text any console encoding can print (JSON keeps the original in `path`)."""
-    return str(path).encode("ascii", "backslashreplace").decode("ascii")
+def _shown(value: Path | str) -> str:
+    """Printable ASCII for text output on any console encoding (JSON keeps the original value)."""
+    return "".join(ch if " " <= ch <= "~" else f"\\x{ord(ch):02x}" if ord(ch) < 128
+                   else ch.encode("ascii", "backslashreplace").decode("ascii") for ch in str(value))
 
 
-def _folders(launcher: Path, env: Mapping[str, str]) -> list[tuple[str, Path]]:
-    """(role, folder) pairs to inspect: the real agy executable's folder, and a link's own folder when it differs
-    (agy may name either one as its executable). Raises ValueError for a target that cannot be identified."""
-    if launcher.suffix.lower() in _SHIM_SUFFIXES:
-        target = _launcher_target(launcher, env)
-        if target is None:
-            raise ValueError(f"agy launcher {_shown(launcher)} is a batch shim without a recognizable target")
-        launcher = target
-    real = launcher.resolve(strict=True)
-    folders = [("agy executable", real.parent)]
-    if os.path.normcase(str(launcher.parent.absolute())) != os.path.normcase(str(real.parent)):
-        folders.append(("agy link", launcher.parent))
-    return folders
+def inspect_staging(executables: Sequence[str]) -> tuple[list[tuple[Path, Path]], list[str]]:
+    """(executable, stage) for each `.new` beside a real agy executable, and what could not be checked.
 
-
-def _stage(folder: Path) -> tuple[Path, os.stat_result] | None:
-    """The `.new` regular file in `folder`; None when absent. Other read failures raise OSError."""
-    candidate = folder / STAGING_NAME
-    try:
-        info = candidate.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return (candidate, info) if stat.S_ISREG(info.st_mode) else None
-
-
-def inspect_staging(executables: Sequence[str], env: Mapping[str, str] | None = None
-                    ) -> tuple[list[tuple[str, Path, Path]], list[str]]:
-    """(role, executable, stage) for each `.new` found, and the reasons any executable could not be checked."""
-    env = os.environ if env is None else env
-    found: dict[tuple[int, int], tuple[str, Path, Path]] = {}
+    Only the real executable's folder is inspected. A batch launcher or a link is disclosed as unchecked for the
+    launcher's own folder instead of guessing where agy stages its download."""
+    found: dict[tuple[int, int], tuple[Path, Path]] = {}
     unchecked: list[str] = []
     for executable in dict.fromkeys(executables):
         launcher = Path(executable)
+        if launcher.suffix.lower() in _SHIM_SUFFIXES:
+            unchecked.append(f"agy launcher {_shown(launcher)} is a batch file; its target folder was not inspected")
+            continue
         try:
-            for role, folder in _folders(launcher, env):
-                if (hit := _stage(folder)) is not None:
-                    path, info = hit
-                    found.setdefault((info.st_dev, info.st_ino), (role, launcher, path))
-        except ValueError as exc:
-            unchecked.append(str(exc))
+            real = launcher.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
-            unchecked.append(f"agy folder of {_shown(launcher)} could not be read ({type(exc).__name__})")
+            unchecked.append(f"agy executable {_shown(launcher)} could not be resolved ({type(exc).__name__})")
+            continue
+        if launcher.is_symlink() or os.path.normcase(str(launcher.absolute())) != os.path.normcase(str(real)):
+            unchecked.append(f"agy is started through the link {_shown(launcher)}; only {_shown(real.parent)} was inspected")
+        candidate = real.parent / STAGING_NAME
+        try:
+            info = candidate.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            unchecked.append(f"{_shown(candidate)} could not be read ({type(exc).__name__})")
+            continue
+        if stat.S_ISREG(info.st_mode):
+            found.setdefault((info.st_dev, info.st_ino), (launcher, candidate))
     return list(found.values()), unchecked
 
 
@@ -76,10 +63,10 @@ def self_update_alerts(executables: Sequence[str], versions: Sequence[tuple[str,
     agy (by executable) the bypass check has not measured. A failure to read one fact never hides another."""
     staged, more = inspect_staging(executables)
     alerts: list[dict[str, Any]] = []
-    for role, executable, path in staged:
+    for executable, path in staged:
         alerts.append({"code": "ag_self_update_staged", "subject": "ag", "severity": "high", "path": str(path),
                        "executable": str(executable),
-                       "kind": f"staging file {_shown(path)} beside the {role} (a self-update swap may change agy)",
+                       "kind": f"staging file {_shown(path)} beside the agy executable (a self-update swap may change agy)",
                        "action": f"check the file and the agy version before ag asks; block the updater ({SELF_UPDATE_DOC})"})
     for reason in dict.fromkeys([*unchecked, *more]):
         alerts.append({"code": "ag_self_update_unchecked", "subject": "ag", "severity": "high",

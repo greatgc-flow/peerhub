@@ -119,12 +119,13 @@ measured.
 `peerhub diag` and `peerhub diag --plan` (text and JSON) show `ALERT ag:` rows:
 
 - `ag_self_update_staged`: a `.new` file sits beside an agy executable that an ask or a quota probe would launch. Diag
-  checks both the ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH). It looks in the real
-  executable's folder, follows a recognizable batch launcher to its target, and also checks a link's own folder. The row
-  names which folder held the file.
-- `ag_self_update_unchecked`: diag could not inspect an agy folder. For example, an override points at a missing file,
-  a batch launcher has no recognizable target, or a folder cannot be read.
+  checks both the ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH), in the real executable's
+  folder only.
+- `ag_self_update_unchecked`: diag could not fully inspect agy. For example, an override points at a missing file, the
+  launcher is a batch file, agy is started through a link (the link's own folder is not inspected), or `.new` cannot be
+  read.
 - `ag_version_unmeasured`: an executable's own cached version is not a measured one. The row names the executable.
+  The version cache identifies an executable by its path (case-folded on Windows), size and mtime.
 
 The rows are display only and leave the exit code unchanged. Collecting them launches no process. The plain `diag`
 instruction section can still run `agy --version` when its version cache is empty. The version row needs a cached
