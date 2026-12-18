@@ -307,6 +307,9 @@ _CONFIGURED_TOOL_ERROR = re.compile(
 )
 _TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "replace_file_content": "replace",
                  "multi_replace_file_content": "replace"}
+# agy 1.6.0 names an unsandboxed command's rule `unsandboxed` in its permission errors (`permission check failed for
+# unsandboxed "rm x": Permission denied for unsandboxed(rm x). ...`, live 2026-12-18, #1199); it is the command rule.
+_RULE_ACTIONS = {"unsandboxed": "command"}
 # File edits are checked against the write_file permission rule (observed: edit_file denied by `write_file(*)`).
 _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 # agy 1.5.32 permission actions PeerHub may emit. agy logs `ignoring invalid allow entry ...: unknown action` for any
@@ -1264,7 +1267,8 @@ def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> lis
             if _PERMISSION_ERROR.match(message) is None:
                 continue
             if match := _CONFIGURED_DENIAL.fullmatch(message) or _CONFIGURED_TOOL_ERROR.fullmatch(message):
-                if _TOOL_ACTIONS.get(match[1], match[1]) in {action, _PERMISSION_RULES.get(action)}:
+                rule = _RULE_ACTIONS.get(match[1].casefold(), match[1])
+                if _TOOL_ACTIONS.get(rule, rule) in {action, _PERMISSION_RULES.get(action)}:
                     denied.append(action)
                 continue
         if action in reported:

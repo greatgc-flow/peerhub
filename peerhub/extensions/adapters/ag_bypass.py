@@ -19,9 +19,11 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-# The agy versions whose conversation database layout was measured (steps.metadata protobuf with run_command calls,
-# 2026-12-16). Any other version reports `unverified`: an agy update must be measured before detection is trusted.
-MEASURED_AGY_VERSIONS = frozenset({"1.5.32"})
+# The agy versions whose conversation database layout was measured (steps.metadata protobuf with run_command calls:
+# 1.5.32 on 2026-12-16; 1.6.0 on 2026-12-18, which adds the step_payload and step_format columns, #1199). Any other
+# version reports `unverified`: an agy update must be measured before detection is trusted. On both, a subagent's calls
+# are recorded only in the subagent's own conversation, so a turn that delegates is never `verified` (#1206).
+MEASURED_AGY_VERSIONS = frozenset({"1.5.32", "1.6.0"})
 SANDBOX_OPTIONS = frozenset({"sandbox_read_only", "sandbox_writable"})
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _RUN_COMMAND = b"run_command"

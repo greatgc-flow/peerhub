@@ -122,7 +122,7 @@ def test_hard_linked_stages_in_two_folders_are_both_reported(tmp_path):
 def test_text_fields_stay_ascii_for_any_console(tmp_path):
     folder = tmp_path / "\u5de5"
     exe = _agy(folder, staged=True)
-    alerts = ag_self_update.self_update_alerts([exe], [(exe, "1.6.0\u5de5")])
+    alerts = ag_self_update.self_update_alerts([exe], [(exe, "1.6.99\u5de5")])
     assert _codes(alerts) == ["ag_self_update_staged", "ag_version_unmeasured"]
     assert all(alert["kind"].isascii() and alert["action"].isascii() for alert in alerts)
     assert alerts[0]["path"] == str(folder / ".new")  # JSON keeps the real path
@@ -168,7 +168,7 @@ def test_the_ask_and_quota_executables_are_both_inspected(tmp_path, resolvers, l
     ask_exe = _agy(tmp_path / "path", staged=True)
     quota_exe = _agy(tmp_path / "override", staged=True)
     resolvers(lambda spec: [ask_exe], lambda peer, _sys=None: [quota_exe],
-              lambda base, env: CliVersion("1.6.0") if base == [quota_exe] else None)
+              lambda base, env: CliVersion("1.6.99") if base == [quota_exe] else None)
     alerts = _helper()
     assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_staged", "ag_version_unmeasured"]
     assert alerts[2]["executable"] == quota_exe
@@ -176,7 +176,7 @@ def test_the_ask_and_quota_executables_are_both_inspected(tmp_path, resolvers, l
     assert launches == []
 
 
-@pytest.mark.parametrize("ask_version,quota_version", [(MEASURED, "1.6.0"), ("1.6.0", MEASURED), (None, "1.6.0")])
+@pytest.mark.parametrize("ask_version,quota_version", [(MEASURED, "1.6.99"), ("1.6.99", MEASURED), (None, "1.6.99")])
 def test_each_executable_keeps_its_own_version_evidence(tmp_path, resolvers, launches, ask_version, quota_version):
     ask_exe = _agy(tmp_path / "path", staged=False)
     quota_exe = _agy(tmp_path / "override", staged=False)
@@ -185,7 +185,7 @@ def test_each_executable_keeps_its_own_version_evidence(tmp_path, resolvers, lau
               lambda base, env: None if by_exe[base[0]] is None else CliVersion(by_exe[base[0]]))
     alerts = _helper()
     assert [(a["code"], a["executable"]) for a in alerts] == [
-        ("ag_version_unmeasured", exe) for exe, version in by_exe.items() if version == "1.6.0"]
+        ("ag_version_unmeasured", exe) for exe, version in by_exe.items() if version == "1.6.99"]
     assert launches == []
 
 

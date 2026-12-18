@@ -89,10 +89,11 @@ PARTLY = {"status": "unverified", "reason": f"conversation database partly unrea
           "agy_version": VERSION}
 
 
-def test_bypassed_run_command_is_reported_with_its_command(tmp_path):
+@pytest.mark.parametrize("version", ["1.5.32", "1.6.0"])  # 1.6.0 adds step_payload and step_format (#1199)
+def test_bypassed_run_command_is_reported_with_its_command(tmp_path, version):
     _db(tmp_path, _bypass_rows())
-    assert _check(tmp_path) == {"status": "verified", "agy_version": VERSION, "run_commands": 1,
-                                "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+    assert _check(tmp_path, version=version) == {"status": "verified", "agy_version": version, "run_commands": 1,
+                                                 "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
 @pytest.mark.parametrize("bypass", [None, False])
@@ -343,8 +344,8 @@ def test_detection_state_names_the_version_gate(tmp_path):
     def text(version):
         return ag_bypass.detection_state(version, home=tmp_path)["text"]
 
-    assert text("1.5.33") == "ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32)"
-    assert text(None) == "ag bypass check: unverified (agy version unknown; measured 1.5.32)"
+    assert text("1.5.33") == "ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)"
+    assert text(None) == "ag bypass check: unverified (agy version unknown; measured 1.5.32, 1.6.0)"
     assert text(VERSION) == "ag bypass check: unverified (agy 1.5.32; conversations directory missing)"
     ag_bypass.conversations_dir(tmp_path).mkdir(parents=True)
     assert text(VERSION) == "ag bypass check: measured version (agy 1.5.32), conversations directory present"
@@ -374,8 +375,8 @@ def test_diag_permissions_shows_the_detection_state_as_a_fact(tmp_path, monkeypa
     monkeypatch.setattr(probe_common, "real_command", lambda peer, sys_dir=None: [f"{peer}-bin"])
     monkeypatch.setattr(common, "read_cached_cli_version",
                         lambda base, env: None if cached is None or base != ["ag-bin"] else common.CliVersion(cached, cached))
-    expected = {None: "unverified (agy version unknown; measured 1.5.32)",
-                "1.5.33": "unverified (agy 1.5.33 not measured; measured 1.5.32)",
+    expected = {None: "unverified (agy version unknown; measured 1.5.32, 1.6.0)",
+                "1.5.33": "unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)",
                 VERSION: "measured version (agy 1.5.32), conversations directory present"}[cached]
     status = permissions_report()["status"]
     code = main(["diag", "permissions", "--json"])
@@ -398,8 +399,8 @@ def test_profile_check_shows_the_detection_state_without_changing_the_status(mon
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
-    text = ("ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32)" if installed
-            else "ag bypass check: unverified (agy version unknown; measured 1.5.32)")
+    text = ("ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)" if installed
+            else "ag bypass check: unverified (agy version unknown; measured 1.5.32, 1.6.0)")
     assert list(result["sandbox_bypass_checks"]) == ["ag"] and result["sandbox_bypass_checks"]["ag"]["text"] == text
     assert main(["profile", "check"]) == 0
     assert text in capsys.readouterr().out.splitlines()

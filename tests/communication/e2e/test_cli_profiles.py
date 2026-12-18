@@ -78,6 +78,7 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     pending_path = "docs/model-profiles/live-check-2026-12-06.md"
     last_pong_path = "docs/model-profiles/live-check-2026-12-13.md"
     current_path = "docs/model-profiles/live-check-2026-12-16.md"
+    latest_path = "docs/model-profiles/live-check-2026-12-18.md"
     note = Path(catalog_path).read_text(encoding="utf-8")
     probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
@@ -92,13 +93,17 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"]
         assert card["pools_source"] == exact[model]["pools_source"]
         assert card["pools_source"].startswith("agy /usage")
-        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it.
-        assert card["checked"] == card["card_checked"] == "2026-12-17" and "PONG 2026-12-17 (agy 1.5.32)" in card["traits"]
+        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it, and
+        # the 2026-12-18 PONG on agy 1.6.0 (#1199) is the current one.
+        assert card["checked"] == card["card_checked"] == "2026-12-18" and "PONG 2026-12-18 (agy 1.6.0)" in card["traits"]
         assert not any("pending" in trait for trait in card["traits"])
-        assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == "1.5.32"
-                   and row["started_at"].startswith("2026-12-17")
-                   and row["observed"]["model"] == row["requested"]["model"] == model for row in ping_attempts)
-        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path} <= set(card["evidence"])
+        for version, day in (("1.5.32", "2026-12-17"), ("1.6.0", "2026-12-18")):
+            assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == version
+                       and row["started_at"].startswith(day)
+                       and row["observed"]["model"] == row["requested"]["model"] == model for row in ping_attempts)
+        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path, latest_path} <= set(card["evidence"])
+        assert any(row.startswith(f"| `{name}` | `agy` 1.6.0 | `{model}` | `{model}` | PONG |")
+                   for row in Path(latest_path).read_text(encoding="utf-8").splitlines())
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")
                    for row in pending_rows)
