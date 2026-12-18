@@ -68,15 +68,24 @@ class _AgContinuation:
     settings_path: Path
     deadline: float
     scratch: AskScratch | None
+    # #1206: the second turn's bypass check covers both turns against the ask's original baseline, so a record that
+    # first becomes readable between the two scans is still attributed to the ask.
+    bypass_baseline: ag_bypass.Baseline | None = ag_bypass.Baseline()
+    bypass_facts: ag.StreamFacts | None = None
 
 
 def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str | None,
-                        baseline: ag_bypass.Baseline | None, san: Sanitizer, *, truncated: bool = False) -> dict[str, Any]:
+                        baseline: ag_bypass.Baseline | None, san: Sanitizer, *, truncated: bool = False,
+                        prior: ag.StreamFacts | None = None) -> dict[str, Any]:
     """`ag_bypass_check` and, when agy recorded a BypassSandbox run, `ag_sandbox_bypass` (#1147). Never raises.
     A truncated capture gives no run_command count, so its check is unverified; a turn that ran a subagent is
-    unverified with `subagents` (#1206)."""
+    unverified with `subagents` (#1206). `prior` is the first turn's stream of a denial continuation: the check then
+    covers both turns."""
     try:
         facts = ag.stream_facts(stdout, truncated=truncated)
+        if prior is not None:
+            facts = ag.StreamFacts(None if facts.run_commands is None or prior.run_commands is None
+                                   else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents)
         check = ag_bypass.check(conversation_id or "", version, stream_run_commands=facts.run_commands,
                                 stream_subagents=facts.subagents, baseline=baseline)
         bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
@@ -581,7 +590,9 @@ class CliRuntimeTarget:
         bypass_check = is_ag and stream and bool(self._launch_options & ag_bypass.SANDBOX_OPTIONS)
         agy_version = decision.version if decision is not None else None
         bypass_baseline: ag_bypass.Baseline | None = ag_bypass.Baseline()
-        if bypass_check and requested_vendor_session is not None:
+        if continuation is not None:
+            bypass_baseline = continuation.bypass_baseline  # both turns are checked against the ask's start
+        elif bypass_check and requested_vendor_session is not None:
             bypass_baseline = ag_bypass.baseline(requested_vendor_session, agy_version)
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
@@ -1074,13 +1085,16 @@ class CliRuntimeTarget:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
         if bypass_check:
             payload.update(_ag_bypass_evidence(res.stdout, vendor_session_id, agy_version, bypass_baseline, san,
-                                               truncated=bool(res.stdout_truncated or parser.truncated)))
+                                               truncated=bool(res.stdout_truncated or parser.truncated),
+                                               prior=continuation.bypass_facts if continuation is not None else None))
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
                 and workspace_clean
                 and (self.workspace_activity is None or res.tree_exited)
                 and payload.get("empty_response") and payload.get("denied_actions")):
             follow_up = _AgContinuation(ag.denial_follow_up(payload), vendor_session_id,
-                                        decision, settings_path, proc.deadline, scratch)
+                                        decision, settings_path, proc.deadline, scratch, bypass_baseline,
+                                        ag.stream_facts(res.stdout, truncated=bool(res.stdout_truncated
+                                                                                    or parser.truncated)))
             try:
                 with closing(self._deliver_turn(external_session_id, record, [], publish_launch, ask_resources,
                                                 is_ag=True, is_cc=False, continuation=follow_up)) as events:

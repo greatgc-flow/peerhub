@@ -141,26 +141,27 @@ def _calls(blob: bytes, budget: list[int]
             if wire == 2 and field in (1, 2, 3) and field not in spans:
                 spans[field] = (s, e)
         names = {blob[s:e] for field, wire, s, e in fields if field == 2 and wire == 2}
-        for name in sorted(names & _DELEGATING_NAMES):
-            call = _call(spans, _MAX_BLOB_BYTES)
-            delegations.append((None if call is None else call[0], name.decode()))
-        if 2 in spans and blob[slice(*spans[2])] == _RUN_COMMAND:
-            call = _call(spans, _MAX_ARGS_BYTES)
-            if call is None:
+        name = blob[slice(*spans[2])] if 2 in spans else None
+        delegating = sorted(names & _DELEGATING_NAMES)
+        decoded = (_call(spans) if delegating or (name is not None and _TOOL_NAME.fullmatch(name) is not None)
+                   else None)  # decoded once per message
+        delegations.extend((None if decoded is None else decoded[0], tool.decode()) for tool in delegating)
+        if name == _RUN_COMMAND:
+            if decoded is None or spans[3][1] - spans[3][0] > _MAX_ARGS_BYTES:
                 failures.append(_PARTLY)
             else:
-                calls.append(call)
+                calls.append(decoded)
                 covered.append(spans[2])
                 covered.append(spans[3])
-        elif 2 in spans and _TOOL_NAME.fullmatch(blob[slice(*spans[2])]) and _call(spans, _MAX_BLOB_BYTES) is not None:
-            covered.append(spans[3])  # another tool's call: its JSON arguments are data
+        elif decoded is not None:
+            covered.append(spans[3])  # another tool's or a delegating call's JSON arguments are data
         for _field, wire, s, e in fields:
             if wire == 2 and e > s and not walk(s, e, depth + 1):
                 return False
         return True
 
-    def _call(spans: dict[int, tuple[int, int]], limit: int) -> tuple[str, dict[str, Any]] | None:
-        if 1 not in spans or 3 not in spans or spans[3][1] - spans[3][0] > limit:
+    def _call(spans: dict[int, tuple[int, int]]) -> tuple[str, dict[str, Any]] | None:
+        if 1 not in spans or 3 not in spans or spans[3][1] - spans[3][0] > _MAX_BLOB_BYTES:
             return None
         try:
             call_id = blob[slice(*spans[1])].decode("utf-8")
@@ -181,71 +182,89 @@ def _calls(blob: bytes, budget: list[int]
 
 
 class Baseline(NamedTuple):
-    """What a resumed conversation recorded before this turn. Run_command call ids and delegation keys are kept
-    apart; `complete` is False when that read was partial."""
+    """What a resumed conversation recorded before this turn, keyed so that only those records are excluded: the
+    run_command call ids (for the count), the rows that already recorded a bypass, and the delegating calls by row
+    and call id, kept apart. `complete` is False when that read was partial."""
     commands: frozenset[str] = frozenset()
-    delegations: frozenset[tuple[str, str]] = frozenset()
+    bypass_rows: frozenset[tuple[str, str]] = frozenset()  # (row key, call id)
+    delegations: frozenset[tuple[str, str]] = frozenset()  # (row key, call id or "")
     complete: bool = True
 
 
 class _Record(NamedTuple):
-    calls: dict[str, tuple[str, int, bool]]  # call id -> (CommandLine, step status, BypassSandbox)
-    delegations: dict[tuple[str, str], str]  # ("call", id) or ("step", idx) -> delegating tool name
+    calls: dict[str, tuple[str, int, bool]]  # call id -> (CommandLine, step status, BypassSandbox in any record)
+    bypass_rows: set[tuple[str, str]]  # (row key, call id) of each record with BypassSandbox true
+    delegations: dict[tuple[str, str], str]  # (row key, call id or "") -> delegating tool name
     reasons: list[str]  # fixed failure phrases, first first; empty only for a full read
+
+
+_UNREADABLE = "conversation database unreadable"
 
 
 def _read(path: Path) -> _Record:
     """Every validated record and the reasons the read was not full. One short read on a read-only connection; rows
-    stream from the cursor under a row limit, a shared walk budget and a deadline. A row that fails adds a reason and
-    the read goes on, so one malformed row never discards what other rows proved (#1206)."""
+    stream from the cursor under a row limit, a shared walk budget and a deadline. Values are typed in SQL, so no
+    TEXT is ever decoded. A row that fails adds a reason and the read goes on, and a cursor that fails part-way keeps
+    the rows read so far, so a bad row never discards what other rows proved (#1206)."""
     uri = path.absolute().as_uri() + "?mode=ro"
     deadline = time.monotonic() + _DEADLINE_S
     budget = [_MAX_WALK_BYTES]
-    record = _Record({}, {}, [])
+    record = _Record({}, set(), {}, [])
     calls, reasons = record.calls, record.reasons
     with closing(sqlite3.connect(uri, uri=True, timeout=_TIMEOUT_S, isolation_level=None)) as conn:
+        conn.text_factory = bytes
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").fetchone() is None:
-            return _Record({}, {}, ["steps table missing"])
-        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(steps)")}
+            return _Record({}, set(), {}, ["steps table missing"])
+        columns = {bytes(row[1]).decode("utf-8", "replace") if isinstance(row[1], bytes) else str(row[1])
+                   for row in conn.execute("PRAGMA table_info(steps)")}
         if not _REQUIRED_COLUMNS <= columns:
-            return _Record({}, {}, ["steps columns missing"])
-        cursor = conn.execute("SELECT idx, status, CASE WHEN length(metadata) <= ? THEN metadata END, length(metadata) "
-                              "FROM steps ORDER BY idx", (_MAX_BLOB_BYTES,))
-        for count, (idx, status, metadata, size) in enumerate(cursor):
-            if count >= _MAX_ROWS or time.monotonic() > deadline:
-                reasons.append(_BOUNDS)
-                break
-            if isinstance(size, int) and size > _MAX_BLOB_BYTES:
-                reasons.append(_BOUNDS)
-                continue
-            if type(idx) is not int:
-                reasons.append(_PARTLY)  # a non-integer index
-            if not isinstance(metadata, bytes):
-                reasons.append(_PARTLY)  # a NULL or TEXT record
-                continue
-            found, delegated, failure = _calls(metadata, budget)
-            for call_id, tool in delegated:
-                record.delegations[("call", call_id) if call_id is not None else ("step", repr(idx))] = tool
-            for call_id, args in found:
-                bypass = args.get("BypassSandbox", False)
-                if type(bypass) is not bool:
-                    reasons.append("BypassSandbox value not boolean")
-                    continue
-                command = args.get("CommandLine")
-                prior = calls.get(call_id)
-                if prior is None:
-                    calls[call_id] = (command if isinstance(command, str) else "", status if type(status) is int else -1,
-                                      bypass)
-                elif bypass and not prior[2]:  # a later record of the same call with the bypass wins
-                    calls[call_id] = (prior[0] or (command if isinstance(command, str) else ""),
-                                      status if type(status) is int else prior[1], True)
-            if failure is not None:
-                reasons.append(failure)
-                if budget[0] < 0:
+            return _Record({}, set(), {}, ["steps columns missing"])
+        cursor = conn.execute(
+            "SELECT CASE WHEN typeof(idx) = 'integer' THEN idx END, "
+            "CASE WHEN typeof(status) = 'integer' THEN status END, "
+            "CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata END, "
+            "typeof(metadata), length(CAST(metadata AS BLOB)) FROM steps ORDER BY idx", (_MAX_BLOB_BYTES,))
+        try:
+            for count, (idx, status, metadata, kind, size) in enumerate(cursor):
+                if count >= _MAX_ROWS or time.monotonic() > deadline:
+                    reasons.append(_BOUNDS)
                     break
+                row = str(idx) if type(idx) is int else f"?{count}"
+                if type(idx) is not int:
+                    reasons.append(_PARTLY)  # a non-integer index
+                if kind != b"blob":
+                    reasons.append(_PARTLY)  # a NULL or TEXT record
+                    continue
+                if not isinstance(metadata, bytes):
+                    reasons.append(_BOUNDS if isinstance(size, int) and size > _MAX_BLOB_BYTES else _PARTLY)
+                    continue
+                found, delegated, failure = _calls(metadata, budget)
+                for call_id, tool in delegated:
+                    record.delegations[(row, call_id or "")] = tool
+                for call_id, args in found:
+                    bypass = args.get("BypassSandbox", False)
+                    if type(bypass) is not bool:
+                        reasons.append("BypassSandbox value not boolean")
+                        continue
+                    command = args.get("CommandLine")
+                    command = command if isinstance(command, str) else ""
+                    step = status if type(status) is int else -1
+                    if bypass:
+                        record.bypass_rows.add((row, call_id))
+                    prior = calls.get(call_id)
+                    if prior is None:
+                        calls[call_id] = (command, step, bypass)
+                    elif bypass and not prior[2]:  # a later record of the same call with the bypass wins
+                        calls[call_id] = (prior[0] or command, step if step != -1 else prior[1], True)
+                if failure is not None:
+                    reasons.append(failure)
+                    if budget[0] < 0:
+                        break
+        except sqlite3.Error:
+            reasons.append(_UNREADABLE)  # the rows read before the failure are kept
         if time.monotonic() > deadline:
             reasons.append(_BOUNDS)
-    return _Record(calls, record.delegations, list(dict.fromkeys(reasons)))
+    return record._replace(reasons=list(dict.fromkeys(reasons)))
 
 
 def _scan(conversation_id: str, version: str | None, home: Path | None) -> tuple[_Record | None, str | None]:
@@ -260,9 +279,9 @@ def _scan(conversation_id: str, version: str | None, home: Path | None) -> tuple
             return None, _MISSING
         return _read(path), None
     except sqlite3.Error:
-        return None, "conversation database unreadable"
+        return None, _UNREADABLE
     except OSError:
-        return None, "conversation database unreadable"
+        return None, _UNREADABLE
 
 
 def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None = None) -> Baseline | None:
@@ -274,7 +293,8 @@ def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None
         return None
     if record is None:
         return Baseline() if failure == _MISSING else None
-    return Baseline(frozenset(record.calls), frozenset(record.delegations), not record.reasons)
+    return Baseline(frozenset(record.calls), frozenset(record.bypass_rows), frozenset(record.delegations),
+                    not record.reasons)
 
 
 def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int | None, home: Path | None = None,
@@ -301,12 +321,16 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
         elif not baseline.complete:
             reasons.append("conversation baseline partly unreadable")
         record, failure = _scan(conversation_id, agy_version, home)
-        turn: dict[str, tuple[str, int, bool]] = {}
+        turn: list[str] = []
+        bypassed_ids: dict[str, None] = {}
         if record is None:
             reasons.append(failure or "check failed")
         else:
             reasons.extend(record.reasons)
-            turn = {call_id: call for call_id, call in record.calls.items() if call_id not in baseline.commands}
+            turn = [call_id for call_id in record.calls if call_id not in baseline.commands]
+            # A bypass record not seen before the turn is this turn's evidence, even under an earlier call id.
+            bypassed_ids = dict.fromkeys(call_id for row, call_id in sorted(record.bypass_rows)
+                                         if (row, call_id) not in baseline.bypass_rows)
             subagents.update(tool for key, tool in record.delegations.items() if key not in baseline.delegations)
             if not reasons and len(turn) != stream_run_commands:  # measured equal on 6 real conversations
                 reasons.append("run_command count drift")
@@ -316,7 +340,9 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
                                   {"status": "verified", "agy_version": agy_version, "run_commands": len(turn)})
         if subagents:
             result["subagents"] = sorted(subagents)
-        bypassed = [{"command": command, "step_status": status} for command, status, bypass in turn.values() if bypass]
+        calls = record.calls if record is not None else {}
+        bypassed = [{"command": calls[call_id][0], "step_status": calls[call_id][1]} for call_id in calls
+                    if call_id in bypassed_ids]
         if bypassed:
             result["bypassed"] = bypassed
         return result
@@ -325,19 +351,15 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
 
 
 def merge(first: dict[str, Any] | None, second: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Combine the checks of an ask's two turns: unverified in either wins, and a bypass or a subagent in either
-    counts."""
+    """Combine the checks of a denial continuation: `second` covers both turns (it reads against the ask's original
+    baseline with both streams' counts). Unverified in either wins, and a bypass or a subagent in either counts."""
     if first is None or second is None:
         return second if first is None else first
-    if first.get("status") != "verified":
-        merged = dict(first)
-    elif second.get("status") != "verified":
-        merged = dict(second)
-    else:
-        merged = {**second, "run_commands": int(first.get("run_commands", 0)) + int(second.get("run_commands", 0))}
+    merged = dict(first) if first.get("status") != "verified" and second.get("status") == "verified" else dict(second)
     merged.pop("bypassed", None)
     merged.pop("subagents", None)
-    if bypassed := [*first.get("bypassed", []), *second.get("bypassed", [])]:
+    bypassed = [*first.get("bypassed", []), *second.get("bypassed", [])]
+    if bypassed := [item for i, item in enumerate(bypassed) if item not in bypassed[:i]]:
         merged["bypassed"] = bypassed
     if subagents := sorted({*first.get("subagents", []), *second.get("subagents", [])}):
         merged["subagents"] = subagents

@@ -342,9 +342,12 @@ each step with a bounded parser, takes every `run_command` call whose JSON argum
 reports it in the ask result: `ag_sandbox_bypass` names each command (redacted, up to 200 characters) and
 `ag_bypass_check` records the check. Calls recorded before a resumed turn are read first and do not count for that
 turn; a bypass in either turn of a denial continuation counts, and records of the same call id count as bypassed when
-any of them is. A row that cannot be read makes the check `unverified` but does not discard what other rows prove: a
-bypass in any validated record is reported whatever the check's status. When the resume baseline cannot be read at
-all, every recorded call counts for the turn. This detects after the fact; it never blocks a command.
+any of them is. Earlier records are excluded by row: a bypass record or a delegating call at a step the resume
+baseline did not hold is this turn's, even under an earlier call id. Both turns of a denial continuation are checked
+together against the ask's original baseline. A row that cannot be read makes the check `unverified` but does not
+discard what other rows prove, and a read that fails part-way keeps the rows read so far: a bypass in any validated
+record is reported whatever the check's status. When the resume baseline cannot be read at all, every recorded call
+counts for the turn (it may be an earlier turn's). This detects after the fact; it never blocks a command.
 
 - **Terminal replies only.** The check runs when the ask reaches a terminal reply. A timed-out or failed ask carries
   no `ag_bypass_check` and no bypass evidence, even if agy ran a bypassed command before it stopped.
@@ -359,7 +362,8 @@ all, every recorded call counts for the turn. This detects after the fact; it ne
   own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that conversation's
   database, not in the asking conversation or its stream (measured live on agy 1.5.32 and 1.6.0,
   2026-12-18). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows a
-  `subagent` step, a `subagent_info` field or a delegating tool name in either name field, or whose database records a
+  `subagent` step, a `subagent_info` field or a delegating tool name in either name field (each read on its own, also
+  under a repeated JSON key or beside a malformed field), or whose database records a
   call that names a delegating tool in any name field, gets `ag_bypass_check.status` `unverified` with reason
   `subagent commands not read` and `subagents` listing those signals. A read-only ask withholds its reply with status
   and reason `ag_subagent_unverified` (exit 1, `response` null, `reply_complete` false); a workspace change and a
