@@ -779,16 +779,28 @@ _READ_ONLY_WORKSPACE_ERRORS = {
     "workspace_check_unavailable": "PeerHub could not verify the workspace after a read-only ask.",
     # #1147: agy ran a granted command outside its sandbox; its effects outside the workspace are unverified.
     "ag_sandbox_bypass": "agy ran a command outside its sandbox (BypassSandbox) during a read-only ask.",
+    # #1206: a subagent's commands are recorded in its own conversation, which the bypass check does not read.
+    "ag_subagent_unverified": ("agy ran a subagent during a read-only ask under --sandbox. Its commands are not in the "
+                               "conversation record PeerHub checks, so a sandbox bypass cannot be ruled out."),
 }
+
+
+def _subagents(terminal: dict[str, Any]) -> list[str]:
+    check = terminal.get("ag_bypass_check")
+    names = cast(dict[str, object], check).get("subagents") if isinstance(check, dict) else None
+    return [clean_text(str(name)) for name in cast(list[object], names)] if isinstance(names, list) else []
 
 
 def _check_read_only_terminal(terminal: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
     result = dict(terminal, workspace_changes=evidence)
     bypassed = terminal.get("ag_sandbox_bypass")
+    subagents = _subagents(terminal)
     if evidence.get("count", 0) > 0 or evidence.get("head_changed"):
         reason = "workspace_changed"
     elif isinstance(bypassed, list) and bypassed:
         reason = "ag_sandbox_bypass"
+    elif subagents:
+        reason = "ag_subagent_unverified"
     elif evidence["status"] == "observed" and not evidence.get("partial"):
         return result
     else:
@@ -802,6 +814,8 @@ def _check_read_only_terminal(terminal: dict[str, Any], evidence: dict[str, Any]
             message += " Changed paths include " + ", ".join(paths) + "."
     elif reason == "ag_sandbox_bypass":
         message += " Commands: " + "; ".join(clean_text(str(command)) for command in cast(list[object], bypassed)) + "."
+    elif reason == "ag_subagent_unverified":
+        message += " Subagent signals: " + ", ".join(subagents) + "."
     result.pop("partial_response", None)
     return dict(result, reason=reason, error={"code": reason, "message": message}, response=None, reply_complete=False)
 

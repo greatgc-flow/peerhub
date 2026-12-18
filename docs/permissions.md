@@ -342,7 +342,9 @@ each step with a bounded parser, takes every `run_command` call whose JSON argum
 reports it in the ask result: `ag_sandbox_bypass` names each command (redacted, up to 200 characters) and
 `ag_bypass_check` records the check. Calls recorded before a resumed turn are read first and do not count for that
 turn; a bypass in either turn of a denial continuation counts, and records of the same call id count as bypassed when
-any of them is. This detects after the fact; it never blocks a command.
+any of them is. A row that cannot be read makes the check `unverified` but does not discard what other rows prove: a
+bypass in any validated record is reported whatever the check's status. When the resume baseline cannot be read at
+all, every recorded call counts for the turn. This detects after the fact; it never blocks a command.
 
 - **Terminal replies only.** The check runs when the ask reaches a terminal reply. A timed-out or failed ask carries
   no `ag_bypass_check` and no bypass evidence, even if agy ran a bypassed command before it stopped.
@@ -351,14 +353,28 @@ any of them is. This detects after the fact; it never blocks a command.
   outside the sandbox, so its effects outside the workspace are unverified; `workspace_changes` still covers the
   workspace. A workspace change takes precedence (`workspace_changed`), and a bypass takes precedence over
   `workspace_check_unavailable`. See `peerhub explain ag_sandbox_bypass`. A read-only ask whose check is `unverified`
-  delivers its reply and only reports the check state.
+  delivers its reply and only reports the check state, except after a subagent (next item).
+- **Subagents ([#1206](https://github.com/greatgc-flow/peerhub/issues/1206)).** agy's delegating tools
+  (`invoke_subagent`, `browser_subagent`, `manage_subagents`, `run_workflow`, `send_message`) run another agent in its
+  own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that conversation's
+  database, not in the asking conversation or its stream (agy 1.6.0, measured 2026-12-18; agy 1.5.32 offers the same
+  tools). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows a
+  `subagent` step, a `subagent_info` field or a delegating tool name in either name field, or whose database records a
+  call that names a delegating tool in any name field, gets `ag_bypass_check.status` `unverified` with reason
+  `subagent commands not read` and `subagents` listing those signals. A read-only ask withholds its reply with status
+  and reason `ag_subagent_unverified` (exit 1, `response` null, `reply_complete` false); a workspace change and a
+  detected bypass take precedence over it, and it takes precedence over `workspace_check_unavailable`. See
+  `peerhub explain ag_subagent_unverified`. A writable ask keeps its reply and reports the check. The subagent still
+  obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
+  not read.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
 - **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32
   (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`). Any other or unknown version reports
   `ag_bypass_check.status` `unverified` without reading the file.
-- **Unverified states** never withhold or fail an ask and are never reported as clean. Only a full read of the
-  measured schema is `verified`. The reason is a fixed phrase with the agy version: version not measured,
+- **Unverified states** never withhold or fail an ask by themselves (a found bypass and a subagent do, above) and are
+  never reported as clean. Only a full read of the measured schema is `verified`. The reason is a fixed phrase with the
+  agy version: subagent commands not read, version not measured,
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
   database partly unreadable (a row without a metadata blob or with a non-integer index, a blob that is not one whole
   protobuf message, a message nested deeper than 12 levels, a `run_command` record whose call id or JSON arguments do
@@ -366,8 +382,9 @@ any of them is. This detects after the fact; it never blocks a command.
   or a parsed call's JSON arguments, including its own `CommandLine`),
   `BypassSandbox` value not boolean, read bounds exceeded (4096 rows, 1 MiB per blob, one 32 MiB parse budget shared by
   all rows, a 2-second deadline for the whole read), stream unreadable (the stream-json output was truncated or not
-  UTF-8 JSON lines), resume baseline unreadable, or a run_command call count in the database that differs from the
-  stream's distinct run_command steps in either direction (`run_command count drift`, a schema change).
+  UTF-8 JSON lines, or a step's type or tool name is not a string), resume baseline unreadable or partly unreadable, or
+  a run_command call count in the database that differs from the stream's distinct run_command steps in either
+  direction (`run_command count drift`, a schema change). The database is still read when the stream is not.
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
   `ag bypass check: measured version (agy 1.5.32), conversations directory present`, or an `unverified` line such as
   `ag bypass check: unverified (agy X not measured; measured 1.5.32)` or `ag bypass check: unverified (agy 1.5.32;

@@ -1178,27 +1178,63 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
     return detail
 
 
-def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
-    """The number of distinct run_command tool steps in a captured stream, or None when the capture is truncated,
-    not UTF-8 or cannot be split into events (the count is then unknown, never zero)."""
-    if truncated:
-        return None
+class StreamFacts(NamedTuple):
+    """What one captured stream says for the bypass check (#1147, #1206), parsed once."""
+    run_commands: int | None  # distinct run_command tool steps; None when the stream is cut, unreadable or malformed
+    subagents: frozenset[str]  # delegation signals seen, from ag_bypass.SUBAGENT_SIGNALS
+
+
+def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
+    """The run_command step count and the delegation signals of a captured stream.
+
+    A delegation signal is a `subagent` step type, a `subagent_info` field or a delegating tool name in either name
+    field. The count is None when the capture is truncated, is not UTF-8, cannot be split into events, or has a step
+    whose type or tool name is not a string: the count is then unknown, never zero. Signals are still collected from
+    every line that parses, so a cut stream keeps the delegations it shows."""
+    complete = not truncated
     try:
-        reason, events = _split_events(stdout.decode("utf-8"))
+        text = stdout.decode("utf-8")
     except UnicodeDecodeError:
-        return None
+        text, complete = stdout.decode("utf-8", errors="replace"), False
+    events: list[dict[str, Any]] = []
+    reason, events = _split_events(text) if complete else ("truncated", events)
     if reason is not None:
-        return None
+        complete = False
+        events = []
+        for line in text.split("\n"):
+            if line.strip() and len(line.encode("utf-8")) <= MAX_EVENT_BYTES:
+                try:
+                    value: object = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(value, dict):
+                    events.append(cast(dict[str, Any], value))
     steps: set[int] = set()
+    subagents: set[str] = set()
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
-        if update is None or update.get("step_type") != "tool":
+        if update is None:
             continue
+        step_type, name = update.get("step_type"), update.get("tool_name")
+        info = update.get("tool_info")
+        tool = _mapping(info) or {}
+        info_name = tool.get("name")
+        if (not isinstance(step_type, str) or not isinstance(name, str | None) or not isinstance(info_name, str | None)
+                or not isinstance(info, dict | None)):
+            complete = False  # a malformed name may hide a run_command or a delegation
+            continue
+        if step_type == "subagent" or "subagent_info" in update:
+            subagents.add("subagent")
+        subagents.update(n for n in (name, info_name) if n in ag_bypass.DELEGATING_TOOLS)
         index = update.get("step_index")
-        tool = _mapping(update.get("tool_info")) or {}
-        if type(index) is int and "run_command" in (update.get("tool_name"), tool.get("name")):
+        if step_type == "tool" and type(index) is int and "run_command" in (name, info_name):
             steps.add(index)
-    return len(steps)
+    return StreamFacts(len(steps) if complete else None, frozenset(subagents))
+
+
+def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
+    """The number of distinct run_command tool steps in a captured stream, or None when it is unknown."""
+    return stream_facts(stdout, truncated=truncated).run_commands
 
 
 def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:

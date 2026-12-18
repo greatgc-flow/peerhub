@@ -71,12 +71,14 @@ class _AgContinuation:
 
 
 def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str | None,
-                        baseline: frozenset[str] | None, san: Sanitizer, *, truncated: bool = False) -> dict[str, Any]:
+                        baseline: ag_bypass.Baseline | None, san: Sanitizer, *, truncated: bool = False) -> dict[str, Any]:
     """`ag_bypass_check` and, when agy recorded a BypassSandbox run, `ag_sandbox_bypass` (#1147). Never raises.
-    A truncated capture gives no run_command count, so its check is unverified."""
+    A truncated capture gives no run_command count, so its check is unverified; a turn that ran a subagent is
+    unverified with `subagents` (#1206)."""
     try:
-        check = ag_bypass.check(conversation_id or "", version,
-                                stream_run_commands=ag.run_command_steps(stdout, truncated=truncated), baseline=baseline)
+        facts = ag.stream_facts(stdout, truncated=truncated)
+        check = ag_bypass.check(conversation_id or "", version, stream_run_commands=facts.run_commands,
+                                stream_subagents=facts.subagents, baseline=baseline)
         bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
                     for item in check.get("bypassed", [])]
     except Exception:  # evidence must never fail the ask
@@ -578,9 +580,9 @@ class CliRuntimeTarget:
         # earlier calls are read first so that only this turn's calls count.
         bypass_check = is_ag and stream and bool(self._launch_options & ag_bypass.SANDBOX_OPTIONS)
         agy_version = decision.version if decision is not None else None
-        bypass_baseline: frozenset[str] | None = frozenset()
+        bypass_baseline: ag_bypass.Baseline | None = ag_bypass.Baseline()
         if bypass_check and requested_vendor_session is not None:
-            bypass_baseline = ag_bypass.call_ids(requested_vendor_session, agy_version)
+            bypass_baseline = ag_bypass.baseline(requested_vendor_session, agy_version)
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})

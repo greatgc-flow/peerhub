@@ -260,6 +260,7 @@ STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
     # #1147: a read-only ag reply withheld after a BypassSandbox run (certainty TERMINAL).
     "ag_sandbox_bypass": [({"certainty": "TERMINAL", "reason": "ag_sandbox_bypass"}, "ag_sandbox_bypass")],
+    "ag_subagent_unverified": [({"certainty": "TERMINAL", "reason": "ag_subagent_unverified"}, "ag_subagent_unverified")],
     "denied_empty": [({}, "ask_denied_empty")],
     "denied_partial": [({}, "ask_denied_empty")],
     "uncertain": [

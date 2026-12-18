@@ -77,6 +77,13 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         meaning="A read-only ag ask ran a command outside agy's sandbox (BypassSandbox); the reply is withheld.",
         safe_action="Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace, use workspace_changes for the workspace, then rerun in a new stream.",
     ),
+    "ag_subagent_unverified": ResultStatusEntry(
+        status="ag_subagent_unverified",
+        exit_code=1,
+        guidance_code="ag_subagent_unverified",
+        meaning="A read-only ag ask under --sandbox ran a subagent whose commands PeerHub cannot check for a sandbox bypass; the reply is withheld.",
+        safe_action="Use workspace_changes for the workspace, treat effects outside it as unknown, then rerun in a new stream with a prompt that does not delegate.",
+    ),
     "abandoned": ResultStatusEntry("abandoned", 1, "abandoned", "An operator closed a STARTED ask with a recorded cause.",
                                    "Review the closure and workspace evidence before continuing."),
     "cancelled": ResultStatusEntry("cancelled", 1, "abandoned (operator closure)", "The queued prompt was cancelled before invocation.",
@@ -516,6 +523,24 @@ REGISTRY: dict[str, GuidanceEntry] = {
         avoid="Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.",
         docs="docs/permissions.md#ag-sandbox-bypass-gap",
         exits=[{"code": 1, "context": "Read-only ag reply withheld after a BypassSandbox run (ag_sandbox_bypass result status)."}],
+    ),
+    "ag_subagent_unverified": GuidanceEntry(
+        code="ag_subagent_unverified",
+        meaning="agy ran a subagent during a read-only ask under --sandbox; PeerHub cannot check its commands for a sandbox bypass, so the reply is withheld.",
+        why=("agy's subagent tools (invoke_subagent, browser_subagent, manage_subagents, run_workflow, send_message) run "
+             "another agent in its own conversation. That agent's run_command calls, a BypassSandbox run included, are "
+             "recorded only in its own conversation database, not in the asking conversation or its stream, so the "
+             "bypass check would see none of them. A read-only ask withholds its reply instead of reporting a clean "
+             "check; a writable ask keeps its reply with ag_bypass_check unverified and the subagents named. The subagent "
+             "still obeys the ask's per-ask settings (measured on agy 1.6.0)."),
+        recover=[{
+            "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],
+            "purpose": "Rerun the question on a new stream with a prompt that asks agy to work without subagents",
+            "prereqs": "Use workspace_changes from this ask for the workspace; effects outside it are unknown.",
+        }],
+        avoid="Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.",
+        docs="docs/permissions.md#ag-sandbox-bypass-gap",
+        exits=[{"code": 1, "context": "Read-only ag reply withheld after a subagent ran under --sandbox (ag_subagent_unverified result status)."}],
     ),
     "ask_idempotency_conflict": GuidanceEntry(
         code="ask_idempotency_conflict",

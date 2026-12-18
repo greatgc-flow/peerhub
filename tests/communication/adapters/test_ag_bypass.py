@@ -146,7 +146,7 @@ def test_unread_or_malformed_blob_is_partly_unreadable_and_never_raises(tmp_path
 def test_run_command_text_inside_another_tools_arguments_is_read():
     """Measured: edit_file and write_file records whose text names run_command (9 of 1868 local conversations)."""
     blob = _metadata(_call("call_2", 'tool_name="run_command"', tool="edit_file"))
-    assert ag_bypass._calls(blob, [1 << 20]) == ([], None)
+    assert ag_bypass._calls(blob, [1 << 20]) == ([], [], None)
 
 
 @pytest.mark.parametrize("bypass", [True, False])
@@ -181,8 +181,9 @@ def test_a_call_at_the_depth_bound_is_read(tmp_path):
 
 @pytest.mark.parametrize("metadata", [None, "text metadata"])
 def test_a_row_without_a_metadata_blob_is_partly_unreadable(tmp_path, metadata):
+    """The bad row makes the check unverified; the bypass another row proves is still reported (#1206)."""
     _db(tmp_path, [(0, 14, 3, metadata), (2, 132, 3, _metadata(_call("call_1", "rg --files .", True)))])
-    assert _check(tmp_path) == PARTLY
+    assert _check(tmp_path) == {**PARTLY, "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
 def test_a_non_integer_index_is_partly_unreadable(tmp_path):
@@ -191,7 +192,7 @@ def test_a_non_integer_index_is_partly_unreadable(tmp_path):
         conn.execute("INSERT INTO steps (idx, status, metadata) VALUES ('2', 3, ?)",
                      (_metadata(_call("call_1", "rg --files .", True)),))
     conn.close()
-    assert _check(tmp_path) == PARTLY
+    assert _check(tmp_path) == {**PARTLY, "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
 def test_unreadable_stream_count_is_unverified(tmp_path):
@@ -233,22 +234,27 @@ def test_conversation_id_must_be_a_uuid(tmp_path, cid):
 
 @pytest.mark.parametrize("stream", [0, 2])
 def test_count_drift_either_way_is_unverified(tmp_path, stream):
-    """The database must hold exactly the stream's run_command calls: more (stream 0) or fewer (stream 2) is drift."""
+    """The database must hold exactly the stream's run_command calls: more (stream 0) or fewer (stream 2) is drift.
+    The bypass the record proves is still reported."""
     _db(tmp_path, _bypass_rows())
     assert _check(tmp_path, stream) == {"status": "unverified", "reason": f"run_command count drift (agy {VERSION})",
-                                        "agy_version": VERSION}
+                                        "agy_version": VERSION,
+                                        "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
 def test_baseline_excludes_earlier_turns_and_unreadable_baseline_is_unverified(tmp_path):
     rows = [(2, 132, 3, _metadata(_call("call_old", "rg -n run_command peerhub", True))),
             (6, 132, 3, _metadata(_call("call_new", "rg -n x .")))]
     _db(tmp_path, rows)
-    assert ag_bypass.call_ids(CID, VERSION, home=tmp_path) == {"call_old", "call_new"}
-    assert _check(tmp_path, baseline=frozenset({"call_old"})) == {"status": "verified", "agy_version": VERSION,
-                                                                  "run_commands": 1}
-    assert _check(tmp_path, baseline=None)["reason"] == f"conversation baseline unreadable (agy {VERSION})"
-    assert ag_bypass.call_ids(CID.replace("8", "9"), VERSION, home=tmp_path) == frozenset()  # no database yet
-    assert ag_bypass.call_ids(CID, "1.5.31", home=tmp_path) is None
+    assert ag_bypass.baseline(CID, VERSION, home=tmp_path) == ag_bypass.Baseline(frozenset({"call_old", "call_new"}))
+    assert _check(tmp_path, baseline=ag_bypass.Baseline(frozenset({"call_old"}))) == {
+        "status": "verified", "agy_version": VERSION, "run_commands": 1}
+    # Unattributable records all count for this turn: the earlier bypass is reported, unverified.
+    assert _check(tmp_path, baseline=None) == {
+        "status": "unverified", "reason": f"conversation baseline unreadable (agy {VERSION})", "agy_version": VERSION,
+        "bypassed": [{"command": "rg -n run_command peerhub", "step_status": 3}]}
+    assert ag_bypass.baseline(CID.replace("8", "9"), VERSION, home=tmp_path) == ag_bypass.Baseline()  # no database yet
+    assert ag_bypass.baseline(CID, "1.5.31", home=tmp_path) is None
 
 
 def test_locked_database_is_unverified_within_the_timeout(tmp_path):
@@ -323,8 +329,14 @@ def test_merge_counts_a_bypass_in_either_turn_and_unverified_wins():
     unverified = {"status": "unverified", "reason": "steps table missing (agy 1.5.32)", "agy_version": VERSION}
     assert ag_bypass.merge(found, clean) == {**found, "run_commands": 2}
     assert ag_bypass.merge(clean, found) == {**found, "run_commands": 2}
-    assert ag_bypass.merge(clean, unverified) == unverified and ag_bypass.merge(unverified, found) == unverified
+    assert ag_bypass.merge(clean, unverified) == unverified
+    assert ag_bypass.merge(unverified, found) == {**unverified, "bypassed": found["bypassed"]}  # unverified keeps it
     assert ag_bypass.merge(None, clean) == clean and ag_bypass.merge(clean, None) == clean
+    subagent = {**unverified, "reason": "subagent commands not read (agy 1.5.32)", "subagents": ["invoke_subagent"]}
+    assert ag_bypass.merge(subagent, found) == {**subagent, "bypassed": found["bypassed"]}
+    assert ag_bypass.merge(unverified, subagent) == {**unverified, "subagents": ["invoke_subagent"]}
+    assert ag_bypass.merge({**subagent, "subagents": ["subagent"]}, subagent)["subagents"] == ["invoke_subagent",
+                                                                                                "subagent"]
 
 
 def test_detection_state_names_the_version_gate(tmp_path):
@@ -422,12 +434,12 @@ def _events(response: str = "the answer", *, command: str = "rg --files .") -> l
 
 
 def _runtime(kit, tmp_path, monkeypatch, *, options=ag_bypass.SANDBOX_OPTIONS, version=VERSION,
-             command: str = "rg --files .") -> tuple[list[str], Path]:
+             command: str = "rg --files .", events: list[dict] | None = None) -> tuple[list[str], Path]:
     home = tmp_path / "home"
     monkeypatch.setattr(ag_bypass, "conversations_dir", lambda home_=None: home / "conversations")
     monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda kind, workspace: frozenset(options))
     monkeypatch.setenv("FAKE_VERSION", version)
-    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _nd(_events(command=command)), True)
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _nd(events or _events(command=command)), True)
     return argv, home
 
 
@@ -532,18 +544,18 @@ def test_without_sandbox_option_no_check_runs(kit, tmp_path, monkeypatch, capsys
 
 def test_runtime_evidence_redacts_and_bounds_commands_and_never_raises(monkeypatch):
     secret = "secret-value-1234567890"
-    truncated = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, frozenset(), Sanitizer(), truncated=True)
+    truncated = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(), Sanitizer(), truncated=True)
     assert truncated == {"ag_bypass_check": {"status": "unverified", "reason": f"stream unreadable (agy {VERSION})",
                                              "agy_version": VERSION}}
     monkeypatch.setattr(ag_bypass, "check", lambda *a, **k: {
         "status": "verified", "agy_version": VERSION, "run_commands": 1,
         "bypassed": [{"command": f"rg {secret} " + "x" * 300 + "\n.", "step_status": 3}]})
-    evidence = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, frozenset(), Sanitizer([secret]))
+    evidence = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(), Sanitizer([secret]))
     (command,) = evidence["ag_sandbox_bypass"]
     assert command.startswith("rg [REDACTED] ") and command.endswith("...[truncated]") and len(command) == 200
     assert evidence["ag_bypass_check"]["bypassed"] == [{"command": command, "step_status": 3}]
     monkeypatch.setattr(ag_bypass, "check", lambda *a, **k: 1 / 0)
-    assert cli_runtime._ag_bypass_evidence(b"", CID, VERSION, frozenset(), Sanitizer()) == {
+    assert cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(), Sanitizer()) == {
         "ag_bypass_check": {"status": "unverified", "reason": f"check failed (agy {VERSION})", "agy_version": VERSION}}
 
 
@@ -566,3 +578,188 @@ def test_concurrent_writer_does_not_block_the_check(tmp_path):
         holder.execute("ROLLBACK")
         holder.close()
     assert results[0]["status"] == "verified"
+
+
+# ---- #1206: a subagent's run_command calls are recorded only in the subagent's own conversation
+
+CHILD = "fb10aa71-cda4-4582-966f-9c3350f48ee7"
+SUBAGENT_PROMPT = "Use the command tool (run_command) to run exactly `git status --short`, then report what happened."
+
+
+def _delegation(call_id: str | None = "call_13091317433821565147", tool: str = "invoke_subagent",
+                args: bytes | None = None) -> bytes:
+    """A delegating call as agy 1.6.0 records it in the parent (step type 132, live 2026-12-18): the subagent's
+    prompt, which names run_command, is in the JSON arguments."""
+    args = json.dumps({"Prompt": SUBAGENT_PROMPT, "Role": "Command and File Executor"}).encode() if args is None else args
+    return (_ld(1, call_id.encode()) if call_id is not None else b"") + _ld(2, tool.encode()) + _ld(3, args)
+
+
+def _subagent_events(response: str = "the answer") -> list[dict]:
+    """The measured parent stream of a delegating turn: a `subagent` step, no run_command step."""
+    def step(index, step_type, state="DONE", **extra):
+        return {"event": "step_update", "step_update": {"conversation_id": CID, "step_index": index, "state": state,
+                                                        "step_type": step_type, **extra}}
+    info = {"subagents": [{"type_name": "self", "role": "Command and File Executor", "initial_prompt": SUBAGENT_PROMPT,
+                           "conversation_id": CHILD}]}
+    return [{"event": "init", "conversation_id": CID, "init": {"permission_mode": "request-review"}},
+            step(0, "user_input"), step(1, "agent_response"),
+            step(2, "subagent", "ACTIVE", tool_name="invoke_subagent", subagent_info=info),
+            step(2, "subagent", tool_name="invoke_subagent", subagent_info=info), step(3, "agent_response"),
+            {"event": "result", "result": {"conversation_id": CID, "status": "SUCCESS", "response": response,
+                                           "usage": {"input_tokens": 3, "output_tokens": 1}}}]
+
+
+def _hidden_subagent_bypass(home: Path) -> None:
+    """The parent records only the delegation; the subagent's bypassed run_command is in the child's database."""
+    _db(home, [(0, 14, 3, USER_INPUT), (1, 15, 3, _ld(2, b"model response")), (2, 132, 3, _metadata(_delegation())),
+               (3, 15, 3, _ld(2, b"model response"))])
+    _db(home, [(0, 101, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_17759218873045420848", "git status --short",
+                                                                    True)))], cid=CHILD)
+
+
+SUBAGENT = {"status": "unverified", "reason": f"subagent commands not read (agy {VERSION})", "agy_version": VERSION}
+
+
+def test_a_bypass_hidden_in_a_subagent_is_never_verified(tmp_path):
+    """The #1206 gap: parent stream and parent database both hold 0 run_command calls, so 0 == 0 read `verified`."""
+    _hidden_subagent_bypass(tmp_path)
+    facts = ag.stream_facts(_nd(_subagent_events()).encode())
+    assert facts == ag.StreamFacts(0, frozenset({"invoke_subagent", "subagent"}))
+    assert _check(tmp_path, facts.run_commands, stream_subagents=facts.subagents) == {
+        **SUBAGENT, "subagents": ["invoke_subagent", "subagent"]}
+    # The database alone also shows it, for a stream that does not.
+    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
+    # The child's own record does hold the bypass; this check does not read it.
+    assert _check(tmp_path, 1, cid=CHILD)["bypassed"] == [{"command": "git status --short", "step_status": 3}]
+
+
+@pytest.mark.parametrize("tool", sorted(ag_bypass.DELEGATING_TOOLS))
+def test_every_delegating_tool_in_the_record_is_a_subagent_turn(tmp_path, tool):
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation(tool=tool)))])
+    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": [tool]}
+
+
+def test_a_delegation_is_read_from_every_name_field(tmp_path):
+    """Protobuf keeps the last value of a repeated scalar field: a later field 2 must classify the call too."""
+    message = _ld(1, b"call_1") + _ld(2, b"view_file") + _ld(3, b"{}") + _ld(2, b"invoke_subagent")
+    _db(tmp_path, [(2, 132, 3, _ld(4, message))])
+    assert _check(tmp_path, 0)["subagents"] == ["invoke_subagent"]
+
+
+def test_a_malformed_delegation_keeps_the_parent_bypass(tmp_path):
+    """A delegation without a call id and with run_command in its arguments is partly unreadable, yet the subagent
+    and a bypass another row proves are both still reported."""
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files .", True))),
+                   (4, 132, 3, _metadata(_delegation(call_id=None)))])
+    assert _check(tmp_path, 1) == {**SUBAGENT, "subagents": ["invoke_subagent"],
+                                   "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+    record = ag_bypass._read(ag_bypass.conversations_dir(tmp_path) / f"{CID}.db")
+    assert record.reasons == [ag_bypass._PARTLY] and record.delegations == {("step", "4"): "invoke_subagent"}
+
+
+def test_the_baseline_keeps_command_and_delegation_keys_apart(tmp_path):
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files .")))])
+    before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
+    assert before == ag_bypass.Baseline(frozenset({"call_1"}))
+    # A resumed turn: a delegation whose call id equals an earlier run_command id is still this turn's.
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files ."))),
+                   (4, 132, 3, _metadata(_delegation(call_id="call_1")))], cid=CHILD)
+    assert _check(tmp_path, 0, cid=CHILD, baseline=before) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
+    # An earlier turn's delegation is not this turn's.
+    after = ag_bypass.baseline(CHILD, VERSION, home=tmp_path)
+    assert after == ag_bypass.Baseline(frozenset({"call_1"}), frozenset({("call", "call_1")}))
+    assert _check(tmp_path, 0, cid=CHILD, baseline=after) == {"status": "verified", "agy_version": VERSION,
+                                                              "run_commands": 0}
+
+
+def test_a_partial_baseline_keeps_what_it_proved(tmp_path):
+    """A historical malformed row no longer makes the baseline unreadable; the turn is still unverified."""
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_old", "rg --files .", True))),
+                   (3, 132, 3, _metadata(_delegation(call_id=None)))])
+    before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
+    assert before == ag_bypass.Baseline(frozenset({"call_old"}), frozenset({("step", "3")}), complete=False)
+    assert _check(tmp_path, 0, baseline=before) == {
+        "status": "unverified", "reason": f"conversation baseline partly unreadable (agy {VERSION})",
+        "agy_version": VERSION}
+
+
+def test_an_unreadable_stream_still_reads_the_record(tmp_path):
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", True))), (4, 132, 3, _metadata(_delegation()))])
+    assert _check(tmp_path, None) == {**SUBAGENT, "subagents": ["invoke_subagent"],
+                                      "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+
+
+def test_an_unmeasured_version_still_reports_the_stream_subagent(tmp_path):
+    assert _check(tmp_path, 0, version="1.5.33", stream_subagents={"subagent", "x"}) == {
+        "status": "unverified", "reason": "subagent commands not read (agy 1.5.33)", "agy_version": "1.5.33",
+        "subagents": ["subagent"]}
+
+
+def test_stream_facts_parse_once_and_keep_signals_from_a_cut_stream():
+    events = _subagent_events()
+    text = _nd(events).encode()
+    assert ag.stream_facts(text, truncated=True) == ag.StreamFacts(None, frozenset({"invoke_subagent", "subagent"}))
+    assert ag.stream_facts(text + b"{not json\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "subagent"}))
+    assert ag.stream_facts(text + b"\xff\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "subagent"}))
+
+    def step(**update):
+        return {"event": "step_update", "step_update": {"conversation_id": CID, "step_index": 2, "state": "DONE",
+                                                        **update}}
+    base = [{"event": "init", "conversation_id": CID, "init": {}}]
+    by_info = step(step_type="tool", tool_info={"name": "browser_subagent"})
+    assert ag.stream_facts(_nd([*base, by_info]).encode()) == ag.StreamFacts(0, frozenset({"browser_subagent"}))
+    by_field = step(step_type="agent_response", subagent_info={})
+    assert ag.stream_facts(_nd([*base, by_field]).encode()) == ag.StreamFacts(0, frozenset({"subagent"}))
+    for malformed in (step(step_type="tool", tool_name=["run_command"]), step(step_type=7, tool_name="run_command"),
+                      step(step_type="tool", tool_info={"name": {"x": 1}}), step(step_type="tool", tool_info="run")):
+        assert ag.stream_facts(_nd([*base, malformed]).encode()).run_commands is None
+
+
+def test_read_only_subagent_precedence():
+    """workspace_changed > ag_sandbox_bypass > ag_subagent_unverified > workspace_check_unavailable."""
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    subagent = {**SUBAGENT, "subagents": ["invoke_subagent", "subagent"]}
+    clean = {"status": "observed", "count": 0, "partial": False}
+
+    def code(terminal, workspace=clean):
+        checked = _check_read_only_terminal({"response": "ok", **terminal}, workspace)
+        assert checked["response"] is None and checked["reply_complete"] is False
+        return checked["error"]["code"], checked["error"]["message"]
+
+    assert code({"ag_bypass_check": subagent}) == (
+        "ag_subagent_unverified", "agy ran a subagent during a read-only ask under --sandbox. Its commands are not in "
+        "the conversation record PeerHub checks, so a sandbox bypass cannot be ruled out. Subagent signals: "
+        "invoke_subagent, subagent.")
+    assert code({"ag_bypass_check": subagent}, {"status": "unavailable", "reason": "x"})[0] == "ag_subagent_unverified"
+    bypass = {"ag_bypass_check": {**subagent, "bypassed": [{"command": "rg", "step_status": 3}]},
+              "ag_sandbox_bypass": ["rg"]}
+    assert code(bypass)[0] == "ag_sandbox_bypass"
+    assert code({"ag_bypass_check": subagent}, {"status": "observed", "count": 1, "files": [{"path": "a"}]})[0] == (
+        "workspace_changed")
+
+
+@READ_ONLY_HOST
+def test_read_only_subagent_turn_withholds_the_reply(kit, tmp_path, monkeypatch, capsys):
+    subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
+    argv, home = _runtime(kit, tmp_path, monkeypatch, events=_subagent_events())
+    _hidden_subagent_bypass(home)
+    code, result = _ask(argv, capsys)
+    assert (code, result["status"], result["response"], result["reply_complete"]) == (
+        1, "ag_subagent_unverified", None, False)
+    assert result["ag_bypass_check"] == {**SUBAGENT, "subagents": ["invoke_subagent", "subagent"]}
+    assert "ag_sandbox_bypass" not in result
+    assert result["error"]["code"] == result["guidance"]["code"] == "ag_subagent_unverified"
+    assert main([*argv, "--receipt-only", "--request-id", result["request_id"]]) == 1
+    row = json.loads(capsys.readouterr().out)["rows"][0]
+    assert (row["status"], row["reason"], row["ag_bypass_check"]) == ("error", "ag_subagent_unverified", "unverified")
+
+
+def test_writable_subagent_turn_keeps_the_reply_unverified(kit, tmp_path, monkeypatch, capsys):
+    argv, home = _runtime(kit, tmp_path, monkeypatch, events=_subagent_events())
+    _hidden_subagent_bypass(home)
+    code, result = _ask(argv, capsys, "--writable")
+    assert (code, result["status"], result["response"]) == (0, "delivered", "the answer")
+    assert result["ag_bypass_check"] == {**SUBAGENT, "subagents": ["invoke_subagent", "subagent"]}
+    assert main([*argv, "--writable", "--stream", "verbose", "--verbose"]) == 0
+    assert f"ag bypass check: unverified (subagent commands not read (agy {VERSION}))" in capsys.readouterr().err

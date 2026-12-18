@@ -246,8 +246,11 @@ terminal reply, PeerHub reads agy's own conversation record
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
 `ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32) are
 read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
-differs from the stream's is `unverified`: the ask delivers its reply and reports the state. A timed-out or failed ask
-gets no check. `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
+differs from the stream's is `unverified`: the ask delivers its reply and reports the state, and still reports any
+bypass a readable record proves. A subagent's run_command calls are recorded only in the subagent's own conversation,
+so a turn that delegates (`invoke_subagent` and the other delegating tools, or a `subagent` stream step) is
+`unverified` with `subagents` named; a read-only ask then withholds its reply with status `ag_subagent_unverified`
+(#1206). A timed-out or failed ask gets no check. `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:
 [ag sandbox bypass](../permissions.md#ag-sandbox-bypass-gap).
 
