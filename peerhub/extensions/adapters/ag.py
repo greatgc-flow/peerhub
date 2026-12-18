@@ -1198,7 +1198,10 @@ def _keep_repeated(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             out[key] = value
         else:
             prior = out[key]
-            out[key] = _Repeated([*prior, value]) if isinstance(prior, _Repeated) else _Repeated([prior, value])
+            if isinstance(prior, _Repeated):
+                prior.append(value)
+            else:
+                out[key] = _Repeated([prior, value])
     return out
 
 
@@ -1210,10 +1213,12 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
     """The run_command step count and the delegation signals of a captured stream, in one bounded pass.
 
     A delegation signal is a `subagent` step type, a `subagent_info` field or a delegating tool name in either name
-    field. Each signal is read on its own from every line that parses, also under a repeated JSON key or beside a
-    malformed sibling field, so no malformed value hides one (#1206). The count is None when the capture is
-    truncated, too large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, or has
-    a step whose type or tool name is not a string: the count is then unknown, never zero."""
+    field, read from the `step_update` payload of a `step_update` event only: another event's member is not
+    attributable to the ask. Each signal is read on its own, also under a repeated JSON key or beside a malformed
+    sibling field, so no malformed value hides one (#1206). The count is None when the capture is truncated, too
+    large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, has a step event whose
+    payload is missing or not an object, or has a step whose type or tool name is not a string: the count is then
+    unknown, never zero."""
     complete = not truncated and len(stdout) <= MAX_STREAM_BYTES
     try:
         text = stdout.decode("utf-8")
@@ -1237,8 +1242,13 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
             continue
         fields = cast(dict[str, Any], event)
         if any(isinstance(value, _Repeated) for value in _nested_values(fields)):
-            complete = False
-        for update in _each(fields.get("step_update")):
+            complete = False  # also a repeated event key: its step_update value still yields signals below
+        if "step_update" not in _each(fields.get("event")):
+            continue
+        updates = _each(fields.get("step_update"))
+        if "step_update" not in fields or not all(isinstance(update, dict) for update in updates):
+            complete = False  # a step event without an object payload may hide a run_command
+        for update in updates:
             if not isinstance(update, dict):
                 continue
             update = cast(dict[str, Any], update)
@@ -1255,8 +1265,7 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                 complete = False  # a malformed type or name may hide a run_command
                 continue
             index = update.get("step_index")
-            if (fields.get("event") == "step_update" and step_type == "tool" and type(index) is int
-                    and "run_command" in (name, info_name)):
+            if step_type == "tool" and type(index) is int and "run_command" in (name, info_name):
                 steps.add(index)
     return StreamFacts(len(steps) if complete else None, frozenset(subagents))
 

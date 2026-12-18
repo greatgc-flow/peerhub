@@ -341,10 +341,11 @@ timeout, one short read, never a write; un-checkpointed WAL content is read). It
 each step with a bounded parser, takes every `run_command` call whose JSON arguments hold `BypassSandbox: true`, and
 reports it in the ask result: `ag_sandbox_bypass` names each command (redacted, up to 200 characters) and
 `ag_bypass_check` records the check. Calls recorded before a resumed turn are read first and do not count for that
-turn; a bypass in either turn of a denial continuation counts, and records of the same call id count as bypassed when
-any of them is. Earlier records are excluded by row: a bypass record or a delegating call at a step the resume
-baseline did not hold is this turn's, even under an earlier call id. Both turns of a denial continuation are checked
-together against the ask's original baseline. A row that cannot be read makes the check `unverified` but does not
+turn; a bypass in either turn of a denial continuation counts. An earlier bypass record is excluded only when its
+step index, call id and command all match a record the resume baseline read; any other bypass record, an earlier call
+id at a new step or a rewritten row included, is this turn's and is reported with its own command and step status.
+Delegations are never excluded (next list). Both turns of a denial continuation are checked together against the
+ask's original baseline. A row that cannot be read makes the check `unverified` but does not
 discard what other rows prove, and a read that fails part-way keeps the rows read so far: a bypass in any validated
 record is reported whatever the check's status. When the resume baseline cannot be read at all, every recorded call
 counts for the turn (it may be an earlier turn's). This detects after the fact; it never blocks a command.
@@ -361,16 +362,18 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   (`invoke_subagent`, `browser_subagent`, `manage_subagents`, `run_workflow`, `send_message`) run another agent in its
   own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that conversation's
   database, not in the asking conversation or its stream (measured live on agy 1.5.32 and 1.6.0,
-  2026-12-18). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows a
-  `subagent` step, a `subagent_info` field or a delegating tool name in either name field (each read on its own, also
-  under a repeated JSON key or beside a malformed field), or whose database records a
-  call that names a delegating tool in any name field, gets `ag_bypass_check.status` `unverified` with reason
+  2026-12-18). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows,
+  in the payload of a `step_update` event, a `subagent` step, a `subagent_info` field or a delegating tool name in
+  either name field (each read on its own, also under a repeated JSON key or beside a malformed field), or whose
+  conversation database records anywhere, earlier turns included, a call that names a delegating tool in any name
+  field, gets `ag_bypass_check.status` `unverified` with reason
   `subagent commands not read` and `subagents` listing those signals. A read-only ask withholds its reply with status
   and reason `ag_subagent_unverified` (exit 1, `response` null, `reply_complete` false); a workspace change and a
   detected bypass take precedence over it, and it takes precedence over `workspace_check_unavailable`. See
   `peerhub explain ag_subagent_unverified`. A writable ask keeps its reply and reports the check. The subagent still
   obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
-  not read.
+  not read. An earlier turn's subagent may still be running, so once a conversation has delegated, every later turn
+  of it is `unverified` too, and a read-only ask resuming it withholds its reply.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
 - **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32 and 1.6.0
@@ -387,7 +390,8 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   or a parsed call's JSON arguments, including its own `CommandLine`),
   `BypassSandbox` value not boolean, read bounds exceeded (4096 rows, 1 MiB per blob, one 32 MiB parse budget shared by
   all rows, a 2-second deadline for the whole read), stream unreadable (the stream-json output was truncated or not
-  UTF-8 JSON lines, or a step's type or tool name is not a string), resume baseline unreadable or partly unreadable, or
+  UTF-8 JSON lines, a `step_update` event's payload is missing or not an object, or a step's type or tool name is not
+  a string), resume baseline unreadable or partly unreadable, or
   a run_command call count in the database that differs from the stream's distinct run_command steps in either
   direction (`run_command count drift`, a schema change). The database is still read when the stream is not.
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print

@@ -533,7 +533,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
              "recorded only in its own conversation database, not in the asking conversation or its stream, so the "
              "bypass check would see none of them. A read-only ask withholds its reply instead of reporting a clean "
              "check; a writable ask keeps its reply with ag_bypass_check unverified and the subagents named. The subagent "
-             "still obeys the ask's per-ask settings (measured on agy 1.6.0)."),
+             "still obeys the ask's per-ask settings (measured on agy 1.6.0). An earlier subagent may still run, so "
+             "every later read-only turn of a conversation that delegated is withheld too."),
         recover=[{
             "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],
             "purpose": "Rerun the question on a new stream with a prompt that asks agy to work without subagents",
