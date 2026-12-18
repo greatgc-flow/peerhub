@@ -31,6 +31,7 @@ single-user boundary; same-user directory swaps between validation and process
 creation remain outside the guarantee.
 
 Bound cc children receive `CLAUDE_CONFIG_DIR`; cx children receive `CODEX_HOME`.
+With it set, Claude Code 2.1.347 and later loads no `~/.claude/CLAUDE.md` ([cc](adapters/cc.md#verify-and-troubleshoot)).
 Parent variables beginning with `ANTHROPIC_`, `CLAUDE_CODE_`, `OPENAI_` or `CODEX_`
 are scrubbed case-insensitively, except the root variable being set. Results
 and receipts retain removed variable names in `env_scrubbed` for success, refusal,

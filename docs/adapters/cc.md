@@ -35,8 +35,9 @@ cannot wait for one. The tool event records the request, which may have been den
 Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_isolation` = `provider_policy`. A read-only
 ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets
 `"overlap": "read"` ([batch](../batch.md)).
-Both modes may run repository pytest and Pyright checks. Pytest executes trusted
-repository code and can write scratch files. Use repository-relative pytest paths.
+Both modes may run repository pytest and Pyright checks, workspace scripts (`python <relative>.py`) and workspace
+modules (`python -m <workspace package>`); see the [capability policy](../permissions.md#capability-policy-one-for-every-peer).
+These run trusted repository code, which can write scratch files. Use repository-relative paths.
 Granted commands take plain unquoted arguments. PeerHub denies any argument with a brace, `~`, `$`, `%`, a backslash,
 a quote or a backtick, because Bash expansion and quoting can rebuild a denied flag or path. It also
 denies bundled boolean short options for pytest, Pyright and gh (`-q -x`, not `-qx`).
@@ -83,11 +84,17 @@ root and `permissions` are JSON objects and that `permissions.allow` and
 `permissions.deny`, when present, are arrays of strings. `claude doctor` can also
 inspect settings from the affected checkout.
 
+Since Claude Code 2.1.347, a run with `CLAUDE_CONFIG_DIR` set reads user instructions (`CLAUDE.md`) only from that
+folder, not from `~/.claude`. PeerHub sets it for [bound accounts](../accounts.md), so their asks no longer
+load `~/.claude/CLAUDE.md`; copy any instructions they need into the bound root or the workspace. PeerHub's
+instruction evidence still watches `~/.claude/CLAUDE.md`, which can only refresh its cache more often (#1145).
+
 ## Headless cc peers: read/test allow rules
 
 PeerHub supplies the same [Bash rules](../permissions.md#cc-claude-code) on
 each fresh and resumed ask. The grant covers search, Git display, read-only
-GitHub CLI, pytest and Pyright. Writable asks also enable workspace edits.
+GitHub CLI, pytest, Pyright, workspace scripts (`python <relative>.py`) and workspace
+modules (`python -m <workspace package>`). Writable asks also enable workspace edits.
 The shipped grant uses the temporary `--settings` file described above.
 Commands that need approval are denied in headless mode. Use one plain
 command per call and report unavailable checks as NOT RUN. Claude Code
@@ -109,9 +116,11 @@ Prefix rules do not match a command that starts with an environment assignment
 (`PYTHONPATH=src python -m pytest ...`), and a PowerShell `$env:` edit is refused.
 Use a tiny repo-local launcher instead, for example `pt.py`, which sets the
 environment itself and forwards its arguments to pytest
-(`python pt.py --src DIR -- <pytest args>`), and add one allow rule for it:
-`"Bash(python pt.py:*)"`. Keep the list to read/test commands; never allow writes
-or network-changing commands for headless peers.
+(`python pt.py --src DIR -- <pytest args>`). The workspace script grant already
+covers it in both modes; no allow rule is needed, and a settings rule would not widen
+the grant. Script arguments must be plain relative words: no `:` (so no `file.py::test` node IDs and no
+`-p no:NAME`), quotes, backslashes or `..`. Select tests by path, `-k WORD` or `-m WORD`, or have the launcher
+add them itself. The script runs trusted workspace code, so keep it to read/test work.
 
 See [the Windows upgrade notes](../windows.md#upgrades-and-executable-locks) for WinError 32.
 

@@ -8,7 +8,7 @@ In a small Windows test with one run per cell, flash-low broke down somewhere be
 
 ## 2026-11-10 cx stream reuse
 
-One cx stream used 23.6M input tokens over 19 asks. [Session log](work-log-2026-11-10.md#5-quota-diet), [stream reuse lesson](../lessons.md#size-parallel-work-policy-freshness-task-fit-then-pace-parallel-quota)
+One cx stream used 23.6M input tokens over 19 asks. [Session log](work-log-2026-11-10.md#5-quota-diet), [stream reuse lesson](../lessons.md#ask-basics-stream-reuse-long-asks-tiers-transport-ask-basics)
 
 ## 2026-11-12 cc parent shell lifetime
 
