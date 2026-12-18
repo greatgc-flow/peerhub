@@ -410,17 +410,35 @@ def _sandbox_bypass_check_state(peer: str) -> dict[str, Any] | None:
 
 
 def _ag_self_update_alerts() -> list[dict[str, Any]]:
-    """#1201: ALERT rows for an agy `.new` staging file and an unmeasured agy, from the cached version only (no launch)."""
+    """#1201: ALERT rows for an agy `.new` staging file and an unmeasured agy. Display only: no process is launched.
+
+    The ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH) resolve agy separately, so both are
+    inspected; a resolver failure becomes an unchecked row, and a version-cache failure affects only the version row."""
     from peerhub.extensions.adapters.ag_self_update import self_update_alerts
     from peerhub.extensions.adapters.common import read_cached_cli_version
+    from peerhub.extensions.adapters.registry import AG_SPEC, resolve_binary
     from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 
-    try:
-        command = real_command("ag", resolve_sys_dir())
-        cached = read_cached_cli_version(command, launch_env("ag")) if command else None
-    except Exception:  # an unresolvable agy has nothing to stage; diag never fails on it
-        return []
-    return self_update_alerts(command, cached.version if cached is not None and cached.failure is None else None)
+    commands: list[list[str]] = []
+    unchecked: list[str] = []
+    for label, resolve in (("ask", lambda: resolve_binary(AG_SPEC)), ("quota", lambda: real_command("ag", resolve_sys_dir()))):
+        try:
+            command = resolve()
+        except Exception as exc:  # a broken override or wrapper refusal: say so, never fail diag
+            unchecked.append(f"the {label} path could not resolve agy ({type(exc).__name__})")
+            continue
+        if command:
+            commands.append(list(command))
+    version = None
+    for command in commands:
+        try:
+            cached = read_cached_cli_version(command, launch_env("ag"))
+        except Exception:  # unknown version evidence; the staging rows stand
+            cached = None
+        if cached is not None and cached.failure is None and cached.version:
+            version = cached.version
+            break
+    return self_update_alerts([command[0] for command in commands], version, unchecked)
 
 
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

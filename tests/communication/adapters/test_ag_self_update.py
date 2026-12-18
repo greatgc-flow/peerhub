@@ -1,112 +1,210 @@
 """#1201: agy 1.5.32 spawns its self-updater on `-p` launches despite AGY_CLI_DISABLE_AUTO_UPDATE=1, so diag reports an
-agy `.new` staging file beside the executable and an installed agy the bypass check has not measured. Display only:
-diag never launches agy for these facts."""
+agy `.new` staging file beside each agy executable PeerHub would launch, an agy folder it cannot inspect, and an
+installed agy the bypass check has not measured. Display only: collecting these rows launches no process."""
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from peerhub.cli import diag_cmd
 from peerhub.cli.app import main
-from peerhub.extensions.adapters import ag_self_update
+from peerhub.extensions.adapters import ag_self_update, registry
 from peerhub.extensions.adapters.ag_bypass import MEASURED_AGY_VERSIONS
 from peerhub.extensions.adapters.common import CliVersion
-from peerhub.extensions.diag import ReadonlyDiag
+from peerhub.extensions.diag import DiagnosticReport, ReadonlyDiag, Section
 from peerhub.extensions.quota_probes import common as probe_common
-from tests.communication.diag.test_diag_plan_339 import _report
 
 MEASURED = sorted(MEASURED_AGY_VERSIONS)[0]
 
 
-def _agy(tmp_path: Path, *, staged: bool) -> list[str]:
-    exe = tmp_path / "agy.exe"
+def _agy(folder: Path, *, staged: bool, name: str = "agy.exe") -> str:
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / name
     exe.write_bytes(b"MZ")
     if staged:
-        (tmp_path / ".new").write_bytes(b"MZ partial")
-    return [str(exe)]
+        (folder / ".new").write_bytes(b"MZ partial")
+    return str(exe)
+
+
+def _codes(alerts):
+    return [alert["code"] for alert in alerts]
 
 
 def test_a_staging_file_beside_the_executable_is_a_high_alert(tmp_path):
-    command = _agy(tmp_path, staged=True)
-    alerts = ag_self_update.self_update_alerts(command, MEASURED)
+    alerts = ag_self_update.self_update_alerts([_agy(tmp_path, staged=True)], MEASURED)
     assert [(a["code"], a["subject"], a["severity"]) for a in alerts] == [("ag_self_update_staged", "ag", "high")]
-    assert str(tmp_path / ".new") in alerts[0]["kind"] and ag_self_update.SELF_UPDATE_DOC in alerts[0]["action"]
+    assert alerts[0]["path"] == str(tmp_path / ".new") and ag_self_update.SELF_UPDATE_DOC in alerts[0]["action"]
 
 
 def test_no_staging_file_and_a_measured_version_raise_nothing(tmp_path):
-    assert ag_self_update.self_update_alerts(_agy(tmp_path, staged=False), MEASURED) == []
-    assert ag_self_update.self_update_alerts(None, None) == []
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / ".new").mkdir()  # a directory is not agy's download
-    assert ag_self_update.staging_file([str(tmp_path / "sub" / "agy.exe")]) is None
+    assert ag_self_update.self_update_alerts([_agy(tmp_path, staged=False)], MEASURED) == []
+    assert ag_self_update.self_update_alerts([], None) == []
+    (tmp_path / "sub" / ".new").mkdir(parents=True)  # a directory is not agy's download
+    assert ag_self_update.self_update_alerts([str(tmp_path / "sub" / "agy.exe")], None) == []
+
+
+def test_two_launchers_of_one_folder_report_the_stage_once(tmp_path):
+    exe = _agy(tmp_path, staged=True)
+    assert _codes(ag_self_update.self_update_alerts([exe, exe.upper() if os.name == "nt" else exe], None)) == [
+        "ag_self_update_staged"]
+
+
+def test_a_stage_beside_the_link_target_is_found(tmp_path):
+    target = _agy(tmp_path / "install", staged=True)
+    link = tmp_path / "bin" / "agy.exe"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks need a privilege this host lacks")
+    alerts = ag_self_update.self_update_alerts([str(link)], None)
+    assert _codes(alerts) == ["ag_self_update_staged"] and alerts[0]["path"] == str(tmp_path / "install" / ".new")
+
+
+def test_a_batch_shim_is_reported_as_unchecked(tmp_path):
+    shim = _agy(tmp_path, staged=False, name="agy.cmd")
+    alerts = ag_self_update.self_update_alerts([shim], None)
+    assert _codes(alerts) == ["ag_self_update_unchecked"] and "batch shim" in alerts[0]["kind"]
+
+
+def test_text_fields_stay_ascii_for_any_console(tmp_path):
+    folder = tmp_path / "\u5de5"
+    alerts = ag_self_update.self_update_alerts([_agy(folder, staged=True)], "1.6.0\u5de5")
+    assert _codes(alerts) == ["ag_self_update_staged", "ag_version_unmeasured"]
+    assert all(alert["kind"].isascii() and alert["action"].isascii() for alert in alerts)
+    assert alerts[0]["path"] == str(folder / ".new")  # JSON keeps the real path
 
 
 def test_an_unmeasured_version_is_a_high_alert_and_an_unknown_one_is_not(tmp_path):
-    command = _agy(tmp_path, staged=False)
-    alerts = ag_self_update.self_update_alerts(command, "9.9.9")
-    assert [a["code"] for a in alerts] == ["ag_version_unmeasured"]
+    exe = _agy(tmp_path, staged=False)
+    alerts = ag_self_update.self_update_alerts([exe], "9.9.9")
+    assert _codes(alerts) == ["ag_version_unmeasured"]
     assert "agy 9.9.9 not measured" in alerts[0]["kind"] and MEASURED in alerts[0]["kind"]
-    assert ag_self_update.self_update_alerts(command, None) == []  # unknown: diag permissions already says unverified
+    assert ag_self_update.self_update_alerts([exe], None) == []
 
 
 @pytest.fixture
-def no_launch(monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("diag launched agy")
+def launches(monkeypatch):
+    """Records any process start; every test asserts the list is still empty afterwards."""
+    seen: list[object] = []
 
-    monkeypatch.setattr(probe_common, "spawn_probe", refuse)
-    monkeypatch.setattr(probe_common, "run_text_probe", refuse)
-    monkeypatch.setattr("subprocess.Popen", refuse)
+    def record(*args, **_kwargs):
+        seen.append(args)
+        raise OSError("recorded, not launched")
 
-
-def test_diag_reads_the_cached_version_and_never_launches_agy(tmp_path, monkeypatch, no_launch):
-    command = _agy(tmp_path, staged=True)
-    monkeypatch.setattr(probe_common, "real_command", lambda peer, _sys=None: command if peer == "ag" else None)
-    monkeypatch.setattr("peerhub.extensions.adapters.common.read_cached_cli_version",
-                        lambda base, env: CliVersion("1.6.0") if base == command else None)
-    codes = [a["code"] for a in diag_cmd._ag_self_update_alerts()]  # pyright: ignore[reportPrivateUsage]
-    assert codes == ["ag_self_update_staged", "ag_version_unmeasured"]
+    monkeypatch.setattr(subprocess, "Popen", record)
+    monkeypatch.setattr(probe_common, "spawn_probe", record)
+    monkeypatch.setattr(probe_common, "run_text_probe", record)
+    return seen
 
 
-def test_an_unresolvable_agy_never_fails_diag(monkeypatch, no_launch):
+@pytest.fixture
+def resolvers(monkeypatch):
+    def install(ask, quota, cache=lambda base, env: None):
+        monkeypatch.setattr(registry, "resolve_binary", ask)
+        monkeypatch.setattr(probe_common, "real_command", quota)
+        monkeypatch.setattr("peerhub.extensions.adapters.common.read_cached_cli_version", cache)
+    return install
+
+
+def _helper():
+    return diag_cmd._ag_self_update_alerts()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_ask_and_quota_executables_are_both_inspected(tmp_path, resolvers, launches):
+    ask_exe = _agy(tmp_path / "path", staged=True)
+    quota_exe = _agy(tmp_path / "override", staged=True)
+    resolvers(lambda spec: [ask_exe], lambda peer, _sys=None: [quota_exe],
+              lambda base, env: CliVersion("1.6.0") if base == [quota_exe] else None)
+    alerts = _helper()
+    assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_staged", "ag_version_unmeasured"]
+    assert {alert.get("path") for alert in alerts[:2]} == {str(tmp_path / "path" / ".new"), str(tmp_path / "override" / ".new")}
+    assert launches == []
+
+
+def test_a_broken_override_does_not_hide_the_stage_on_the_ask_path(tmp_path, resolvers, launches):
+    ask_exe = _agy(tmp_path, staged=True)
+
     def missing(peer, _sys=None):
         raise FileNotFoundError("PEERHUB_AG_BINARY points to a missing file")
 
-    monkeypatch.setattr(probe_common, "real_command", missing)
-    assert diag_cmd._ag_self_update_alerts() == []  # pyright: ignore[reportPrivateUsage]
+    resolvers(lambda spec: [ask_exe], missing)
+    alerts = _helper()
+    assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_unchecked"]
+    assert "quota path could not resolve agy (FileNotFoundError)" in alerts[1]["kind"]
+    assert launches == []
 
 
-ALERT = {"code": "ag_self_update_staged", "subject": "ag", "severity": "high",
-         "kind": "agy self-update staging file X:/agy/.new (a swap may change the agy version)", "action": "check it"}
+def test_a_cache_failure_only_drops_the_version_row(tmp_path, resolvers, launches):
+    exe = _agy(tmp_path, staged=True)
+
+    def broken(base, env):
+        raise OverflowError("cached timeout too large")
+
+    resolvers(lambda spec: [exe], lambda peer, _sys=None: [exe], broken)
+    assert _codes(_helper()) == ["ag_self_update_staged"]
+    assert launches == []
+
+
+def test_no_agy_anywhere_raises_nothing(resolvers, launches):
+    resolvers(lambda spec: None, lambda peer, _sys=None: None)
+    assert _helper() == [] and launches == []
+
+
+def _report():
+    return DiagnosticReport("OK", 1794134880.0, {}, {"observations": Section("observations", "OK", {"items": []}),
+                                                     "resource_pools": Section("resource_pools", "OK", {"pools": []})})
 
 
 @pytest.fixture
-def staged_diag(monkeypatch):
-    monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [dict(ALERT)])
+def staged_diag(tmp_path, monkeypatch, resolvers):
+    exe = _agy(tmp_path, staged=True)
+    resolvers(lambda spec: [exe], lambda peer, _sys=None: [exe])  # the real helper, on a temporary agy
     monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kwargs: _report())
+    monkeypatch.setattr(diag_cmd, "_instruction_section", lambda args: ({"instruction_files": {}}, ""))
     monkeypatch.setattr("peerhub.extensions.diag_running.running_report",
                         lambda *_args, **_kwargs: {"status": "OK", "rows": [], "truncated": False})
-    return ["--db", str(Path(__file__).resolve()), "diag"]
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    return ["--db", str(Path(__file__).resolve()), "diag"], str(tmp_path / ".new")
+
+
+def _alert_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("ALERT ag: agy self-update staging file")]
 
 
 def test_diag_plan_shows_the_alert_in_text_and_json(capsys, staged_diag):
-    assert main([*staged_diag, "--plan"]) == 0
-    assert f"ALERT ag: {ALERT['kind']} -> check it" in capsys.readouterr().out.splitlines()
-    assert main([*staged_diag, "--plan", "--json"]) == 0
+    argv, stage = staged_diag
+    assert main([*argv, "--plan"]) == 0
+    assert len(_alert_lines(capsys.readouterr().out)) == 1
+    assert main([*argv, "--plan", "--json"]) == 0
     alerts = json.loads(capsys.readouterr().out)["alerts"]
-    assert any(a["code"] == "ag_self_update_staged" and a["kind"] == ALERT["kind"] for a in alerts)
+    assert [a for a in alerts if a["code"] == "ag_self_update_staged"][0]["kind"].endswith("(a swap may change the agy version)")
+
+
+def test_a_stage_never_hides_an_unread_monitor(capsys, staged_diag, monkeypatch):
+    argv, _ = staged_diag
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *_args, **_kwargs: {})  # the monitor read failed
+    assert main([*argv, "--plan"]) == 0
+    out = capsys.readouterr().out
+    assert "ALERT alerts: unread -> peerhub monitor" in out and len(_alert_lines(out)) == 1
+    assert main([*argv, "--plan", "--json", "--monitor", "summary"]) == 0
+    codes = [row[0] for row in json.loads(capsys.readouterr().out)["alerts"]]
+    assert "alerts_unread" in codes and "ag_self_update_staged" in codes
 
 
 def test_plain_diag_shows_the_alert_without_changing_the_exit_code(capsys, staged_diag, monkeypatch):
-    monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [])
-    clean = main(staged_diag)
-    capsys.readouterr()
-    monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [dict(ALERT)])
-    assert main(staged_diag) == clean
-    assert f"ALERT ag: {ALERT['kind']} -> check it" in capsys.readouterr().out.splitlines()
-    assert main([*staged_diag, "--json"]) == clean
-    assert json.loads(capsys.readouterr().out)["agy_self_update"] == [ALERT]
-    assert main([*staged_diag, "--json", "--brief"]) == clean
+    argv, stage = staged_diag
+    staged_code = main(argv)
+    out = capsys.readouterr().out
+    assert len(_alert_lines(out)) == 1
+    Path(stage).unlink()
+    assert main(argv) == staged_code and _alert_lines(capsys.readouterr().out) == []
+    Path(stage).write_bytes(b"MZ")
+    assert main([*argv, "--json"]) == staged_code
+    assert [a["path"] for a in json.loads(capsys.readouterr().out)["agy_self_update"]] == [stage]
+    assert main([*argv, "--json", "--brief"]) == staged_code
     assert json.loads(capsys.readouterr().out)["agy_self_update"] == ["ag_self_update_staged"]
