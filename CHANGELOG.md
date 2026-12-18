@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.5] - 2026-12-18
+
+- `diag running` now reports `claims_error` (null, or the error text) when the claim holders cannot be read, for example a legacy `bridge_claims` schema, and prints `CLAIMS unreadable: ... (holders unknown, not none)` instead of looking like no holders. `status`, `rows` and `error` are unchanged (#1140).
+- A follow-up delivery that finds the stream claimed by a live ask before it starts now records a `claim_refused` observation (branch `followup_scan_claimed`), with the same short busy budget and 60 s coalescing as other refusals. The outcome stays busy and the claim is untouched (#1140).
+- Model defaults revision 2026-12-17.1: `ag.sonnet` and `ag.opus` record the 2026-12-17 PONG on agy 1.5.32 (the 3P pool is back), replacing "PONG pending"; their `checked` dates and `observed_at` are 2026-12-17. Models, pools, efforts and fallbacks are unchanged (#1178).
+- `ag` read-only probe: a saved policy version that is a whole float (for example `11.0`) now shows as that number in the refusal text, as it already passed the check; a fraction or a bool still shows "unknown". A guard now fails at import if `READ_ONLY_PROBE_KEEP` is below 1 (#1178).
+
 ## [0.47.4] - 2026-12-17
 
 - When the only saved read-only ag PASS is from another probe policy, the refusal now names those policy versions and the one this PeerHub needs, instead of saying no PASS is saved; a saved PASS for another agy without evidence is named as such; see [the procedure](docs/adapters/ag.md#read-only-probe-pass).
