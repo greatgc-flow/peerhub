@@ -1,9 +1,11 @@
 cc-allow-rules: cc and cx permissions, sandbox limits and long asks
   Symptom: Headless cc denies a command or loses its parent shell, or a cx lane cannot read the
            store, run tmp_path tests or finish a long ask.
-  Fix: For cc, check denied_actions. Bash rules match the exact command string. Models can wrap the
-       command differently. Use a narrow prefix such as Bash(peerhub:*) and matching PowerShell
-       rules when appropriate. See docs/adapters/cc.md#headless-cc-peers-readtest-allow-rules.
+  Fix: For cc, check denied_actions for the exact command form the peer attempted. Models can wrap a
+       command differently from the granted form. Editing Claude Code settings does not widen the
+       grant: the PeerHub per-ask grant is the only Bash allow path, and read-only asks do not load
+       user settings. Rephrase the ask to one plain granted command per call, or use a writable ask.
+       See docs/adapters/cc.md#headless-cc-peers-readtest-allow-rules.
        - For cx role-file asks and batches, name the authorized workspace reads and pytest node.
          Grant python -m pyright explicitly when needed. Use --web for read-only research. Report
          unavailable operations. See docs/adapters/cli-options.md#named-options.
