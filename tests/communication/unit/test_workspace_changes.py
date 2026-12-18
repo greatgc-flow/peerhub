@@ -703,6 +703,7 @@ def test_read_only_begin_raises_prespawn_with_partial_causes(monkeypatch) -> Non
     assert raised.value.reason is None  # the CLI-visible reason is unchanged
     assert raised.value.evidence_detail == {"reason": "read_only_baseline_partial",
                                             "partial_causes": ["alternates", "unstable_after_retries"]}
+    assert "docs/permissions.md#read-only-reviews-of-a-checkout" in str(raised.value)
 
 
 @READ_ONLY_HOST

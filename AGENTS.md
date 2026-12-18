@@ -27,6 +27,8 @@ Your role file (the brief names it; read only that one):
 - implementer (writable worktree): [docs/roles/implementer.md](docs/roles/implementer.md)
 - reviewer (read-only review, vote, consult, fact-finding): [docs/roles/reviewer.md](docs/roles/reviewer.md)
 
+- Read-only asks (reviews, votes, fact-finding) take `-w` on a Git-free export of the files under review, never a linked worktree or live checkout; see [read-only reviews](docs/permissions.md#read-only-reviews-of-a-checkout).
+
 Peer tool limits:
 
 - cx: read workspace files and run the read/test commands authorized for this ask. Use `git status` and the named `python -m pytest` node within the workspace. Run `python -m pyright` only when granted. Use web tools only with the [web grant](docs/permissions.md#web-access) and report any unavailable operation.
