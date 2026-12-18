@@ -177,7 +177,10 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                                 "Claims are matched to the workspace.generation file beside the database; without that file all generations match. "
                                                 "Rows are oldest first. The JSON `claims` list (and the text CLAIMS section) also shows lease-active claim holders "
                                                 "whose delivery already settled, so a slow wrapper that still holds the stream is visible. "
-                                                "`claims_error` is null, or the error when the claim read failed (holders unknown, not none). Exit: 0 ok, 4 storage fault, 5 database unavailable, "
+                                                "`claims_error` is null, or the error when the claim read failed (holders unknown, not none). "
+                                                "The `reapers` list (text REAPERS) shows live orphan-deadline observers of this store, read from the process table, which are not providers "
+                                                "and exit on their own, and names an ask whose job a reaper keeps non-empty; `reapers_error` is null or the scan error. "
+                                                "Exit: 0 ok, 4 storage fault, 5 database unavailable, "
                                                 "6 unsupported store schema version.")
     d_running.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     d_running.add_argument("--peer", help="Only this peer (exact match, e.g. cx)")
@@ -651,7 +654,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if not Path(args.db).is_file():
             report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source)
             return 5
-        rep = running_report(args.db, peer=args.peer, limit=args.limit, include_progress=True)
+        rep = running_report(args.db, peer=args.peer, limit=args.limit, include_progress=True, include_reapers=True)
         print(json.dumps(rep, indent=2, ensure_ascii=True) if args.json else format_running(rep, width=FrameOutput.width()))
         code = DIAG_EXIT_BY_STATUS[rep["status"]]
         if code and not args.json:

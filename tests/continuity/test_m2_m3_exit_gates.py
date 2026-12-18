@@ -244,7 +244,7 @@ def test_deleting_every_derived_projection_and_rebuilding_from_records_is_logica
 M1_MODULES = frozenset({
     "adapters", "ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger",
     "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes",
-    "quota_types", "binary_resolution", "process_tree", "win_job", "run_worker", "run_launcher", "followup_delivery", "diag", "diag_quota", "diag_readiness", "diag_running", "pool_health", "schema_guard",
+    "quota_types", "binary_resolution", "process_tree", "win_job", "run_worker", "run_launcher", "followup_delivery", "diag", "diag_quota", "diag_readiness", "diag_running", "diag_reapers", "pool_health", "schema_guard",
     "quota_projection", "bridge_registry", "session_receipts", "ask_budgets", "delivery_projection_rebuild", "delivery_projections",
     "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
     "caller", "liveness", "lead_sessions", "lead_registry", "monitor_queries",

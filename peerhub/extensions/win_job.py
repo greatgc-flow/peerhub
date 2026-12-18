@@ -192,6 +192,10 @@ class Job:
             raise OSError("DuplicateHandle returned an empty job handle")
         return handle
 
+    def contains(self, pid: int) -> bool | None:
+        """Whether `pid` is a member of this job; None when the process cannot be queried. Read-only."""
+        return _process_in_job(pid, self._handle)
+
     def terminate(self) -> bool:
         return bool(self._terminate(self._handle, _JOB_TERMINATION_EXIT_CODE))
 
@@ -205,6 +209,35 @@ class Job:
         finally:
             with suppress(Exception):
                 self._close(self._handle)
+
+
+def _process_in_job(pid: int, job_handle: int | None) -> bool | None:
+    """IsProcessInJob for `pid` (any job when `job_handle` is None); None off Windows or when it cannot be queried."""
+    if sys.platform != "win32":
+        return None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_process = kernel.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+    in_job = kernel.IsProcessInJob
+    in_job.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    in_job.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    process = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        result = wintypes.BOOL()
+        return bool(result.value) if in_job(process, job_handle, ctypes.byref(result)) else None
+    finally:
+        close(process)
+
+
+def process_in_any_job(pid: int) -> bool | None:
+    """Whether `pid` runs inside any Job Object (e.g. a child whose breakaway was refused). Read-only."""
+    return _process_in_job(pid, None)
 
 
 def _job_has_provider_members(handle: int) -> bool:
