@@ -274,6 +274,43 @@ def test_claim_taken_after_scan_records_claim_refused_and_stays_busy(env):  # R-
     assert states(db) == ["pending"] and starts(runtime.counter) == 1
 
 
+CLAIM_ROW = "SELECT owner_id,generation,expires_at FROM bridge_claims WHERE stream_id=? AND peer_id=?"
+REFUSED = "SELECT source,payload_json FROM observations WHERE kind='claim_refused'"
+
+
+def test_live_claim_seen_by_the_scan_records_one_claim_refused_and_stays_busy(env):  # R-claim-refused-observation
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    ClaimStore(db, generation=Workspace(db.parent).generation).acquire(PEER, STREAM, "live-wrapper", 60)
+    before = rows(db, CLAIM_ROW, STREAM, PEER)
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason, outcome.batch_id) == ("busy", "stream_claimed", None)
+    found = [(source, json.loads(raw)) for source, raw in rows(db, REFUSED)]
+    assert [(source, p["branch"], p["stream_id"], p["owner_id"], p["request_id"], p["claim_generation"])
+            for source, p in found] == [("followup_delivery", "followup_scan_claimed", STREAM, "live-wrapper", None, before[0][1])]
+    assert rows(db, CLAIM_ROW, STREAM, PEER) == before  # owner, generation and expiry untouched
+    assert states(db) == ["pending"] and starts(runtime.counter) == 1
+    assert deliver(env).reason == "stream_claimed"  # a repeat inside the dedup window adds no row
+    assert len(rows(db, REFUSED)) == 1
+
+
+def test_scan_claim_observation_failure_keeps_the_busy_outcome(env, monkeypatch):  # R-claim-refused-observation
+    from peerhub.extensions.observation import ObservationStore
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    ClaimStore(db, generation=Workspace(db.parent).generation).acquire(PEER, STREAM, "live-wrapper", 60)
+    before = rows(db, CLAIM_ROW, STREAM, PEER)
+    monkeypatch.setattr(ObservationStore, "append", boom)
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("busy", "stream_claimed")
+    assert rows(db, CLAIM_ROW, STREAM, PEER) == before and states(db) == ["pending"]
+    assert rows(db, "SELECT COUNT(*) FROM observations WHERE kind='claim_refused'") == [(0,)]
+
+
 def test_frontier_cas_loss_rereads_proof_and_dispatches_after_the_new_turn(env):
     db, runtime, scope, anchor = env
     stage(db, scope, ["queued"], anchor)

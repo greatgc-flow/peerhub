@@ -663,8 +663,9 @@ def test_report_has_no_progress_or_staleness_fields(db):
     rep = report(db)
     assert set(rep["rows"][0]) == {"peer_id", "profile", "binding", "stream_id", "request_id", "delivery_id", "certainty",
                                    "started_at", "elapsed_s", "lease_expires_in_s", "relation", "relation_basis", "caller"}  # M10: ownership facts
-    assert set(rep) == {"schema_version", "status", "read_at", "rows", "claims", "truncated", "error", "basis", "limit", "peer",
-                        "reader_identified"}
+    assert set(rep) == {"schema_version", "status", "read_at", "rows", "claims", "claims_error", "truncated", "error", "basis",
+                        "limit", "peer", "reader_identified"}
+    assert rep["claims_error"] is None
 
 
 def test_settled_delivery_claim_holder_is_listed(db):  # R-diag-running-claim-holder
@@ -691,6 +692,22 @@ def test_claims_exclude_expired_and_other_generation_and_missing_table(db, tmp_p
     assert report(db)["claims"] == []
     assert "CLAIMS" not in format_running(report(db))
     assert report(CoreHarness(tmp_path / "bare").db_path)["claims"] == []
+    assert report(db)["claims_error"] is None and report(CoreHarness(tmp_path / "bare2").db_path)["claims_error"] is None
+
+
+def test_unreadable_claim_read_reports_claims_error_not_no_holders(tmp_path):  # R-diag-running-claim-holder
+    h = CoreHarness(tmp_path / "legacy")
+    with closing(sqlite3.connect(h.db_path)) as c:  # a legacy bridge_claims without workspace_generation
+        c.execute("CREATE TABLE bridge_claims (stream_id TEXT, peer_id TEXT, owner_id TEXT, generation INTEGER, "
+                  "expires_at REAL, lease_sec REAL, PRIMARY KEY (stream_id, peer_id))")
+        c.execute("INSERT INTO bridge_claims VALUES ('s','cx','owner',1,?,60.0)", (NOW + 60.0,))
+        c.commit()
+    rep = report(h.db_path)
+    assert rep["claims"] == [] and rep["status"] == "OK" and rep["rows"] == [] and rep["error"] is None
+    assert rep["claims_error"].startswith("OperationalError:") and "workspace_generation" in rep["claims_error"]
+    text = format_running(rep)
+    assert f"CLAIMS unreadable: {rep['claims_error']} (holders unknown, not none)" in text
+    json.dumps(rep)
 
 
 def test_missing_bridge_tables_is_empty_not_an_error(tmp_path):
