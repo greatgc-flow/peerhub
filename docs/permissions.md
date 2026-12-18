@@ -341,10 +341,11 @@ timeout, one short read, never a write; un-checkpointed WAL content is read). It
 each step with a bounded parser, takes every `run_command` call whose JSON arguments hold `BypassSandbox: true`, and
 reports it in the ask result: `ag_sandbox_bypass` names each command (redacted, up to 200 characters) and
 `ag_bypass_check` records the check. Calls recorded before a resumed turn are read first and do not count for that
-turn; a bypass in either turn of a denial continuation counts. An earlier bypass record is excluded only when its
-step index, call id and command all match a record the resume baseline read; any other bypass record, an earlier call
-id at a new step or a rewritten row included, is this turn's and is reported with its own command and step status.
-Delegations are never excluded (next list). Both turns of a denial continuation are checked together against the
+turn; a bypass in either turn of a denial continuation counts. An earlier bypass record is excluded only when the
+resume baseline read it settled (finished, step status 3, with an integer step index and a string command) and its
+step index, call id, command and status still match; any other bypass record, an earlier call id at a new step, a
+rewritten row or a record that was still running included, is this turn's and is reported with its own command and
+step status. Delegations are never excluded (next list). Both turns of a denial continuation are checked together against the
 ask's original baseline. A row that cannot be read makes the check `unverified` but does not
 discard what other rows prove, and a read that fails part-way keeps the rows read so far: a bypass in any validated
 record is reported whatever the check's status. When the resume baseline cannot be read at all, every recorded call
@@ -365,8 +366,9 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   2026-12-18). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows,
   in the payload of a `step_update` event, a `subagent` step, a `subagent_info` field or a delegating tool name in
   either name field (each read on its own, also under a repeated JSON key or beside a malformed field), or whose
-  conversation database records anywhere, earlier turns included, a call that names a delegating tool in any name
-  field, gets `ag_bypass_check.status` `unverified` with reason
+  conversation database records anywhere, earlier turns included, a call (a nested message with a call id or
+  arguments field) that names a delegating tool in any name field, or whose resume baseline read such a call (kept
+  even when the later scan no longer shows it or fails), gets `ag_bypass_check.status` `unverified` with reason
   `subagent commands not read` and `subagents` listing those signals. A read-only ask withholds its reply with status
   and reason `ag_subagent_unverified` (exit 1, `response` null, `reply_complete` false); a workspace change and a
   detected bypass take precedence over it, and it takes precedence over `workspace_check_unavailable`. See
@@ -385,13 +387,14 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   agy version: subagent commands not read, version not measured,
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
   database partly unreadable (a row without a metadata blob or with a non-integer index, a blob that is not one whole
-  protobuf message, a message nested deeper than 12 levels, a `run_command` record whose call id or JSON arguments do
+  protobuf message, a message nested deeper than 12 levels, a tool call that repeats its id, name or arguments field
+  (its fields take their last value, as protobuf does), a `run_command` record whose call id or JSON arguments do
   not decode or whose arguments exceed 64 KiB, or the bytes `run_command` outside a parsed `run_command` tool name
   or a parsed call's JSON arguments, including its own `CommandLine`),
   `BypassSandbox` value not boolean, read bounds exceeded (4096 rows, 1 MiB per blob, one 32 MiB parse budget shared by
   all rows, a 2-second deadline for the whole read), stream unreadable (the stream-json output was truncated or not
-  UTF-8 JSON lines, a `step_update` event's payload is missing or not an object, or a step's type or tool name is not
-  a string), resume baseline unreadable or partly unreadable, or
+  UTF-8 JSON lines, a `step_update` event's payload is missing or not an object, a step's type or tool name is not
+  a string, or a run_command step has no integer index), resume baseline unreadable or partly unreadable, or
   a run_command call count in the database that differs from the stream's distinct run_command steps in either
   direction (`run_command count drift`, a schema change). The database is still read when the stream is not.
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print

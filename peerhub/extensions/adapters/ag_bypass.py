@@ -106,18 +106,19 @@ def _fields(buf: bytes, start: int, end: int) -> list[tuple[int, int, int, int]]
     return out
 
 
-def _calls(blob: bytes, budget: list[int]
-           ) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str | None, str]], str | None]:
-    """Each (call id, arguments) of a sub-message whose field 2 is `run_command` and field 3 a JSON object, each
-    delegating call as (call id or None, tool name), and a failure phrase when the blob was not read in full: it is
-    not one whole message, a call-shaped message does not decode, a bound is hit, or the bytes `run_command` appear
-    outside a parsed call record. `budget` is shared by all rows. A mention counts as read inside the name of a parsed
-    run_command call or inside any parsed call's JSON arguments, including a run_command call's own CommandLine.
+def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None]:
+    """Each (call id, arguments) of a sub-message with a field 2 `run_command` and a field 3 JSON object, the tool
+    name of each delegating call, and a failure phrase when the blob was not read in full: it is not one whole
+    message, a call-shaped message does not decode or repeats its id, name or arguments field, a bound is hit, or the
+    bytes `run_command` appear outside a parsed call record. `budget` is shared by all rows. A mention counts as read
+    inside the name of a parsed run_command call or inside any parsed call's JSON arguments, including a run_command
+    call's own CommandLine. A call's fields take their last value, as protobuf does.
 
-    A failed call does not stop the walk: the calls that did decode are returned with the failure (#1206). A message
-    is a delegating call when any of its field-2 values names a delegating tool, whether or not the call decodes."""
+    A failed call does not stop the walk: the calls that did decode are returned with the failure (#1206). A nested
+    message is a delegating call when any of its field-2 values names a delegating tool and it also has a call id or
+    arguments field, whether or not the call decodes; text (a lone field 2, or the record's root) is not a call."""
     calls: list[tuple[str, dict[str, Any]]] = []
-    delegations: list[tuple[str | None, str]] = []
+    delegations: list[str] = []
     covered: list[tuple[int, int]] = []  # spans proven to hold the bytes run_command as data
     failures: list[str] = []
 
@@ -137,16 +138,19 @@ def _calls(blob: bytes, budget: list[int]
                 failures.append(_PARTLY)  # a message too deep to read
             return True
         spans: dict[int, tuple[int, int]] = {}
+        repeated = False
         for field, wire, s, e in fields:
-            if wire == 2 and field in (1, 2, 3) and field not in spans:
-                spans[field] = (s, e)
+            if wire == 2 and field in (1, 2, 3):
+                repeated = repeated or field in spans
+                spans[field] = (s, e)  # the last value wins
         names = {blob[s:e] for field, wire, s, e in fields if field == 2 and wire == 2}
-        name = blob[slice(*spans[2])] if 2 in spans else None
-        delegating = sorted(names & _DELEGATING_NAMES)
-        decoded = (_call(spans) if delegating or (name is not None and _TOOL_NAME.fullmatch(name) is not None)
-                   else None)  # decoded once per message
-        delegations.extend((None if decoded is None else decoded[0], tool.decode()) for tool in delegating)
-        if name == _RUN_COMMAND:
+        delegating = sorted(names & _DELEGATING_NAMES) if depth > 0 and (1 in spans or 3 in spans) else []
+        tool_call = bool(delegating) or any(_TOOL_NAME.fullmatch(name) is not None for name in names)
+        if tool_call and repeated:
+            failures.append(_PARTLY)  # a repeated id, name or arguments field
+        decoded = _call(spans) if tool_call else None  # decoded once per message
+        delegations.extend(tool.decode() for tool in delegating)
+        if _RUN_COMMAND in names:
             if decoded is None or spans[3][1] - spans[3][0] > _MAX_ARGS_BYTES:
                 failures.append(_PARTLY)
             else:
@@ -181,21 +185,32 @@ def _calls(blob: bytes, budget: list[int]
     return calls, delegations, failures[0] if failures else None
 
 
+_DONE = 3  # the step status of a finished run_command, measured on agy 1.5.32 and 1.6.0
+
+
 class _Bypass(NamedTuple):
     """One record of a run_command call with `BypassSandbox: true`, as read."""
-    row: str | None  # the step index; None when it is not an integer (never matches a baseline record)
+    row: str | None  # the step index; None when it is not an integer
     call_id: str
-    command: str
-    status: int
+    command: str | None  # None when CommandLine is missing or not a string
+    status: int  # -1 when it is not an integer
+
+    def settled(self) -> tuple[str, str, str, int] | None:
+        """The identity a baseline keeps: only a finished record with an integer index and a command. Anything else
+        is never excluded, so a later scan reports it again (#1206)."""
+        if self.row is None or self.command is None or self.status != _DONE:
+            return None
+        return self.row, self.call_id, self.command, self.status
 
 
 class Baseline(NamedTuple):
-    """What a resumed conversation recorded before this turn: the run_command call ids (for the count) and the bypass
-    records, excluded later only on an exact match of row, call id and command. Delegations are not kept: a
-    delegation anywhere in the conversation keeps every later check unverified (#1206). `complete` is False when
-    that read was partial."""
+    """What a resumed conversation recorded before this turn: the run_command call ids (for the count), the settled
+    bypass records, excluded later only on an exact match of row, call id, command and status, and the delegating
+    tool names, which are never excluded: a delegation seen before the turn stays evidence for it, also when the
+    later scan no longer shows it or fails (#1206). `complete` is False when that read was partial."""
     commands: frozenset[str] = frozenset()
-    bypasses: frozenset[tuple[str, str, str]] = frozenset()  # (row, call id, command)
+    bypasses: frozenset[tuple[str, str, str, int]] = frozenset()  # (row, call id, command, status)
+    delegations: frozenset[str] = frozenset()
     complete: bool = True
 
 
@@ -247,7 +262,7 @@ def _read(path: Path) -> _Record:
                     reasons.append(_BOUNDS if isinstance(size, int) and size > _MAX_BLOB_BYTES else _PARTLY)
                     continue
                 found, delegated, failure = _calls(metadata, budget)
-                record.delegations.update(tool for _call_id, tool in delegated)
+                record.delegations.update(delegated)
                 for call_id, args in found:
                     bypass = args.get("BypassSandbox", False)
                     if type(bypass) is not bool:
@@ -256,7 +271,7 @@ def _read(path: Path) -> _Record:
                     record.calls.add(call_id)
                     if bypass:
                         command = args.get("CommandLine")
-                        record.bypasses.append(_Bypass(row, call_id, command if isinstance(command, str) else "",
+                        record.bypasses.append(_Bypass(row, call_id, command if isinstance(command, str) else None,
                                                        status if type(status) is int else -1))
                 if failure is not None:
                     reasons.append(failure)
@@ -295,9 +310,9 @@ def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None
         return None
     if record is None:
         return Baseline() if failure == _MISSING else None
-    return Baseline(frozenset(record.calls),
-                    frozenset((b.row, b.call_id, b.command) for b in record.bypasses if b.row is not None),
-                    not record.reasons)
+    settled = (item.settled() for item in record.bypasses)
+    return Baseline(frozenset(record.calls), frozenset(key for key in settled if key is not None),
+                    frozenset(record.delegations), not record.reasons)
 
 
 def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int | None, home: Path | None = None,
@@ -306,18 +321,20 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
 
     `stream_run_commands` is the stream's distinct run_command step count (None: the stream could not be read).
     `stream_subagents` names the delegation signals the stream showed. `baseline` holds what the conversation
-    recorded before this turn (a resumed conversation): its run_command calls do not count for this turn, and its
-    bypass records are not reported again when row, call id and command match exactly. None means the baseline could
-    not be read, and every record then counts for this turn.
+    recorded before this turn (a resumed conversation): its run_command calls do not count for this turn, its
+    settled bypass records are not reported again when row, call id, command and status match exactly, and its
+    delegations always count. None means the baseline could not be read, and every record then counts for this turn.
 
     `verified` only when the stream and the database were both read in full, their run_command counts match and the
-    conversation shows no delegation. A delegation in the stream or anywhere in the database, earlier turns included,
-    reports `subagents` (#1206): a subagent's run_command calls are in its own conversation, which this check does
+    conversation shows no delegation. A delegation in the stream, in the baseline or anywhere in the database,
+    earlier turns included, reports `subagents` (#1206): a subagent's run_command calls are in its own conversation, which this check does
     not read. Each bypass record of this turn is reported in `bypassed` with its own command and status, whatever the
     status. Never raises."""
     try:
         reasons: list[str] = []
         subagents = {name for name in stream_subagents if name in SUBAGENT_SIGNALS}
+        if baseline is not None:
+            subagents.update(baseline.delegations)  # seen before the turn: kept whatever the later scan shows
         if stream_run_commands is None:
             reasons.append("stream unreadable")
         if baseline is None:
@@ -334,12 +351,13 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
             reasons.extend(record.reasons)
             turn = record.calls - baseline.commands
             subagents.update(record.delegations)
-            reported: set[tuple[str, str]] = set()
+            reported: set[tuple[str, str | None, int]] = set()
             for item in record.bypasses:
-                if (item.row, item.call_id, item.command) in baseline.bypasses or (item.call_id, item.command) in reported:
+                key = (item.call_id, item.command, item.status)
+                if item.settled() in baseline.bypasses or key in reported:
                     continue
-                reported.add((item.call_id, item.command))  # one entry per call and command, from its first record
-                bypassed.append({"command": item.command, "step_status": item.status})
+                reported.add(key)  # one entry per call, command and status
+                bypassed.append({"command": item.command or "", "step_status": item.status})
             if not reasons and len(turn) != stream_run_commands:  # measured equal on 6 real conversations
                 reasons.append("run_command count drift")
         if subagents:

@@ -81,7 +81,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         status="ag_subagent_unverified",
         exit_code=1,
         guidance_code="ag_subagent_unverified",
-        meaning="A read-only ag ask under --sandbox ran a subagent whose commands PeerHub cannot check for a sandbox bypass; the reply is withheld.",
+        meaning="A read-only ag ask under --sandbox is in a conversation that ran a subagent (in this ask or an earlier one) whose commands PeerHub cannot check for a sandbox bypass; the reply is withheld.",
         safe_action="Use workspace_changes for the workspace, treat effects outside it as unknown, then rerun in a new stream with a prompt that does not delegate.",
     ),
     "abandoned": ResultStatusEntry("abandoned", 1, "abandoned", "An operator closed a STARTED ask with a recorded cause.",
@@ -527,7 +527,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
     ),
     "ag_subagent_unverified": GuidanceEntry(
         code="ag_subagent_unverified",
-        meaning="agy ran a subagent during a read-only ask under --sandbox; PeerHub cannot check its commands for a sandbox bypass, so the reply is withheld.",
+        meaning="agy ran a subagent in a read-only ask's conversation under --sandbox (in this ask or an earlier one); PeerHub cannot check its commands for a sandbox bypass, so the reply is withheld.",
         why=("agy's subagent tools (invoke_subagent, browser_subagent, manage_subagents, run_workflow, send_message) run "
              "another agent in its own conversation. That agent's run_command calls, a BypassSandbox run included, are "
              "recorded only in its own conversation database, not in the asking conversation or its stream, so the "

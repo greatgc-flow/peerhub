@@ -248,7 +248,7 @@ def test_baseline_excludes_earlier_turns_and_unreadable_baseline_is_unverified(t
             (6, 132, 3, _metadata(_call("call_new", "rg -n x .")))]
     _db(tmp_path, rows)
     before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
-    old = frozenset({("2", "call_old", "rg -n run_command peerhub")})
+    old = frozenset({("2", "call_old", "rg -n run_command peerhub", 3)})
     assert before == ag_bypass.Baseline(frozenset({"call_old", "call_new"}), old)
     assert _check(tmp_path, baseline=ag_bypass.Baseline(frozenset({"call_old"}), old)) == {
         "status": "verified", "agy_version": VERSION, "run_commands": 1}
@@ -540,6 +540,7 @@ def test_without_sandbox_option_no_check_runs(kit, tmp_path, monkeypatch, capsys
     argv, home = _runtime(kit, tmp_path, monkeypatch, options=frozenset())
     _home_db(home, _bypass_rows())
     monkeypatch.setattr(ag_bypass, "check", lambda *a, **k: pytest.fail("checked without --sandbox"))
+    monkeypatch.setattr(ag, "stream_facts", lambda *a, **k: pytest.fail("parsed without --sandbox"))
     code, result = _ask(argv, capsys, "--writable")
     assert "--sandbox" not in _launch_argv(kit)
     assert (code, result["status"]) == (0, "delivered")
@@ -667,13 +668,12 @@ def test_a_malformed_delegation_keeps_the_parent_bypass(tmp_path, order):
 
 
 def test_an_earlier_turns_delegation_keeps_a_resumed_turn_unverified(tmp_path):
-    """Option B (#1206): the baseline never excludes a delegation. A subagent an earlier turn started may still run,
-    and no row identity proves a delegation record is the earlier turn's, so any delegation in the conversation
-    keeps every later check unverified."""
+    """The baseline never excludes a delegation (#1206): a subagent an earlier turn started may still run, so any
+    delegation in the conversation keeps every later check unverified."""
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation(call_id="call_1"))),
                    (3, 15, 3, USER_INPUT)])
     before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
-    assert before == ag_bypass.Baseline()  # nothing about the delegation is kept
+    assert before == ag_bypass.Baseline(delegations=frozenset({"invoke_subagent"}))
     assert _check(tmp_path, 0, baseline=before) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
     # A delegation whose call id equals an earlier run_command id is reported too.
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files ."))),
@@ -687,7 +687,7 @@ def test_a_partial_baseline_keeps_what_it_proved(tmp_path):
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_old", "rg --files .", True))),
                    (3, 132, 3, None)])
     before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
-    assert before == ag_bypass.Baseline(frozenset({"call_old"}), frozenset({("2", "call_old", "rg --files .")}),
+    assert before == ag_bypass.Baseline(frozenset({"call_old"}), frozenset({("2", "call_old", "rg --files .", 3)}),
                                         complete=False)
     assert _check(tmp_path, 0, baseline=before) == {
         "status": "unverified", "reason": f"conversation baseline partly unreadable (agy {VERSION})",
@@ -763,8 +763,9 @@ def test_read_only_subagent_precedence():
         return checked["error"]["code"], checked["error"]["message"]
 
     assert code({"ag_bypass_check": subagent}) == (
-        "ag_subagent_unverified", "agy ran a subagent during a read-only ask under --sandbox. Its commands are not in "
-        "the conversation record PeerHub checks, so a sandbox bypass cannot be ruled out. Subagent signals: "
+        "ag_subagent_unverified", "agy ran a subagent in this read-only ask's conversation under --sandbox (in this "
+        "ask or an earlier one). Its commands are not in the conversation record PeerHub checks, so a sandbox bypass "
+        "cannot be ruled out. Subagent signals: "
         "invoke_subagent, subagent.")
     assert code({"ag_bypass_check": subagent}, {"status": "unavailable", "reason": "x"})[0] == "ag_subagent_unverified"
     bypass = {"ag_bypass_check": {**subagent, "bypassed": [{"command": "rg", "step_status": 3}]},
@@ -875,13 +876,18 @@ def test_a_cursor_failure_keeps_the_rows_already_read(tmp_path, monkeypatch):
         ag_bypass._Bypass("2", "call_1", "rg --files .", 3)]
 
 
-def test_a_reused_delegation_id_at_a_new_step_is_reported(tmp_path):
-    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation(call_id="call_9")))])
+def test_a_delegation_the_baseline_saw_survives_a_rewrite_and_a_failed_scan(tmp_path):
+    """A delegation read before the turn stays evidence when the row is later rewritten or the database is gone."""
+    path = _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation()))])
     before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
-    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation(call_id="call_9"))),
-                   (5, 132, 3, _metadata(_delegation(call_id="call_9")))], cid=CHILD)
-    assert _check(tmp_path, 0, cid=CHILD, baseline=before) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
-
+    assert before == ag_bypass.Baseline(delegations=frozenset({"invoke_subagent"}))
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE steps SET metadata = ? WHERE idx = 2", (_metadata(_call("call_1", "x", tool="view_file")),))
+    conn.close()
+    assert _check(tmp_path, 0) == {"status": "verified", "agy_version": VERSION, "run_commands": 0}  # no baseline
+    assert _check(tmp_path, 0, baseline=before) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
+    path.unlink()
+    assert _check(tmp_path, 0, baseline=before) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
 
 def test_a_later_bypass_record_of_an_earlier_call_is_this_turns(tmp_path):
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files .", False)))])
@@ -925,6 +931,70 @@ def test_a_rewritten_bypass_record_is_never_excluded_by_the_baseline(tmp_path, r
                              "row": (4, "call_1", "rg --files .")}[rewrite]
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (row, 132, 3, _metadata(_call(call_id, command, True)))], cid=CHILD)
     assert _check(tmp_path, None, cid=CHILD, baseline=before)["bypassed"] == [{"command": command, "step_status": 3}]
+
+
+def _bare_call(args: dict, call_id: str = "call_1", *names: str) -> bytes:
+    return _ld(1, call_id.encode()) + b"".join(_ld(2, n.encode()) for n in names or ("run_command",)) + _ld(
+        3, json.dumps(args).encode())
+
+
+@pytest.mark.parametrize("case", ["unfinished then finished", "command missing", "command not a string"])
+def test_an_unsettled_bypass_record_is_never_excluded(tmp_path, case):
+    """Only a finished record with an integer index and a string command is kept by the baseline; a record that was
+    still running, or whose command cannot be compared, is reported again by every later check."""
+    args = {"BypassSandbox": True, **({"CommandLine": 7} if case == "command not a string" else {}),
+            **({"CommandLine": "git push"} if case == "unfinished then finished" else {})}
+    path = _db(tmp_path, [(0, 14, 3, USER_INPUT),
+                          (2, 132, 1 if case == "unfinished then finished" else 3, _metadata(_bare_call(args)))])
+    before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
+    assert before is not None and before.bypasses == frozenset()
+    if case == "unfinished then finished":
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE steps SET status = 3 WHERE idx = 2")
+        conn.close()
+    command = "git push" if case == "unfinished then finished" else ""
+    assert _check(tmp_path, 0, baseline=before)["bypassed"] == [{"command": command, "step_status": 3}]
+
+
+def test_a_settled_bypass_record_is_excluded_only_while_unchanged(tmp_path):
+    path = _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "git push", True)))])
+    before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
+    assert before == ag_bypass.Baseline(frozenset({"call_1"}), frozenset({("2", "call_1", "git push", 3)}))
+    assert "bypassed" not in _check(tmp_path, 0, baseline=before)
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE steps SET status = 2 WHERE idx = 2")
+    conn.close()
+    assert _check(tmp_path, 0, baseline=before)["bypassed"] == [{"command": "git push", "step_status": 2}]
+
+
+@pytest.mark.parametrize("text", [_ld(2, b"invoke_subagent"), _ld(4, _ld(2, b"send_message")),
+                                  _ld(2, b"run_workflow") + _ld(9, b"opaque text")])
+def test_a_delegating_name_in_plain_text_is_not_a_delegation(tmp_path, text):
+    """User input and model responses hold text in field 2; only a call (a name with an id or arguments field)
+    delegates."""
+    _db(tmp_path, [(0, 14, 3, text), (1, 15, 3, text)])
+    assert _check(tmp_path, 0) == {"status": "verified", "agy_version": VERSION, "run_commands": 0}
+
+
+def test_a_later_run_command_name_still_yields_its_bypass(tmp_path):
+    """Protobuf keeps the last value of a repeated field: a call named view_file then run_command is a run_command
+    call, and its bypass is reported (the repeated name also makes the read partial)."""
+    blob = _metadata(_bare_call({"BypassSandbox": True, "CommandLine": "git push"}, "call_1", "view_file", "run_command"))
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, blob)])
+    assert _check(tmp_path, 1) == {**PARTLY, "bypassed": [{"command": "git push", "step_status": 3}]}
+
+
+@pytest.mark.parametrize("index", ["missing", "2", None, 2.0])
+def test_a_run_command_step_without_an_integer_index_is_an_unknown_count(index):
+    events = _events()
+    for event in events:
+        update = event.get("step_update")
+        if isinstance(update, dict) and update.get("tool_name") == "run_command":
+            if index == "missing":
+                del update["step_index"]
+            else:
+                update["step_index"] = index
+    assert ag.stream_facts(_nd(events).encode()) == ag.StreamFacts(None, frozenset())
 
 
 def test_a_bypass_at_a_non_integer_index_is_never_excluded(tmp_path):

@@ -1217,8 +1217,8 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
     attributable to the ask. Each signal is read on its own, also under a repeated JSON key or beside a malformed
     sibling field, so no malformed value hides one (#1206). The count is None when the capture is truncated, too
     large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, has a step event whose
-    payload is missing or not an object, or has a step whose type or tool name is not a string: the count is then
-    unknown, never zero."""
+    payload is missing or not an object, has a step whose type or tool name is not a string, or has a run_command step
+    without an integer index: the count is then unknown, never zero."""
     complete = not truncated and len(stdout) <= MAX_STREAM_BYTES
     try:
         text = stdout.decode("utf-8")
@@ -1265,7 +1265,10 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                 complete = False  # a malformed type or name may hide a run_command
                 continue
             index = update.get("step_index")
-            if step_type == "tool" and type(index) is int and "run_command" in (name, info_name):
+            if step_type == "tool" and "run_command" in (name, info_name):
+                if type(index) is not int:
+                    complete = False  # a run_command step without an integer index cannot be counted
+                    continue
                 steps.add(index)
     return StreamFacts(len(steps) if complete else None, frozenset(subagents))
 

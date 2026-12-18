@@ -76,13 +76,13 @@ class _AgContinuation:
 
 def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str | None,
                         baseline: ag_bypass.Baseline | None, san: Sanitizer, *, truncated: bool = False,
-                        prior: ag.StreamFacts | None = None) -> dict[str, Any]:
+                        prior: ag.StreamFacts | None = None, facts: ag.StreamFacts | None = None) -> dict[str, Any]:
     """`ag_bypass_check` and, when agy recorded a BypassSandbox run, `ag_sandbox_bypass` (#1147). Never raises.
     A truncated capture gives no run_command count, so its check is unverified; a turn that ran a subagent is
     unverified with `subagents` (#1206). `prior` is the first turn's stream of a denial continuation: the check then
-    covers both turns."""
+    covers both turns. `facts` is this turn's stream, already parsed (then `stdout` is not read again)."""
     try:
-        facts = ag.stream_facts(stdout, truncated=truncated)
+        facts = ag.stream_facts(stdout, truncated=truncated) if facts is None else facts
         if prior is not None:
             facts = ag.StreamFacts(None if facts.run_commands is None or prior.run_commands is None
                                    else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents)
@@ -1083,9 +1083,11 @@ class CliRuntimeTarget:
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
+        turn_facts = (ag.stream_facts(res.stdout, truncated=bool(res.stdout_truncated or parser.truncated))
+                      if bypass_check else None)  # parsed once, reused by a denial continuation
         if bypass_check:
             payload.update(_ag_bypass_evidence(res.stdout, vendor_session_id, agy_version, bypass_baseline, san,
-                                               truncated=bool(res.stdout_truncated or parser.truncated),
+                                               facts=turn_facts,
                                                prior=continuation.bypass_facts if continuation is not None else None))
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
                 and workspace_clean
@@ -1093,8 +1095,7 @@ class CliRuntimeTarget:
                 and payload.get("empty_response") and payload.get("denied_actions")):
             follow_up = _AgContinuation(ag.denial_follow_up(payload), vendor_session_id,
                                         decision, settings_path, proc.deadline, scratch, bypass_baseline,
-                                        ag.stream_facts(res.stdout, truncated=bool(res.stdout_truncated
-                                                                                    or parser.truncated)))
+                                        turn_facts)
             try:
                 with closing(self._deliver_turn(external_session_id, record, [], publish_launch, ask_resources,
                                                 is_ag=True, is_cc=False, continuation=follow_up)) as events:
