@@ -66,6 +66,8 @@ def select_guidance_code(
             return str(getattr(exception, "code"))
         if isinstance(exception, ValueError) and "session" in type(exception).__name__.lower():
             return "ask_selector_error"
+        if isinstance(exception, ValueError) and getattr(exception, "code", "invalid_arguments") == "invalid_arguments":
+            return "invalid_arguments"  # a rejected argument, reported by the CLI as error.code invalid_arguments (exit 2)
         return "ask_unexpected_failure"
 
     if status in ("delivered", "recovered_terminal"):

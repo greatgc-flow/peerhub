@@ -60,7 +60,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `ask_selector_error` | 1 or 2 (context-dependent) | Session selector or handle validation failed before invocation could begin. | `peerhub session list` (List available valid sessions and check session handles) | Do not invent session handles, do not combine --fresh with --session, and do not retry without correcting the session selector. |
 | `ask_stream_peer_mismatch` | 2 | The target stream is already bound to a different ask target peer. | `peerhub stream list` (Inspect existing streams and select or create a stream for this peer) | Do not mix multiple target peers on the same ask stream or force --fresh to override stream peer binding. |
 | `ask_uncertain` | 1 | Request started execution on the peer adapter but ended without terminal certainty (e.g. timeout or abort). | `peerhub diag health --stream STREAM_ID` (Inspect stream health and check for uncommitted or partial activity) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Continuing work on this stream is blocked to prevent split-brain execution; start a new stream for subsequent work. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more). |
-| `ask_unexpected_failure` | 1 or 2 (context-dependent) | An unclassified or unexpected error occurred during ask dispatch. | `peerhub diag health` (Inspect diagnostic evidence and stream state) | Do not retry destructive actions or invent unverified recovery commands. |
+| `ask_unexpected_failure` | 1 | An unclassified or unexpected error occurred during ask dispatch. | `peerhub diag health` (Inspect diagnostic evidence and stream state) | Do not retry destructive actions or invent unverified recovery commands. |
 | `binding_changed` | 0 | A queued follow-up holds: a turn since its anchor ran under another peer binding. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `cas_conflict` | 3 | The offset revision changed before the update. | `peerhub offset get --peer PEER --stream STREAM` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `delivered_outside_reservation` | 0 | Another ask delivered a batch prompt outside the batch's own invocation. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -306,9 +306,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 #### `ask_unexpected_failure`
 
-- **Exit Codes** (context-dependent):
-  - `1`: Unhandled exception or unexpected runtime error during ask dispatch.
-  - `2`: Invalid CLI arguments or unrecognized ask options (ValueError other than selector/session errors and an unregistered peer).
+- **Exit Code**: 1
 - **Meaning**: An unclassified or unexpected error occurred during ask dispatch.
 - **Why**: An unhandled exception or internal error interrupted the ask command.
 - **Safe Recovery Actions**:
