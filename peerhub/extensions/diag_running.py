@@ -426,7 +426,7 @@ def format_running(report: dict[str, Any], *, width: int | None = None) -> str:
     if report["truncated"]:
         lines.append(f"(more rows not shown; limit {report.get('limit', MAX_ROWS)})")
     elif not rows and report["status"] == "OK":
-        lines.append("(none)")
+        lines.append("(no running rows)" if report.get("claims_error") else "(none)")  # never "(none)" beside unknown holders
     if width is not None:
         lines = [part for line in lines for part in textwrap.wrap(
             line, width=width, break_on_hyphens=False, subsequent_indent="  " if width > 2 else "")]

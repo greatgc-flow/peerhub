@@ -707,6 +707,7 @@ def test_unreadable_claim_read_reports_claims_error_not_no_holders(tmp_path):  #
     assert rep["claims_error"].startswith("OperationalError:") and "workspace_generation" in rep["claims_error"]
     text = format_running(rep)
     assert f"CLAIMS unreadable: {rep['claims_error']} (holders unknown, not none)" in text
+    assert "(none)" not in text and "(no running rows)" in text
     json.dumps(rep)
 
 
