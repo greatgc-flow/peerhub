@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from peerhub.core.helper_python import site_forced
 from peerhub.extensions import instruction_evidence as cache
 from peerhub.extensions.adapters.cc_instruction_hook import MAX_EVENT_BYTES, hook_payload as hook_payload
 from peerhub.extensions.adapters.common import executable_fingerprint
@@ -47,6 +48,10 @@ def _scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozense
 
 
 def _settings(folder: Path) -> dict[str, object]:
+    """The capture hook settings, or none when a ._pth file would make the hook's interpreter run `site` and .pth
+    startup code despite -S (#1188): the capture is optional, so it is omitted rather than run unisolated."""
+    if site_forced(sys.executable):
+        return {}
     script = Path(__file__).with_name("cc_instruction_hook.py").resolve()
     command = {"type": "command", "command": sys.executable, "args": ["-I", "-S", "-B", str(script), str(folder)], "timeout": 2}
     return {"hooks": {CC_METHOD: [{"hooks": [command]}]}}
@@ -134,6 +139,11 @@ def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options:
         directory = tempfile.TemporaryDirectory()
         folder = Path(directory.name)
         capture = _settings(folder) if hook is not None else {}
+        if not capture:
+            hook = None  # no capture hook runs, so finish() must not record an empty capture as evidence
+            if settings is None:
+                directory.cleanup()
+                return None
         # Keep the launch hooks (#676: the Bash grant gate) next to the capture hook.
         hooks = {**cast(dict[str, object], (settings or {}).get("hooks") or {}),
                  **cast(dict[str, object], capture.get("hooks") or {})}

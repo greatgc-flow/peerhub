@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub._model_config import (CONTAINED_EXIT_CONFIRMATION_SECONDS, NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS,
                                    NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS, NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
+from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.extensions import win_job
 from peerhub.extensions.adapters.structured import VERDICT_SCHEMA_JSON
 from peerhub.extensions.process_tree import DeadlineSession, descendants_stopped, kill_process_tree, snapshot_descendants
@@ -322,8 +323,9 @@ class BoundedProcess:
             import msvcrt
 
             # Use the actual interpreter so the Job handle belongs to the gate,
-            # even when the caller's python.exe is a virtualenv redirector.
-            interpreter = getattr(sys, "_base_executable", sys.executable) or sys.executable
+            # even when the caller's python.exe is a virtualenv redirector. #1188: when the base's ._pth forces
+            # `site`, a venv copy with its own DLL (not a redirector) that is not forced runs the gate instead.
+            interpreter = isolated_base_interpreter()
             handles = [msvcrt.get_osfhandle(fd) for fd in (gate, status)]
             startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
             try:

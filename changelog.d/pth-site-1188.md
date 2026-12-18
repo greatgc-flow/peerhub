@@ -1,0 +1,1 @@
+- On an embedded Python whose `._pth` file enables `import site`, Claude Code asks no longer install the instructions capture hook, which would have run `.pth` startup code despite `-S`. Instruction diagnostics then report no capture for those asks (#1188).
