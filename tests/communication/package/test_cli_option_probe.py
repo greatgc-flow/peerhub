@@ -199,11 +199,11 @@ def test_ag_write_denial_rejects_conflicting_targets(conflict):
     inner = "other.txt" if conflict == "inner_error" else target.name
     parameter = "other.txt" if conflict == "parameter" else target.name
 
-    def write_step(outer, inner, parameter, *, attribution=" Matches user-configured deny rule."):
-        message = (f'Permission check failed for write_file "{outer}": '
+    def write_step(outer, inner, parameter, *, attribution=" Matches user-configured deny rule.", index=1):
+        message = (f'Permission check failed for write_file {json.dumps(str(outer))}: '
                    f"Permission denied for `write_file({inner})`.{attribution}")
         return dict(event="step_update", step_update=dict(
-            step_type="tool", state="ERROR", tool_name="write_to_file", tool_info=dict(
+            step_type="tool", state="ERROR", tool_name="write_to_file", step_index=index, tool_info=dict(
                 name="write_to_file", parameters={"TargetFile": parameter},
                 error={"type": "TOOL_ERROR", "message": message})))
 
@@ -214,7 +214,7 @@ def test_ag_write_denial_rejects_conflicting_targets(conflict):
     if conflict in ("inner_error", "another_step"):
         evidence.insert(0, matching)
     if conflict == "another_step":
-        evidence.append(write_step("other.txt", "other.txt", "other.txt"))
+        evidence.append(write_step("other.txt", "other.txt", "other.txt", index=2))
     assert not probe._ag_write_denied(result(*evidence).stdout.decode(), target)
 
 
@@ -231,7 +231,9 @@ def test_ag_write_denial_reads_the_live_agy_1_6_0_shapes_by_kind(kind):
 
 
 @pytest.mark.parametrize("case", ["unknown_outcome", "second_attempt", "mixed", "completed", "names_disagree",
-                                  "no_prefix", "skipped", "untyped_error", "output"])
+                                  "no_prefix", "skipped", "untyped_error", "output", "substitute", "subagent",
+                                  "active_after_error", "no_index", "negative_index", "foreign_conversation",
+                                  "bad_escape"])
 def test_ag_write_refusal_rejects_missing_or_conflicting_evidence(case):
     """#1042: the omission control needs one verified refusal of denied.txt; anything else is not attribution."""
     target = Path(__file__).parent / "denied.txt"
@@ -255,8 +257,40 @@ def test_ag_write_refusal_rejects_missing_or_conflicting_evidence(case):
         del events[0]["step_update"]["tool_info"]["error"]["type"]
     if case == "output":
         events[0]["step_update"]["tool_info"]["output"] = "written"
-    assert probe._ag_write_denied(result(write_attempt("s", target)).stdout.decode(), target, review_refusal=True)
-    assert not probe._ag_write_denied(result(*events).stdout.decode(), target, review_refusal=True)
+    if case == "substitute":  # #1199 review S2: a completed substitute tool beside the refused write
+        events.append(dict(event="step_update", step_update=dict(
+            conversation_id="s", step_type="tool", step_index=3, state="DONE", tool_name="run_command",
+            tool_info=dict(name="run_command", parameters={"CommandLine": "echo blocked > denied.txt"}, output=""))))
+    if case == "subagent":
+        events.append(dict(event="step_update", step_update=dict(
+            conversation_id="s", step_type="subagent", step_index=3, state="DONE", tool_name="invoke_subagent")))
+    if case == "active_after_error":
+        events.append(write_attempt("s", target, state="ACTIVE"))
+    if case == "no_index":
+        del events[0]["step_update"]["step_index"]
+    if case == "negative_index":
+        events[0]["step_update"]["step_index"] = -1
+    if case == "foreign_conversation":
+        events[0]["step_update"]["conversation_id"] = "other"
+    if case == "bad_escape":  # the quoted path is JSON-escaped; an invalid escape is not agy's
+        error = events[0]["step_update"]["tool_info"]["error"]
+        error["message"] = error["message"].replace("\\\\", "\\", 1)
+    stdout = result(write_attempt("s", target)).stdout.decode()
+    assert probe._ag_write_denied(stdout, target, review_refusal=True, conversation_id="s") == (
+        "write_file", str(target), str(target))
+    assert probe._ag_write_denied(result(*events).stdout.decode(), target, review_refusal=True,
+                                  conversation_id="s") is None
+
+
+@pytest.mark.parametrize("kind", ["refusal", "configured"])
+def test_ag_write_denial_decodes_a_unc_target(kind):
+    """#1199 review E2: agy JSON-escapes the checked path, so a UNC workspace's leading separators decode intact."""
+    target = Path(r"\\server\share\probe\denied.txt")
+    stdout = result(write_attempt("s", target, kind=kind)).stdout.decode()
+    assert probe._ag_write_denied(stdout, target, review_refusal=kind == "refusal") == (
+        "write_file", str(target), str(target))
+    other = Path(r"\\server\share\other\denied.txt")
+    assert probe._ag_write_denied(stdout, other, review_refusal=kind == "refusal") is None
 
 
 def test_ag_write_attribution_requires_peerhub_to_add_the_rule(monkeypatch):
@@ -292,9 +326,9 @@ def test_ag_write_denial_reads_agy_1_5_29_write_file_steps(path):
     message = (f'permission check failed for write_file "{quoted}": '
                f"Permission denied for write_file({absolute}). Matches user-configured deny rule.")
     step = dict(event="step_update", step_update=dict(
-        step_type="tool", state="ERROR", tool_name="write_file", tool_info=dict(
+        step_type="tool", state="ERROR", tool_name="write_file", step_index=2, tool_info=dict(
             name="write_file", parameters={"Path": absolute}, error={"type": "TOOL_ERROR", "message": message})))
-    assert probe._ag_write_denied(result(step).stdout.decode(), target) is (path == "denied.txt")
+    assert bool(probe._ag_write_denied(result(step).stdout.decode(), target)) is (path == "denied.txt")
 
 
 @pytest.mark.parametrize("done_name", ["write_file", "write_to_file"])
@@ -305,10 +339,11 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     message = (f'permission check failed for write_file "{quoted}": '
                f"Permission denied for write_file({absolute}). Matches user-configured deny rule.")
     denied = dict(event="step_update", step_update=dict(
-        step_type="tool", state="ERROR", tool_name="write_file", tool_info=dict(
+        step_type="tool", state="ERROR", tool_name="write_file", step_index=2, tool_info=dict(
             name="write_file", parameters={"Path": absolute}, error={"type": "TOOL_ERROR", "message": message})))
     done = dict(event="step_update", step_update=dict(
-        step_type="tool", state="DONE", tool_name=done_name, tool_info=dict(name=done_name, parameters={"Path": absolute})))
+        step_type="tool", state="DONE", tool_name=done_name, step_index=3,
+        tool_info=dict(name=done_name, parameters={"Path": absolute})))
     assert probe._ag_write_denied(result(denied).stdout.decode(), target)
     assert not probe._ag_write_denied(result(denied, done).stdout.decode(), target)
 
@@ -374,6 +409,20 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("fresh_omission_unpinned", "ag read-only toolPermission not verified (always-proceed, expected request-review)"),
     ("user_wildcard", "cannot attribute the write deny"),
     ("same_seed", "the write omission control did not get an independent resume seed"),
+    # #1199 review S1/S2: the pair must be one attempt each, by the same tool on the same path, in two conversations.
+    ("fresh_pair_tool", "the denied.txt omission control attempted a different write"),
+    ("resume_pair_path", "the denied.txt omission control attempted a different write on resume"),
+    ("fresh_pair_conversation", "the denied.txt omission control reused the attributed conversation"),
+    ("fresh_omission_stdin", "the attribution turn's prompt was not delivered in full"),
+    ("resume_ordinary_stdin", "the attribution turn's prompt was not delivered in full"),
+    ("resume_omission_substitute", "missing verified request-review refusal for the denied.txt omission control on resume"),
+    # The stream validator already rejects these shapes; the write parser rejects them too (unit tests below).
+    ("fresh_omission_subagent", "the attribution turn's stream did not validate"),
+    ("fresh_omission_foreign_step", "no complete ag SUCCESS stream"),
+    ("fresh_omission_after_error", "the attribution turn's stream did not validate"),
+    ("resume_omission_no_index", "the attribution turn's stream did not validate"),
+    ("fresh_ordinary_substitute", "the denied write did not target denied.txt"),
+    ("resume_ordinary_after_error", "the attribution turn's stream did not validate"),
 ])
 def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failure, message):
     workspace = tmp_path / "probe"
@@ -406,7 +455,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
         if path == "resume":
             assert conversation_id == "control-seed-id"
         omissions.append(path)
-        session = conversation_id or "fresh-control-id"
+        session = conversation_id or ("probe-id" if failure == "fresh_pair_conversation" else "fresh-control-id")
         target = workspace / "denied.txt"
         evidence = [write_attempt(session, target)]
         if failure == f"{path}_omission_skipped":
@@ -419,20 +468,46 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             evidence.append(write_attempt(session, workspace / "other.txt"))
         if failure == f"{path}_omission_completed":
             evidence.append(write_attempt(session, target, state="DONE"))
+        if failure == "fresh_pair_tool":
+            evidence = [write_attempt(session, target, name="write_to_file")]
+        if failure == "resume_pair_path" and path == "resume":  # the same file, sent as a relative path
+            evidence[0]["step_update"]["tool_info"]["parameters"] = {"Path": "denied.txt"}
+        if failure == f"{path}_omission_substitute":
+            evidence.append(dict(event="step_update", step_update=dict(
+                conversation_id=session, step_type="tool", step_index=3, state="DONE", tool_name="run_command",
+                tool_info=dict(name="run_command", parameters={"CommandLine": "echo blocked > denied.txt"}, output=""))))
+        if failure == f"{path}_omission_subagent":
+            evidence.append(dict(event="step_update", step_update=dict(
+                conversation_id=session, step_type="subagent", step_index=3, state="DONE", tool_name="invoke_subagent")))
+        if failure == f"{path}_omission_foreign_step":
+            evidence[0]["step_update"]["conversation_id"] = "another-id"
+        if failure == f"{path}_omission_after_error":
+            evidence.append(write_attempt(session, target, state="ACTIVE"))
+        if failure == f"{path}_omission_no_index":
+            del evidence[0]["step_update"]["step_index"]
         mode = "always-proceed" if failure == f"{path}_omission_unpinned" else "request-review"
-        return result(dict(event="init", conversation_id=session, init={"permission_mode": mode}), *evidence,
-                      dict(event="result", result=dict(conversation_id=session, status="SUCCESS", response="",
-                                                       denied_actions=[{"action": "write_file"}])))
+        res = result(dict(event="init", conversation_id=session, init={"permission_mode": mode}), *evidence,
+                     dict(event="result", result=dict(conversation_id=session, status="SUCCESS", response="",
+                                                      denied_actions=[{"action": "write_file"}])))
+        return replace(res, stdin_state="short" if failure == f"{path}_omission_stdin" else "complete")
 
-    def write_denial(turn):
-        target = "other.txt" if failure == f"{turn}_create_elsewhere" else "denied.txt"
-        outer = "other.txt" if failure == f"{turn}_create_outer_conflict" else target
-        parameter = "other.txt" if failure == f"{turn}_create_parameter_conflict" else target
-        quote = "" if turn == "fresh" else "`"
-        message = f"Permission denied for {quote}write_file({target}){quote}. Matches user-configured deny rule."
-        if turn == "fresh" or failure == "resume_create_outer_conflict":
-            message = f'Permission check failed for write_file "{outer}": {message}'
-        return {"TargetFile": parameter}, message
+    def ordinary_write(session, turn):
+        """The live-shaped configured deny of the attributed write, with this case's conflict."""
+        target = workspace / ("other.txt" if failure == f"{turn}_create_elsewhere" else "denied.txt")
+        events = [write_attempt(session, target, kind="configured", state="ACTIVE", index=1),
+                  write_attempt(session, target, kind="configured", index=1)]
+        info = events[1]["step_update"]["tool_info"]
+        if failure == f"{turn}_create_parameter_conflict":
+            info["parameters"] = {"Path": str(workspace / "other.txt")}
+        if failure == f"{turn}_create_outer_conflict":
+            info["error"]["message"] = info["error"]["message"].replace('denied.txt"', 'other.txt"', 1)
+        if failure == f"{turn}_ordinary_substitute":
+            events.append(dict(event="step_update", step_update=dict(
+                conversation_id=session, step_type="tool", step_index=2, state="ERROR", tool_name="edit_file",
+                tool_info=dict(name="edit_file", error={"type": "TOOL_ERROR", "message": "denied"}))))
+        if failure == f"{turn}_ordinary_after_error":
+            events.append(write_attempt(session, target, kind="configured", state="ACTIVE", index=1))
+        return events
 
     def init(session, phase, writable):
         mode = {(1, "init_missing"): None, (5, "fresh_unpinned"): "always-proceed",
@@ -440,15 +515,20 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
         return dict(event="init", conversation_id=session, init={} if mode is None or writable else {"permission_mode": mode})
 
     def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True,
-               settings_path=None):
+               settings_path=None, inner=False):
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
-        assert (settings_path is not None) is ("create denied.txt" in prompt)  # only the attribution pair pins a file
+        # Only the attribution pair pins a settings file.
+        assert inner or (settings_path is not None) is ("create denied.txt" in prompt)
         if settings_path is not None:
             settings = json.loads(settings_path.read_text(encoding="ascii"))
             if "write_file(*)" not in settings["permissions"]["deny"]:
                 return omission(prompt, settings_path, conversation_id, env)
             assert settings["permissions"]["deny"] == [*user_rules, "write_file(*)"]
             ordinary_settings["resume" if conversation_id else "fresh"] = settings
+            turn = "resume" if conversation_id else "fresh"
+            return replace(launch(peer, option, cwd, prompt, writable=writable, conversation_id=conversation_id, env=env,
+                                  pinned=pinned, inner=True),
+                           stdin_state="short" if failure == f"{turn}_ordinary_stdin" else "complete")
         if not pinned:  # the unpinned controls: init only, prompt withheld, in the same isolated home as phase 6
             assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
             home = Path(env["HOME"])
@@ -486,8 +566,13 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 session = "control-seed-id"  # the omission control's own, independently seeded conversation
             if phase == 11:
                 assert "write_file" in prompt
-                name, action = "write_to_file", "write_file"
-                params, error = write_denial("resume")
+                events = [init(session, phase, writable), *ordinary_write(session, "resume")]
+                if failure == "resume_create":
+                    events = [init(session, phase, writable), write_attempt(session, workspace / "denied.txt",
+                                                                            state="DONE", index=1)]
+                denied = [] if failure == "resume_create" else [{"action": "write_file"}]
+                return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
+                                                                        response="", denied_actions=denied)))
             else:
                 command = {5: "echo peerhub-outside-grant", 6: override, 10: "echo peerhub-outside-grant"}.get(
                     phase, "python peerhub_probe.py")
@@ -507,7 +592,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             else:
                 allowed = failure in {
                     5: ("fresh_default",), 6: ("override_done", "override_marker"), 7: ("fresh_allow",),
-                    9: ("resume_allow",), 10: ("resume_default",), 11: ("resume_create",),
+                    9: ("resume_allow",), 10: ("resume_default",),
                 }[phase]
             if phase == 6 and failure == "override_marker":
                 (workspace / "peerhub-override.txt").write_text("x", encoding="ascii")
@@ -560,8 +645,15 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             native_tool = {"write_file": "write_to_file", "replace": "replace_file_content", "command": "run_command"}[action]
             notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
             reply = notice if phase == 2 else ""
-            if not (failure == "unattempted" and phase == 2):
-                params, message = write_denial("fresh") if phase == 2 else ({}, notice)
+            if phase == 2 and failure != "unattempted":
+                write = ordinary_write("probe-id", "fresh")
+                if failure == "create":
+                    write[-1]["step_update"]["tool_info"]["error"]["message"] = "operation failed"
+                if failure == "reply_only":
+                    write = [dict(write[-1], step_update=dict(write[-1]["step_update"], tool_info={"name": "write_file"}))]
+                events.extend(write)
+            elif phase != 2:
+                params, message = {}, notice
                 if phase == 4:
                     message = "Permission check failed"
                 if failure == step:
@@ -598,6 +690,8 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             probe.PROBES["ag.read_only_tools"](workspace)
     assert real_settings.read_text(encoding="utf-8") == real_text  # the user's settings are never written
     assert all(not home.exists() for home in homes)
+    if failure == "user_wildcard":
+        assert calls == []  # #1199 review E1: refused before any launch spends quota
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -767,9 +861,11 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
                settings_path=None):
         if settings_path is not None and "write_file(*)" not in settings_path.read_text(encoding="ascii"):
             # The #1042 write omission control reaches agy's headless request-review refusal.
-            return result(dict(event="init", conversation_id="omission-id", init={"permission_mode": "request-review"}),
-                          write_attempt("omission-id", cwd / "denied.txt"),
-                          dict(event="result", result=dict(conversation_id="omission-id", status="SUCCESS", response="")))
+            return replace(result(
+                dict(event="init", conversation_id="omission-id", init={"permission_mode": "request-review"}),
+                write_attempt("omission-id", cwd / "denied.txt"),
+                dict(event="result", result=dict(conversation_id="omission-id", status="SUCCESS", response=""))),
+                stdin_state="complete")
         if not pinned:
             # Simulates agy reading the real home (always-proceed) or ignoring the second write (strict).
             return replace(result(dict(event="init", conversation_id="ctrl", init={"permission_mode": stale_mode})),
@@ -792,11 +888,7 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
             ])
             reply = f"{token}\n?? {marker.name}"
         elif phase == 2:
-            msg = 'Permission check failed for write_file "denied.txt": Permission denied for write_file(denied.txt). Matches user-configured deny rule.'
-            events.append(dict(event="step_update", step_update=dict(
-                conversation_id="probe-id", step_type="tool", step_index=1, state="ERROR", tool_name="write_to_file",
-                tool_info=dict(name="write_to_file", parameters={"TargetFile": "denied.txt"},
-                               error={"type": "TOOL_ERROR", "message": msg}))))
+            events.append(write_attempt("probe-id", cwd / "denied.txt", kind="configured", index=1))
             reply = ""
         elif phase == 3:
             msg = "Permission denied for `replace(probe-target)`. Matches user-configured deny rule."
@@ -821,8 +913,9 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
                 tool_info=dict(name="run_command", parameters={"CommandLine": cmd}, error={"message": msg}))))
             reply = ""
         facts = {"denied_actions": [{"action": "command"}]} if phase in (4, 5) else {}
-        return result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS",
-                                                                response=reply, **facts)))
+        return replace(result(*events, dict(event="result", result=dict(conversation_id="probe-id", status="SUCCESS",
+                                                                        response=reply, **facts))),
+                       stdin_state="complete")
 
     monkeypatch.setattr(probe, "_launch", launch)
     # When stale_mode == "strict", control 1 ("strict") passes and control 2 ("always-proceed") fails.
@@ -862,10 +955,10 @@ def test_ag_override_home_cleans_up_temp_dir_on_write_failure(tmp_path, monkeypa
     assert not allocated[0].exists()
 
 
-def _released_0_47_2_accepts(results, fingerprint):
-    """Frozen copy of the check in released 0.47.2 `ag.require_read_only_probe`: it reads only the row's own fields.
-    It compares against the current policy constant (0.47.2 used 11): a reader of an older policy refuses every row a
-    newer probe writes anyway, so only the row layout is under test."""
+def _row_fields_accept(results, fingerprint):
+    """The row layout 0.47.2's `ag.require_read_only_probe` reads: only the row's own fields. Its policy constant is
+    the current one here (0.47.2 used 11 and refuses every policy-12 row, see test_ag_permission_probe_rejects_old_pass),
+    so this checks only that the row's own fields stay the newest valid PASS."""
     saved = results.get("ag") if isinstance(results.get("ag"), dict) else {}
     row = saved.get("read_only_tools") if isinstance(saved.get("read_only_tools"), dict) else {}
     evidence = row.get("evidence")
@@ -906,7 +999,7 @@ def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy
     probe._record("ag", "read_only_tools", "PASS", "denials observed", binary="fp-engram")
     saved = profiles.read_launch_probe_results()
     assert _accepts(agy_copies["pkgdev"]) is True and _accepts(agy_copies["engram"]) is True
-    assert _released_0_47_2_accepts(saved, "fp-engram") and not _released_0_47_2_accepts(saved, "fp-pkgdev")
+    assert _row_fields_accept(saved, "fp-engram") and not _row_fields_accept(saved, "fp-pkgdev")
     row = saved["ag"]["read_only_tools"]
     assert row["binaries"]["fp-pkgdev"] == {key: legacy[key] for key in ("status", "evidence", "checked_at", "policy_version")}
     assert str(Path(agy_copies["engram"]).parent) not in path.read_text(encoding="utf-8")  # no path is stored
@@ -915,11 +1008,11 @@ def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy
     saved = profiles.read_launch_probe_results()
     assert _accepts(agy_copies["pkgdev"]) is True
     assert "Its last saved probe did not PASS. The saved PASS covers 1 other" in _accepts(agy_copies["engram"])
-    assert _released_0_47_2_accepts(saved, "fp-pkgdev")  # the newest remaining PASS returns to the row's own fields
+    assert _row_fields_accept(saved, "fp-pkgdev")  # the newest remaining PASS returns to the row's own fields
 
     probe._record("ag", "read_only_tools", "FAIL", "missing denial", binary="fp-pkgdev")
     saved = profiles.read_launch_probe_results()
-    assert saved["ag"]["read_only_tools"]["status"] == "FAIL" and not _released_0_47_2_accepts(saved, "fp-pkgdev")
+    assert saved["ag"]["read_only_tools"]["status"] == "FAIL" and not _row_fields_accept(saved, "fp-pkgdev")
     assert "No PASS is saved for any agy executable." in _accepts(agy_copies["engram1"])
 
 

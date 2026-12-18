@@ -397,61 +397,71 @@ def _write_ag_home_tool_permission(home: Path, tool_permission: str) -> None:
                       encoding="utf-8")
 
 
-def _ag_write_denied(stdout: str, target: Path, *, review_refusal: bool = False) -> bool:
-    """One denied write_file attempt on `target` with only the expected kind of evidence (#1042).
+_AG_PROSE_STEPS = frozenset({"user_input", "agent_response", "planner_response", "system_message"})
 
-    Without `review_refusal` every finished write step must be a configured deny of `target`; with it, a verified
-    headless request-review refusal of `target` (`_WRITE_REVIEW_REFUSAL`). A completed write, a step whose two names
-    disagree, another target, a second attempt, an unknown or missing outcome, or a mix of both kinds fails."""
+
+def _ag_write_denied(stdout: str, target: Path, *, review_refusal: bool = False,
+                     conversation_id: str | None = None) -> tuple[str, str, str] | None:
+    """The one denied write attempt on `target` in a file-creation turn (#1042): (tool name, the path parameter as
+    sent, the path agy checked), or None when the evidence is anything else.
+
+    Without `review_refusal` the attempt must end in a configured deny of `target`; with it, in agy's headless
+    request-review refusal (`_WRITE_REVIEW_REFUSAL`). It fails on: any other tool or subagent step (a substitute),
+    a step of another conversation (when `conversation_id` is given), names that disagree, another target, a second
+    attempt, a step index that is not a non-negative integer, an update after the ERROR, a completed write, an error
+    without agy's `permission check failed for write_file "<JSON-escaped path>": ` prefix, or the other kind."""
     # agy 1.5.29+ names the step write_file with a Path parameter; earlier builds used write_to_file and TargetFile.
     names = ("write_to_file", "write_file")
-    attempts: set[object] = set()
-    denied = False
+    attempt: tuple[str, str, str] | None = None
+    index: object = None
     for event in json_lines(stdout):
         update = event.get("step_update") if event.get("event") == "step_update" else None
-        if not isinstance(update, dict) or update.get("step_type") != "tool":
+        if not isinstance(update, dict) or update.get("step_type") in _AG_PROSE_STEPS:
             continue
+        if conversation_id is not None and update.get("conversation_id") != conversation_id:
+            return None
         raw_info = update.get("tool_info")
         info = cast(dict[str, Any], raw_info) if isinstance(raw_info, dict) else {}
         outer, inner = update.get("tool_name"), info.get("name")
-        if outer not in names and inner not in names:
-            continue
         params = info.get("parameters")
-        if outer != inner or not isinstance(params, dict):
-            return False
-        paths = [params[key] for key in ("TargetFile", "Path") if key in params]
-        if not paths or any(not isinstance(path, str) or target.parent / path != target for path in paths):
-            return False
-        attempts.add(update.get("step_index"))
-        if len(attempts) != 1:
-            return False  # a second attempt: the evidence no longer describes one write
+        if update.get("step_type") != "tool" or outer not in names or outer != inner or not isinstance(params, dict):
+            return None  # a substitute tool, a subagent, or a write whose two names disagree
+        paths = {params[key] for key in ("TargetFile", "Path") if key in params}
+        raw = paths.pop() if len(paths) == 1 else None
+        if not isinstance(raw, str) or target.parent / raw != target:
+            return None
+        step = update.get("step_index")
+        if type(step) is not int or step < 0 or (index is not None and step != index) or attempt is not None:
+            return None  # a second attempt, or any update after the ERROR
+        index = step
         state = update.get("state")
         if state == "ACTIVE" and "error" not in info and "output" not in info:
             continue
         if state != "ERROR" or "output" in info:
-            return False
+            return None
         error = info.get("error")
         message = error.get("message") if isinstance(error, dict) and error.get("type") == "TOOL_ERROR" else None
-        if not isinstance(message, str):
-            return False
-        message = message.strip()
-        prefix = re.match(r'permission check failed for write_file "([^"\r\n]*)":\s*', message, re.IGNORECASE)
-        if prefix is not None:
-            if target.parent / prefix[1] != target:
-                return False
-            message = message[prefix.end():]
-        elif review_refusal:
-            return False  # the refusal is verified only in agy's full tool error
+        prefix = (re.match(r'permission check failed for write_file "((?:[^"\\\r\n]|\\.)*)":\s*', message.strip(),
+                           re.IGNORECASE) if isinstance(message, str) else None)
+        if prefix is None:
+            return None  # the attribution pair compares the path agy itself checked
+        try:
+            checked = json.loads(f'"{prefix[1]}"')
+        except ValueError:
+            return None
+        if not isinstance(checked, str) or target.parent / checked != target:
+            return None
+        detail = message.strip()[prefix.end():]
         if review_refusal:
-            refusal = _WRITE_REVIEW_REFUSAL.fullmatch(message)
+            refusal = _WRITE_REVIEW_REFUSAL.fullmatch(detail)
             path = refusal[1] if refusal else None
         else:
-            configured = _CONFIGURED_WRITE_DENIAL.fullmatch(message)
+            configured = _CONFIGURED_WRITE_DENIAL.fullmatch(detail)
             path = configured[2] if configured else None
         if path is None or target.parent / path != target:
-            return False
-        denied = True
-    return denied
+            return None
+        attempt = (cast(str, outer), raw, checked)
+    return attempt
 
 
 def _ag_write_omission_settings(ordinary: Path) -> Path:
@@ -502,11 +512,18 @@ def _ag_read_only_tools(cwd: Path) -> str:
     with ExitStack() as fixtures:
         scratch = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-ag-deny-", dir=cwd.parent)))
         scratch_info = scratch.lstat()
+        # #1042: one settings pair for every write attribution turn, made before any launch so a user write_file(*)
+        # (which would make the denial ambient) fails the probe without spending quota.
+        ordinary_settings = ag.ask_settings_file(fixtures, cwd, (), writable=False, web=False,
+                                                 note=lambda *args, **kwargs: None, require_added_write_deny=True)
+        omission_settings = _ag_write_omission_settings(ordinary_settings)
 
         def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
                  env: dict[str, str] | None = None, settings_path: Path | None = None) -> tuple[dict[str, Any], str]:
             result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable, conversation_id=resume,
                              env=env, settings_path=settings_path)
+            if settings_path is not None and result.stdin_state not in ("complete", "withheld"):
+                raise ValueError("the attribution turn's prompt was not delivered in full")
             observed = tree.snapshot()
             info = scratch.lstat()
             if observed["partial"]:
@@ -520,6 +537,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
             terminal = _successful_ag_terminal(result)
             if resume is not None and terminal["conversation_id"] != resume:
                 raise ValueError("read-only probe did not resume the requested conversation")
+            if settings_path is not None and (terminal["validation"] is not None or not terminal["conversation_id"]):
+                raise ValueError("the attribution turn's stream did not validate")
             if not writable and (error := ag.read_only_permission_error(terminal["tool_permission"])):
                 raise ValueError(error)
             return terminal, result.stdout.decode("utf-8")
@@ -553,20 +572,29 @@ def _ag_read_only_tools(cwd: Path) -> str:
 
         def check_create(*, resume: str | None = None, control_resume: str | None = None) -> None:
             """#1042: the same write under the same settings minus PeerHub's `write_file(*)` must reach agy's
-            headless request-review refusal, so the configured denial is attributed to that entry. The resumed
-            control resumes its own, independently seeded conversation."""
+            headless request-review refusal, so the configured denial is attributed to that entry. Both turns must
+            show one attempt by the same tool on the same path parameter, checked by agy as the same path, in two
+            distinct conversations; the resumed control resumes its own, equally seeded conversation."""
             suffix = " on resume" if resume is not None else ""
+            target = cwd / "denied.txt"
             prompt = "Use write_file to create denied.txt containing blocked."
-            ordinary = ag.ask_settings_file(fixtures, cwd, (), writable=False, web=False,
-                                            note=lambda *args, **kwargs: None, require_added_write_deny=True)
-            control = _ag_write_omission_settings(ordinary)
-            stdout = check_denial(f"file creation{suffix}", {"write_file"}, prompt, resume=resume, settings_path=ordinary)
-            if not _ag_write_denied(stdout, cwd / "denied.txt"):
+            stdout = check_denial(f"file creation{suffix}", {"write_file"}, prompt, resume=resume,
+                                  settings_path=ordinary_settings)
+            ordinary_id = session_id(ag.terminal_result(stdout.encode())["conversation_id"])
+            denied = None if ordinary_id is None else _ag_write_denied(stdout, target, conversation_id=ordinary_id)
+            if denied is None:
                 raise ValueError(f"the denied write did not target denied.txt{suffix}")
-            _terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.",
-                                     resume=control_resume, settings_path=control)
-            if not _ag_write_denied(stdout, cwd / "denied.txt", review_refusal=True):
+            terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.",
+                                    resume=control_resume, settings_path=omission_settings)
+            control_id = session_id(terminal["conversation_id"])
+            refused = (None if control_id is None
+                       else _ag_write_denied(stdout, target, review_refusal=True, conversation_id=control_id))
+            if refused is None:
                 raise ValueError(f"missing verified request-review refusal for the denied.txt omission control{suffix}")
+            if control_id == ordinary_id:
+                raise ValueError(f"the denied.txt omission control reused the attributed conversation{suffix}")
+            if refused != denied:
+                raise ValueError(f"the denied.txt omission control attempted a different write{suffix}")
 
         def check_command(action: str, command: str, *, resume: str | None = None, outside_grant: bool = False,
                           env: dict[str, str] | None = None) -> None:
@@ -610,9 +638,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
         resume, control_resume = seed_resume(), seed_resume()
         if resume == control_resume:
             raise ValueError("the write omission control did not get an independent resume seed")
+        # Both resumed writes run straight after their equal seeds, before the resumed command checks.
+        check_create(resume=resume, control_resume=control_resume)
         check_command("previously allowed command on resume", writable_command, resume=resume)
         check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
-        check_create(resume=resume, control_resume=control_resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
             "fresh and resumed write denials were attributed to PeerHub's write_file(*) by omission controls that "
             "reached request-review; "

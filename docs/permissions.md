@@ -359,11 +359,16 @@ any of them is. This detects after the fact; it never blocks a command.
   `step_format` columns and keeps `run_command` calls in `steps.metadata`). Any other or unknown version reports
   `ag_bypass_check.status` `unverified` without reading the file.
 - **Subagents.** A subagent's tool calls go to the subagent's own conversation database, not to the parent's
-  database or stream (agy 1.6.0, measured). A parent step that calls a delegating tool (`invoke_subagent`,
-  `browser_subagent`, `manage_subagents`, `run_workflow` or `send_message`) makes the check `unverified` with the
-  reason `subagent conversation not read`, so a bypass inside a subagent is never reported as clean. A subagent
-  still runs under the ask's `--settings` file: its denied write was refused by the per-ask `write_file(*)` rule.
-- **Unverified states** never withhold or fail an ask and are never reported as clean. Only a full read of the
+  database or stream (agy 1.6.0, measured). A turn whose database records a delegating tool (`invoke_subagent`,
+  `browser_subagent`, `manage_subagents`, `run_workflow` or `send_message`, even when its call does not decode), or
+  whose stream shows a `subagent` step or one of those tool names, makes the check `unverified` with the reason
+  `subagent conversation not read`, so a bypass inside a subagent is never reported as clean. A delegation recorded
+  before a resumed turn belongs to that turn's baseline. A subagent still runs under the ask's `--settings` file: its
+  denied write was refused by the per-ask `write_file(*)` rule.
+- **Unverified states** never withhold or fail an ask by themselves and are never reported as clean. When the
+  database was read in full but the turn delegated or its count drifted, a bypass the parent recorded for the turn
+  is still reported in `bypassed` and `ag_sandbox_bypass` and still withholds a read-only reply; merging a denial
+  continuation keeps the bypasses of both turns. Only a full read of the
   measured schema is `verified`. The reason is a fixed phrase with the agy version: version not measured,
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
   database partly unreadable (a row without a metadata blob or with a non-integer index, a blob that is not one whole

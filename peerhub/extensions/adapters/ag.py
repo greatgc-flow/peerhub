@@ -1195,6 +1195,19 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
 def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
     """The number of distinct run_command tool steps in a captured stream, or None when the capture is truncated,
     not UTF-8 or cannot be split into events (the count is then unknown, never zero)."""
+    counted = _bypass_stream_facts(stdout, truncated=truncated)
+    return None if counted is None else counted[0]
+
+
+def delegated_steps(stdout: bytes, *, truncated: bool = False) -> bool:
+    """Whether a captured stream shows a step that ran another agent: agy 1.6.0 streams `invoke_subagent` as step
+    type `subagent` (live 2026-12-18, #1199); a delegating tool name under either name field counts too. An
+    unreadable stream is reported by `run_command_steps`."""
+    counted = _bypass_stream_facts(stdout, truncated=truncated)
+    return counted is not None and counted[1]
+
+
+def _bypass_stream_facts(stdout: bytes, *, truncated: bool) -> tuple[int, bool] | None:
     if truncated:
         return None
     try:
@@ -1204,15 +1217,21 @@ def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
     if reason is not None:
         return None
     steps: set[int] = set()
+    delegated = False
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
-        if update is None or update.get("step_type") != "tool":
+        if update is None:
+            continue
+        tool = _mapping(update.get("tool_info")) or {}
+        names = {update.get("tool_name"), tool.get("name")}
+        if update.get("step_type") == "subagent" or not ag_bypass.DELEGATING_TOOLS.isdisjoint(names):
+            delegated = True
+        if update.get("step_type") != "tool":
             continue
         index = update.get("step_index")
-        tool = _mapping(update.get("tool_info")) or {}
-        if type(index) is int and "run_command" in (update.get("tool_name"), tool.get("name")):
+        if type(index) is int and "run_command" in names:
             steps.add(index)
-    return len(steps)
+    return len(steps), delegated
 
 
 def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:
