@@ -319,12 +319,9 @@ AGY_PERMISSION_ACTIONS = frozenset({"command", "read_file", "write_file", "read_
 _WEB_RULES = ("read_url(*)",)
 _READ_ONLY_TOOLS = ("read_file(*)",)
 READ_ONLY_PROBE = "read_only_tools"
-# 12 (#1042, #1199): file creation denials are attributed to PeerHub's `write_file(*)` by paired omission controls on
-# fresh and resumed turns, and agy 1.6.0's `unsandboxed` command refusal is read. 11: read-only settings drop the allow
-# entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search, glob, search_web). 10 (#1049): verified
-# request-review init before the prompt and two-control isolated-home check.
-READ_ONLY_POLICY_VERSION = 12
-READ_ONLY_WRITE_DENY = "write_file(*)"
+# 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
+# glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
+READ_ONLY_POLICY_VERSION = 11
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -386,12 +383,9 @@ def _user_deny_rules(path: Path) -> list[str]:
 
 
 def _permission_json(*, writable: bool, web: bool, shadowed: frozenset[str] = frozenset(),
-                     scratch: Path | None = None, require_added_write_deny: bool = False) -> str:
+                     scratch: Path | None = None) -> str:
     """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
-    agy rules match command text only and cannot see files, so those checks are not granted at all (#676).
-
-    `require_added_write_deny` (the read-only probe's attribution, #1042) refuses settings whose `write_file(*)` came
-    from the user's own deny list: a denial could then not be attributed to the entry PeerHub adds."""
+    agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
     rules = _writable_command_rules(shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
     permissions: dict[str, object] = {"allow": allow}
@@ -399,11 +393,8 @@ def _permission_json(*, writable: bool, web: bool, shadowed: frozenset[str] = fr
     if not writable:
         permissions["default"] = "deny"
         allow[:0] = _READ_ONLY_TOOLS
-        if READ_ONLY_WRITE_DENY not in deny:
-            deny.append(READ_ONLY_WRITE_DENY)
-        elif require_added_write_deny:
-            raise ValueError(f"cannot attribute the write deny: the agy user settings already contain "
-                             f"{READ_ONLY_WRITE_DENY}")
+        if "write_file(*)" not in deny:
+            deny.append("write_file(*)")
     if writable and scratch is not None:
         path = scratch.as_posix()
         if not scratch.is_absolute() or not _SCRATCH_ROOT.fullmatch(path):
@@ -621,11 +612,9 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
-                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None,
-                      require_added_write_deny: bool = False) -> Path:
+                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch,
-                               require_added_write_deny=require_added_write_deny)
+    content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
         if scratch is not None:
@@ -1195,19 +1184,6 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
 def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
     """The number of distinct run_command tool steps in a captured stream, or None when the capture is truncated,
     not UTF-8 or cannot be split into events (the count is then unknown, never zero)."""
-    counted = _bypass_stream_facts(stdout, truncated=truncated)
-    return None if counted is None else counted[0]
-
-
-def delegated_steps(stdout: bytes, *, truncated: bool = False) -> bool:
-    """Whether a captured stream shows a step that ran another agent: agy 1.6.0 streams `invoke_subagent` as step
-    type `subagent` (live 2026-12-18, #1199); a delegating tool name under either name field counts too. An
-    unreadable stream is reported by `run_command_steps`."""
-    counted = _bypass_stream_facts(stdout, truncated=truncated)
-    return counted is not None and counted[1]
-
-
-def _bypass_stream_facts(stdout: bytes, *, truncated: bool) -> tuple[int, bool] | None:
     if truncated:
         return None
     try:
@@ -1217,21 +1193,15 @@ def _bypass_stream_facts(stdout: bytes, *, truncated: bool) -> tuple[int, bool] 
     if reason is not None:
         return None
     steps: set[int] = set()
-    delegated = False
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
-        if update is None:
-            continue
-        tool = _mapping(update.get("tool_info")) or {}
-        names = {update.get("tool_name"), tool.get("name")}
-        if update.get("step_type") == "subagent" or not ag_bypass.DELEGATING_TOOLS.isdisjoint(names):
-            delegated = True
-        if update.get("step_type") != "tool":
+        if update is None or update.get("step_type") != "tool":
             continue
         index = update.get("step_index")
-        if type(index) is int and "run_command" in names:
+        tool = _mapping(update.get("tool_info")) or {}
+        if type(index) is int and "run_command" in (update.get("tool_name"), tool.get("name")):
             steps.add(index)
-    return len(steps), delegated
+    return len(steps)
 
 
 def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:

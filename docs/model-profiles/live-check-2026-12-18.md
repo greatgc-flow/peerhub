@@ -31,14 +31,15 @@ side with the host agy, from its own directory with an isolated `USERPROFILE`/`H
   changed. A headless `-p` ask never attached to a running `agy server`, whatever `sharedServer` said, so PeerHub
   passes no new flag.
 - `--mode plan` still wins over a saved `agentMode` of `auto` (the log shows `applying agent mode plan`).
-- The `ag.read_only_tools` probe (policy 12, with the write omission controls) passed on 1.6.0 and on 1.5.32. agy
-  1.6.0 names the command refusal's rule `unsandboxed` and its configured command deny `unsandboxed(...)`; both are
-  now read. One 1.6.0 run reported a denied command step as `DONE` without an error, and the probe failed closed; the
-  rerun passed.
+- agy 1.6.0 names the command refusal's rule `unsandboxed` and its configured command deny `unsandboxed(...)`; both
+  are now read. With that, the `ag.read_only_tools` probe passes on 1.6.0. Some runs fail closed instead: agy cancels
+  the headless invocation about 3 s after a review-required command or write (`CancelCascadeInvocation requested` in
+  its log), and the stream reports that step as `DONE` with no error. agy 1.5.32 does the same. The probe keeps
+  rejecting this and a rerun is needed.
 - The bypass check's database layout was measured on 1.6.0 (new `step_payload` and `step_format` columns,
   `run_command` calls still in `steps.metadata`; stream and database counts agreed on fresh, resumed and denied
   conversations), and the live `BypassSandbox` test detected and withheld a bypass on 1.6.0. A subagent's calls are
-  recorded in its own conversation, so a delegating turn is now `unverified`.
+  recorded in its own conversation, which the check does not read (#1206; the same on 1.5.32).
 - The seven agy profiles were pinged with `tools.model_ping` (12:48:46Z to 12:49:58Z) and each returned exact `PONG`
   from the requested model.
 

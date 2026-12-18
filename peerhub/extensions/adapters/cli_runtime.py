@@ -76,8 +76,7 @@ def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str
     A truncated capture gives no run_command count, so its check is unverified."""
     try:
         check = ag_bypass.check(conversation_id or "", version,
-                                stream_run_commands=ag.run_command_steps(stdout, truncated=truncated), baseline=baseline,
-                                stream_delegated=ag.delegated_steps(stdout, truncated=truncated))
+                                stream_run_commands=ag.run_command_steps(stdout, truncated=truncated), baseline=baseline)
         bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
                     for item in check.get("bypassed", [])]
     except Exception:  # evidence must never fail the ask
