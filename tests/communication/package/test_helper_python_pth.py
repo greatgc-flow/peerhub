@@ -266,14 +266,15 @@ def test_diag_warns_when_site_forced(tmp_path, monkeypatch, capsys):
 
 def test_diag_plan_json_helper_python_key(tmp_path, monkeypatch, capsys):
     _force(monkeypatch, True)
-    for argv in (("--plan", "--json"), ("--plan", "--json", "--brief"), ("--json",)):
+    for argv in (("--plan", "--json"), ("--plan", "--json", "--brief"), ("--plan", "--json", "--monitor", "summary"),
+                 ("--json",)):
         _, out, err = _diag(tmp_path, capsys, *argv)
         data = json.loads(out)
         assert "helper_python" in data, (argv, out[:600], err)
         assert data["helper_python"]["class"] == "helper_python_site_forced", argv
         assert data["helper_python"]["path"] == sys.executable and "helper_python_site_forced" not in err
     _force(monkeypatch, False)
-    for argv in (("--plan", "--json"), ("--json",)):
+    for argv in (("--plan", "--json"), ("--plan", "--json", "--monitor", "summary"), ("--json",)):
         assert "helper_python" not in json.loads(_diag(tmp_path, capsys, *argv)[1])
 
 
