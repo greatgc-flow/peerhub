@@ -95,6 +95,20 @@ def site_forced(interpreter: str | None = None) -> bool:
     return any(_pth_imports_site(candidate) for candidate in dict.fromkeys(candidates))
 
 
+def site_forced_issue() -> dict[str, str] | None:
+    """#1188: {class, path, remediation} when PeerHub's own interpreter imports `site` despite -S, else None. Warn only:
+    helpers that launch sys.executable have no safe alternative, so no launch changes."""
+    if not site_forced(sys.executable):
+        return None
+    return {"class": "helper_python_site_forced", "path": sys.executable,
+            "remediation": "this embedded Python's ._pth imports site, so PeerHub helpers run .pth startup code. "
+                           "Install PeerHub in a venv (or pipx/uv tool)"}
+
+
+def format_site_forced_issue(issue: dict[str, str]) -> str:
+    return f"WARNING {issue['class']}: {issue['path']}; {issue['remediation']}."
+
+
 def isolated_base_interpreter() -> str:
     """The interpreter for helpers that need the real (non-redirector) process: sys._base_executable as before, unless
     a ._pth forces `site` there (#1188) and sys.executable is itself a real interpreter that is not forced (a Windows

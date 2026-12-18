@@ -706,6 +706,12 @@ def run_ask(args: argparse.Namespace) -> int:
             tools = spec.brief_tools_for(writable=args.writable) if spec else None
             args.prompt = assemble_brief(args.brief_role, args.prompt, tools, writable=args.writable)
         if batch_timeouts is None:  # a validated batch worker leaves the advisory to its parent
+            from peerhub.core.helper_python import format_site_forced_issue, site_forced_issue
+            if (forced_issue := site_forced_issue()) is not None:  # #1188: warn only, no launch changes
+                forced_warning = format_site_forced_issue(forced_issue)
+                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), forced_warning)))
+                if not compact:  # visible before dispatch, as the outside-roots advisory
+                    print(forced_warning, file=sys.stderr, flush=True)
             from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
             outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or [])]))
             if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots",
