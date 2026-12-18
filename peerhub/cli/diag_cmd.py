@@ -176,7 +176,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                                 "elapsed time comes from recorded start evidence and is null without it. "
                                                 "Claims are matched to the workspace.generation file beside the database; without that file all generations match. "
                                                 "Rows are oldest first. The JSON `claims` list (and the text CLAIMS section) also shows lease-active claim holders "
-                                                "whose delivery already settled, so a slow wrapper that still holds the stream is visible. Exit: 0 ok, 4 storage fault, 5 database unavailable, "
+                                                "whose delivery already settled, so a slow wrapper that still holds the stream is visible. "
+                                                "`claims_error` is null, or the error when the claim read failed (holders unknown, not none). Exit: 0 ok, 4 storage fault, 5 database unavailable, "
                                                 "6 unsupported store schema version.")
     d_running.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     d_running.add_argument("--peer", help="Only this peer (exact match, e.g. cx)")

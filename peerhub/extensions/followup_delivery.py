@@ -77,6 +77,12 @@ class Outcome:
     receipt_ref: str | None = None
 
 
+@dataclass(frozen=True)
+class _ScanClaimed(Outcome):
+    """The scan's busy/stream_claimed outcome plus the live holder, for a record taken after the scan tx closes."""
+    owner_id: str | None = None
+
+
 class _Lost(Exception):
     def __init__(self, reason: str | None) -> None:
         super().__init__(reason)
@@ -287,7 +293,8 @@ def _scan(claims: ClaimStore, scope: FollowupScope, stream: str, peer: str,
         claim = ClaimStore.read_claim(conn, peer, stream)
         if (head is not None and claim is not None and claim["workspace_generation"] == claims.workspace_generation()
                 and claims.now() < claim["expires_at"]):
-            return Outcome("busy", "stream_claimed")  # a running ask's turn is not a failed predecessor
+            # a running ask's turn is not a failed predecessor; deliver_next records the holder once this tx has closed
+            return _ScanClaimed("busy", "stream_claimed", owner_id=claim["owner_id"])
         latest = latest_turn(conn, stream, peer)
         if head is not None and latest is not None and not latest.clean and _uncertain(conn, latest):
             hold_stream_sql(conn, scope, stream, "predecessor_uncertain")
@@ -335,6 +342,11 @@ def deliver_next(db: str | Path, scope: FollowupScope, stream: str, peer: str, *
     claimed: list[Batch] = []
     for _ in range(CAS_RETRIES):
         scanned = _scan(claims, scope, stream, peer, stream_generation)
+        if isinstance(scanned, _ScanClaimed):  # the scan tx is closed here, so the record cannot self-block
+            record_claim_refused(path, claims, peer, stream, None,
+                                 ClaimHeldError("the stream is claimed", owner_id=scanned.owner_id),
+                                 branch="followup_scan_claimed", source="followup_delivery")
+            return Outcome("busy", "stream_claimed")
         if isinstance(scanned, Outcome):
             return scanned
         latest, head = scanned

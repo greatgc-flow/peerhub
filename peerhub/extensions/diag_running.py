@@ -241,15 +241,19 @@ class _ProgressDiag(ReadonlyDiag):
 
 
 class _ClaimsDiag(ReadonlyDiag):
-    def claims(self, *, now: float, generation: str | None, peer: str | None) -> list[dict[str, Any]]:
-        """Lease-active claim holders, whether or not a delivery of theirs is still unsettled. Read-only; never raises."""
+    def claims(self, *, now: float, generation: str | None,
+               peer: str | None) -> tuple[list[dict[str, Any]], str | None]:
+        """Lease-active claim holders, whether or not a delivery of theirs is still unsettled, and the read error.
+
+        Read-only; never raises. A missing database or `bridge_claims` table is a genuine empty list with no error; an
+        unreadable claim read (legacy schema, sqlite or OS fault) is `[]` with `"<ExcType>: <msg>"`."""
         if not Path(self.db_path).is_file():
-            return []
+            return [], None
         try:
             with closing(self._open()) as conn:
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if "bridge_claims" not in tables:
-                    return []
+                    return [], None
                 held = conn.execute(
                     "SELECT stream_id,peer_id,owner_id,generation,expires_at FROM bridge_claims "
                     "WHERE expires_at>? AND (? IS NULL OR workspace_generation=?) AND (? IS NULL OR peer_id=?) "
@@ -274,9 +278,9 @@ class _ClaimsDiag(ReadonlyDiag):
                     out.append({"stream_id": stream, "peer_id": peer_id, "owner_id": owner, "claim_generation": claim_generation,
                                 "lease_expires_in_s": float(expires) - now, "request_id": request_id,
                                 "delivery_id": delivery_id})
-                return out
-        except (sqlite3.Error, OSError, DiagReadOnlyError, ValueError, SchemaVersionError):
-            return []
+                return out, None
+        except (sqlite3.Error, OSError, DiagReadOnlyError, ValueError, SchemaVersionError) as exc:
+            return [], f"{type(exc).__name__}: {exc}"
 
 
 def running_report(db_path: str | Path, *, read_at: float | None = None, peer: str | None = None,
@@ -289,8 +293,9 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
     try:
         generation = running_workspace_generation(db_path)
     except (OSError, UnicodeError) as exc:  # unreadable, or replaced by a restore mid-read
-        return {"schema_version": "1.0", "status": "FAILED", "basis": "lease", "read_at": now, "rows": [], "claims": [], "truncated": False,
-                "error": f"{type(exc).__name__}: workspace.generation unreadable", "reader_identified": identified}
+        return {"schema_version": "1.0", "status": "FAILED", "basis": "lease", "read_at": now, "rows": [], "claims": [], "claims_error": None,
+                "truncated": False, "error": f"{type(exc).__name__}: workspace.generation unreadable",
+                "reader_identified": identified}
     if include_progress:
         snap = _ProgressDiag(db_path, connection_factory=connection_factory).running_with_stall(
             now=now, limit=limit, generation=generation, peer=peer, reader=reader, tick=time.monotonic())
@@ -307,12 +312,13 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
             row["progress"] = {**raw["progress"], **inspect_progress(
                 workspace if isinstance(workspace, str) else None, head if isinstance(head, str) else None, deadline=deadline)}
         rows.append(row)
-    claims = _ClaimsDiag(db_path, connection_factory=connection_factory).claims(now=now, generation=generation, peer=peer)
+    claims, claims_error = _ClaimsDiag(db_path, connection_factory=connection_factory).claims(
+        now=now, generation=generation, peer=peer)  # a failed claim read never changes status, rows or error
     shown: set[tuple[object, object]] = {(r.get("stream_id"), r.get("peer_id")) for r in rows} if claims else set()  # rows may be partial
     for claim in claims:
         claim["shown_in_rows"] = (claim["stream_id"], claim["peer_id"]) in shown
     return {"schema_version": "1.0", "status": snap["status"], "basis": "lease", "read_at": now,
-            "rows": rows, "claims": claims,
+            "rows": rows, "claims": claims, "claims_error": claims_error,
             "truncated": snap["truncated"], "error": snap["error"], "limit": limit, "peer": peer,
             "reader_identified": identified}
 
@@ -414,10 +420,13 @@ def format_running(report: dict[str, Any], *, width: int | None = None) -> str:
             lines.append(f"{c['peer_id']} {c['stream_id']} owner={c['owner_id']} generation={c['claim_generation']} "
                          f"request={c['request_id'] or '-'} delivery={c['delivery_id'] or '-'} "
                          f"lease={human_duration(c['lease_expires_in_s'])}")
+    if report.get("claims_error"):
+        detail = "" if report["claims_error"] == report.get("error") else f": {report['claims_error']}"  # the CLI prints a failed read's error once, on stderr
+        lines.append(f"CLAIMS unreadable{detail} (holders unknown, not none)")
     if report["truncated"]:
         lines.append(f"(more rows not shown; limit {report.get('limit', MAX_ROWS)})")
     elif not rows and report["status"] == "OK":
-        lines.append("(none)")
+        lines.append("(no running rows)" if report.get("claims_error") else "(none)")  # never "(none)" beside unknown holders
     if width is not None:
         lines = [part for line in lines for part in textwrap.wrap(
             line, width=width, break_on_hyphens=False, subsequent_indent="  " if width > 2 else "")]
