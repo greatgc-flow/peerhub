@@ -97,11 +97,13 @@ def test_explain_ag_leads_with_recipe_and_records_open_observation(capsys):
     assert "#302" in recipe["issue"] and "#140" in recipe["issue"]
 
 
-def test_cc_allow_rules_lesson_states_exact_match_and_prefix_fix():
-    """#303 B2: exact-match Bash rules vs model command shape; prefix rules are the fix."""
+def test_cc_allow_rules_lesson_says_settings_rules_do_not_widen_the_grant():
+    """#303 B2 / #1145: model command shape vs the granted form; settings rules never widen the PeerHub grant."""
     lesson = next(lesson for lesson in load_lessons() if lesson["id"] == "cc-allow-rules")
-    for needle in ("exact command string", "Bash(peerhub:*)", "denied_actions", "docs/adapters/cc.md"):
+    for needle in ("exact command form", "denied_actions", "does not widen the grant", "only Bash allow path",
+                   "read-only asks do not load user settings", "docs/adapters/cc.md"):
         assert needle in lesson["fix"], needle
+    assert "Bash(" not in lesson["fix"]  # no settings allow-rule advice (docs/adapters/cc.md, #1145)
     assert "#303" in lesson["issue"]
 
 

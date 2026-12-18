@@ -24,7 +24,9 @@ For a deletion, remove the profile table and add its qualified ID to `retired_pr
 - With quota approval, run `python -m tools.model_ping PROFILE` for each changed binding from a clean config.
   The probe appends a JSON attempt to [probe-evidence.json](probe-evidence.json). A selected model with a quota
   refusal records `pending-quota` and exits 1. Codex can show observed effort. Claude Code and agy show observed
-  model selection and leave observed effort empty. Use `--evidence PATH` for local runs kept outside the checkout.
+  model selection and leave the observed effort field empty. An agy slug carries its effort as a suffix, so for agy
+  the effort is read from the observed slug ([ag effort selection](../adapters/ag.md#effort-selection), #1145). Use
+  `--evidence PATH` for local runs kept outside the checkout.
 - When recording a new packaged check, cite `docs/model-profiles/README.md` in the card and set `checked` to the
   probe start date in UTC. The renderer matches the named profile, effective model, effort, alias target, date
   and packaged CLI version. Review effort rationale in `python -m peerhub profile show PROFILE`.
