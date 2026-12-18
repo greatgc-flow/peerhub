@@ -35,21 +35,25 @@ def _codes(alerts):
 
 
 def test_a_staging_file_beside_the_executable_is_a_high_alert(tmp_path):
-    alerts = ag_self_update.self_update_alerts([_agy(tmp_path, staged=True)], MEASURED)
+    exe = _agy(tmp_path, staged=True)
+    alerts = ag_self_update.self_update_alerts([exe], [(exe, MEASURED)])
     assert [(a["code"], a["subject"], a["severity"]) for a in alerts] == [("ag_self_update_staged", "ag", "high")]
+    assert "beside the agy executable" in alerts[0]["kind"] and alerts[0]["executable"] == exe
     assert alerts[0]["path"] == str(tmp_path / ".new") and ag_self_update.SELF_UPDATE_DOC in alerts[0]["action"]
 
 
 def test_no_staging_file_and_a_measured_version_raise_nothing(tmp_path):
-    assert ag_self_update.self_update_alerts([_agy(tmp_path, staged=False)], MEASURED) == []
-    assert ag_self_update.self_update_alerts([], None) == []
-    (tmp_path / "sub" / ".new").mkdir(parents=True)  # a directory is not agy's download
-    assert ag_self_update.self_update_alerts([str(tmp_path / "sub" / "agy.exe")], None) == []
+    exe = _agy(tmp_path, staged=False)
+    assert ag_self_update.self_update_alerts([exe], [(exe, MEASURED)]) == []
+    assert ag_self_update.self_update_alerts([]) == []
+    other = _agy(tmp_path / "sub", staged=False)
+    (tmp_path / "sub" / ".new").mkdir()  # a directory is not agy's download
+    assert ag_self_update.self_update_alerts([other]) == []
 
 
 def test_two_launchers_of_one_folder_report_the_stage_once(tmp_path):
     exe = _agy(tmp_path, staged=True)
-    assert _codes(ag_self_update.self_update_alerts([exe, exe.upper() if os.name == "nt" else exe], None)) == [
+    assert _codes(ag_self_update.self_update_alerts([exe, exe.upper() if os.name == "nt" else exe])) == [
         "ag_self_update_staged"]
 
 
@@ -61,19 +65,51 @@ def test_a_stage_beside_the_link_target_is_found(tmp_path):
         link.symlink_to(target)
     except OSError:
         pytest.skip("symlinks need a privilege this host lacks")
-    alerts = ag_self_update.self_update_alerts([str(link)], None)
+    alerts = ag_self_update.self_update_alerts([str(link)])
+    assert _codes(alerts) == ["ag_self_update_staged"] and alerts[0]["path"] == str(tmp_path / "install" / ".new")
+    Path(alerts[0]["path"]).unlink()
+    (link.parent / ".new").write_bytes(b"MZ")  # only beside the link: reported, and named as the link's folder
+    alerts = ag_self_update.self_update_alerts([str(link)])
+    assert _codes(alerts) == ["ag_self_update_staged"] and "beside the agy link" in alerts[0]["kind"]
+
+
+def test_a_recognizable_shim_is_followed_to_its_target(tmp_path):
+    target = _agy(tmp_path / "install", staged=True)
+    shim = tmp_path / "bin" / "agy.cmd"
+    shim.parent.mkdir()
+    shim.write_text(f'@"{target}" %*\r\n', encoding="utf-8", newline="")
+    (shim.parent / ".new").write_bytes(b"unrelated")  # beside the shim, not beside agy
+    alerts = ag_self_update.self_update_alerts([str(shim)])
     assert _codes(alerts) == ["ag_self_update_staged"] and alerts[0]["path"] == str(tmp_path / "install" / ".new")
 
 
-def test_a_batch_shim_is_reported_as_unchecked(tmp_path):
-    shim = _agy(tmp_path, staged=False, name="agy.cmd")
-    alerts = ag_self_update.self_update_alerts([shim], None)
+def test_an_opaque_shim_is_reported_as_unchecked(tmp_path):
+    shim = tmp_path / "agy.cmd"
+    shim.write_text("@node %~dp0\\agy.js %*\r\n", encoding="utf-8", newline="")
+    alerts = ag_self_update.self_update_alerts([str(shim)])
     assert _codes(alerts) == ["ag_self_update_unchecked"] and "batch shim" in alerts[0]["kind"]
+
+
+def test_a_denied_read_is_unchecked_and_keeps_the_other_evidence(tmp_path, monkeypatch):
+    denied = _agy(tmp_path / "denied", staged=True)
+    readable = _agy(tmp_path / "readable", staged=True)
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self.name == ".new" and self.parent.name == "denied":
+            raise PermissionError("denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    alerts = ag_self_update.self_update_alerts([denied, readable])
+    assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_unchecked"]
+    assert alerts[0]["path"] == str(tmp_path / "readable" / ".new") and "(PermissionError)" in alerts[1]["kind"]
 
 
 def test_text_fields_stay_ascii_for_any_console(tmp_path):
     folder = tmp_path / "\u5de5"
-    alerts = ag_self_update.self_update_alerts([_agy(folder, staged=True)], "1.6.0\u5de5")
+    exe = _agy(folder, staged=True)
+    alerts = ag_self_update.self_update_alerts([exe], [(exe, "1.6.0\u5de5")])
     assert _codes(alerts) == ["ag_self_update_staged", "ag_version_unmeasured"]
     assert all(alert["kind"].isascii() and alert["action"].isascii() for alert in alerts)
     assert alerts[0]["path"] == str(folder / ".new")  # JSON keeps the real path
@@ -81,10 +117,10 @@ def test_text_fields_stay_ascii_for_any_console(tmp_path):
 
 def test_an_unmeasured_version_is_a_high_alert_and_an_unknown_one_is_not(tmp_path):
     exe = _agy(tmp_path, staged=False)
-    alerts = ag_self_update.self_update_alerts([exe], "9.9.9")
-    assert _codes(alerts) == ["ag_version_unmeasured"]
-    assert "agy 9.9.9 not measured" in alerts[0]["kind"] and MEASURED in alerts[0]["kind"]
-    assert ag_self_update.self_update_alerts([exe], None) == []
+    alerts = ag_self_update.self_update_alerts([exe], [(exe, "9.9.9")])
+    assert _codes(alerts) == ["ag_version_unmeasured"] and alerts[0]["executable"] == exe
+    assert f"agy 9.9.9 at {exe} not measured" in alerts[0]["kind"] and MEASURED in alerts[0]["kind"]
+    assert ag_self_update.self_update_alerts([exe], [(exe, None)]) == []
 
 
 @pytest.fixture
@@ -122,7 +158,21 @@ def test_the_ask_and_quota_executables_are_both_inspected(tmp_path, resolvers, l
               lambda base, env: CliVersion("1.6.0") if base == [quota_exe] else None)
     alerts = _helper()
     assert _codes(alerts) == ["ag_self_update_staged", "ag_self_update_staged", "ag_version_unmeasured"]
+    assert alerts[2]["executable"] == quota_exe
     assert {alert.get("path") for alert in alerts[:2]} == {str(tmp_path / "path" / ".new"), str(tmp_path / "override" / ".new")}
+    assert launches == []
+
+
+@pytest.mark.parametrize("ask_version,quota_version", [(MEASURED, "1.6.0"), ("1.6.0", MEASURED), (None, "1.6.0")])
+def test_each_executable_keeps_its_own_version_evidence(tmp_path, resolvers, launches, ask_version, quota_version):
+    ask_exe = _agy(tmp_path / "path", staged=False)
+    quota_exe = _agy(tmp_path / "override", staged=False)
+    by_exe = {ask_exe: ask_version, quota_exe: quota_version}
+    resolvers(lambda spec: [ask_exe], lambda peer, _sys=None: [quota_exe],
+              lambda base, env: None if by_exe[base[0]] is None else CliVersion(by_exe[base[0]]))
+    alerts = _helper()
+    assert [(a["code"], a["executable"]) for a in alerts] == [
+        ("ag_version_unmeasured", exe) for exe, version in by_exe.items() if version == "1.6.0"]
     assert launches == []
 
 
@@ -173,7 +223,7 @@ def staged_diag(tmp_path, monkeypatch, resolvers):
 
 
 def _alert_lines(out: str) -> list[str]:
-    return [line for line in out.splitlines() if line.startswith("ALERT ag: agy self-update staging file")]
+    return [line for line in out.splitlines() if line.startswith("ALERT ag: staging file ")]
 
 
 def test_diag_plan_shows_the_alert_in_text_and_json(capsys, staged_diag):
@@ -182,7 +232,8 @@ def test_diag_plan_shows_the_alert_in_text_and_json(capsys, staged_diag):
     assert len(_alert_lines(capsys.readouterr().out)) == 1
     assert main([*argv, "--plan", "--json"]) == 0
     alerts = json.loads(capsys.readouterr().out)["alerts"]
-    assert [a for a in alerts if a["code"] == "ag_self_update_staged"][0]["kind"].endswith("(a swap may change the agy version)")
+    staged = [a for a in alerts if a["code"] == "ag_self_update_staged"]
+    assert len(staged) == 1 and staged[0]["path"] == stage and staged[0]["kind"].endswith("(a self-update swap may change agy)")
 
 
 def test_a_stage_never_hides_an_unread_monitor(capsys, staged_diag, monkeypatch):

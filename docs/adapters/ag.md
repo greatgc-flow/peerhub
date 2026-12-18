@@ -119,16 +119,17 @@ measured.
 `peerhub diag` and `peerhub diag --plan` (text and JSON) show `ALERT ag:` rows:
 
 - `ag_self_update_staged`: a `.new` file sits beside an agy executable that an ask or a quota probe would launch. Diag
-  checks both the ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH), next to each executable
-  and next to its link target.
+  checks both the ask path (PATH lookup) and the quota path (`PEERHUB_AG_BINARY` or PATH). It looks in the real
+  executable's folder, follows a recognizable batch launcher to its target, and also checks a link's own folder. The row
+  names which folder held the file.
 - `ag_self_update_unchecked`: diag could not inspect an agy folder. For example, an override points at a missing file,
-  a launcher is a batch shim, or a folder cannot be read.
-- `ag_version_unmeasured`: the cached version of the resolved agy is not a measured one.
+  a batch launcher has no recognizable target, or a folder cannot be read.
+- `ag_version_unmeasured`: an executable's own cached version is not a measured one. The row names the executable.
 
 The rows are display only and leave the exit code unchanged. Collecting them launches no process. The plain `diag`
 instruction section can still run `agy --version` when its version cache is empty. The version row needs a cached
 version for the current executable, so a freshly swapped agy shows no version row until something has read its version.
-The staging row does not depend on that cache. `diag --plan --pick`, text `--brief` and `--all` do not show the rows.
+The staging row does not depend on that cache. `diag --plan --pick`, text `diag --plan --brief` and `diag --plan --all` do not show the rows.
 
 To block the updater for one Windows user, replace the `~/.gemini/antigravity-cli/updater` directory with an empty file
 of the same name. Measured on scratch copies of agy 1.5.32 and 1.6.0, the updater then logs

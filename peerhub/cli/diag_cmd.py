@@ -429,16 +429,14 @@ def _ag_self_update_alerts() -> list[dict[str, Any]]:
             continue
         if command:
             commands.append(list(command))
-    version = None
-    for command in commands:
+    versions: list[tuple[str, str | None]] = []
+    for command in commands:  # each executable's own cached evidence; one never stands in for another
         try:
             cached = read_cached_cli_version(command, launch_env("ag"))
         except Exception:  # unknown version evidence; the staging rows stand
             cached = None
-        if cached is not None and cached.failure is None and cached.version:
-            version = cached.version
-            break
-    return self_update_alerts([command[0] for command in commands], version, unchecked)
+        versions.append((command[0], cached.version if cached is not None and cached.failure is None else None))
+    return self_update_alerts([command[0] for command in commands], versions, unchecked)
 
 
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
