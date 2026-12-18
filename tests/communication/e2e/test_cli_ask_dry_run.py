@@ -83,6 +83,55 @@ def test_final_only_is_ignored_for_dry_run(monkeypatch, capsys, tmp_path):
     assert not db.parent.exists()
 
 
+def test_add_dir_that_is_a_file_reports_invalid_arguments_guidance(monkeypatch, capsys, tmp_path):
+    """#1061: a rejected ask argument gets argument guidance, not unexpected-failure advice."""
+    _offline(monkeypatch)
+    not_a_dir = tmp_path / "review.txt"
+    not_a_dir.write_text("x", encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    rc = main(["--db", str(tmp_path / "store" / "core.db"), "ask", "cx", "Synthetic audit", "--profile", "cx.standard",
+               "--class", "review", "--add-dir", str(not_a_dir), "--workspace", str(workspace), "--dry-run", "--json"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == 2
+    assert payload["error"]["code"] == "invalid_arguments"
+    assert payload["guidance"]["code"] == "invalid_arguments"
+    assert "[invalid_arguments]" in captured.err and "peerhub explain invalid_arguments" in captured.err
+    assert "ask_unexpected_failure" not in captured.err
+
+
+def test_non_argument_exception_keeps_unexpected_failure_guidance(monkeypatch, capsys, tmp_path):
+    from peerhub.extensions import ask as ask_mod
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(ask_mod, "ask", boom)
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["guidance"]["code"] == "ask_unexpected_failure"
+
+
+@pytest.mark.parametrize("code, expected_exit", [("custom_code", 2), ("session_lost", 1)])
+def test_ask_value_error_guidance_documents_the_actual_exit(monkeypatch, capsys, tmp_path, code, expected_exit):
+    from peerhub.cli.recovery import REGISTRY
+    from peerhub.extensions import ask as ask_mod
+
+    class Coded(ValueError):
+        pass
+
+    def fail(*args, **kwargs):
+        exc = Coded("coded failure")
+        exc.code = code  # pyright: ignore[reportAttributeAccessIssue]
+        raise exc
+
+    monkeypatch.setattr(ask_mod, "ask", fail)
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello", "--json"]) == expected_exit
+    guidance = json.loads(capsys.readouterr().out)["guidance"]["code"]
+    assert (guidance == "invalid_arguments") is (expected_exit == 2)
+    assert expected_exit in {case["code"] for case in REGISTRY[guidance].exits}
+
+
 def test_missing_implicit_store_reports_unavailable_without_process(monkeypatch, capsys):
     import os
 

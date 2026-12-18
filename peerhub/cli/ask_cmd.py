@@ -138,7 +138,7 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
 def report_ask_parse_error(exc: SystemExit) -> int:
     from peerhub.cli.recovery_render import make_guidance_payload
     argument = getattr(exc, "argument_error", "").split(":", 1)[0]
-    guidance_code = "ask_selector_error" if argument in ("argument --session", "argument --fresh") else "ask_unexpected_failure"
+    guidance_code = "ask_selector_error" if argument in ("argument --session", "argument --fresh") else "invalid_arguments"
     print(json.dumps(dict(status="error", response=None, session=None,
                           error=dict(code="invalid_arguments", message="Invalid ask arguments."),
                           guidance=make_guidance_payload(guidance_code))))

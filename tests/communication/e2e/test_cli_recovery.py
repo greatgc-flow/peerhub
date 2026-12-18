@@ -446,6 +446,7 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "ValueError": [
         (SessionValueError("invalid session selector"), "ask_selector_error"),
+        (ValueError("--add-dir is not an existing directory"), "invalid_arguments"),
     ],
 }
 
@@ -782,7 +783,7 @@ def test_explain_cli_output_and_exit_codes(capsys):
     assert isinstance(data["recover"], list)
 
     # Context-dependent entries: scalar exit_code removed from JSON, exits list present
-    for code in ("ask_selector_error", "ask_delivery_failed", "ask_unexpected_failure"):
+    for code in ("ask_selector_error", "ask_delivery_failed"):
         entry = REGISTRY[code]
         assert entry.exit_code is None
         data = entry.to_dict()
@@ -1273,7 +1274,7 @@ def test_context_exit_registry_matches_cli(tmp_path, monkeypatch, capsys, except
 
 @pytest.mark.parametrize("exception, error_code, guidance_code, expected_exit", [
     (RuntimeError("dispatch failed"), "delivery_failed", "ask_unexpected_failure", 1),
-    (ValueError("invalid input"), "invalid_arguments", "ask_unexpected_failure", 2),
+    (ValueError("invalid input"), "invalid_arguments", "invalid_arguments", 2),
     (IdempotencyConflictError("conflicting request"), "idempotency_conflict", "ask_idempotency_conflict", 2),
     (CasMismatchError("revision changed"), "cas_conflict", "ask_cas_conflict", 3),
     (SchemaVersionError("unsupported schema"), "schema_version_error", "ask_schema_version_error", 6),
@@ -1293,12 +1294,8 @@ def test_failure_exit_contexts(tmp_path, monkeypatch, capsys, exception, error_c
     assert actual_exit == expected_exit
     assert main(["explain", guidance_code, "--json"]) == 0
     explanation = json.loads(capsys.readouterr().out)
-    if guidance_code == "ask_unexpected_failure":
-        assert "exit_code" not in explanation
-        assert {case["code"] for case in explanation["exits"]} == {1, 2}
-    else:
-        assert explanation["exit_code"] == expected_exit
-        assert explanation["code"] == guidance_code
+    assert explanation["exit_code"] == expected_exit
+    assert explanation["code"] == guidance_code
     assert actual_exit in {case["code"] for case in explanation["exits"]}
 
 
@@ -1588,7 +1585,7 @@ def test_argparse_guidance_uses_failing_argument(tmp_path, capsys, flags, select
     assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello", "--json", *flags]) == 2
     output = capsys.readouterr()
     payload = json.loads(output.out)
-    expected = "ask_selector_error" if selector_error else "ask_unexpected_failure"
+    expected = "ask_selector_error" if selector_error else "invalid_arguments"
     assert payload["guidance"]["code"] == expected
     assert payload["session"] is None
     assert not (tmp_path / "core.db").exists()

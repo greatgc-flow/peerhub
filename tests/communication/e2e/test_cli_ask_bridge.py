@@ -270,7 +270,7 @@ def test_final_only_reports_ask_exception_and_preserves_exit_code(monkeypatch, c
     assert json.loads(output.out) == {
         "status": "error", "response": None, "requested_record_id": None, "session": None,
     }
-    assert "[ask_unexpected_failure]" in output.err and "invalid prompt" in output.err
+    assert "[invalid_arguments]" in output.err and "invalid prompt" in output.err
 
 
 def test_prespawn_is_retryable_without_new_prompt(tmp_path):

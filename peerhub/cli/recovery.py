@@ -545,7 +545,6 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/remote-ask.md",
         exits=[
             {"code": 1, "context": "Unhandled exception or unexpected runtime error during ask dispatch."},
-            {"code": 2, "context": "Invalid CLI arguments or unrecognized ask options (ValueError other than selector/session errors and an unregistered peer)."},
         ],
     ),
     # API peers ca, oa and ga (#378, #381): one API call per ask, no tools, no session.
