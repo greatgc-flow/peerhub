@@ -361,8 +361,7 @@ any of them is. This detects after the fact; it never blocks a command.
 - **Known gap: subagents (#1206).** A subagent's tool calls go to the subagent's own conversation database, not to the
   parent's database or stream (agy 1.6.0, measured; agy 1.5.32 offers the same delegating tools). The check reads
   only the parent, so a bypass inside a subagent (`invoke_subagent`, `browser_subagent`, `manage_subagents`,
-  `run_workflow`, `send_message`) is not detected and the parent can still read `verified`. A subagent does run under
-  the ask's `--settings` file: its denied write was refused by the per-ask `write_file(*)` rule.
+  `run_workflow`, `send_message`) is not detected and the parent can still read `verified`.
 - **Unverified states** never withhold or fail an ask and are never reported as clean. Only a full read of the
   measured schema is `verified`. The reason is a fixed phrase with the agy version: version not measured,
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,

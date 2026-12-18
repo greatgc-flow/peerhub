@@ -89,10 +89,11 @@ PARTLY = {"status": "unverified", "reason": f"conversation database partly unrea
           "agy_version": VERSION}
 
 
-def test_bypassed_run_command_is_reported_with_its_command(tmp_path):
+@pytest.mark.parametrize("version", ["1.5.32", "1.6.0"])  # 1.6.0 adds step_payload and step_format (#1199)
+def test_bypassed_run_command_is_reported_with_its_command(tmp_path, version):
     _db(tmp_path, _bypass_rows())
-    assert _check(tmp_path) == {"status": "verified", "agy_version": VERSION, "run_commands": 1,
-                                "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+    assert _check(tmp_path, version=version) == {"status": "verified", "agy_version": version, "run_commands": 1,
+                                                 "bypassed": [{"command": "rg --files .", "step_status": 3}]}
 
 
 @pytest.mark.parametrize("bypass", [None, False])
@@ -141,14 +142,6 @@ def test_unread_or_malformed_blob_is_partly_unreadable_and_never_raises(tmp_path
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, blob)])
     for count in (0, 1):
         assert _check(tmp_path, count) == PARTLY
-
-
-def test_agy_1_6_0_is_measured(tmp_path):
-    """#1199: agy 1.6.0 adds step_payload and step_format; run_command calls stay in steps.metadata (live 2026-12-18:
-    stream and database counts agreed on fresh, resumed, denied and BypassSandbox conversations)."""
-    assert ag_bypass.MEASURED_AGY_VERSIONS == {"1.5.32", "1.6.0"}
-    _db(tmp_path, _bypass_rows())
-    assert _check(tmp_path, version="1.6.0")["bypassed"] == [{"command": "rg --files .", "step_status": 3}]
 
 
 def test_run_command_text_inside_another_tools_arguments_is_read():
