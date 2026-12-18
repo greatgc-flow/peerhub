@@ -381,7 +381,7 @@ def test_scratch_probe_argv_and_fail_closed(
     monkeypatch.setattr(ask_scratch, "sys", SimpleNamespace(platform="win32"))
     nonce = "ab" * 16
     monkeypatch.setattr(cx, "uuid4", lambda: SimpleNamespace(bytes=bytes.fromhex(nonce)))
-    monkeypatch.setattr(cx, "sys", SimpleNamespace(_base_executable="base-python", executable="venv-python"))
+    monkeypatch.setattr(cx, "isolated_base_interpreter", lambda: "base-python")  # #1188 chooser; tested on its own
     worker = Mock(job_name="probe-job", wait=Mock(return_value=SimpleNamespace(
         returncode=returncode, timed_out=False, drain_timed_out=False,
         stdout=nonce.encode("ascii") + b"\n" if echoed_nonce else b"",

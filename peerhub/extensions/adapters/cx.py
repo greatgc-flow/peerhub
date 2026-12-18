@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
@@ -52,7 +53,7 @@ def _toml_list(values: tuple[str, ...]) -> str:
 
 def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
     nonce = uuid4().bytes
-    interpreter = getattr(sys, "_base_executable", sys.executable) or sys.executable
+    interpreter = isolated_base_interpreter()  # #1188: not one whose ._pth forces `site` when a clean one exists
     proc = BoundedProcess(
         [*base, "-c", "sandbox_mode=" + _toml_literal("workspace-write"),
          "-c", "sandbox_workspace_write.writable_roots=" + _toml_list(roots),
