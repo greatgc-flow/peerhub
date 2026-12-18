@@ -83,6 +83,7 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
     last_pong_rows = Path(last_pong_path).read_text(encoding="utf-8").splitlines()
     current_rows = Path(current_path).read_text(encoding="utf-8").splitlines()
+    ping_attempts = json.loads(Path("docs/model-profiles/probe-evidence.json").read_text(encoding="utf-8"))["attempts"]
     assert "## 3P catalog" in note and "100% OK" in note
     for name in ("ag.sonnet", "ag.opus"):
         card = profiles[name]
@@ -91,8 +92,11 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"]
         assert card["pools_source"] == exact[model]["pools_source"]
         assert card["pools_source"].startswith("agy /usage")
-        # The 2026-12-16 re-check on agy 1.5.32 waits on the 3P pool; the last PONG (2026-12-13, agy 1.5.30) stays cited.
-        assert card["checked"] == "2026-12-16" and "PONG pending (3P out 2026-12-16)" in card["traits"]
+        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it.
+        assert card["checked"] == card["card_checked"] == "2026-12-17" and "PONG 2026-12-17 (agy 1.5.32)" in card["traits"]
+        assert not any("pending" in trait for trait in card["traits"])
+        assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == "1.5.32"
+                   and row["started_at"].startswith("2026-12-17") for row in ping_attempts)
         assert {catalog_path, probe_path, pending_path, last_pong_path, current_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")

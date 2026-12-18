@@ -477,9 +477,29 @@ READ_ONLY_PROBE_KEEP = 32
 _PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version")
 
 
+def _check_probe_keep(keep: int) -> int:
+    """The cap must keep at least the executable being saved; a raise, not an `assert` that -O strips."""
+    if keep < 1:
+        raise ValueError(f"READ_ONLY_PROBE_KEEP must be at least 1, got {keep}")
+    return keep
+
+
+_check_probe_keep(READ_ONLY_PROBE_KEEP)
+
+
+def _policy_version(value: object) -> int | None:
+    """A saved policy version as an int: an int (never a bool) or a whole float such as 11.0; else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, float) and value.is_integer() else None
+
+
 def _probe_pass(entry: Mapping[str, object] | None) -> bool:
     evidence = entry.get("evidence") if entry is not None else None
-    return (entry is not None and entry.get("status") == "PASS" and entry.get("policy_version") == READ_ONLY_POLICY_VERSION
+    return (entry is not None and entry.get("status") == "PASS"
+            and _policy_version(entry.get("policy_version")) == READ_ONLY_POLICY_VERSION
             and isinstance(evidence, str) and bool(evidence.strip()))
 
 
@@ -517,9 +537,9 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
     others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
     if fingerprint is None:
         cause = "PeerHub cannot fingerprint it."
-    elif own is not None and own.get("policy_version") != READ_ONLY_POLICY_VERSION:
-        version = own.get("policy_version")
-        shown_version = version if isinstance(version, int) and not isinstance(version, bool) else "unknown"
+    elif own is not None and _policy_version(own.get("policy_version")) != READ_ONLY_POLICY_VERSION:
+        version = _policy_version(own.get("policy_version"))
+        shown_version = "unknown" if version is None else version
         cause = (f"Its saved result is for probe policy {shown_version}; "
                  f"this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
     elif own is not None and own.get("status") == "PASS":
@@ -528,13 +548,13 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
         cause = "Its last saved probe did not PASS."
     elif not others:
         # A PASS saved under another probe policy, or a current-policy PASS without evidence.
-        versions = [entry.get("policy_version") for entry in entries.values() if entry.get("status") == "PASS"]
-        known = sorted({v for v in versions if isinstance(v, int) and not isinstance(v, bool)} - {READ_ONLY_POLICY_VERSION})
+        versions = [_policy_version(entry.get("policy_version")) for entry in entries.values() if entry.get("status") == "PASS"]
+        known = sorted({v for v in versions if v is not None} - {READ_ONLY_POLICY_VERSION})
         stale = [str(v) for v in known]
-        stale += ["unknown"] if any(not isinstance(v, int) or isinstance(v, bool) for v in versions) else []
+        stale += ["unknown"] if None in versions else []
         causes = [f"A PASS is saved only for probe policy {', '.join(stale)}; "
                   f"this PeerHub needs {READ_ONLY_POLICY_VERSION}."] if stale else []
-        if any(v == READ_ONLY_POLICY_VERSION and not isinstance(v, bool) for v in versions):
+        if READ_ONLY_POLICY_VERSION in versions:
             causes.append("A saved PASS for another agy executable has no evidence.")
         cause = " ".join(causes) or "No PASS is saved for any agy executable."
     else:
