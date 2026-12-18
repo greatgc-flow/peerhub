@@ -552,7 +552,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":
-                    plan_output = json.dumps(plan_summary(decision), separators=(",", ":"), ensure_ascii=True)
+                    fields = plan_summary(decision)
+                    if helper_issue is not None:  # the compact form, as in --brief
+                        fields["helper_python"] = {"class": helper_issue["class"], "path": helper_issue["path"]}
+                    plan_output = json.dumps(fields, separators=(",", ":"), ensure_ascii=True)
                 elif args.brief:
                     fields = plan_summary(decision)
                     host = decision["host"]
