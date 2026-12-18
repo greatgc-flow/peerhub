@@ -141,7 +141,7 @@ use_for = "cheap triage, short summaries and reviews, simple lookups, small code
 avoid_for = "design decisions, hard or large-diff review"
 traits = ["effort low accepted 2026-12-01", "no gh/git or reads outside -w", "hard 100/100/98, regex 115/115"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): low for short triage"
 
 [profiles."cc.effort"]
@@ -156,7 +156,7 @@ use_for = "daily implementation, multi-file edits in the -w workspace"
 avoid_for = "final design arbitration (use deepthink)"
 traits = ["no gh/git or reads outside -w", "Bash allow rules match exact strings", "stage 1: medium 95.7, high 100"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "cc-allow-rules", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18 at medium in stage 1"
 
 [profiles."cc.deepthink"]
@@ -171,7 +171,7 @@ use_for = "design review, hard debugging"
 avoid_for = "bulk or repetitive work (scarce, slower)"
 traits = ["patch review: medium cost 20% less", "stage 1 medium/high: 93.0/93.3", "1.52k / 1.85k output tokens per run"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18 at 1.52k vs 1.85k output"
 
 # Top tier (opt-in, never a default). F-7D is the Fable weekly window. Fable use is also counted in the weekly
@@ -189,7 +189,7 @@ use_for = "opt-in, one seat for hard analysis, design or review beyond the usual
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-16"
+card_checked = "2026-12-18"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 
 [profiles."ag.standard"]
