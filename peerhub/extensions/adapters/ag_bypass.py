@@ -266,6 +266,7 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
         if failure is not None:
             return failure
         turn = {call_id: call for call_id, call in calls.items() if call_id not in baseline}
+        result: dict[str, Any]
         if len(turn) != stream_run_commands:  # measured equal on 6 real conversations, a denied command included
             result = _unverified("run_command count drift", agy_version)
         elif stream_delegated or not delegations <= baseline:
