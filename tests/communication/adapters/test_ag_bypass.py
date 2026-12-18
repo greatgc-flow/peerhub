@@ -633,10 +633,13 @@ def test_a_bypass_hidden_in_a_subagent_is_never_verified(tmp_path):
     assert _check(tmp_path, 1, cid=CHILD)["bypassed"] == [{"command": "git status --short", "step_status": 3}]
 
 
+@pytest.mark.parametrize("version", sorted(ag_bypass.MEASURED_AGY_VERSIONS))
 @pytest.mark.parametrize("tool", sorted(ag_bypass.DELEGATING_TOOLS))
-def test_every_delegating_tool_in_the_record_is_a_subagent_turn(tmp_path, tool):
+def test_every_delegating_tool_in_the_record_is_a_subagent_turn(tmp_path, tool, version):
     _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_delegation(tool=tool)))])
-    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": [tool]}
+    assert _check(tmp_path, 0, version=version) == {
+        "status": "unverified", "reason": f"subagent commands not read (agy {version})", "agy_version": version,
+        "subagents": [tool]}
 
 
 def test_a_delegation_is_read_from_every_name_field(tmp_path):
@@ -646,15 +649,18 @@ def test_a_delegation_is_read_from_every_name_field(tmp_path):
     assert _check(tmp_path, 0)["subagents"] == ["invoke_subagent"]
 
 
-def test_a_malformed_delegation_keeps_the_parent_bypass(tmp_path):
+@pytest.mark.parametrize("order", ["bypass first", "delegation first"])
+def test_a_malformed_delegation_keeps_the_parent_bypass(tmp_path, order):
     """A delegation without a call id and with run_command in its arguments is partly unreadable, yet the subagent
-    and a bypass another row proves are both still reported."""
-    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files .", True))),
-                   (4, 132, 3, _metadata(_delegation(call_id=None)))])
+    and a bypass another row proves are both still reported, in either row order."""
+    bypass, delegation = _metadata(_call("call_1", "rg --files .", True)), _metadata(_delegation(call_id=None))
+    first, second = (bypass, delegation) if order == "bypass first" else (delegation, bypass)
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, first), (4, 132, 3, second)])
     assert _check(tmp_path, 1) == {**SUBAGENT, "subagents": ["invoke_subagent"],
                                    "bypassed": [{"command": "rg --files .", "step_status": 3}]}
     record = ag_bypass._read(ag_bypass.conversations_dir(tmp_path) / f"{CID}.db")
-    assert record.reasons == [ag_bypass._PARTLY] and record.delegations == {("step", "4"): "invoke_subagent"}
+    step = "4" if order == "bypass first" else "2"
+    assert record.reasons == [ag_bypass._PARTLY] and record.delegations == {("step", step): "invoke_subagent"}
 
 
 def test_the_baseline_keeps_command_and_delegation_keys_apart(tmp_path):
@@ -681,12 +687,36 @@ def test_a_partial_baseline_keeps_what_it_proved(tmp_path):
     assert _check(tmp_path, 0, baseline=before) == {
         "status": "unverified", "reason": f"conversation baseline partly unreadable (agy {VERSION})",
         "agy_version": VERSION}
+    # A new bypass after that historical row is still this turn's evidence; the earlier one is not.
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_old", "rg --files .", True))),
+                   (3, 132, 3, _metadata(_delegation(call_id=None))),
+                   (6, 132, 3, _metadata(_call("call_new", "git status --short", True)))], cid=CHILD)
+    assert _check(tmp_path, 1, cid=CHILD, baseline=before)["bypassed"] == [
+        {"command": "git status --short", "step_status": 3}]
 
 
 def test_an_unreadable_stream_still_reads_the_record(tmp_path):
     _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", True))), (4, 132, 3, _metadata(_delegation()))])
     assert _check(tmp_path, None) == {**SUBAGENT, "subagents": ["invoke_subagent"],
                                       "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", True)))], cid=CHILD)
+    assert _check(tmp_path, None, cid=CHILD) == {"status": "unverified", "reason": f"stream unreadable (agy {VERSION})",
+                                                 "agy_version": VERSION,
+                                                 "bypassed": [{"command": "rg --files .", "step_status": 3}]}
+
+
+def test_an_unverified_check_still_carries_its_bypass_to_the_ask(tmp_path, monkeypatch):
+    """A cut stream: the evidence still names the bypass, so a read-only reply is withheld as ag_sandbox_bypass."""
+    from peerhub.extensions.ask import _check_read_only_terminal
+
+    monkeypatch.setattr(ag_bypass, "conversations_dir", lambda home_=None: tmp_path / "conversations")
+    _db(tmp_path, [(2, 132, 3, _metadata(_call("call_1", "rg --files .", True)))])  # into the patched folder
+    evidence = cli_runtime._ag_bypass_evidence(_nd(_events()).encode(), CID, VERSION, ag_bypass.Baseline(), Sanitizer(),
+                                               truncated=True)
+    assert evidence["ag_bypass_check"]["status"] == "unverified" and evidence["ag_sandbox_bypass"] == ["rg --files ."]
+    checked = _check_read_only_terminal({"response": "ok", **evidence}, {"status": "observed", "count": 0,
+                                                                         "partial": False})
+    assert (checked["response"], checked["error"]["code"]) == (None, "ag_sandbox_bypass")
 
 
 def test_an_unmeasured_version_still_reports_the_stream_subagent(tmp_path):

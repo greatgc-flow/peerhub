@@ -514,7 +514,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
              "environment and network. PeerHub reads agy's own conversation record after the ask and names each such "
              "command in ag_sandbox_bypass (redacted, up to 200 characters). It detects after the fact and does not block. "
              "A writable ask keeps its reply and reports the same evidence. ag_bypass_check states whether the check "
-             "could read agy's record; unverified never withholds a reply."),
+             "could read agy's record. An unverified check alone never withholds a reply, but a bypass it still found "
+             "does, and so does a subagent (ag_subagent_unverified)."),
         recover=[{
             "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],
             "purpose": "Rerun the question on a new stream after checking what the named commands could have touched outside the workspace",
