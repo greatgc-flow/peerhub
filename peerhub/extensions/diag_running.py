@@ -285,6 +285,7 @@ class _ClaimsDiag(ReadonlyDiag):
 
 def running_report(db_path: str | Path, *, read_at: float | None = None, peer: str | None = None,
                    limit: int | None = None, all_rows: bool = False, include_progress: bool = False,
+                   include_reapers: bool = False,
                    connection_factory: Callable[[str], sqlite3.Connection] | None = None) -> dict[str, Any]:
     now = time.time() if read_at is None else read_at
     limit = None if all_rows else MAX_ROWS if limit is None or limit < 1 else limit
@@ -317,10 +318,17 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
     shown: set[tuple[object, object]] = {(r.get("stream_id"), r.get("peer_id")) for r in rows} if claims else set()  # rows may be partial
     for claim in claims:
         claim["shown_in_rows"] = (claim["stream_id"], claim["peer_id"]) in shown
-    return {"schema_version": "1.0", "status": snap["status"], "basis": "lease", "read_at": now,
-            "rows": rows, "claims": claims, "claims_error": claims_error,
-            "truncated": snap["truncated"], "error": snap["error"], "limit": limit, "peer": peer,
-            "reader_identified": identified}
+    out: dict[str, Any] = {"schema_version": "1.0", "status": snap["status"], "basis": "lease", "read_at": now,
+                           "rows": rows, "claims": claims, "claims_error": claims_error,
+                           "truncated": snap["truncated"], "error": snap["error"], "limit": limit, "peer": peer,
+                           "reader_identified": identified}
+    if include_reapers:  # display only (#1140): the job-empty verdict still counts every job member
+        from peerhub.extensions.diag_reapers import scan_reapers
+
+        out["reapers"], out["reapers_error"] = scan_reapers(
+            db_path, generation=generation, peer=peer, rows=projected,
+            running=None if snap["status"] != "OK" or snap["truncated"] else {row["delivery_id"] for row in rows})
+    return out
 
 
 def sample_load(db_path: str | Path, *, read_at: float | None = None,
@@ -423,10 +431,26 @@ def format_running(report: dict[str, Any], *, width: int | None = None) -> str:
     if report.get("claims_error"):
         detail = "" if report["claims_error"] == report.get("error") else f": {report['claims_error']}"  # the CLI prints a failed read's error once, on stderr
         lines.append(f"CLAIMS unreadable{detail} (holders unknown, not none)")
+    reapers: list[dict[str, Any]] = report.get("reapers") or []
+    if reapers:
+        lines.append("REAPERS: orphan-deadline observers, not providers; each exits on its own:")
+        for r in reapers:
+            exit_in = r["latest_exit_in_s"]
+            note = "  delivery settled or lease ended" if r["delivery_running"] is False else ""
+            if r["in_ask_job"]:
+                note += f"  in the job of {r['in_ask_job']}: keeps that ask's job non-empty until it exits"
+            elif r["in_job"]:
+                note += "  inside an enclosing job (breakaway refused)"
+            lines.append(f"pid={r['pid']} {r['peer_id']} {r['stream_id']} delivery={r['delivery_id']} "
+                         f"invocation={r['invocation_no']} age={human_duration(r['age_s'])} "
+                         f"exits_within={'?' if exit_in is None else human_duration(max(0.0, exit_in))}{note}")
+    if report.get("reapers_error"):
+        lines.append(f"REAPERS unreadable: {report['reapers_error']} (reapers unknown, not none)")
     if report["truncated"]:
         lines.append(f"(more rows not shown; limit {report.get('limit', MAX_ROWS)})")
     elif not rows and report["status"] == "OK":
-        lines.append("(no running rows)" if report.get("claims_error") else "(none)")  # never "(none)" beside unknown holders
+        # never "(none)" beside unknown holders or listed reapers
+        lines.append("(no running rows)" if report.get("claims_error") or reapers or report.get("reapers_error") else "(none)")
     if width is not None:
         lines = [part for line in lines for part in textwrap.wrap(
             line, width=width, break_on_hyphens=False, subsequent_indent="  " if width > 2 else "")]

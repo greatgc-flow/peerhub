@@ -7,8 +7,11 @@ evidence and is null without it. Claims are matched to the workspace.generation 
 database; without that file all generations match. Rows are oldest first. The JSON `claims` list
 (and the text CLAIMS section) also shows lease-active claim holders whose delivery already
 settled, so a slow wrapper that still holds the stream is visible. `claims_error` is null, or the
-error when the claim read failed (holders unknown, not none). Exit: 0 ok, 4 storage fault, 5
-database unavailable, 6 unsupported store schema version.
+error when the claim read failed (holders unknown, not none). The `reapers` list (text REAPERS)
+shows live orphan-deadline observers of this store, read from the process table, which are not
+providers and exit on their own, and names an ask whose job a reaper keeps non-empty;
+`reapers_error` is null or the scan error. Exit: 0 ok, 4 storage fault, 5 database unavailable, 6
+unsupported store schema version.
 
 options:
   -h, --help     show this help message and exit

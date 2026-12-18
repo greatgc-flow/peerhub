@@ -130,6 +130,11 @@ class DeadlineLaunch:
             with closing(job):
                 yield job
 
+    @property
+    def reaper_exit_by(self) -> float:
+        """Monotonic time by which this launch's reaper leaves its loop (display only; `run_ask_reaper` keeps its own test)."""
+        return self.deadline + _REAPER_RECOVERY_SECONDS
+
     def wrapper_alive(self, caller_detail: object) -> bool | None:
         return claim_wrapper_alive(caller_detail, reused_is_gone=True, require_creation=self.job is not None)
 
