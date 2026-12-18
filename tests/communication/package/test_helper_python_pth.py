@@ -12,11 +12,16 @@ from peerhub.core import helper_python as hp
 from peerhub.extensions.adapters import cc_instruction_hook
 from peerhub.extensions.adapters import cc_instructions as hooks
 
-DLL_PTH = f"python{sys.version_info[0]}{sys.version_info[1]}._pth"
 EXE_PTH = "python._pth" if sys.platform == "win32" else "python.exe._pth"  # getpath: suffix replaced vs appended
-windows = pytest.mark.skipif(sys.platform != "win32" or hasattr(sys, "gettotalrefcount")
-                             or bool(hp.sysconfig.get_config_var("Py_GIL_DISABLED")),
-                             reason="the DLL-named ._pth is read on Windows release (GIL) builds only")
+
+
+def _win(monkeypatch, **attrs) -> SimpleNamespace:
+    """Simulate Windows inside helper_python (its own `sys`), so the Windows rules run on every host."""
+    fake = SimpleNamespace(platform="win32", version_info=sys.version_info, executable=sys.executable,
+                           _base_executable=getattr(sys, "_base_executable", sys.executable))
+    fake.__dict__.update(attrs)
+    monkeypatch.setattr(hp, "sys", fake)
+    return fake
 
 
 def _layout(tmp_path: Path, files: dict[str, str | bytes]) -> Path:
@@ -49,16 +54,17 @@ def test_exe_named_pth_import_site_line(tmp_path, content, forced):
     assert hp.site_forced(str(exe)) is forced
 
 
-@windows
 @pytest.mark.parametrize(("files", "forced"), [
-    ({DLL_PTH: "python314.zip\n.\n# comment\nimport site\n"}, True),
-    ({DLL_PTH: "python314.zip\n.\n"}, False),
-    ({DLL_PTH: "python314.zip\n", EXE_PTH: "import site\n"}, False),  # the DLL-named file wins, as in getpath
-    ({DLL_PTH: "", EXE_PTH: "import site\n"}, True),  # an empty ._pth falls through to the next name
-    ({EXE_PTH: "import site\n"}, True),
+    ({"dll": "python314.zip\n.\n# comment\nimport site\n"}, True),
+    ({"dll": "python314.zip\n.\n"}, False),
+    ({"dll": "python314.zip\n", "exe": "import site\n"}, False),  # the DLL-named file wins, as in getpath
+    ({"dll": "", "exe": "import site\n"}, True),  # an empty ._pth falls through to the next name
+    ({"exe": "import site\n"}, True),
 ])
-def test_dll_named_pth_is_read_first(tmp_path, files, forced):
-    assert hp.site_forced(str(_layout(tmp_path, files))) is forced
+def test_dll_named_pth_is_read_first(tmp_path, monkeypatch, files, forced):
+    _win(monkeypatch)
+    names = {"dll": hp._dll_stem() + "._pth", "exe": "python._pth"}
+    assert hp.site_forced(str(_layout(tmp_path, {names[key]: text for key, text in files.items()}))) is forced
 
 
 def test_no_pth_is_not_forced(tmp_path):
@@ -73,13 +79,10 @@ def test_unreadable_pth_fails_closed(tmp_path):
 
 def test_base_executable_pth_counts_for_a_redirector(tmp_path, monkeypatch):
     """A venv redirector (no Python DLL beside it) runs its base interpreter, whose ._pth then applies."""
-    base = _layout(tmp_path, {EXE_PTH: "import site\n"})
+    base = _layout(tmp_path, {"python._pth": "import site\n"})
     venv = tmp_path / "venv" / "Scripts" / "python.exe"
     venv.parent.mkdir(parents=True)
-    fake = SimpleNamespace(platform="win32", version_info=sys.version_info, executable=str(venv),
-                           _base_executable=str(base))
-    monkeypatch.setattr(hp, "sys", fake)
-    base.with_name(hp._pth_names(base)[-1].name).write_text("import site\n", encoding="utf-8")
+    _win(monkeypatch, executable=str(venv), _base_executable=str(base))
     assert hp.site_forced() is True
     assert hp.site_forced(str(venv.with_name("pythonw.exe"))) is False  # not sys.executable: only its own ._pth
 
@@ -96,36 +99,34 @@ def _symlink(monkeypatch, link: Path, target: Path) -> None:
 
 def test_redirector_base_symlink_resolves_to_the_forced_pth(tmp_path, monkeypatch):
     """A redirector whose _base_executable is a symlink: the ._pth beside the link target still applies."""
-    target = _layout(tmp_path, {EXE_PTH: "import site\n"})
+    target = _layout(tmp_path, {"python._pth": "import site\n"})
     target.write_bytes(b"")
     link = tmp_path / "links" / "python.exe"
     link.parent.mkdir()
     _symlink(monkeypatch, link, target)
     venv = tmp_path / "venv" / "Scripts" / "python.exe"
     venv.parent.mkdir(parents=True)
-    monkeypatch.setattr(hp, "sys", SimpleNamespace(platform="win32", version_info=sys.version_info,
-                                                   executable=str(venv), _base_executable=str(link)))
+    _win(monkeypatch, executable=str(venv), _base_executable=str(link))
     assert hp.site_forced() is True
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows getpath replaces only .exe/.dll suffixes")
-def test_windows_exe_name_with_a_dot_keeps_its_full_name(tmp_path):
+def test_windows_exe_name_with_a_dot_keeps_its_full_name(tmp_path, monkeypatch):
+    """Windows getpath replaces only a .exe/.dll suffix."""
+    _win(monkeypatch)
     exe = _layout(tmp_path, {"python3.14._pth": "import site\n", "python3._pth": ""})
     assert hp.site_forced(str(exe.with_name("python3.14"))) is True
 
 
-@windows
 def test_executable_with_its_own_dll_ignores_the_base_pth(tmp_path, monkeypatch):
     """A venv copy with the DLL beside it loads that DLL, so only its own directory's ._pth files apply."""
+    _win(monkeypatch)
     base = _layout(tmp_path, {hp._dll_stem() + "._pth": "import site\n"})
     venv = tmp_path / "venv" / "Scripts" / "python.exe"
     venv.parent.mkdir(parents=True)
     venv.with_name(hp._dll_stem() + ".dll").write_bytes(b"")
-    fake = SimpleNamespace(platform=sys.platform, version_info=sys.version_info, executable=str(venv),
-                           _base_executable=str(base))
-    monkeypatch.setattr(hp, "sys", fake)
+    _win(monkeypatch, executable=str(venv), _base_executable=str(base))
     assert hp.site_forced() is False
-    venv.with_name(EXE_PTH).write_text("import site\n", encoding="utf-8")
+    venv.with_name("python._pth").write_text("import site\n", encoding="utf-8")
     assert hp.site_forced() is True
 
 
@@ -188,9 +189,8 @@ def test_cx_scratch_probe_launches_the_chosen_interpreter(tmp_path, monkeypatch)
     assert argv[argv.index("--") + 1] == str(venv) == hp.isolated_base_interpreter()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="the job gate branch runs on Windows only")
 def test_windows_job_gate_launches_the_chosen_interpreter(tmp_path, monkeypatch):
-    import os
+    """The Windows branch of _start_gated, simulated (fake msvcrt, handles and Popen), so it runs on every host."""
     from peerhub.extensions.adapters import process
 
     venv, _ = _venv_and_base(tmp_path, monkeypatch, "win32", base_site=True, own_dll=True)
@@ -198,12 +198,10 @@ def test_windows_job_gate_launches_the_chosen_interpreter(tmp_path, monkeypatch)
     fake_subprocess = SimpleNamespace(STARTUPINFO=lambda **kwargs: None, PIPE=-1, CREATE_NO_WINDOW=0,
                                       Popen=lambda argv, **kwargs: launched.append(argv))
     monkeypatch.setattr(process, "subprocess", fake_subprocess)
-    gate, status = os.pipe()
-    try:
-        process.BoundedProcess._start_gated(SimpleNamespace(_argv=["peer"], _cwd=None, _env=None), gate, status)
-    finally:
-        os.close(gate)
-        os.close(status)
+    monkeypatch.setattr(process, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda fd: fd + 1000))
+    monkeypatch.setattr(process.os, "set_handle_inheritable", lambda handle, inheritable: None, raising=False)
+    process.BoundedProcess._start_gated(SimpleNamespace(_argv=["peer"], _cwd=None, _env=None), 3, 4)
     assert launched[0][0] == str(venv) == hp.isolated_base_interpreter()
     assert launched[0][1:3] == ["-I", "-S"]
 
@@ -298,8 +296,7 @@ def _embedded_copy(tmp_path: Path, pth: str) -> tuple[Path, Path]:
     return root / base.name, marker
 
 
-@windows
-@pytest.mark.skipif(not hasattr(sys, "dllhandle"), reason="needs a shared-DLL Windows CPython")
+@pytest.mark.skipif(not hasattr(sys, "dllhandle"), reason="Windows only: copies this host's shared-DLL CPython (#1188)")
 @pytest.mark.parametrize("pth", ["# comment\nimport site\n", "#import site\n"])
 def test_detector_agrees_with_a_real_embedded_layout(tmp_path, pth):
     exe, marker = _embedded_copy(tmp_path, pth)
