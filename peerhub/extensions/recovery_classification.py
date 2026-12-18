@@ -66,8 +66,9 @@ def select_guidance_code(
             return str(getattr(exception, "code"))
         if isinstance(exception, ValueError) and "session" in type(exception).__name__.lower():
             return "ask_selector_error"
-        if isinstance(exception, ValueError) and getattr(exception, "code", "invalid_arguments") == "invalid_arguments":
-            return "invalid_arguments"  # a rejected argument, reported by the CLI as error.code invalid_arguments (exit 2)
+        if isinstance(exception, ValueError) and getattr(exception, "code", None) not in ("session_lost", "peer_not_found"):
+            # The CLI exits 2 for every other ask ValueError (app.py), so the guidance must document exit 2.
+            return "invalid_arguments"
         return "ask_unexpected_failure"
 
     if status in ("delivered", "recovered_terminal"):

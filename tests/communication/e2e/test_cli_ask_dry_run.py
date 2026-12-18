@@ -112,6 +112,26 @@ def test_non_argument_exception_keeps_unexpected_failure_guidance(monkeypatch, c
     assert json.loads(capsys.readouterr().out)["guidance"]["code"] == "ask_unexpected_failure"
 
 
+@pytest.mark.parametrize("code, expected_exit", [("custom_code", 2), ("session_lost", 1)])
+def test_ask_value_error_guidance_documents_the_actual_exit(monkeypatch, capsys, tmp_path, code, expected_exit):
+    from peerhub.cli.recovery import REGISTRY
+    from peerhub.extensions import ask as ask_mod
+
+    class Coded(ValueError):
+        pass
+
+    def fail(*args, **kwargs):
+        exc = Coded("coded failure")
+        exc.code = code  # pyright: ignore[reportAttributeAccessIssue]
+        raise exc
+
+    monkeypatch.setattr(ask_mod, "ask", fail)
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello", "--json"]) == expected_exit
+    guidance = json.loads(capsys.readouterr().out)["guidance"]["code"]
+    assert (guidance == "invalid_arguments") is (expected_exit == 2)
+    assert expected_exit in {case["code"] for case in REGISTRY[guidance].exits}
+
+
 def test_missing_implicit_store_reports_unavailable_without_process(monkeypatch, capsys):
     import os
 
