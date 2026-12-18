@@ -228,6 +228,73 @@ def test_detector_agrees_with_this_hosts_interpreters(which):
     assert forced is loaded or (forced and which == "executable")  # only a redirector may be over-reported
 
 
+def _force(monkeypatch, forced: bool) -> None:
+    monkeypatch.setattr(hp, "site_forced", lambda interpreter=None: forced)
+
+
+def test_site_forced_issue_builder(monkeypatch):
+    _force(monkeypatch, False)
+    assert hp.site_forced_issue() is None
+    _force(monkeypatch, True)
+    issue = hp.site_forced_issue()
+    assert issue is not None and issue["class"] == "helper_python_site_forced" and issue["path"] == sys.executable
+    line = hp.format_site_forced_issue(issue)
+    assert line.startswith(f"WARNING helper_python_site_forced: {sys.executable};") and "venv" in line
+
+
+def _diag(tmp_path, capsys, *argv):
+    from peerhub.cli.app import main
+
+    db = tmp_path / "core.db"
+    if not db.exists():
+        assert main(["--db", str(db), "peer", "register", "--peer", "local", "--name", "local"]) == 0
+        capsys.readouterr()
+    code = main(["--db", str(db), "diag", *argv])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_diag_warns_when_site_forced(tmp_path, monkeypatch, capsys):
+    _force(monkeypatch, True)
+    _, _, err = _diag(tmp_path, capsys, "--plan")
+    assert err.count("WARNING helper_python_site_forced:") == 1 and "venv" in err
+    _, _, err = _diag(tmp_path, capsys)
+    assert err.count("WARNING helper_python_site_forced:") == 1
+    _force(monkeypatch, False)
+    assert "helper_python_site_forced" not in _diag(tmp_path, capsys, "--plan")[2]
+
+
+def test_diag_plan_json_helper_python_key(tmp_path, monkeypatch, capsys):
+    _force(monkeypatch, True)
+    for argv in (("--plan", "--json"), ("--plan", "--json", "--brief"), ("--json",)):
+        _, out, err = _diag(tmp_path, capsys, *argv)
+        data = json.loads(out)
+        assert "helper_python" in data, (argv, out[:600], err)
+        assert data["helper_python"]["class"] == "helper_python_site_forced", argv
+        assert data["helper_python"]["path"] == sys.executable and "helper_python_site_forced" not in err
+    _force(monkeypatch, False)
+    for argv in (("--plan", "--json"), ("--json",)):
+        assert "helper_python" not in json.loads(_diag(tmp_path, capsys, *argv)[1])
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_ask_start_warns_once_not_in_batch_worker(tmp_path, monkeypatch, capsys, worker):
+    import peerhub._model_config as policy
+    from peerhub.cli import ask_cmd
+    from peerhub.cli.app import main
+
+    _force(monkeypatch, True)
+    if worker:
+        monkeypatch.setattr(policy, "pop_batch_timeouts", lambda: "payload")
+        monkeypatch.setattr(ask_cmd, "decode_batch_timeouts", lambda *args: object())  # a validated worker
+        monkeypatch.setattr(ask_cmd, "batch_timeout_scope", lambda *args: None)
+    main(["--db", str(tmp_path / "core.db"), "ask", "cx", "x", "--dry-run", "--json", "--workspace", str(tmp_path)])
+    captured = capsys.readouterr()
+    stderr = json.loads(captured.out).get("stderr", "")
+    assert stderr.count("WARNING helper_python_site_forced:") == (0 if worker else 1)
+    assert captured.err.count("WARNING helper_python_site_forced:") == (0 if worker else 1)  # shown live too
+
+
 def _hook_command(settings: dict) -> dict:
     return settings["hooks"][hooks.CC_METHOD][0]["hooks"][0]
 

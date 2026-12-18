@@ -443,6 +443,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     venv_issue = _venv_section(args.workspace or Path.cwd()) if args.action is None and not args.plan else None
     if venv_issue is not None and not args.json:
         print(f"WARNING {venv_issue['class']}: {venv_issue['path']}; {venv_issue['remediation']}", file=sys.stderr)
+    from peerhub.core.helper_python import format_site_forced_issue, site_forced_issue
+    helper_issue = site_forced_issue() if args.action is None else None  # #1188: static, also for --plan
+    if helper_issue is not None and not args.json:
+        print(format_site_forced_issue(helper_issue), file=sys.stderr)
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -553,10 +557,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     fields = plan_summary(decision)
                     host = decision["host"]
                     fields.update(status=rep.status, host={**host, "latest": host["latest"] or "unknown"})
+                    if helper_issue is not None:
+                        fields["helper_python"] = {"class": helper_issue["class"], "path": helper_issue["path"]}
                     plan_output = _brief_json(fields, BRIEF_PLAN_BYTES)
                 else:
                     data["config_files"] = config_files
                     data.update(plan_json_fields(decision))
+                    if helper_issue is not None:
+                        data["helper_python"] = helper_issue
                     plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
@@ -584,10 +592,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             data["streams"] = _stream_summary(data)
             if venv_issue is not None:
                 data["venv"] = venv_issue
+            if helper_issue is not None:
+                data["helper_python"] = helper_issue
             if brief_json:
                 fields = {key: data[key] for key in ("schema_version", "status", "read_at", "snapshot", "error", "streams")}
                 if venv_issue is not None:
                     fields["venv"] = {"class": venv_issue["class"], "path": venv_issue["path"]}
+                if helper_issue is not None:
+                    fields["helper_python"] = {"class": helper_issue["class"], "path": helper_issue["path"]}
                 fields["sections"] = {name: section.status for name, section in rep.sections.items()}
                 print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
             else:
