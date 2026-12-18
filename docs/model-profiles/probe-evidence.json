@@ -2679,6 +2679,99 @@
     },
     {
       "cli": {
+        "binary": "codex",
+        "identity": "d755ddc666429ceed0b0dc8b2c483bfbfdac2d555309f3544705b18265a14160",
+        "version": "0.179.0"
+      },
+      "digest": "3ec4b30b9e155300f52822a3f323ab285045265e276bae02f47811d7817828f1",
+      "finished_at": "2026-12-18T12:09:43.676054+00:00",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.3-astra"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.astra",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.3-astra"
+      },
+      "started_at": "2026-12-18T12:09:32.900454+00:00"
+    },
+    {
+      "alias_of": "cx.effort",
+      "cli": {
+        "binary": "codex",
+        "identity": "d755ddc666429ceed0b0dc8b2c483bfbfdac2d555309f3544705b18265a14160",
+        "version": "0.179.0"
+      },
+      "digest": "21ac9a10b68608e8c26d95f51d57062053e329dfcdced9c2071132a2b5bf982f",
+      "finished_at": "2026-12-18T12:09:51.466231+00:00",
+      "observed": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "started_at": "2026-12-18T12:09:43.695725+00:00"
+    },
+    {
+      "cli": {
+        "binary": "codex",
+        "identity": "d755ddc666429ceed0b0dc8b2c483bfbfdac2d555309f3544705b18265a14160",
+        "version": "0.179.0"
+      },
+      "digest": "1e4b29fc4521c885745d9bf073197629d3bb219518934e2cea242abf799e2ba7",
+      "finished_at": "2026-12-18T12:09:57.935691+00:00",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "started_at": "2026-12-18T12:09:51.501493+00:00"
+    },
+    {
+      "cli": {
+        "binary": "codex",
+        "identity": "d755ddc666429ceed0b0dc8b2c483bfbfdac2d555309f3544705b18265a14160",
+        "version": "0.179.0"
+      },
+      "digest": "6c552c93f5868d609f9f13da477339e10904c495e8e6c6743ade5fce73b5a22c",
+      "finished_at": "2026-12-18T12:10:02.730334+00:00",
+      "observed": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "outcome": "pass",
+      "peer": "cx",
+      "probe_version": 1,
+      "profile": "cx.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "started_at": "2026-12-18T12:09:57.964384+00:00"
+    },
+    {
+      "cli": {
         "binary": "agy",
         "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
         "version": "1.6.0"
