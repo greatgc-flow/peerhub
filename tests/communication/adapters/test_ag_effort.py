@@ -6,6 +6,7 @@ from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.profiles import packaged_profile_layer, resolve_profile
 
 AG_PROFILES = sorted(name for name in packaged_profile_layer()["profiles"] if name.startswith("ag."))
+assert AG_PROFILES, "no packaged ag profiles"  # an empty layer must fail, not skip (#1145)
 
 
 @pytest.mark.parametrize("profile", AG_PROFILES)

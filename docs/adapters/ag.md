@@ -52,17 +52,17 @@ Compatible native resume uses `--conversation SESSION_ID` by default. See the [p
 ### Effort selection
 
 The effort is part of the agy model slug: `agy models` lists `gemini-4-hydrogen-low` as `Gemini 4 Hydrogen (Low)`,
-and packaged ag profiles pass the suffixed slug without `--effort`. Since agy 1.5.31 a bare family slug takes the
-server's default effort, so the suffix is what pins it. Live check on agy 1.5.32 (2026-12-18, one `PONG` ask each
+and packaged ag profiles pass the suffixed slug without `--effort`. agy 1.5.31 made a bare family slug take the server's
+default effort (#1145), so the suffix is what pins it. Live check on agy 1.5.32 (2026-12-18, one `PONG` ask each
 with `--log-file`, #1145):
 
 - `--model gemini-4-hydrogen-low` logs `Resolving model gemini-4-hydrogen-low` and selects `Gemini 4 Hydrogen (Low)`.
 - `--model gemini-4-hydrogen --effort low` logs `model alias "gemini-4-hydrogen" resolved to "gemini-4-hydrogen-low"`,
   the same selection.
-- The bare `--model gemini-4-hydrogen` resolves to `gemini-4-hydrogen-medium`, the server default.
+- The bare `--model gemini-4-hydrogen` resolves to `gemini-4-hydrogen-medium`.
 - A suffixed slug with a different effort (`--model gemini-4-hydrogen-low --effort high`) is rejected before the turn
   with `invalid model selection ... conflicts with --effort=high` (exit 1). For a suffixed slug,
-  `peerhub profile check` accepts only the suffix effort.
+  the ag adapter supports only the suffix effort.
 
 The agy reply does not report the effort; the `model_resolver.go` lines in the agy log are the evidence.
 
