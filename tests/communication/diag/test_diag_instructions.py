@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -6,6 +8,7 @@ import pytest
 
 from peerhub.cli import main
 from peerhub.extensions import diag_instructions as diag
+from peerhub.extensions.adapters import cc_instruction_hook
 
 
 HOME = Path.home() / "fixture-home"
@@ -330,6 +333,7 @@ def test_cc_ask_hook_preserves_launch_arguments_and_separates_resume(monkeypatch
     setting = next(iter(written.values()))
     command = setting["hooks"]["InstructionsLoaded"][0]["hooks"][0]
     assert command["type"] == "command" and command["args"][-1] == str(CWD / "in-memory-spool")
+    assert command["command"] == sys.executable and command["args"][:3] == ["-I", "-S", "-B"]
     capture.finish("actual")
     assert hooks.read_capture(["fake-claude"], CWD, env, opts, clock=lambda: 101)[2] == "no matching capture"
 
@@ -345,6 +349,21 @@ def test_cc_ask_hook_preserves_launch_arguments_and_separates_resume(monkeypatch
     stamps[CLAUDE] = (1, 1)
     assert hooks.read_capture(["fake-claude"], CWD, env, opts, clock=lambda: 101)[2] == "rule or discovery settings changed"
     assert cleaned == [True, True]
+
+
+def test_cc_instruction_hook_runs_under_isolated_launch_flags(tmp_path):
+    """The hook is launched as `python -I -S -B hook.py <folder>`: it must run with no site and no bytecode writes."""
+    payload = {"hook_event_name": "InstructionsLoaded", "file_path": str(CLAUDE), "memory_type": "Project",
+               "load_reason": "session_start", "session_id": "actual", "transcript_path": "excluded"}
+    script = Path(cc_instruction_hook.__file__).resolve()
+    run = subprocess.run([sys.executable, "-I", "-S", "-B", str(script), str(tmp_path)],
+                         input=json.dumps(payload).encode("ascii"), capture_output=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    events = sorted(tmp_path.glob("*.event"))
+    assert len(events) == 1
+    event = json.loads(events[0].read_text(encoding="ascii"))
+    assert event["session_id"] == "actual" and event["file_path"] == str(CLAUDE)
+    assert "transcript_path" not in event
 
 
 def test_cc_writable_capture_does_not_answer_read_only_diagnostics(monkeypatch):

@@ -48,7 +48,7 @@ def _scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozense
 
 def _settings(folder: Path) -> dict[str, object]:
     script = Path(__file__).with_name("cc_instruction_hook.py").resolve()
-    command = {"type": "command", "command": sys.executable, "args": ["-I", str(script), str(folder)], "timeout": 2}
+    command = {"type": "command", "command": sys.executable, "args": ["-I", "-S", "-B", str(script), str(folder)], "timeout": 2}
     return {"hooks": {CC_METHOD: [{"hooks": [command]}]}}
 
 
