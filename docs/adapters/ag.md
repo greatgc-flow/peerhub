@@ -132,6 +132,12 @@ another probe policy, or a PASS is saved only for another probe policy (the refu
    executable it tests (never saved) before its result. It spends quota and needs approval. Its PASS or FAIL
    replaces only that executable's saved result.
 
+Probe policy 12 (#1042) adds write-deny attribution: each fresh and resumed file creation denial is paired with an
+omission control whose per-ask settings differ only by PeerHub's `write_file(*)`. The control must reach agy's
+headless request-review refusal of the same `denied.txt` write, which shows that the ordinary turn's denial came from
+PeerHub's rule. The probe refuses to start when the agy user settings already deny `write_file(*)`, because such a
+denial could not be attributed. Every PASS saved under policy 11 or earlier is refused until the probe is rerun.
+
 The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
 there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries`
 map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result.
@@ -211,8 +217,9 @@ the sandbox with `BypassSandbox`, and the stream does not show it (#1147). After
 terminal reply, PeerHub reads agy's own conversation record
 (`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
-`ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32) are
-read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
+`ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32,
+1.6.0) are read. A turn that delegated to a subagent, whose calls go to the subagent's own record, is `unverified`
+(`subagent conversation not read`). Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command count that
 differs from the stream's is `unverified`: the ask delivers its reply and reports the state. A timed-out or failed ask
 gets no check. `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:

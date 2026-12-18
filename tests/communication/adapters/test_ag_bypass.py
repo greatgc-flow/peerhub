@@ -143,6 +143,28 @@ def test_unread_or_malformed_blob_is_partly_unreadable_and_never_raises(tmp_path
         assert _check(tmp_path, count) == PARTLY
 
 
+@pytest.mark.parametrize("tool", ["invoke_subagent", "browser_subagent", "manage_subagents", "run_workflow",
+                                  "send_message"])
+@pytest.mark.parametrize("version", ["1.5.32", "1.6.0"])
+def test_a_delegated_agent_makes_the_check_unverified(tmp_path, tool, version):
+    """Live agy 1.6.0 (#1199): a subagent's run_command calls go to the subagent's own conversation database, not to
+    the parent's database or stream, so a parent record with a delegating call cannot prove the count."""
+    prompt = {"Prompt": "Use the command tool (run_command) to run exactly `git status --short`.", "TypeName": "self"}
+    delegated = _ld(1, b"call_13091317433821565147") + _ld(2, tool.encode()) + _ld(3, json.dumps(prompt).encode())
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(delegated))])
+    assert _check(tmp_path, 0, version=version) == {
+        "status": "unverified", "reason": f"subagent conversation not read (agy {version})", "agy_version": version}
+    _db(tmp_path, [(0, 14, 3, USER_INPUT), (2, 132, 3, _metadata(_call("call_1", "rg --files .", True)))],
+        cid="d17862a8-4e38-44a9-9b0a-f99d35c462cd")  # the same layout without delegation is read
+    assert _check(tmp_path, 1, version=version, cid="d17862a8-4e38-44a9-9b0a-f99d35c462cd")["status"] == "verified"
+
+
+def test_agy_1_6_0_is_measured():
+    """#1199: agy 1.6.0 adds step_payload and step_format; run_command calls stay in steps.metadata (live 2026-12-18:
+    stream and database counts agreed on fresh, resumed, denied and BypassSandbox conversations)."""
+    assert ag_bypass.MEASURED_AGY_VERSIONS == {"1.5.32", "1.6.0"}
+
+
 def test_run_command_text_inside_another_tools_arguments_is_read():
     """Measured: edit_file and write_file records whose text names run_command (9 of 1868 local conversations)."""
     blob = _metadata(_call("call_2", 'tool_name="run_command"', tool="edit_file"))
@@ -331,8 +353,8 @@ def test_detection_state_names_the_version_gate(tmp_path):
     def text(version):
         return ag_bypass.detection_state(version, home=tmp_path)["text"]
 
-    assert text("1.5.33") == "ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32)"
-    assert text(None) == "ag bypass check: unverified (agy version unknown; measured 1.5.32)"
+    assert text("1.5.33") == "ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)"
+    assert text(None) == "ag bypass check: unverified (agy version unknown; measured 1.5.32, 1.6.0)"
     assert text(VERSION) == "ag bypass check: unverified (agy 1.5.32; conversations directory missing)"
     ag_bypass.conversations_dir(tmp_path).mkdir(parents=True)
     assert text(VERSION) == "ag bypass check: measured version (agy 1.5.32), conversations directory present"
@@ -362,8 +384,8 @@ def test_diag_permissions_shows_the_detection_state_as_a_fact(tmp_path, monkeypa
     monkeypatch.setattr(probe_common, "real_command", lambda peer, sys_dir=None: [f"{peer}-bin"])
     monkeypatch.setattr(common, "read_cached_cli_version",
                         lambda base, env: None if cached is None or base != ["ag-bin"] else common.CliVersion(cached, cached))
-    expected = {None: "unverified (agy version unknown; measured 1.5.32)",
-                "1.5.33": "unverified (agy 1.5.33 not measured; measured 1.5.32)",
+    expected = {None: "unverified (agy version unknown; measured 1.5.32, 1.6.0)",
+                "1.5.33": "unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)",
                 VERSION: "measured version (agy 1.5.32), conversations directory present"}[cached]
     status = permissions_report()["status"]
     code = main(["diag", "permissions", "--json"])
@@ -386,8 +408,8 @@ def test_profile_check_shows_the_detection_state_without_changing_the_status(mon
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
-    text = ("ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32)" if installed
-            else "ag bypass check: unverified (agy version unknown; measured 1.5.32)")
+    text = ("ag bypass check: unverified (agy 1.5.33 not measured; measured 1.5.32, 1.6.0)" if installed
+            else "ag bypass check: unverified (agy version unknown; measured 1.5.32, 1.6.0)")
     assert list(result["sandbox_bypass_checks"]) == ["ag"] and result["sandbox_bypass_checks"]["ag"]["text"] == text
     assert main(["profile", "check"]) == 0
     assert text in capsys.readouterr().out.splitlines()

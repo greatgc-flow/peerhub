@@ -18,6 +18,7 @@
         "--mode": null,
         "--model": null,
         "--new-project": null,
+        "--no-server": null,
         "--output-format": null,
         "--print": null,
         "--print-timeout": null,
@@ -28,13 +29,14 @@
         "--remote-control": null,
         "--resume": null,
         "--sandbox": null,
+        "--server": null,
         "--settings": null,
         "-c": null,
         "-i": null,
         "-p": null,
         "-r": null
       },
-      "help_sha256": "271f520cb3d76614d9c00ba82851d2c6cd133fe8344de25ab22f09ef4d2c81d9"
+      "help_sha256": "eaac05521ea9d5184ee2a5d6eadd422158c3fd6e8c73f87f78340468f3219731"
     },
     "acp": {
       "env_vars": [
@@ -86,6 +88,16 @@
         "-h": null
       },
       "help_sha256": "a7094464add6c7c58bdb4fd263ec5bcc32996d8c26b9f715d7cbc5d0fb2d5f6f"
+    },
+    "agentview": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--needs-you": null,
+        "--remote-agent": null,
+        "-h": null
+      },
+      "help_sha256": "5d0c1f0e5cf7f51153a673c5cbe5533b6a30c4f2c858ea4e2dc2752e91a36085"
     },
     "changelog": {
       "env_vars": [],
@@ -339,7 +351,16 @@
     "remote-control": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "9a0d800b01e9a616fa30298a5ac5f5ad0a2a466bf7c89e1392be9b34bd7fea1a"
+      "help_sha256": "191c729ab45c0028d7ec34df6bda997dd5244e7261c0a4a7bbe6d574c00c6ded"
+    },
+    "remote-control pair": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "--no-qr": null,
+        "-h": null
+      },
+      "help_sha256": "69c061b687b4d9a7cf10b13f48edba456501e9beb4254afce221551f3a1e6df9"
     },
     "remote-control start": {
       "env_vars": [],
@@ -367,6 +388,53 @@
       },
       "help_sha256": "7a8e0a0d163d2b3909209e543399d4a685b4989e0732229dcee829d0d6f113ac"
     },
+    "server": {
+      "env_vars": [],
+      "flags": {},
+      "help_sha256": "9ed6a95a450b77928bcfdf9bb98342923b95bea519f662d5acb507ac516c2d61"
+    },
+    "server restart": {
+      "env_vars": [],
+      "flags": {
+        "--force": null,
+        "--help": null,
+        "--wait": null,
+        "-h": null
+      },
+      "help_sha256": "2c247e2806ccb0c755d98f7b35febc3d2bfc53a5c0c0cbf57c2a88d83545962e"
+    },
+    "server run": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "5874eff2fa84de7f958b08a1fee2f087c25f580f87bbf69b5c8fce59188c5f4a"
+    },
+    "server start": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "a7548e4f48154ee32e55a343dbae4b5971093bb02974c125115b0a23c24c619c"
+    },
+    "server status": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "77c25bc5b8e77a11fce3f0bfd9afe8770516c0c8065606b63e8a290e9bb8d4b6"
+    },
+    "server stop": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "6cdadef8a43acb2d110333f510f04c7655ebe67ff4d432f15e56566391f46bd4"
+    },
     "update": {
       "env_vars": [],
       "flags": {},
@@ -383,5 +451,5 @@
       "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
     }
   },
-  "version": "1.5.32"
+  "version": "1.6.0"
 }

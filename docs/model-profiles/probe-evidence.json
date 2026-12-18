@@ -2676,6 +2676,167 @@
         "model": "claude-haiku-5-5"
       },
       "started_at": "2026-12-18T07:36:31.417088+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "fb7cf219b9250093bae97b05797d4f062b85142a297299f164412403d3b20187",
+      "finished_at": "2026-12-18T12:48:56.161093+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "started_at": "2026-12-18T12:48:46.917820+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "761a9c0065988789acd0d0e27aef003b62ba1ba7ef24fd6fcc3a80e903cd0459",
+      "finished_at": "2026-12-18T12:49:04.352814+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "started_at": "2026-12-18T12:48:56.191510+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "85a991584d08f245b4778ad17cbbe0169f6250e246a9d42113f396e6ab0086e0",
+      "finished_at": "2026-12-18T12:49:14.240121+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.hydrogen",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "started_at": "2026-12-18T12:49:04.369966+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "f7f7efb6506c1ebbbae84ce4915219a059388414b46d24b16fe6581ec928fccf",
+      "finished_at": "2026-12-18T12:49:32.932116+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.neon",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "started_at": "2026-12-18T12:49:14.265838+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "ab3c35b3774cfc1c51a84070c646571c6aa298d8400435d05ef14b82fc47c894",
+      "finished_at": "2026-12-18T12:49:43.734311+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.opus",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "started_at": "2026-12-18T12:49:32.949018+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "218be43a0458009171bff85410b456abf4a32d49a2f7f21456723e55ab6ec8e3",
+      "finished_at": "2026-12-18T12:49:50.881340+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.sonnet",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "started_at": "2026-12-18T12:49:43.749604+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "34ff98b8251996e4bae003f5fdbdb742f5062d9ae78eff144a07657d1ad64054",
+        "version": "1.6.0"
+      },
+      "digest": "e4442e8d8cda07d09e7090370c9baa85e6cf8742478be70a7e223037de276c75",
+      "finished_at": "2026-12-18T12:49:58.253022+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "started_at": "2026-12-18T12:49:50.907566+00:00"
     }
   ],
   "schema_version": 1

@@ -18,9 +18,10 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
-# The agy versions whose conversation database layout was measured (steps.metadata protobuf with run_command calls,
-# 2026-12-16). Any other version reports `unverified`: an agy update must be measured before detection is trusted.
-MEASURED_AGY_VERSIONS = frozenset({"1.5.32"})
+# The agy versions whose conversation database layout was measured (steps.metadata protobuf with run_command calls:
+# 1.5.32 on 2026-12-16; 1.6.0 on 2026-12-18, which adds the step_payload and step_format columns, #1199). Any other
+# version reports `unverified`: an agy update must be measured before detection is trusted.
+MEASURED_AGY_VERSIONS = frozenset({"1.5.32", "1.6.0"})
 SANDBOX_OPTIONS = frozenset({"sandbox_read_only", "sandbox_writable"})
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _RUN_COMMAND = b"run_command"
@@ -34,6 +35,11 @@ _MAX_ARGS_BYTES = 64 << 10
 _TIMEOUT_S = 1.0  # sqlite busy timeout
 _DEADLINE_S = 2.0  # the whole read
 _PARTLY = "conversation database partly unreadable"
+_DELEGATED = "subagent conversation not read"
+# Tools that run another agent in its own conversation (agy 1.6.0 tool list). A subagent's run_command calls go to the
+# subagent's database, not this one, and not to this ask's stream (live 2026-12-18, #1199), so they cannot be counted.
+_DELEGATING_TOOLS = frozenset({b"invoke_subagent", b"browser_subagent", b"manage_subagents", b"run_workflow",
+                               b"send_message"})
 _BOUNDS = "conversation database exceeds the read bounds"
 
 
@@ -124,6 +130,8 @@ def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, An
             covered.append(spans[2])
             covered.append(spans[3])
         elif 2 in spans and _TOOL_NAME.fullmatch(blob[slice(*spans[2])]) and _call(spans, _MAX_BLOB_BYTES) is not None:
+            if blob[slice(*spans[2])] in _DELEGATING_TOOLS:
+                return _DELEGATED
             covered.append(spans[3])  # another tool's call: its JSON arguments are data
         for _field, wire, s, e in fields:
             if wire == 2 and e > s and (failure := walk(s, e, depth + 1)) is not None:

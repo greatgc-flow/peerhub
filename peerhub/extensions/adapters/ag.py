@@ -307,6 +307,9 @@ _CONFIGURED_TOOL_ERROR = re.compile(
 )
 _TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "replace_file_content": "replace",
                  "multi_replace_file_content": "replace"}
+# agy 1.6.0 names an unsandboxed command's rule `unsandboxed` in its permission errors (`permission check failed for
+# unsandboxed "rm x": Permission denied for unsandboxed(rm x). ...`, live 2026-12-18, #1199); it is the command rule.
+_RULE_ACTIONS = {"unsandboxed": "command"}
 # File edits are checked against the write_file permission rule (observed: edit_file denied by `write_file(*)`).
 _PERMISSION_RULES = {"edit_file": "write_file", "replace": "write_file"}
 # agy 1.5.32 permission actions PeerHub may emit. agy logs `ignoring invalid allow entry ...: unknown action` for any
@@ -316,9 +319,12 @@ AGY_PERMISSION_ACTIONS = frozenset({"command", "read_file", "write_file", "read_
 _WEB_RULES = ("read_url(*)",)
 _READ_ONLY_TOOLS = ("read_file(*)",)
 READ_ONLY_PROBE = "read_only_tools"
-# 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
-# glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
-READ_ONLY_POLICY_VERSION = 11
+# 12 (#1042, #1199): file creation denials are attributed to PeerHub's `write_file(*)` by paired omission controls on
+# fresh and resumed turns, and agy 1.6.0's `unsandboxed` command refusal is read. 11: read-only settings drop the allow
+# entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search, glob, search_web). 10 (#1049): verified
+# request-review init before the prompt and two-control isolated-home check.
+READ_ONLY_POLICY_VERSION = 12
+READ_ONLY_WRITE_DENY = "write_file(*)"
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -380,9 +386,12 @@ def _user_deny_rules(path: Path) -> list[str]:
 
 
 def _permission_json(*, writable: bool, web: bool, shadowed: frozenset[str] = frozenset(),
-                     scratch: Path | None = None) -> str:
+                     scratch: Path | None = None, require_added_write_deny: bool = False) -> str:
     """`shadowed` names check modules (`python_grant.shadowed_checks`) a workspace file or directory would replace:
-    agy rules match command text only and cannot see files, so those checks are not granted at all (#676)."""
+    agy rules match command text only and cannot see files, so those checks are not granted at all (#676).
+
+    `require_added_write_deny` (the read-only probe's attribution, #1042) refuses settings whose `write_file(*)` came
+    from the user's own deny list: a denial could then not be attributed to the entry PeerHub adds."""
     rules = _writable_command_rules(shadowed) if writable else _read_only_command_rules(shadowed)
     allow = [*rules, *(_WEB_RULES if web else ())]
     permissions: dict[str, object] = {"allow": allow}
@@ -390,8 +399,11 @@ def _permission_json(*, writable: bool, web: bool, shadowed: frozenset[str] = fr
     if not writable:
         permissions["default"] = "deny"
         allow[:0] = _READ_ONLY_TOOLS
-        if "write_file(*)" not in deny:
-            deny.append("write_file(*)")
+        if READ_ONLY_WRITE_DENY not in deny:
+            deny.append(READ_ONLY_WRITE_DENY)
+        elif require_added_write_deny:
+            raise ValueError(f"cannot attribute the write deny: the agy user settings already contain "
+                             f"{READ_ONLY_WRITE_DENY}")
     if writable and scratch is not None:
         path = scratch.as_posix()
         if not scratch.is_absolute() or not _SCRATCH_ROOT.fullmatch(path):
@@ -609,9 +621,11 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
-                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
+                      writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None,
+                      require_added_write_deny: bool = False) -> Path:
     """Write permissions in a private directory owned by the invocation's cleanup stack."""
-    content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch)
+    content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch,
+                               require_added_write_deny=require_added_write_deny)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
         if scratch is not None:
@@ -1228,7 +1242,8 @@ def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> lis
             if _PERMISSION_ERROR.match(message) is None:
                 continue
             if match := _CONFIGURED_DENIAL.fullmatch(message) or _CONFIGURED_TOOL_ERROR.fullmatch(message):
-                if _TOOL_ACTIONS.get(match[1], match[1]) in {action, _PERMISSION_RULES.get(action)}:
+                rule = _RULE_ACTIONS.get(match[1].casefold(), match[1])
+                if _TOOL_ACTIONS.get(rule, rule) in {action, _PERMISSION_RULES.get(action)}:
                     denied.append(action)
                 continue
         if action in reported:

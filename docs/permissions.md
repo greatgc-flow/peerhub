@@ -354,9 +354,15 @@ any of them is. This detects after the fact; it never blocks a command.
   delivers its reply and only reports the check state.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
-- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32
-  (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`). Any other or unknown version reports
+- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32 and 1.6.0
+  (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`; 1.6.0 adds the `step_payload` and
+  `step_format` columns and keeps `run_command` calls in `steps.metadata`). Any other or unknown version reports
   `ag_bypass_check.status` `unverified` without reading the file.
+- **Subagents.** A subagent's tool calls go to the subagent's own conversation database, not to the parent's
+  database or stream (agy 1.6.0, measured). A parent step that calls a delegating tool (`invoke_subagent`,
+  `browser_subagent`, `manage_subagents`, `run_workflow` or `send_message`) makes the check `unverified` with the
+  reason `subagent conversation not read`, so a bypass inside a subagent is never reported as clean. A subagent
+  still runs under the ask's `--settings` file: its denied write was refused by the per-ask `write_file(*)` rule.
 - **Unverified states** never withhold or fail an ask and are never reported as clean. Only a full read of the
   measured schema is `verified`. The reason is a fixed phrase with the agy version: version not measured,
   conversation id not a UUID, database missing or unreadable (including locked), `steps` table or column missing,
@@ -370,7 +376,7 @@ any of them is. This detects after the fact; it never blocks a command.
   stream's distinct run_command steps in either direction (`run_command count drift`, a schema change).
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
   `ag bypass check: measured version (agy 1.5.32), conversations directory present`, or an `unverified` line such as
-  `ag bypass check: unverified (agy X not measured; measured 1.5.32)` or `ag bypass check: unverified (agy 1.5.32;
+  `ag bypass check: unverified (agy X not measured; measured 1.5.32, 1.6.0)` or `ag bypass check: unverified (agy 1.5.32;
   conversations directory missing)`, so an agy update cannot silently disable detection. The line reads no
   conversation, so it never says the schema is verified; only each ask's check does. It is a fact and does not change
   either command's status.

@@ -1428,6 +1428,22 @@ def test_ag_stream_configured_denials_require_a_matching_tool_error(state, tool,
     assert ag.denied_action_names(flat) == (["write_file"] if reported else expected)
 
 
+@pytest.mark.parametrize(("rule", "tool", "expected"), [
+    ("unsandboxed", "run_command", ["command"]),  # agy 1.6.0 live (2026-12-18, #1199)
+    ("command", "run_command", ["command"]),
+    ("unsandboxed", "write_file", []),  # the command rule never names a write denial
+])
+def test_ag_stream_reads_the_agy_1_6_0_unsandboxed_configured_command_denial(rule, tool, expected):
+    """agy 1.6.0 reports a configured command deny without `denied_actions`; only the step error names it."""
+    native = (f'permission check failed for {rule} "rm peerhub-nothing.txt": '
+              f"Permission denied for {rule}(rm peerhub-nothing.txt). Matches user-configured deny rule.")
+    step = _quota_step(1, "tool", "ERROR")
+    step["step_update"].update(tool_name=tool, tool_info={"name": tool, "error": {"type": "TOOL_ERROR", "message": native}})
+    events = [{"event": "init", "conversation_id": CID, "init": {"permission_mode": "request-review"}}, step,
+              _terminal("SUCCESS", duration_seconds=0.1, num_turns=1, usage={"input_tokens": 12}, response="")]
+    assert terminal_result(_nd(events).encode())["tool_step_denials"] == expected
+
+
 @pytest.mark.parametrize(("command", "writable", "reason"), [
     ("gh pr create", True, "outside the writable grant"),
     ("gh issue view 1", True, "user deny rule or unknown"),  # #676: gh read is granted
