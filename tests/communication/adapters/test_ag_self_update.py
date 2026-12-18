@@ -99,8 +99,23 @@ def test_a_denied_read_is_unchecked_and_keeps_the_other_evidence(tmp_path, monke
     assert str(tmp_path / "denied" / ".new") in alerts[1]["kind"] and "(PermissionError)" in alerts[1]["kind"]
 
 
-def test_control_characters_are_escaped_in_text():
-    assert ag_self_update._shown("a\x07b\u5de5c") == "a\\x07b\\u5de5c"  # pyright: ignore[reportPrivateUsage]
+def test_text_names_exactly_one_value_on_any_console():
+    shown = ag_self_update._shown  # pyright: ignore[reportPrivateUsage]
+    assert shown("D:\\agy\\.new") == "D:\\agy\\.new"  # plain paths stay readable
+    assert shown("a\x07b") == "'a\\x07b'" and shown("'quoted") == ascii("'quoted")
+    assert shown("C:\\a\u00e9\\.new") != shown("C:\\a\\xe9\\.new")  # two real spellings never collide
+    assert all(shown(text).isascii() and shown(text).isprintable() for text in ("a\x07", "\u5de5", "C:\\a\\xe9"))
+
+
+def test_hard_linked_stages_in_two_folders_are_both_reported(tmp_path):
+    first = _agy(tmp_path / "one", staged=True)
+    second = _agy(tmp_path / "two", staged=False)
+    try:
+        os.link(tmp_path / "one" / ".new", tmp_path / "two" / ".new")
+    except OSError:
+        pytest.skip("hard links unavailable here")
+    alerts = ag_self_update.self_update_alerts([first, second])
+    assert [a["path"] for a in alerts] == [str(tmp_path / "one" / ".new"), str(tmp_path / "two" / ".new")]
 
 
 def test_text_fields_stay_ascii_for_any_console(tmp_path):

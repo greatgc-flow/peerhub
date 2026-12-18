@@ -20,9 +20,11 @@ _SHIM_SUFFIXES = (".cmd", ".bat")
 
 
 def _shown(value: Path | str) -> str:
-    """Printable ASCII for text output on any console encoding (JSON keeps the original value)."""
-    return "".join(ch if " " <= ch <= "~" else f"\\x{ord(ch):02x}" if ord(ch) < 128
-                   else ch.encode("ascii", "backslashreplace").decode("ascii") for ch in str(value))
+    """Text any console encoding can print that still names exactly one value: plain printable ASCII as is, anything
+    else as its quoted Python `ascii()` form (JSON keeps the original value)."""
+    text = str(value)
+    plain = text.isascii() and text.isprintable() and not text.startswith("'")
+    return text if plain else ascii(text)
 
 
 def inspect_staging(executables: Sequence[str]) -> tuple[list[tuple[Path, Path]], list[str]]:
@@ -30,7 +32,7 @@ def inspect_staging(executables: Sequence[str]) -> tuple[list[tuple[Path, Path]]
 
     Only the real executable's folder is inspected. A batch launcher or a link is disclosed as unchecked for the
     launcher's own folder instead of guessing where agy stages its download."""
-    found: dict[tuple[int, int], tuple[Path, Path]] = {}
+    found: dict[str, tuple[Path, Path]] = {}
     unchecked: list[str] = []
     for executable in dict.fromkeys(executables):
         launcher = Path(executable)
@@ -53,7 +55,7 @@ def inspect_staging(executables: Sequence[str]) -> tuple[list[tuple[Path, Path]]
             unchecked.append(f"{_shown(candidate)} could not be read ({type(exc).__name__})")
             continue
         if stat.S_ISREG(info.st_mode):
-            found.setdefault((info.st_dev, info.st_ino), (launcher, candidate))
+            found.setdefault(str(candidate), (launcher, candidate))  # each swappable path, even a hard link
     return list(found.values()), unchecked
 
 
