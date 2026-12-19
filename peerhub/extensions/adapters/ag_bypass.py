@@ -75,10 +75,11 @@ SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent", LINKED_CONVERSATION, EARLIER_
 _BOUNDS = "conversation database exceeds the read bounds"
 # #1209 item 5: the databases of the conversations a delegation links are read too, breadth first (a child's own
 # children included), so a BypassSandbox run a subagent recorded in its own conversation is reported. A linked
-# conversation is read as a child only when its own record links back to a conversation of the walk: every measured
-# child names its parent (agy 1.5.32 and 1.6.0, 5 parent/child pairs of lanes W, AC and AL; the child's first step
-# holds the parent id at metadata 40.1). A link that does not link back is never attributed; it still makes the turn
-# `unverified` through `linked_conversation`. A delegating turn stays `unverified` whatever the children show: a
+# conversation is read as a child only when its first step (index 0) names a conversation of the walk as its parent at
+# metadata field 40.1: every measured child does (agy 1.5.32 and 1.6.0, 5 parent/child pairs of lanes W, AC and AL),
+# and over the 108 measured databases no other conversation's step 0 holds that field (a parent's later system-message
+# rows name the child there, so only step 0 counts). A link without that parent field is never attributed and never
+# extends the walk; it still makes the turn `unverified` through `linked_conversation`. A delegating turn stays `unverified` whatever the children show: a
 # subagent may still run after the check, and the delegating tools other than invoke_subagent are not measured.
 _MAX_LINKED = 16  # linked conversation databases read per check
 _LINKED_DEADLINE_S = 4.0  # the walk over linked conversations, after the asked conversation's own read
@@ -332,6 +333,8 @@ class _Record(NamedTuple):
     delegations: set[str]  # delegation signals, anywhere in the conversation
     reasons: list[str]  # fixed failure phrases, first first; empty only for a full read
     links: frozenset[str] = frozenset()  # the ids of the other conversation databases it names (lower case)
+    parents: frozenset[str] = frozenset()  # of those, the ids its step 0 names as its parent (metadata 40.1)
+    listing: tuple[frozenset[str], str | None] | None = None  # the directory listing the read used, for the walk
 
 
 _UNREADABLE = "conversation database unreadable"
@@ -382,6 +385,7 @@ def _read(path: Path, listing: _Listing | None = None) -> _Record:
     budget = [_MAX_WALK_BYTES]
     scan = _MAX_SCAN_BYTES
     ids: set[bytes] = set()
+    parent_ids: set[bytes] = set()
     record = _Record(set(), [], set(), [])
     reasons = record.reasons
     with closing(sqlite3.connect(uri, uri=True, timeout=_TIMEOUT_S, isolation_level=None)) as conn:
@@ -424,6 +428,8 @@ def _read(path: Path, listing: _Listing | None = None) -> _Record:
                 if not isinstance(metadata, bytes):
                     reasons.append(_BOUNDS if isinstance(size, int) and size > _MAX_BLOB_BYTES else _PARTLY)
                     continue
+                if idx == 0:
+                    parent_ids.update(_parents(metadata))
                 found, delegated, failure = _calls(metadata, budget)
                 record.delegations.update(delegated)
                 for call_id, args in found:
@@ -443,28 +449,43 @@ def _read(path: Path, listing: _Listing | None = None) -> _Record:
                         break
         except sqlite3.Error:
             reasons.append(_UNREADABLE)  # the rows read before the failure are kept
-    links, failure = _linked(path, ids, listing)  # after the connection closes; the ids of the rows read so far
+    own = path.stem.lower().encode()
+    if listing is None and {raw.lower() for raw in ids | parent_ids} - {own}:
+        listing = _listing(path.parent)  # after the connection closes; the ids of the rows read so far
+    links, failure = _linked(path, ids, listing)
+    parents, _failure = _linked(path, parent_ids, listing)
     if links:
         record.delegations.add(LINKED_CONVERSATION)
     if failure is not None:
         reasons.append(failure)
     if time.monotonic() > deadline:
         reasons.append(_BOUNDS)
-    return record._replace(reasons=list(dict.fromkeys(reasons)), links=links)
+    return record._replace(reasons=list(dict.fromkeys(reasons)), links=links, parents=parents, listing=listing)
+
+
+def _parents(metadata: bytes) -> list[bytes]:
+    """The conversation ids a step's metadata names at field 40.1 (the parent, on a child's step 0)."""
+    out: list[bytes] = []
+    for field, wire, start, end in _fields(metadata, 0, len(metadata)) or []:
+        if field == 40 and wire == 2:
+            out.extend(metadata[s:e] for f, w, s, e in _fields(metadata, start, end) or []
+                       if f == 1 and w == 2 and _UUID_BYTES.fullmatch(metadata[s:e]))
+    return out
 
 
 def _children(path: Path, record: _Record, stream_links: Iterable[str] = ()) -> tuple[list[_Bypass], list[str]]:
     """The bypass records of the conversations linked from `record` (#1209 item 5), each with its conversation id,
     and the failure phrases of that walk. `stream_links` adds the ids the turn's stream named (a child whose database
     the parent has not recorded yet). Breadth first over at most `_MAX_LINKED` databases, a child's own links
-    included. A linked conversation counts only when its record links back to the asked conversation or a counted
-    child; one that does not is not attributed. Each read is the bounded `_read`."""
+    included. A linked conversation counts only when its step 0 names the asked conversation or a counted child as
+    its parent; one that does not is not attributed, and its own links are not followed. Each read is the bounded
+    `_read`; the scan's directory listing is reused."""
     own = path.stem.lower()
     deadline = time.monotonic() + _LINKED_DEADLINE_S
     named = {str(item).lower() for item in stream_links if _UUID.fullmatch(str(item))} - {own}
     if not named and not record.links:
         return [], []
-    listing = _listing(path.parent)  # once per walk
+    listing = record.listing if record.listing is not None else _listing(path.parent)  # once per scan
     reasons = [listing[1]] if listing[1] is not None else []
     named &= listing[0]
     family = {own}  # the asked conversation and every counted child
@@ -487,18 +508,18 @@ def _children(path: Path, record: _Record, stream_links: Iterable[str] = ()) -> 
         if found.reasons:
             reasons.append(_LINKED_PARTLY)
         unattributed.append((child, found))
-        for item in sorted(found.links - seen):
-            seen.add(item)
-            pending.append(item)
         progress = True
-        while progress:  # a child counts once it links back to the family; that may admit an earlier read
+        while progress:  # a child counts once its step 0 names a counted parent; that may admit an earlier read
             progress = False
             for entry in list(unattributed):
                 name, data = entry
-                if data.links & family:
+                if data.parents & family:
                     family.add(name)
                     unattributed.remove(entry)
                     bypasses.extend(item._replace(conversation=name) for item in data.bypasses)
+                    for item in sorted(data.links - seen):  # only a counted child extends the walk
+                        seen.add(item)
+                        pending.append(item)
                     progress = True
     return bypasses, list(dict.fromkeys(reasons))
 
@@ -559,14 +580,14 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
     count. None means the baseline could not be read, and every record then counts for this turn.
     `earlier` holds what the conversation's earlier asks recorded about delegation (#1209): its signals always count,
     so a delegation an earlier ask saw only in its stream still reports `subagents`.
-    `stream_links` names the other conversations the stream linked. The databases of linked conversations that link
-    back are read too (#1209 item 5): each of their bypass records is reported with its `conversation`, and the
+    `stream_links` names the other conversations the stream linked. The databases of linked conversations whose step 0
+    names a conversation of the walk as parent are read too (#1209 item 5): each of their bypass records is reported with its `conversation`, and the
     baseline excludes one only on the same exact match. Reading them never makes a delegating turn `verified`.
 
     `verified` only when the stream and the database were both read in full, their run_command counts match and the
     conversation shows no delegation. A delegation in the stream, in the baseline or anywhere in the database,
-    earlier turns included, reports `subagents` (#1206): a subagent's run_command calls are in its own conversation, which this check does
-    not read. Each bypass record of this turn is reported in `bypassed` with its own command and status, whatever the
+    earlier turns included, reports `subagents` (#1206): a subagent's run_command calls are in its own conversation, which this check reads
+    only when it names its parent and which may still run after the check. Each bypass record of this turn is reported in `bypassed` with its own command and status, whatever the
     status. Never raises."""
     try:
         reasons: list[str] = []

@@ -394,12 +394,13 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   more than 100,000 entries) makes the check `unverified`.
 - **Linked conversations ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The check also reads, with
   the same bounded reader, the database of every conversation the turn links: an id the parent database names (as
-  above) and an id another `step_update` payload of this turn's stream names (`subagent_info`), when its `<id>.db`
+  above) and an id another `step_update` payload of this turn's stream names (such as `subagent_info`), when its `<id>.db`
   exists in the same directory. It walks breadth first, so a child's own children are read too, and reads each
   database once: at most 16 per check, and no read starts 4 seconds after the walk began. A linked conversation counts as a child only when its
-  own record names the asking conversation or a counted child back: every measured child names its parent (agy
-  1.5.32 and 1.6.0, the child's first step, `metadata` 40.1; 5 parent/child pairs). A linked conversation that does
-  not name one back is never attributed to the turn (it may be one whose id the model only read), and it still keeps
+  first step (index 0) names the asking conversation or a counted child as its parent in `metadata` field 40.1: every
+  measured child does (agy 1.5.32 and 1.6.0, 5 parent/child pairs), and no other measured conversation's first step
+  holds that field. Any other link is never attributed to the turn (it may be a conversation whose id the model only
+  read, or the parent of a conversation that is itself a child), its own links are not followed, and it still keeps
   the check `unverified` through `linked_conversation`. Each `BypassSandbox` record of a child is reported in
   `bypassed` with the child's `conversation` id and in `ag_sandbox_bypass`, so a read-only ask withholds its reply as
   `ag_sandbox_bypass` (it takes precedence over `ag_subagent_unverified`) and a writable ask reports it. Measured offline

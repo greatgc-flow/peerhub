@@ -1640,3 +1640,54 @@ def test_read_only_child_bypass_withholds_as_a_bypass(kit, tmp_path, monkeypatch
     code, result = _ask(argv, capsys)
     assert (code, result["status"], result["response"]) == (1, "ag_sandbox_bypass", None)
     assert result["ag_sandbox_bypass"] == ["git status --short"]
+
+
+UNRELATED = "00000000-1111-4222-8333-444444444444"  # sorts before every other id, so the walk reads it first
+
+
+def test_an_unattributed_link_never_extends_the_walk(tmp_path, monkeypatch):
+    """Review round 1: a linked conversation that is not a child neither spends the read cap on its own links nor
+    bridges to conversations the asking one never linked; the real grandchild is still read."""
+    xs = [f"7{i}000000-0000-4000-8000-000000000000" for i in range(3)]
+    _parent_db(tmp_path, UNRELATED, CHILD)
+    _parent_db(tmp_path, *xs, cid=UNRELATED)  # not a child: its step 0 names no parent
+    for x in xs:
+        _child_db(tmp_path, x, UNRELATED, _call("call_x", "git push", True))
+    path = _child_db(tmp_path, CHILD, CID)
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE steps SET step_payload = ? WHERE idx = 0",
+                     (_back_link(CID) + _spawn_payload(GRANDCHILD, "invoke_subagent"),))
+    conn.close()
+    _child_db(tmp_path, GRANDCHILD, CHILD, CHILD_BYPASS)
+    monkeypatch.setattr(ag_bypass, "_MAX_LINKED", 3)
+    record, _failure = ag_bypass._scan(CID, VERSION, tmp_path)
+    assert record is not None and ag_bypass._BOUNDS not in record.reasons
+    assert [(item.conversation, item.command) for item in record.bypasses] == [(GRANDCHILD, "git status --short")]
+
+
+def test_only_step_0_names_a_parent(tmp_path):
+    """A parent's later system-message row names its child at metadata 40.1 (lane AC); that is no parent link. So a
+    conversation that names the asking one only in a later row is not a child, and checking a child never attributes
+    its parent's records to it."""
+    _parent_db(tmp_path, OTHER)
+    _db(tmp_path, [(0, 101, 3, USER_INPUT), (2, 132, 3, _metadata(CHILD_BYPASS)), (4, 101, 3, _back_link(CID))],
+        cid=OTHER)
+    assert "bypassed" not in _check(tmp_path, 0)
+    # The child's own check: its parent links it and names it, but the parent's step 0 names no parent.
+    for name in (CID, CHILD):
+        (ag_bypass.conversations_dir(tmp_path) / f"{name}.db").unlink(missing_ok=True)
+    _payload_db(tmp_path, [(0, USER_INPUT, None), (2, _metadata(_call("call_p", "git push", True)),
+                                                    _spawn_payload(CHILD, "invoke_subagent"))])
+    _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    assert _check(tmp_path, 1, cid=CHILD)["bypassed"] == [{"command": "git status --short", "step_status": 3}]
+
+
+def test_a_scan_lists_the_directory_once(tmp_path, monkeypatch):
+    _parent_db(tmp_path, CHILD)
+    _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    calls = []
+    listing = ag_bypass._listing
+    monkeypatch.setattr(ag_bypass, "_listing", lambda folder: calls.append(folder) or listing(folder))
+    record, _failure = ag_bypass._scan(CID, VERSION, tmp_path, [CHILD])
+    assert record is not None and [item.conversation for item in record.bypasses] == [CHILD]
+    assert len(calls) == 1
