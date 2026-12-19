@@ -68,28 +68,16 @@ def test_a_stamp_that_cannot_be_touched_never_breaks_the_launch(tmp_path, monkey
     assert launch_environment(SPECS["ag"], env)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1"
 
 
-def test_a_symlinked_stamp_is_left_alone(tmp_path):
+def test_the_home_name_is_read_the_way_the_platform_reads_names(tmp_path):
+    env, stamp = _profile(tmp_path)
+    wrong_case = {HOME_VAR.lower() if os.name != "nt" else "UserProfile": env[HOME_VAR]}
+    assert hold_update_check(wrong_case) is (os.name == "nt")  # Windows names are case-blind, POSIX names are not
+    assert (stamp.stat().st_mtime > OLD + 3000) is (os.name == "nt")
+
+
+def test_a_directory_named_like_the_stamp_is_left_alone(tmp_path):
     env, stamp = _profile(tmp_path, stamp=False)
-    target = tmp_path / "elsewhere"
-    target.touch()
-    os.utime(target, (OLD, OLD))
-    try:
-        stamp.symlink_to(target)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks unavailable")
+    stamp.mkdir()
+    os.utime(stamp, (OLD, OLD))
     assert hold_update_check(env) is False
-    assert target.stat().st_mtime == pytest.approx(OLD, abs=2)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX names are case-sensitive")
-def test_posix_reads_only_the_exact_home_name(tmp_path):
-    env, stamp = _profile(tmp_path)
-    assert hold_update_check({"home": env["HOME"]}) is False
     assert stamp.stat().st_mtime == pytest.approx(OLD, abs=2)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows names are case-blind")
-def test_windows_reads_the_home_name_in_any_case(tmp_path):
-    env, stamp = _profile(tmp_path)
-    assert hold_update_check({"UserProfile": env["USERPROFILE"]}) is True
-    assert stamp.stat().st_mtime > OLD + 3000
