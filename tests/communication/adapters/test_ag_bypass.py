@@ -1424,6 +1424,8 @@ INIT = {"event": "init", "conversation_id": CID, "init": {"permission_mode": "re
           tool_info={"name": "spawn_workers", "parameters": {"workers": [{"conversation_id": CHILD}]}}),
     _step(2, "tool", tool_name="spawn_workers", tool_info={"name": "spawn_workers"}, workers=[CHILD.upper()]),
     _step(5, "tool", CHILD, tool_name="run_command", tool_info={"name": "run_command"}),  # a child's step
+    _step(2, "tool", {"id": CHILD}, tool_name="spawn_workers"),  # an id nested under a malformed own-id member
+    _step(1, "agent_response", text_delta={"child": CHILD}),  # an id nested under a malformed text member
 ])
 def test_a_stream_step_naming_another_conversation_is_a_link(step):
     """Whatever the tool is called, a step that names another conversation delegates (#1209)."""

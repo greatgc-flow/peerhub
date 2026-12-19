@@ -1395,12 +1395,13 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                 continue
             update = cast(dict[str, Any], update)
             for key, value in update.items():
-                values = _each(value)
-                if key == "conversation_id":
-                    tops.extend(item.lower() for item in values if isinstance(item, str) and _UUID_TEXT.fullmatch(item))
-                elif key != "text_delta":  # free text, never a link
-                    ids.update(item.lower() for item in _nested_values({key: value})
-                               if isinstance(item, str) and _UUID_TEXT.fullmatch(item))
+                for item in _each(value):
+                    if isinstance(item, str) and key == "conversation_id":
+                        if _UUID_TEXT.fullmatch(item):
+                            tops.append(item.lower())
+                    elif not (isinstance(item, str) and key == "text_delta"):  # free text is never a link
+                        ids.update(found.lower() for found in _nested_values({key: item})
+                                   if isinstance(found, str) and _UUID_TEXT.fullmatch(found))
             infos = [cast(dict[str, Any], info) for info in _each(update.get("tool_info")) if isinstance(info, dict)]
             step_types = _each(update.get("step_type"))
             names = [*_each(update.get("tool_name")), *(name for info in infos for name in _each(info.get("name")))]

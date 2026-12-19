@@ -383,7 +383,7 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   second signal. A delegating call links another conversation, whatever the tool is called: the stream's
   `subagent_info` carries the child's `conversation_id`, and the parent database records the child's id in the call's
   result (`steps.step_payload`) and in the message the child sends back (`steps.metadata`). Measured over 107 agy
-  1.6.x conversation databases and 266 streams, a conversation id other than the conversation's own appeared only in
+  1.6.x conversation databases and 272 streams, a conversation id other than the conversation's own appeared only in
   delegating parents and their children. So the signal `linked_conversation` is reported when a `step_update`
   payload holds, at any depth, a UUID value other than the stream's own conversation id (the `init` event's, or
   without one the first step's; free `text_delta` text is not read), or when the bytes of any step row's `metadata`

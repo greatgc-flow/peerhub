@@ -465,8 +465,9 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
     `stream_run_commands` is the stream's distinct run_command step count (None: the stream could not be read).
     `stream_subagents` names the delegation signals the stream showed. `baseline` holds what the conversation
     recorded before this turn (a resumed conversation): its run_command calls do not count for this turn, its
-    settled bypass records are not reported again when row, call id, command and status match exactly, and its
-    delegations always count. None means the baseline could not be read, and every record then counts for this turn.
+    settled bypass records are not reported again when row, call id, command, status and the arguments' digest match
+    exactly, a call it read that now has other arguments makes the check unverified, and its delegations always
+    count. None means the baseline could not be read, and every record then counts for this turn.
     `earlier` holds what the conversation's earlier asks recorded about delegation (#1209): its signals always count,
     so a delegation an earlier ask saw only in its stream still reports `subagents`.
 
