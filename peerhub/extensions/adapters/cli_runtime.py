@@ -368,6 +368,10 @@ class CliRuntimeTarget:
             scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
+        if not self._writable and self._spec.read_only_binding_revision is not None:
+            # #1209: the read-only tool set, web tools included, is fixed when a conversation starts, so a conversation
+            # begun with --web must not be resumed by an ask without it.
+            scope += f"|{self._spec.read_only_binding_revision}" + ("|web" if self._web else "")
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
 
     def session_binding(self) -> dict[str, Any]:
@@ -617,6 +621,7 @@ class CliRuntimeTarget:
         launched = False
         structured = self._spec.structured_option in self._launch_options
         settings_path = None
+        expected_agent: str | None = None
         try:
             roots = self.add_dirs
             scratch: AskScratch | None = None
@@ -671,6 +676,8 @@ class CliRuntimeTarget:
                 settings_path = continuation.settings_path if continuation is not None else ag.ask_settings_file(
                     ask_resources, Path(self._workspace), roots, writable=self._writable, web=web, note=self._note,
                     scratch=scratch.path if scratch else None)
+                expected_agent = ag.turn_agent(settings_path, writable=self._writable, web=web,
+                                               workspace=Path(self._workspace).resolve(), rewrite=continuation is not None)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)
@@ -763,7 +770,10 @@ class CliRuntimeTarget:
                                   on_display=display_callback if self._on_output is not None and not self.workspace_contain_tree else None,
                                   # #1043/#1048/#1049: a stream prompt goes out only after agy's init shows the pinned mode
                                   # and, for resumed/continued turns, the requested session
-                                  stdin_gate=FirstLineGate(lambda line: ag.init_allows_prompt(line, expected_session=requested_vendor_session)) if is_ag and stream else None)
+                                  # and, for read-only turns, the per-ask agent (#1209)
+                                  stdin_gate=FirstLineGate(lambda line: ag.init_allows_prompt(
+                                      line, expected_session=requested_vendor_session, expected_agent=expected_agent))
+                                  if is_ag and stream else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:
@@ -943,7 +953,8 @@ class CliRuntimeTarget:
         if refusal is None and stream:
             try:
                 stdout_text, stream_validation = ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable,
-                                                                  expected_session=requested_vendor_session)
+                                                                  expected_session=requested_vendor_session,
+                                                                  expected_agent=expected_agent)
             except RuntimeTargetError as e:
                 e.worker_exit = worker_exit
                 if res.stdout_truncated:

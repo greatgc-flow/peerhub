@@ -335,9 +335,13 @@ def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(m
     first_identity, second_identity = (common.command_identity([str(binary)], env) for binary in (first, second))
     assert first_identity is not None and second_identity is not None
     assert [file[:4] for file in first_identity] == [file[:4] for file in second_identity]  # the pre-#1204 key
-    # Saved read-only probe PASS evidence stays keyed by the executable fingerprint without the file ID.
+    # #1212: the version 2 fingerprint keys saved read-only probe PASS evidence by the file ID too.
+    fingerprints = [common.executable_fingerprint([str(binary)], env) for binary in (first, second)]
+    assert all(value and value.startswith(common.FINGERPRINT_PREFIX) for value in fingerprints)
+    assert fingerprints[0] != fingerprints[1]
+    assert not any(common.legacy_fingerprint(value) for value in fingerprints)
     legacy = [[os.path.normcase(str(first)), os.path.normcase(str(first.resolve())), 3, mtime]]
-    assert common.executable_fingerprint([str(first)], env) == hashlib.sha256(json.dumps(legacy).encode()).hexdigest()
+    assert common.legacy_fingerprint(hashlib.sha256(json.dumps(legacy).encode()).hexdigest())
 
     probed: list[str] = []
 
@@ -361,6 +365,7 @@ def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(m
     monkeypatch.setattr(common, "command_identity", lambda *args, **kwargs: tuple(
         (*file[:5], 0) for file in real_identity(*args, **kwargs) or ()) or None)
     probed.clear()
+    assert common.executable_fingerprint([str(first)], env) is None  # no file ID, no evidence key
     for binary, version, transport in ((first, "1.5.9", "stream"), (second, "1.6.0", "argv")) * 2:
         assert ag_transport._detect_ag_transport([str(binary)], env, str(tmp_path)) == ag_transport.AgTransport(
             transport, "help", version)
@@ -1991,3 +1996,47 @@ def test_ag_granted_pytest_ignores_workspace_namesake(tmp_path):
         cwd=repo_root, capture_output=True, text=True,
     )
     assert project.returncode == 0, project.stdout + project.stderr
+
+
+@pytest.mark.parametrize("session", [None, "c1"], ids=["fresh", "resumed"])
+@pytest.mark.parametrize("agent", ["none", "peerhub-read-only-0000000000000000"], ids=["missing", "other"])
+def test_read_only_prompt_waits_for_the_per_ask_agent(kit, monkeypatch, session, agent):
+    """#1209: a read-only init that names no agent, or another one, never gets the prompt; a writable turn names none."""
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    target = kit.target(writable=False, env={"FAKE_AG_AGENT": agent})
+    if session is not None:
+        assert target.resume_session("ext-1", vendor_session_id=session) == "ok"
+    shown = "missing" if agent == "none" else "other"
+    with pytest.raises(RuntimeTargetError, match=rf"agent not verified \({shown}, expected peerhub-read-only-[0-9a-f]{{16}}\); "
+                                                 "prompt not sent"):
+        _drain(target, "hello")
+    assert [line for line in _lines(kit.msgs) if "message" in line] == [] and {"eof_seen": True} in _lines(kit.msgs)
+    (launch,) = _lines(kit.launch_log)
+    args = launch["argv"]
+    assert args[args.index("--agent") - 2] == "--add-dir" and args[args.index("--agent") + 1].startswith("peerhub-read-only-")
+    _drain(kit.target(writable=True, env={"FAKE_AG_AGENT": agent}), "hello")  # writable: no agent expected
+    assert "--agent" not in _lines(kit.launch_log)[-1]["argv"]
+
+
+@READ_ONLY_HOST
+def test_ag_read_only_continuation_rewrites_the_agent(kit, tmp_path, monkeypatch, capsys):
+    """#1209: the denial follow-up turn of a read-only ask rewrites its agent file and expects the same agent."""
+    _read_only_ws(kit)
+    calls: list[tuple[str | None, bool]] = []
+    real = ag.turn_agent
+
+    def spy(settings_path, *, writable, web, workspace, rewrite):
+        assert workspace == kit.ws.resolve()
+        name = real(settings_path, writable=writable, web=web, workspace=workspace, rewrite=rewrite)
+        calls.append((name, rewrite))
+        return name
+
+    monkeypatch.setattr(ag, "turn_agent", spy)
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(_command_denial_events("gh issue view 1"), True), True)
+    main([*argv, "--json"])
+    capsys.readouterr()
+    assert kit.launches == 2
+    (first, fresh), (second, continued) = calls
+    assert first == second and first is not None and (fresh, continued) == (False, True)
+    agents = [launch["argv"][launch["argv"].index("--agent") + 1] for launch in _lines(kit.launch_log)]
+    assert agents == [first, first]
