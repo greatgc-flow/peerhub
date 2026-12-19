@@ -105,6 +105,16 @@ PeerHub withholds the reply and reports observed changed paths even when another
 remain on disk for the caller to inspect. The receipt only covers the inventoried paths and can miss writes reverted
 before the final snapshot.
 
+PeerHub's own Git reads (the workspace checks, the read-only Git filter and submodule listing, scratch placement and
+store discovery) start Git by absolute path: the first `git` on an absolute `PATH` entry that lies neither inside the
+current folder nor inside the workspace or an `--add-dir` root of an ask running in the same PeerHub process, also
+once links are resolved (#1233). A current folder that is a drive or filesystem root excludes only itself. Git runs
+from its own folder with `-C` naming the repository. A Git that a peer leaves in one of those folders never runs. A
+Git installed inside the current folder, such as a per-user Git when PeerHub runs from the home folder, is not used
+either. Without a usable Git, a read-only ask is refused before launch and the other reads report Git as unavailable.
+On Windows the `peerhub` command also sets `NoDefaultCurrentDirectoryInExePath=1` at start-up, so its process does not
+search the current folder for programs started by bare name; peers inherit that setting with the environment.
+
 ### Read-only reviews of a checkout
 
 Point `-w` of a read-only ask at a Git-free export, not at a linked worktree or a live checkout. Examples: create a fresh scratch folder, then `git archive --format=tar -o <scratch>.tar <commit> -- path/a path/b` and `tar -xf <scratch>.tar -C <scratch>` (this exports committed content only and omits `export-ignore` paths; write to a file rather than piping, because Windows PowerShell before 7.4 corrupts a binary pipe), or a plain copy of only the files under review. Use one scratch folder per ask, outside every PeerHub checkout and outside the active store. Put the diff or commit SHA in the brief when the reviewer needs it.

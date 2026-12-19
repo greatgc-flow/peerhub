@@ -2225,7 +2225,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
 
     def tracked_subprocess_run(cmd, *a, **kw):
         nonlocal app_git_calls, render_git_calls
-        if cmd and cmd[0] == "git":
+        if cmd and os.path.basename(cmd[0]).lower() in {"git", "git.exe"}:
             if in_render:
                 render_git_calls += 1
             else:

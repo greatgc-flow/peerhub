@@ -14,6 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 from uuid import uuid4
 
+from peerhub.core.git_program import git_program
 from peerhub.extensions.win_job import Job, open_ask_job
 
 
@@ -71,11 +72,12 @@ def _directory_info(path: Path, pin: tuple[ctypes.CDLL, int]) -> os.stat_result:
     return path.lstat()
 
 
-def _checkout_roots(workspace: Path) -> set[Path]:
+def _checkout_roots(workspace: Path, added: tuple[Path, ...] = ()) -> set[Path]:
     workspace = workspace.resolve(strict=True)
     roots = {workspace}
     checked: set[Path] = set()
     git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    git: str | None = None
     for start in (workspace, Path(__file__).resolve().parent):
         for directory in (start, *start.parents):
             try:
@@ -85,9 +87,10 @@ def _checkout_roots(workspace: Path) -> set[Path]:
             if directory in checked:
                 continue
             checked.add(directory)
+            git = git or git_program((workspace, *added))  # #1233: never a git the workspace or an added root holds
             result = subprocess.run(
-                ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
-                env=git_env, capture_output=True, check=True, timeout=5,
+                [git, "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
+                cwd=os.path.dirname(git), env=git_env, capture_output=True, check=True, timeout=5,
             )
             worktrees = [Path(entry.removeprefix("worktree ")) for entry in
                          result.stdout.decode("utf-8").split("\0") if entry.startswith("worktree ")]
@@ -201,7 +204,7 @@ def allocate_ask_scratch(
         raise ValueError("scratch parent must be an absolute directory")
     workspace = workspace.resolve(strict=True)
     added = tuple((workspace / root).resolve(strict=True) for root in roots)
-    checkouts = _checkout_roots(workspace)
+    checkouts = _checkout_roots(workspace, added)
     excluded = (*checkouts, *added)
     parent_fd = None
     with ExitStack() as pins, ExitStack() as child_pin:

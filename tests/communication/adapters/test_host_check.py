@@ -429,6 +429,7 @@ def test_git_is_never_taken_from_a_writable_root(tmp_path: Path, monkeypatch: py
     real = tmp_path / "bin"
     real.mkdir()
     (real / name).write_bytes(b"MZ")
+    (real / name).chmod(0o755)  # the shared resolver (#1233) also requires the exec bit on POSIX
     monkeypatch.setenv("PATH", os.pathsep.join(["relative", str(planted), str(real)]))
     monkeypatch.chdir(planted)
     assert tree.git_program([planted]) == str(real / name)

@@ -27,6 +27,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub.core.git_program import GitUnavailable, git_program
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
 from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
@@ -527,11 +528,16 @@ class CliRuntimeTarget:
 
     def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
         """#1025: a per-ask pytest basetemp, default temp directory and empty bytecode cache prefix outside the
-        monitored roots, and the configured Git filters pinned off."""
-        drivers = common.git_filter_drivers(self._workspace, env)
+        monitored roots, and the configured Git filters pinned off. #1233: Git runs by absolute path from outside the
+        workspace and the added roots; without such a Git the ask is refused."""
+        try:
+            git_program((self._workspace, *self.add_dirs))
+        except GitUnavailable as e:
+            raise PrespawnError(f"cannot list the Git filters to disable for this read-only ask: {e}") from e
+        drivers = common.git_filter_drivers(self._workspace, env, self.add_dirs)
         if drivers is None:
             raise PrespawnError("cannot list the Git filter drivers to disable for this read-only ask")
-        submodules = common.git_submodule_names(self._workspace, env)
+        submodules = common.git_submodule_names(self._workspace, env, self.add_dirs)
         if submodules is None:
             raise PrespawnError("cannot list the Git submodules to ignore for this read-only ask")
         try:

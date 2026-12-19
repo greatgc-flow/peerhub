@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
+from peerhub.core.git_program import GitUnavailable
+from peerhub.core.git_program import git_program as core_git_program
 from peerhub.extensions.adapters.process import BoundedProcess
 
 GIT_SECONDS = 60.0
@@ -82,20 +84,12 @@ def git_env() -> dict[str, str]:
 
 
 def git_program(exclude: Sequence[Path] = ()) -> str:
-    """git.exe by absolute path from the absolute `PATH` entries outside `exclude` (never the current folder), so no
-    git.exe a peer left in a workspace or `--add-dir` root runs."""
-    roots = [os.path.normcase(str(root)) for root in exclude]
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        entry = entry.strip().strip('"')
-        if not entry or not os.path.isabs(entry):
-            continue
-        folder = os.path.normcase(os.path.abspath(entry))
-        if any(folder == root or folder.startswith(root.rstrip("\\/") + os.sep) for root in roots):
-            continue
-        candidate = os.path.join(entry, "git.exe" if sys.platform == "win32" else "git")
-        if os.path.isfile(candidate):
-            return candidate
-    raise TreeUnverified("git was not found on PATH outside the writable roots")
+    """git by absolute path from the shared resolver (#1233): never the current folder's tree, a relative `PATH` entry
+    or an entry inside `exclude` or a root a running ask holds, so no git a peer left in a writable root runs."""
+    try:
+        return core_git_program(exclude)
+    except GitUnavailable as exc:
+        raise TreeUnverified("git was not found on PATH outside the writable roots") from exc
 
 
 def git(git_dir: Path, *args: str, deadline: float, max_bytes: int = 1_048_576, exclude: Sequence[Path] = ()) -> bytes:
