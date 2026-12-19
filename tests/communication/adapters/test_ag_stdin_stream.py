@@ -472,7 +472,7 @@ def test_cache_checks_the_launcher_target(monkeypatch):
     monkeypatch.setattr(Path, "open", open_script)
     monkeypatch.setattr(Path, "is_file", lambda p: True if p == executable else original_is_file(p))
     monkeypatch.setattr(common, "_fingerprint",
-                        lambda p: (str(p), str(p), build if p == executable else 0, 0))
+                        lambda p: (str(p), str(p), build if p == executable else 0, 0, 1, 1))
     monkeypatch.setattr(common, "probe_cache_path", lambda namespace, identity, env: (namespace, identity))
     monkeypatch.setattr(common, "probe_cache_lock", lambda *args, **kwargs: nullcontext("acquired"))
     cache = {}
