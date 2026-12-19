@@ -613,8 +613,8 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
         if READ_ONLY_POLICY_VERSION in versions:
             causes.append("A saved PASS for another agy executable has no evidence.")
         if legacy:
-            causes.append("A PASS saved by PeerHub 0.47.7 or older does not identify its agy executable, "
-                          "so it is not accepted.")
+            causes.append("A PASS saved under the old executable fingerprint (before version 2) does not identify "
+                          "its agy executable, so it is not accepted.")
         cause = " ".join(causes) or "No PASS is saved for any agy executable."
     else:
         cause = ""

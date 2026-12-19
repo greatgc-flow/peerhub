@@ -176,9 +176,11 @@ the oldest PASS.
 The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
 executables only, the last probe of this executable did not PASS, its PASS has no evidence, its result is for
 another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions). A PASS
-saved by PeerHub 0.47.7 or older used the version 1 fingerprint, which left out the file ID and so cannot prove which
+saved under the version 1 fingerprint (PeerHub 0.47.7 and older) left out the file ID and so cannot prove which
 executable was probed; it is refused, not migrated, and the refusal says so. An executable on a filesystem that reports
-no file ID cannot be fingerprinted, so read-only ag refuses it.
+no file ID cannot be fingerprinted: read-only ag refuses it, `tools.model_ping` records no CLI identity for it, profile
+verification cannot reach `verified`, and cc and cx instruction evidence for it is collected on every run instead of
+cached.
 
 1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
    that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH

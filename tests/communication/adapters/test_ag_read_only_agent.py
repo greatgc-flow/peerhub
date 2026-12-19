@@ -162,7 +162,7 @@ def test_legacy_fingerprint_pass_is_refused(tmp_path: Path, monkeypatch: pytest.
     legacy = current.removeprefix(common.FINGERPRINT_PREFIX)  # same digest shape, no version prefix
     for policy in (ag.READ_ONLY_POLICY_VERSION, 11):
         results = {"ag": {ag.READ_ONLY_PROBE: {ag.READ_ONLY_PROBE_BINARIES: {legacy: _pass(policy)}}}}
-        with pytest.raises(PrespawnError, match="0.47.7 or older does not identify its agy executable") as caught:
+        with pytest.raises(PrespawnError, match="old executable fingerprint .before version 2. does not identify its agy executable") as caught:
             ag.require_read_only_probe(base, {}, results)
         assert "other agy executable" not in str(caught.value)
     row = {"binary": legacy, **_pass()}  # the 0.47.2 row shape

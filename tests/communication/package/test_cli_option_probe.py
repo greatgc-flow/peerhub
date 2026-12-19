@@ -719,7 +719,7 @@ def test_ag_override_home_cleans_up_temp_dir_on_write_failure(tmp_path, monkeypa
     assert not allocated[0].exists()
 
 
-def _released_0_47_2_accepts(results, fingerprint):
+def _row_fields_reader_accepts(results, fingerprint):
     """The check in released 0.47.2 `ag.require_read_only_probe`, which reads only the row's own fields, with its
     policy constant (11 there) replaced by the current one: the row's own fields must keep serving that reader shape.
     A real 0.47.2 refuses every row this PeerHub writes, by policy and by fingerprint version (#1212)."""
@@ -762,7 +762,7 @@ def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy
     probe._record("ag", "read_only_tools", "PASS", "denials observed", binary="v2:fp-engram")
     saved = profiles.read_launch_probe_results()
     assert _accepts(agy_copies["pkgdev"]) is True and _accepts(agy_copies["engram"]) is True
-    assert _released_0_47_2_accepts(saved, "v2:fp-engram") and not _released_0_47_2_accepts(saved, "v2:fp-pkgdev")
+    assert _row_fields_reader_accepts(saved, "v2:fp-engram") and not _row_fields_reader_accepts(saved, "v2:fp-pkgdev")
     row = saved["ag"]["read_only_tools"]
     assert row["binaries"]["v2:fp-pkgdev"] == {key: legacy[key] for key in ("status", "evidence", "checked_at", "policy_version")}
     assert str(Path(agy_copies["engram"]).parent) not in path.read_text(encoding="utf-8")  # no path is stored
@@ -771,11 +771,11 @@ def test_ag_read_only_probe_keeps_a_pass_per_executable_and_the_released_row(agy
     saved = profiles.read_launch_probe_results()
     assert _accepts(agy_copies["pkgdev"]) is True
     assert "Its last saved probe did not PASS. The saved PASS covers 1 other" in _accepts(agy_copies["engram"])
-    assert _released_0_47_2_accepts(saved, "v2:fp-pkgdev")  # the newest remaining PASS returns to the row's own fields
+    assert _row_fields_reader_accepts(saved, "v2:fp-pkgdev")  # the newest remaining PASS returns to the row's own fields
 
     probe._record("ag", "read_only_tools", "FAIL", "missing denial", binary="v2:fp-pkgdev")
     saved = profiles.read_launch_probe_results()
-    assert saved["ag"]["read_only_tools"]["status"] == "FAIL" and not _released_0_47_2_accepts(saved, "v2:fp-pkgdev")
+    assert saved["ag"]["read_only_tools"]["status"] == "FAIL" and not _row_fields_reader_accepts(saved, "v2:fp-pkgdev")
     assert "No PASS is saved for any agy executable." in _accepts(agy_copies["engram1"])
 
 
@@ -852,9 +852,9 @@ def test_ag_read_only_probe_merge_keeps_other_policy_versions():
      "A PASS is saved only for probe policy 10, unknown; this PeerHub needs 12."),
     # #1212: a version 1 fingerprint names no single executable; its PASS is refused, not counted as another's.
     ({"binaries": {"a": {"status": "PASS", "evidence": "x", "policy_version": 12}}},
-     "A PASS saved by PeerHub 0.47.7 or older does not identify its agy executable, so it is not accepted. Check"),
+     "A PASS saved under the old executable fingerprint (before version 2) does not identify its agy executable, so it is not accepted. Check"),
     ({"binary": "z", "status": "PASS", "evidence": "x", "policy_version": 11},
-     "A PASS saved by PeerHub 0.47.7 or older does not identify its agy executable, so it is not accepted. Check"),
+     "A PASS saved under the old executable fingerprint (before version 2) does not identify its agy executable, so it is not accepted. Check"),
 ])
 def test_ag_read_only_refusal_names_the_executable_and_the_cause(monkeypatch, saved, cause):
     monkeypatch.setattr(probe.ag.common, "executable_fingerprint", lambda *_: "v2:current")
