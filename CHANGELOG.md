@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.11] - 2026-12-19
+
+- Every agy launch PeerHub makes (ask, probes, version and catalog reads, quota reads) now first sets the modification time of agy's own `~/.gemini/antigravity-cli/last_check.timestamp`, so agy takes its 15-minute fast path and spawns no background updater. agy ignores `AGY_CLI_DISABLE_AUTO_UPDATE=1` on `-p` launches: a scratch copy of agy 1.6.1 spawned the updater without the stamp and did not with it. Nothing is created outside an existing agy profile folder. The owner's own `agy` self-updates are held back while PeerHub launches agy at least every 15 minutes (#1201).
+- ask: a spent shared storage admission budget no longer makes later claim and connect steps fail at once with "database is locked", and a locked store now reports `storage_busy` (exit 4) with retry guidance instead of `ask_unexpected_failure` (#1246).
+- cx: the Windows workspace probe timeout now scales with machine load, retries one clean timeout once, and `cx_workspace_unverified` names the cause (#1247).
+- cx: a resumed writable ask now keeps the `[sandbox_workspace_write] writable_roots` of the Codex config (`CODEX_HOME`, else `~/.codex`). `codex exec resume` has no `--add-dir`, and the `-c` list PeerHub passed there replaced the config's roots, so a resumed turn lost write access a fresh one had. The `-c` list is now the config roots followed by the ask's `--add-dir` roots (never more); a config that cannot be read keeps the ask's roots alone and records `config_roots_unread` (#1250).
+- Monitor quota refresh no longer stacks probes on a loaded host: while the store shows a peer's newest probes only failed, the watch waits 60, 120 then 210 seconds before probing again, across processes. Readings keep their age (#1245).
+- An ask no longer refuses as uncertain ("orphan deadline reaper did not become ready") on a busy host: the reaper helper now has 30 s instead of 5 s to start, and still fails closed past that (#1241).
+
 ## [0.47.10] - 2026-12-19
 
 - ag: the `--sandbox` bypass check now also reads the conversation databases of the subagents a turn starts (and their own subagents). A `BypassSandbox` run a child recorded is reported in `ag_sandbox_bypass` and in `ag_bypass_check.bypassed` with the child's `conversation` id, so a read-only reply is withheld as `ag_sandbox_bypass`. A linked conversation counts only when its first step names its parent. A delegating turn stays `unverified` (#1209).

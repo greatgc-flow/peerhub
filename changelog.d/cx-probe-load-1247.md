@@ -1,1 +1,0 @@
-- cx: the Windows workspace probe timeout now scales with machine load, retries one clean timeout once, and `cx_workspace_unverified` names the cause (#1247).
