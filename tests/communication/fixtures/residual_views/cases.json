@@ -7,6 +7,11 @@
   "cases": [
     {"id":"B:usage:sandbox","command":"sandbox","argv":["sandbox","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:sandbox grant-read","command":"sandbox grant-read","argv":["sandbox","grant-read"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:host-check","command":"host-check","argv":["host-check","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:host-check list","command":"host-check list","argv":["host-check","list","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:host-check show","command":"host-check show","argv":["host-check","show"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:host-check verify","command":"host-check verify","argv":["host-check","verify"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
+    {"id":"B:usage:host-check approve","command":"host-check approve","argv":["host-check","approve","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer","command":"peer","argv":["peer","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer register","command":"peer register","argv":["peer","register","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:peer get","command":"peer get","argv":["peer","get","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},

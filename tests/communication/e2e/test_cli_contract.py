@@ -23,7 +23,7 @@ def test_inventory_file_equals_the_real_parser():
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain",
-        "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
+        "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "host-check approve", "host-check list", "host-check show", "host-check verify", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
         "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
@@ -796,6 +796,95 @@ def _sandbox_effect(capsys, key):
 
 _SANDBOX_EFFECT_KEYS = ("sandbox --json", "sandbox grant-read --json", "sandbox grant-read directory")
 EFFECT.update({key: lambda e, key=key: _sandbox_effect(e.capsys, key) for key in _SANDBOX_EFFECT_KEYS})
+
+
+def _host_check_setup(e, monkeypatch):
+    """A repo with a linked worktree and an owner allowlist in the test's temp config home (#1213)."""
+    import os
+    from peerhub.extensions.adapters import host_check as hc
+    from peerhub.extensions.adapters import low_integrity
+
+    monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [])
+    e.n += 1
+    root, lane = e.tmp / f"hc{e.n}" / "repo", e.tmp / f"hc{e.n}" / "lane"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+
+    def git(*argv):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *argv], cwd=root, check=True,
+                       capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    git("worktree", "add", "-q", "--detach", str(lane))
+    home = Path(os.environ["PEERHUB_CONFIG_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / hc.ALLOWLIST_NAME).write_text(
+        f"version = 1\n[[repo]]\nroot = '{root}'\n[[repo.check]]\nid = 'pytest-node'\n"
+        f"argv = ['{sys.executable}', '-m', 'pytest', '--confcutdir={{workspace}}', '--rootdir={{workspace}}', '{{node...}}']\n"
+        "slots = { node = 'workspace_test_path' }\n", encoding="utf-8")
+    return root, lane
+
+
+def _host_check_effect(e, key):
+    if sys.platform != "win32":
+        return  # host checks are Windows only; the other-platform refusal is proven in test_host_check.py
+    db = e.tmp / "unused.db"
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        root, lane = _host_check_setup(e, monkeypatch)
+        if key in ("host-check --json", "host-check list --json", "host-check approve --json"):
+            listed = e.j(db, "host-check", "list") if key != "host-check --json" else json.loads(
+                e.run(db, "host-check", "--json", "list")[1])
+            assert listed["approved"] == "not_approved" and listed["repos"][0]["checks"] == ["pytest-node"]
+            if key == "host-check approve --json":
+                assert e.j(db, "host-check", "approve")["status"] == "approved"
+                assert e.j(db, "host-check", "list")["approved"] == "yes"
+        elif key.startswith("host-check show"):
+            assert e.j(db, "host-check", "show", "pytest-node")["argv"][0] == sys.executable
+            code, _, err = e.run(db, "host-check", "show", "absent")
+            assert code != 0 and "unknown_check" in err
+        elif key.startswith("host-check verify"):
+            assert e.j(db, "host-check", "approve")["status"] == "approved"
+            flag = "--workspace" if key.endswith("--workspace") else "-w"
+            ready = e.j(db, "host-check", "verify", "pytest-node", flag, str(lane), "--host-check-arg",
+                        "node=tests/test_a.py", "--expect-paths", "tests/**")
+            assert ready["status"] == "ready" and ready["argv"][-1] == "tests/test_a.py"
+            assert ready["expect_paths"] == ["tests/**"] and ready["argv"][-2] == "--rootdir={workspace}"
+            if key.endswith(("-w", "--workspace")):  # the main checkout's Git folder is writable: refused
+                code, _, err = e.run(db, "host-check", "verify", "pytest-node", flag, str(root), "--host-check-arg",
+                                     "node=tests/test_a.py")
+                assert code != 0 and "git_dir_writable" in err
+            if key.endswith("--host-check-arg"):
+                code, _, err = e.run(db, "host-check", "verify", "pytest-node", "-w", str(lane), "--host-check-arg",
+                                     "node=../outside.py")
+                assert code != 0 and "slot_invalid" in err
+            if key.endswith("--expect-paths"):
+                assert e.j(db, "host-check", "verify", "pytest-node", "-w", str(lane), "--host-check-arg",
+                           "node=tests/test_a.py")["expect_paths"] == ["**"]
+        else:  # the ask flags reach the plan before any prompt is stored
+            assert e.j(db, "host-check", "approve")["status"] == "approved"
+            base = ("ask", "cx", "prompt", "-w", str(lane), "--writable", "--expect-paths", "tests/**")
+            if key == "ask --host-check-retries":
+                code, _, err = e.run(db, *base, "--host-check-retries", "1")
+                assert code == 2 and "need --host-check" in err
+                code, _, err = e.run(db, *base, "--host-check", "pytest-node", "--host-check-arg", "node=tests/test_a.py",
+                                     "--host-check-retries", "4")
+                assert code == 2 and "takes 0 to 3" in err
+            elif key == "ask --host-check":
+                code, _, err = e.run(db, *base, "--host-check", "absent")
+                assert code == 2 and "unknown_check" in err
+            else:
+                code, _, err = e.run(db, *base, "--host-check", "pytest-node", "--host-check-arg", "node=../outside.py")
+                assert code == 2 and "slot_invalid" in err
+            assert not db.exists()
+
+
+_HOST_CHECK_EFFECT_KEYS = (
+    "host-check --json", "host-check list --json", "host-check approve --json", "host-check show --json",
+    "host-check show id", "host-check verify id", "host-check verify -w", "host-check verify --workspace",
+    "host-check verify --host-check-arg", "host-check verify --expect-paths", "host-check verify --json",
+    "ask --host-check", "ask --host-check-arg", "ask --host-check-retries")
+EFFECT.update({key: lambda e, key=key: _host_check_effect(e, key) for key in _HOST_CHECK_EFFECT_KEYS})
 
 
 def test_every_published_option_has_an_effect_proof():

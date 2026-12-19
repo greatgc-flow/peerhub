@@ -224,6 +224,32 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/accounts.md",
         exits=[{"code": 1, "context": "Account registration or launch validation failed."}],
     ),
+    "host_check": GuidanceEntry(
+        code="host_check",
+        meaning="A host check (`peerhub ask cx --writable --host-check ID`, Windows) was refused before the ask, or "
+                "after the cx turn it was skipped, refused, failed or uncertain (ask JSON host_check). Refusals: "
+                "unsupported_platform, not_cx, not_writable, expect_paths_required, single_ask_only, allowlist_missing, "
+                "allowlist_invalid, allowlist_unsafe, not_approved, allowlist_changed, unknown_check, repo_mismatch, "
+                "program_unsafe, program_in_writable_root, git_dir_writable, add_dir_contains_workspace, slot_invalid, "
+                "base_unverified, host_check_running, lock_unavailable. "
+                "Skips: peer_not_delivered, peer_tree_not_exited, host_check_busy, cx_ask_live, lock_unavailable, tree_unverified, "
+                "tree_link, exec_config_changed, tree_changed_outside_expected, untracked_outside_expected, "
+                "scratch_unsafe, spawn_failed, deadline, replay.",
+        why="A host check runs peer-written code outside the Codex sandbox, so it runs only an entry the owner wrote "
+            "and approved, at Low integrity in a contained job, on a tree that differs from the launch HEAD only "
+            "inside --expect-paths, while no other writable cx ask is live. A delivered reply keeps exit 0; read "
+            "host_check.status (pass, fail, skipped, refused, uncertain) before using the result.",
+        recover=[{"argv": ["peerhub", "host-check", "verify", "ID", "-w", "WORKSPACE", "--host-check-arg", "NAME=VALUE"],
+                  "purpose": "Run every static check of the entry for the workspace without running it",
+                  "prereqs": "The owner's host-checks.toml in the user config folder."},
+                 {"argv": ["peerhub", "host-check", "approve"],
+                  "purpose": "Owner only: approve the allowlist and program digests after reviewing an edit",
+                  "prereqs": "Review the file first; allowlist_changed follows every edit until it is approved."}],
+        avoid="Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an "
+              "interpreter into the workspace. A skipped or uncertain check is not a pass.",
+        docs="docs/adapters/cx.md",
+        exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
+               {"code": 0, "context": "The reply was delivered; host_check carries the check outcome."}]),
     "invalid_manifest": GuidanceEntry(
         code="invalid_manifest",
         meaning="Batch validation failed before any worker was launched.",

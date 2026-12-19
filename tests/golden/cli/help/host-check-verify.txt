@@ -1,0 +1,15 @@
+usage: peerhub host-check verify [-h] [-w WORKSPACE] [--host-check-arg NAME=VALUE]
+                                 [--expect-paths GLOB] [--json]
+                                 id
+
+positional arguments:
+  id                    Host check id from the allowlist
+
+options:
+  -h, --help            show this help message and exit
+  -w, --workspace WORKSPACE
+                        Workspace the ask would use (the current directory when omitted)
+  --host-check-arg NAME=VALUE
+                        A slot value, as for peerhub ask --host-check-arg (repeatable)
+  --expect-paths GLOB   The globs the ask would pass (repeatable; every path when omitted)
+  --json                Machine-readable JSON output

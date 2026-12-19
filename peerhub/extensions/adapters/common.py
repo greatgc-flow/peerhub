@@ -318,6 +318,7 @@ class ProviderSpec:
     checks_venv_base = False  # #1044: warn before dispatch when the project venv base interpreter is unreadable
     supports_web = False
     contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
+    supports_host_check = False  # #1213: writable asks may take `--host-check` and register with the host-wide lock
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         return self.brief_tools

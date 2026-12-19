@@ -1,0 +1,5 @@
+usage: peerhub host-check list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output
