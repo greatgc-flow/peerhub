@@ -1,0 +1,2 @@
+- Continuous `peerhub monitor` watch no longer reprobes a peer every 60 seconds while its refreshes keep answering without a required window. Each further partial refresh in a row doubles the wait up to 300 seconds; a failed refresh still retries after 60 seconds and a complete one clears the backoff (#1201).
+- When a peer's newest quota capture is fresh but partial, `diag`, `diag quota`, `diag --plan` and the ask stale-pool warning mark each pool it left out as `not reported by the last refresh` and no longer suggest a refresh that would omit it again (#1201).
