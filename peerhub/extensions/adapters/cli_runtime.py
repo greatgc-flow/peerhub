@@ -72,27 +72,59 @@ class _AgContinuation:
     # first becomes readable between the two scans is still attributed to the ask.
     bypass_baseline: ag_bypass.Baseline | None = ag_bypass.Baseline()
     bypass_facts: ag.StreamFacts | None = None
+    earlier: ag_bypass.EarlierTurns = ag_bypass.EarlierTurns()  # #1209: what the ask's earlier asks recorded
+
+
+def _both_turns(facts: ag.StreamFacts, prior: ag.StreamFacts | None) -> ag.StreamFacts:
+    """The facts of a denial continuation's two streams together (`prior` is the first turn's)."""
+    if prior is None:
+        return facts
+    return ag.StreamFacts(None if facts.run_commands is None or prior.run_commands is None
+                          else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents)
+
+
+def _parse_turn(stdout: bytes, truncated: bool) -> ag.StreamFacts | None:
+    """An ag turn's stream facts, or None when the parse fails: that turn's delegation memory is then unknown (#1209),
+    and its check parses again and reports the failure. Never raises."""
+    try:
+        return ag.stream_facts(stdout, truncated=truncated)
+    except Exception:  # evidence must never fail the ask
+        return None
+
+
+def _turn_memory(facts: ag.StreamFacts | None, prior: ag.StreamFacts | None, continued: bool,
+                 check: object) -> dict[str, Any]:
+    """An ag stream turn's `ag_delegations` (#1209). A denial continuation's value covers both streams. When a stream
+    of the turn was not parsed, the value names `earlier_turns_unknown`, so later turns withhold a read-only reply."""
+    if facts is None or (continued and prior is None):
+        return ag_bypass.turn_memory((ag_bypass.EARLIER_UNKNOWN,), stream_read=False, check=check)
+    both = _both_turns(facts, prior)
+    return ag_bypass.turn_memory(both.subagents, stream_read=both.run_commands is not None, check=check)
 
 
 def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str | None,
                         baseline: ag_bypass.Baseline | None, san: Sanitizer, *, truncated: bool = False,
-                        prior: ag.StreamFacts | None = None, facts: ag.StreamFacts | None = None) -> dict[str, Any]:
+                        prior: ag.StreamFacts | None = None, facts: ag.StreamFacts | None = None,
+                        earlier: ag_bypass.EarlierTurns = ag_bypass.EarlierTurns()) -> dict[str, Any]:
     """`ag_bypass_check` and, when agy recorded a BypassSandbox run, `ag_sandbox_bypass` (#1147). Never raises.
     A truncated capture gives no run_command count, so its check is unverified; a turn that ran a subagent is
     unverified with `subagents` (#1206). `prior` is the first turn's stream of a denial continuation: the check then
-    covers both turns. `facts` is this turn's stream, already parsed (then `stdout` is not read again)."""
+    covers both turns. `facts` is this turn's stream, already parsed (then `stdout` is not read again). `earlier` is
+    what the conversation's earlier asks recorded about delegation (#1209)."""
     try:
-        facts = ag.stream_facts(stdout, truncated=truncated) if facts is None else facts
-        if prior is not None:
-            facts = ag.StreamFacts(None if facts.run_commands is None or prior.run_commands is None
-                                   else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents)
+        facts = _both_turns(ag.stream_facts(stdout, truncated=truncated) if facts is None else facts, prior)
         check = ag_bypass.check(conversation_id or "", version, stream_run_commands=facts.run_commands,
-                                stream_subagents=facts.subagents, baseline=baseline)
+                                stream_subagents=facts.subagents, baseline=baseline, earlier=earlier)
         bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
                     for item in check.get("bypassed", [])]
-    except Exception:  # evidence must never fail the ask
-        check, bypassed = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
-                           "agy_version": version}, []
+    except Exception:  # evidence must never fail the ask; a delegation already known still counts
+        check: dict[str, Any] = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
+                                 "agy_version": version}
+        bypassed = []
+        known = set(earlier.signals).union(*(item.subagents for item in (facts, prior) if isinstance(item, ag.StreamFacts)),
+                                           baseline.delegations if baseline is not None else ())
+        if names := sorted(name for name in known if name in ag_bypass.SUBAGENT_SIGNALS):
+            check["subagents"] = names
     evidence: dict[str, Any] = {"ag_bypass_check": dict(check, bypassed=bypassed) if bypassed else check}
     if bypassed:
         evidence["ag_sandbox_bypass"] = list(dict.fromkeys(item["command"] or "command text unavailable"
@@ -152,6 +184,8 @@ class CliRuntimeTarget:
             if suffix in ("low", "medium", "high") and suffix != effort:
                 raise ValueError("ag effort conflicts with the effort-qualified model")
         self._resume_sessions: dict[str, str] = {}  # Bridge-provided bindings only, never inferred from output
+        # #1209: the Bridge-provided memory fields of a resumed session's earlier terminal turns; None when unread.
+        self._session_memory: dict[str, list[dict[str, Any]] | None] = {}
         self.runtime_kind = kind
         self._workspace = str(workspace)
         self._chain_workspace: str | None = None
@@ -441,7 +475,25 @@ class CliRuntimeTarget:
             if external_session_id in self._active:
                 return "rejected"
             self._resume_sessions[external_session_id] = vendor_session_id
+            self._session_memory.pop(external_session_id, None)  # a binding never inherits an older session's memory
         return "ok"
+
+    @property
+    def session_memory_keys(self) -> tuple[str, ...]:
+        """The terminal result fields the Bridge hands back on a native resume (`remember_session`)."""
+        return tuple(self._spec.session_memory_keys)
+
+    def remember_session(self, external_session_id: str, prior_turns: list[dict[str, Any]] | None) -> None:
+        """The `session_memory_keys` fields of each earlier terminal turn of the resumed session, oldest first, or
+        None when the Bridge could not read them all. A resumed turn without this call counts as unread (#1209)."""
+        with self._active_lock:
+            self._session_memory[external_session_id] = (None if prior_turns is None
+                                                         else [dict(turn) for turn in prior_turns])
+
+    def _earlier_turns(self, external_session_id: str) -> ag_bypass.EarlierTurns:
+        """What a resumed session's earlier asks recorded about delegation; unknown without the Bridge's memory."""
+        with self._active_lock:
+            return ag_bypass.earlier_turns(self._session_memory.get(external_session_id))
 
     def terminate(self, external_session_id: str) -> None:
         with self._active_lock:
@@ -594,10 +646,13 @@ class CliRuntimeTarget:
         bypass_check = is_ag and stream and bool(self._launch_options & ag_bypass.SANDBOX_OPTIONS)
         agy_version = decision.version if decision is not None else None
         bypass_baseline: ag_bypass.Baseline | None = ag_bypass.Baseline()
+        earlier = ag_bypass.EarlierTurns()
         if continuation is not None:
             bypass_baseline = continuation.bypass_baseline  # both turns are checked against the ask's start
+            earlier = continuation.earlier
         elif bypass_check and requested_vendor_session is not None:
             bypass_baseline = ag_bypass.baseline(requested_vendor_session, agy_version)
+            earlier = self._earlier_turns(external_session_id)  # #1209: also a delegation seen only in a stream
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
@@ -1094,19 +1149,22 @@ class CliRuntimeTarget:
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
-        turn_facts = (ag.stream_facts(res.stdout, truncated=bool(res.stdout_truncated or parser.truncated))
-                      if bypass_check else None)  # parsed once, reused by a denial continuation
+        # Parsed once, reused by a denial continuation. Every ag stream turn is parsed, --sandbox or not (#1209).
+        turn_facts = _parse_turn(res.stdout, bool(res.stdout_truncated or parser.truncated)) if is_ag and stream else None
+        prior_facts = continuation.bypass_facts if continuation is not None else None
         if bypass_check:
             payload.update(_ag_bypass_evidence(res.stdout, vendor_session_id, agy_version, bypass_baseline, san,
-                                               facts=turn_facts,
-                                               prior=continuation.bypass_facts if continuation is not None else None))
+                                               facts=turn_facts, prior=prior_facts, earlier=earlier))
+        if is_ag and stream:  # #1209: the Bridge hands this back to the conversation's later asks
+            payload[ag_bypass.MEMORY_FIELD] = _turn_memory(turn_facts, prior_facts, continuation is not None,
+                                                           payload.get("ag_bypass_check"))
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
                 and workspace_clean
                 and (self.workspace_activity is None or res.tree_exited)
                 and payload.get("empty_response") and payload.get("denied_actions")):
             follow_up = _AgContinuation(ag.denial_follow_up(payload), vendor_session_id,
                                         decision, settings_path, proc.deadline, scratch, bypass_baseline,
-                                        turn_facts)
+                                        turn_facts, earlier)
             try:
                 with closing(self._deliver_turn(external_session_id, record, [], publish_launch, ask_resources,
                                                 is_ag=True, is_cc=False, continuation=follow_up)) as events:

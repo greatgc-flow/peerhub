@@ -843,6 +843,8 @@ class AgSpec(common.ProviderSpec):
     # #1209: agy fixes a conversation's tools when it starts, so a read-only conversation begun before the per-ask
     # agent keeps the delegating tools; this binding starts a fresh one.
     read_only_binding_revision = "agent:1"
+    # #1209: each earlier ask's delegation signals, so a delegation seen only in a stream keeps later checks unverified.
+    session_memory_keys = ag_bypass.MEMORY_KEYS
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:

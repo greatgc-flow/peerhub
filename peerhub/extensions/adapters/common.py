@@ -352,6 +352,9 @@ class ProviderSpec:
     # Part of a read-only session binding: a new value keeps native sessions begun under an older read-only launch
     # contract from being resumed.
     read_only_binding_revision: str | None = None
+    # Terminal result fields the Bridge hands back to a resumed native session, from each earlier terminal turn of it
+    # (`CliRuntimeTarget.remember_session`, #1209).
+    session_memory_keys: tuple[str, ...] = ()
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:

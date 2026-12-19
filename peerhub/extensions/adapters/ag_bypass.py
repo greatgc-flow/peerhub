@@ -14,8 +14,8 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Iterable, Mapping
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -48,8 +48,16 @@ _SUBAGENT = "subagent commands not read"
 DELEGATING_TOOLS = frozenset({"invoke_subagent", "browser_subagent", "manage_subagents", "run_workflow", "send_message",
                               "swarm"})
 _DELEGATING_NAMES = frozenset(name.encode() for name in DELEGATING_TOOLS)
-# The names a check may report in `subagents`: a delegating tool, or `subagent` for a stream step of that type.
-SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent"}
+# #1209: a delegation an earlier ask saw only in its stream is not in the conversation database, so each ag turn's
+# terminal result keeps its own signals in `ag_delegations` and the Bridge hands a resumed turn those fields of every
+# earlier terminal turn of the session (`MEMORY_KEYS`; `ag_bypass_check` covers turns recorded before the field).
+# `earlier_turns_unknown` stands for an earlier turn whose signals were not handed over or not recorded.
+MEMORY_FIELD = "ag_delegations"
+MEMORY_KEYS = (MEMORY_FIELD, "ag_bypass_check")
+EARLIER_UNKNOWN = "earlier_turns_unknown"
+# The names a check may report in `subagents`: a delegating tool, `subagent` for a stream step of that type, or
+# `earlier_turns_unknown`.
+SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent", EARLIER_UNKNOWN}
 _BOUNDS = "conversation database exceeds the read bounds"
 
 
@@ -218,6 +226,68 @@ class Baseline(NamedTuple):
     complete: bool = True
 
 
+class EarlierTurns(NamedTuple):
+    """What the earlier asks of a resumed conversation recorded about delegation (#1209). `complete` is False when an
+    earlier turn's stream was not read in full; that turn's signals then come only from the lines that parsed."""
+    signals: frozenset[str] = frozenset()
+    complete: bool = True
+
+
+UNKNOWN_EARLIER = EarlierTurns(frozenset({EARLIER_UNKNOWN}), False)
+_LEGACY_STATUSES = frozenset({"verified", "unverified"})
+
+
+def turn_memory(stream_signals: Iterable[str], *, stream_read: bool, check: object = None) -> dict[str, Any]:
+    """This turn's `ag_delegations` value: the delegation signals of its stream and of its check, if one ran."""
+    signals = {name for name in stream_signals if name in SUBAGENT_SIGNALS}
+    names = cast(Mapping[str, object], check).get("subagents") if isinstance(check, Mapping) else None
+    if isinstance(names, list):
+        signals.update(name for name in cast(list[object], names) if isinstance(name, str) and name in SUBAGENT_SIGNALS)
+    return {"signals": sorted(signals), "complete": stream_read}
+
+
+def _signals(names: object) -> frozenset[str] | None:
+    if not isinstance(names, list) or not all(isinstance(name, str) and name in SUBAGENT_SIGNALS
+                                              for name in cast(list[object], names)):
+        return None
+    return frozenset(cast(list[str], names))
+
+
+def earlier_turns(prior: object) -> EarlierTurns:
+    """Combine the memory fields of a resumed conversation's earlier terminal turns, oldest first (#1209).
+
+    Fails closed: None (the Bridge handed over nothing or could not read it), a turn that is not an object, a turn
+    without a readable `ag_delegations` value, or one recorded before it without a readable `ag_bypass_check` gives
+    `earlier_turns_unknown`, so the check reports a subagent. Never raises."""
+    if not isinstance(prior, list | tuple):
+        return UNKNOWN_EARLIER
+    signals: set[str] = set()
+    complete = True
+    for turn in cast(Iterable[object], prior):
+        if not isinstance(turn, Mapping):
+            return UNKNOWN_EARLIER
+        turn = cast(Mapping[str, object], turn)
+        entry, legacy = turn.get(MEMORY_FIELD), turn.get("ag_bypass_check")
+        if entry is not None:
+            fields: Mapping[str, object] = cast(Mapping[str, object], entry) if isinstance(entry, Mapping) else {}
+            names, read = _signals(fields.get("signals")), fields.get("complete")
+            if names is None or type(read) is not bool:
+                return UNKNOWN_EARLIER
+        elif isinstance(legacy, Mapping):  # recorded before `ag_delegations`: its check holds the stream's signals
+            legacy = cast(Mapping[str, object], legacy)
+            status, reason = legacy.get("status"), legacy.get("reason")
+            names = _signals(legacy.get("subagents", []))
+            if (names is None or status not in _LEGACY_STATUSES
+                    or (status == "unverified" and (not isinstance(reason, str) or reason.startswith("check failed")))):
+                return UNKNOWN_EARLIER
+            read = status == "verified"
+        else:
+            return UNKNOWN_EARLIER
+        signals.update(names)
+        complete = complete and bool(read)
+    return EarlierTurns(frozenset(signals), complete)
+
+
 class _Record(NamedTuple):
     calls: set[str]  # run_command call ids
     bypasses: list[_Bypass]
@@ -320,7 +390,8 @@ def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None
 
 
 def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int | None, home: Path | None = None,
-          baseline: Baseline | None = Baseline(), stream_subagents: Iterable[str] = ()) -> dict[str, Any]:
+          baseline: Baseline | None = Baseline(), stream_subagents: Iterable[str] = (),
+          earlier: EarlierTurns = EarlierTurns()) -> dict[str, Any]:
     """Report the run_command calls agy ran with `BypassSandbox: true` in this conversation.
 
     `stream_run_commands` is the stream's distinct run_command step count (None: the stream could not be read).
@@ -328,6 +399,8 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
     recorded before this turn (a resumed conversation): its run_command calls do not count for this turn, its
     settled bypass records are not reported again when row, call id, command and status match exactly, and its
     delegations always count. None means the baseline could not be read, and every record then counts for this turn.
+    `earlier` holds what the conversation's earlier asks recorded about delegation (#1209): its signals always count,
+    so a delegation an earlier ask saw only in its stream still reports `subagents`.
 
     `verified` only when the stream and the database were both read in full, their run_command counts match and the
     conversation shows no delegation. A delegation in the stream, in the baseline or anywhere in the database,
@@ -339,8 +412,11 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
         subagents = {name for name in stream_subagents if name in SUBAGENT_SIGNALS}
         if baseline is not None:
             subagents.update(baseline.delegations)  # seen before the turn: kept whatever the later scan shows
+        subagents.update(name for name in earlier.signals if name in SUBAGENT_SIGNALS)
         if stream_run_commands is None:
             reasons.append("stream unreadable")
+        if not earlier.complete:
+            reasons.append("earlier turn not fully read")
         if baseline is None:
             reasons.append("conversation baseline unreadable")
             baseline = Baseline()
@@ -373,8 +449,15 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
         if bypassed:
             result["bypassed"] = bypassed
         return result
-    except Exception:  # detection must never fail the ask
-        return _unverified("check failed", agy_version)
+    except Exception:  # detection must never fail the ask; a delegation already known still counts
+        failed = _unverified("check failed", agy_version)
+        with suppress(Exception):
+            known: set[object] = {*earlier.signals, *(baseline.delegations if baseline is not None else ())}
+            if isinstance(stream_subagents, set | frozenset | list | tuple):
+                known.update(cast(Iterable[object], stream_subagents))
+            if names := sorted(name for name in known if isinstance(name, str) and name in SUBAGENT_SIGNALS):
+                failed["subagents"] = names
+        return failed
 
 
 def merge(first: dict[str, Any] | None, second: dict[str, Any] | None) -> dict[str, Any] | None:

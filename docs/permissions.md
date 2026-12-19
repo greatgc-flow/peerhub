@@ -379,6 +379,19 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
   not read. An earlier turn's subagent may still be running, so once a conversation has delegated, every later turn
   of it is `unverified` too, and a read-only ask resuming it withholds its reply.
+- **Delegation memory ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The measured agy versions
+  also record a delegating call in the parent database, but PeerHub does not rely on that for earlier asks. Every ag stream ask,
+  with or without `--sandbox`, stores its delegation signals (stream and check) and whether its stream was read in
+  full in its terminal result (`ag_delegations`). Stored results are write-once. When an ask resumes an agy
+  conversation, the Bridge reads that field from every earlier terminal turn of the session and hands it to the
+  check. The remembered signals count like this turn's own, so a delegation an earlier ask saw only in its stream keeps
+  every later turn `unverified` and a later read-only reply withheld. A turn that never reached a terminal reply taints
+  the session, so it is never resumed. The memory fails closed: a turn whose stream could not be parsed, or a missing or unreadable record (a turn stored before
+  the field without an `ag_bypass_check`, a result that is not a JSON object, more than 4096 turns, or a read error)
+  reports the signal `earlier_turns_unknown` in `subagents`, so a read-only reply is withheld. A turn stored before the
+  field with an `ag_bypass_check` gives that check's `subagents`. An earlier stream that was not read in full adds the
+  unverified reason `earlier turn not fully read`; like this turn's own unreadable stream, it withholds nothing by
+  itself.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
 - **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32, 1.6.0 and 1.6.1
