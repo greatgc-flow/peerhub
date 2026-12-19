@@ -1,4 +1,5 @@
-"""agy self-update facts for diag (#1201). Display only: these helpers read the file system and launch no process.
+"""agy self-update facts (#1201). The diag helpers only read the file system and launch no process; `hold_update_check`
+is the one writer: it sets the mtime of agy's own update-check stamp before a launch.
 
 agy 1.5.32 spawns its background updater on `-p` launches even with `AGY_CLI_DISABLE_AUTO_UPDATE=1` set (measured
 2026-12-18 on a scratch copy with an isolated USERPROFILE). The updater downloads the new release to a `.new` file
@@ -28,15 +29,18 @@ def hold_update_check(env: Mapping[str, str]) -> bool:
     Measured 2026-12-19 on a scratch copy of agy 1.6.1 with an isolated USERPROFILE: a `-p /usage` launch with no stamp
     logged `auto_updater.go:372 Spawned background update process` although AGY_CLI_DISABLE_AUTO_UPDATE=1 was set; the
     same launch with a fresh stamp logged `auto_updater.go:319 ... skipping update (fast path)` and spawned nothing.
-    Only an existing agy profile folder is touched (none is created), and only the stamp's modification time changes.
+    Only an existing agy profile folder is used (none is created); the stamp is created empty when absent and otherwise only
+    its modification time changes. A symlinked stamp is left alone.
     Returns whether the stamp was refreshed; a missing folder or an OS error leaves the launch unchanged."""
-    lowered = {name.casefold(): value for name, value in env.items()}
-    home = lowered.get("userprofile" if os.name == "nt" else "home")
-    if not home or not os.path.isabs(home):
+    if os.name == "nt":
+        home = {name.casefold(): value for name, value in env.items()}.get("userprofile")
+    else:
+        home = env.get("HOME")  # POSIX names are case-sensitive, and agy reads HOME only
+    if not home or not Path(home).is_absolute():
         return False
     stamp = Path(home) / CHECK_STAMP
     try:
-        if not stamp.parent.is_dir():
+        if not stamp.parent.is_dir() or stamp.is_symlink() or stamp.is_dir():
             return False
         stamp.touch()
     except OSError:
