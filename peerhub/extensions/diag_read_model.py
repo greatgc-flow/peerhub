@@ -688,6 +688,7 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 def plan_pools(report: DiagnosticReport, *,
                 profiles_by_pool: Mapping[str, list[str]] | None = None,
                 current_only: bool = False) -> list[_PlanPool]:
+    from peerhub.extensions.diag import REFRESH_OMITTED_KEY
     from peerhub.extensions.diag_quota import last_quota_reading
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
@@ -731,6 +732,8 @@ def plan_pools(report: DiagnosticReport, *,
                            last_observation=last_quota_reading(r.item, payload, report.read_at))
         if probe_reason := r.item.get("probe_reason"):
             row["probe_reason"] = probe_reason
+        if (omitted := r.item.get(REFRESH_OMITTED_KEY)) is not None:
+            row[REFRESH_OMITTED_KEY] = omitted  # #1201: the newest refresh left this pool out; do not suggest another
         step = facts["remaining_step"]
         if step is not None:
             row["remaining_step"] = step

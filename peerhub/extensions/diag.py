@@ -80,6 +80,37 @@ def _key_order(key: _ObsKey) -> tuple[str, str, str, str]:
     return key[0], key[1], key[2] or "", key[3] or ""
 
 
+REFRESH_OMITTED_KEY = "last_refresh_omitted_s"
+
+
+def mark_refresh_omissions(items: list[dict[str, Any]]) -> None:
+    """#1201: when a subject's newest quota capture is fresh but partial, tag each of that account's pools the capture
+    left out with the capture's age (REFRESH_OMITTED_KEY). Another refresh would most likely omit them again, so
+    refresh hints skip them while the capture stays fresh; a failed, complete or aged capture tags nothing."""
+    newest: dict[tuple[object, object], dict[str, Any]] = {}
+    for item in items:
+        payload = item.get("payload")
+        if item.get("kind") != "quota" or not isinstance(payload, dict):
+            continue
+        key = item.get("subject_ref"), cast(dict[str, Any], payload).get("account_scope")
+        if key not in newest or item["capture_seq"] > newest[key]["capture_seq"]:
+            newest[key] = item
+    for key, latest in newest.items():
+        newest_id = latest["payload"].get("quota_capture_id")
+        # An unscoped capture (statusline fallback, legacy rows) proves nothing about the account's own probe.
+        if (key[1] is None or latest.get("source") == "agy_statusline" or not newest_id
+                or latest["payload"].get("capture_complete") is not False
+                or latest.get("stored_state") != "MEASURED" or latest.get("state") != "MEASURED"):
+            continue
+        for item in items:
+            raw = item.get("payload")
+            payload = cast(dict[str, Any], raw) if isinstance(raw, dict) else None
+            if (payload is not None and item.get("kind") == "quota" and item.get("resource_pool_ref")
+                    and (item.get("subject_ref"), payload.get("account_scope")) == key
+                    and payload.get("quota_capture_id") != newest_id and item["capture_seq"] < latest["capture_seq"]):
+                item[REFRESH_OMITTED_KEY] = latest["age_seconds"]
+
+
 def _default_factory(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -383,6 +414,7 @@ class ReadonlyDiag:
                         items[-1]["projection_samples"] = quota_projection_sample_count(conn, v.capture_seq)
                 elif o.kind == "account" and (quota := latest_quota.get(o.subject_ref)) is not None:
                     items[-1]["plan_changed"] = changed_account_plan(o, quota.observation) is not None
+        mark_refresh_omissions(items)
         data: dict[str, Any] = {"items": items}
         if priors:
             data["conclusive_priors"] = priors

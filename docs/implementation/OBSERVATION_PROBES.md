@@ -18,6 +18,10 @@ From the wrong directory, agy can dispatch a model turn instead of recognising t
 
 See [monitor watch behavior](../monitor.md#watch-and-refresh) for the response to a token-consumption event.
 
+## agy windows without a running window
+
+In the `/usage` JSON, a bucket with no running window reads as a full window that starts at the capture: agy reports `reset_time` 1970-01-01 for an unused pool, and agy 1.6.1 omits `reset_time` (or sends null) with `remaining_fraction: 1` once a used window has lapsed (#1201). The statusline fallback keeps requiring a reset. Any other bucket without a usable reset, including a lapsed-looking one whose fraction is not exactly 1, gives no reading and leaves the capture incomplete, so no pool is inferred ABSENT.
+
 ## Codex reset credits (kind `reset_credit`)
 
 Subject `cx`, resource pool `credit:cx:reset` (kind ACCOUNT), written from the same app-server response as the rate limits.
