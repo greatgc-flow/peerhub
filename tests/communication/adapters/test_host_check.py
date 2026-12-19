@@ -570,8 +570,8 @@ def test_an_ask_runs_its_host_check_after_the_turn(owner, lane: Path, monkeypatc
     assert refused["status"] == "failed_not_started" and refused["error"]["reason"] == "lock_unavailable", refused
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only: the refusal on other platforms")
-def test_other_platforms_refuse_before_launch(tmp_path: Path) -> None:
+def test_other_platforms_refuse_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")  # the first gate reads only the platform name
     with pytest.raises(hc.HostCheckRefusal) as caught:
         hc.plan("x", [], workspace=tmp_path, writable=True, kind="cx", expect_paths=["*"])
     assert caught.value.reason == "unsupported_platform"
