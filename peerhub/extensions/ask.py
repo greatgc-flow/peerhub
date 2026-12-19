@@ -1645,7 +1645,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     leases = ExitStack()
     cx_lease: str | None = None
     try:
-        if writable and kind == "cx" and isinstance(target, adapters.CliRuntimeTarget):
+        host_spec = adapters.SPECS.get(kind) if kind is not None else None
+        if writable and host_spec is not None and host_spec.supports_host_check and isinstance(target, adapters.CliRuntimeTarget):
             from peerhub.extensions.adapters import host_check as host_checks
             # T6 (#1213): every writable cx ask is visible to a host check, and waits while one runs.
             try:

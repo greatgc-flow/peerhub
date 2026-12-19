@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator, Mapping, Sequence
+from typing import Any, BinaryIO, Generator, Mapping, Sequence, cast
 
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters import host_check_tree as tree
@@ -114,7 +114,7 @@ class HostCheckPlan:
     argv: tuple[str, ...]
     program_fingerprint: str
     writable_roots: tuple[Path, ...]
-    slot_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    slot_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
     expect_paths: tuple[str, ...] = ()
 
 
@@ -210,23 +210,29 @@ def _program(value: str, where: str) -> str:
 def _parse_check(raw: object, where: str) -> CheckEntry:
     if not isinstance(raw, dict):
         raise _invalid(f"{where} must be a table")
-    table: dict[str, Any] = raw
+    table = cast(dict[str, object], raw)
     _keys(table, {"id", "argv", "slots", "env", "timeout_seconds", "appdata_in_scratch"}, where)
     check_id = table.get("id")
     if not isinstance(check_id, str) or not _ID.fullmatch(check_id):
         raise _invalid(f"{where}: id must match {_ID.pattern}")
     where = f"check {check_id!r}"
-    slots = table.get("slots", {})
-    if not isinstance(slots, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in slots.items()):
+    slots_raw = table.get("slots", {})
+    if not isinstance(slots_raw, dict):
         raise _invalid(f"{where}: slots must map names to types")
+    slots: dict[str, str] = {}
+    for key, value in cast(dict[object, object], slots_raw).items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise _invalid(f"{where}: slots must map names to types")
+        slots[key] = value
     for name, kind in slots.items():
         if not _SLOT.fullmatch(name) or name == "workspace":
             raise _invalid(f"{where}: slot name {name!r} is not allowed")
         if kind not in SLOT_TYPES:
             raise _invalid(f"{where}: slot type {kind!r} is unknown (known: {', '.join(sorted(SLOT_TYPES))})")
-    argv = table.get("argv")
-    if (not isinstance(argv, list) or not argv or len(argv) > 64
-            or not all(isinstance(a, str) and a and not set(a) & {"\0", "\r", "\n"} for a in argv)):
+    argv_raw = table.get("argv")
+    items = cast(list[object], argv_raw) if isinstance(argv_raw, list) else []
+    argv = [item for item in items if isinstance(item, str) and item and not set(item) & {"\0", "\r", "\n"}]
+    if not argv or len(argv) != len(items) or len(argv) > 64:
         raise _invalid(f"{where}: argv must be 1 to 64 non-empty strings")
     _program(argv[0], where)
     used: list[str] = []
@@ -249,8 +255,10 @@ def _parse_check(raw: object, where: str) -> CheckEntry:
     if any(token.lower() in ("pytest", "py.test") or "pytest" in Path(token).name.lower() for token in argv) and not {
             "--confcutdir={workspace}", "--rootdir={workspace}"} <= set(argv[1:]):
         raise _invalid(f"{where}: a pytest entry must pass --confcutdir={{workspace}} and --rootdir={{workspace}}")
-    env = table.get("env", [])
-    if not isinstance(env, list) or not all(isinstance(name, str) for name in env):
+    env_raw = table.get("env", [])
+    names = cast(list[object], env_raw) if isinstance(env_raw, list) else None
+    env = [name for name in names or [] if isinstance(name, str)]
+    if names is None or len(env) != len(names):
         raise _invalid(f"{where}: env must be a list of names")
     for name in env:
         if (not _ENV_NAME.fullmatch(name) or name.upper() in _RESERVED_ENV or _SECRET_ENV.fullmatch(name)
@@ -280,10 +288,10 @@ def parse_allowlist(data: bytes) -> tuple[RepoEntry, ...]:
     repos: list[RepoEntry] = []
     seen: set[str] = set()
     roots: set[str] = set()
-    for index, raw in enumerate(repos_raw):
+    for index, raw in enumerate(cast(list[object], repos_raw)):
         if not isinstance(raw, dict):
             raise _invalid(f"repo {index + 1} must be a table")
-        table: dict[str, Any] = raw
+        table = cast(dict[str, object], raw)
         _keys(table, {"root", "check"}, f"repo {index + 1}")
         root = table.get("root")
         if not isinstance(root, str) or not re.match(r"[A-Za-z]:\\", root) or ".." in Path(root).parts:
@@ -295,7 +303,7 @@ def parse_allowlist(data: bytes) -> tuple[RepoEntry, ...]:
         if not isinstance(checks_raw, list):
             raise _invalid(f"repo {index + 1}: check must be an array of tables ([[repo.check]])")
         checks: dict[str, CheckEntry] = {}
-        for position, item in enumerate(checks_raw):
+        for position, item in enumerate(cast(list[object], checks_raw)):
             entry = _parse_check(item, f"repo {index + 1} check {position + 1}")
             if entry.id in seen:
                 raise _invalid(f"check id {entry.id!r} is listed twice")
@@ -424,10 +432,11 @@ def check_approved(allowlist: Allowlist, entry: CheckEntry, writable_roots: Sequ
         record = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise HostCheckRefusal("allowlist_changed", f"{target} is not a readable approval record") from None
-    if not isinstance(record, dict) or record.get("allowlist_sha256") != allowlist.digest:
+    fields = cast(dict[str, object], record) if isinstance(record, dict) else {}
+    if fields.get("allowlist_sha256") != allowlist.digest:
         raise HostCheckRefusal("allowlist_changed", "the allowlist changed after its approval; run `peerhub host-check approve`")
-    programs = record.get("programs")
-    approved = programs.get(os.path.normcase(entry.argv[0])) if isinstance(programs, dict) else None
+    programs = fields.get("programs")
+    approved = cast(dict[str, object], programs).get(os.path.normcase(entry.argv[0])) if isinstance(programs, dict) else None
     current = program_fingerprint(Path(entry.argv[0]))
     if approved != current:
         raise HostCheckRefusal("allowlist_changed", f"{entry.argv[0]} or its site-packages changed after the approval; "
@@ -522,7 +531,9 @@ def plan(check_id: str, slot_args: Sequence[str], *, workspace: str | Path, writ
          expect_paths: Sequence[str], add_dirs: Sequence[str | Path] = (), deadline: float | None = None) -> HostCheckPlan:
     """Resolve `--host-check` before the peer starts: refuse anything the owner did not approve (D4-D9)."""
     require_windows()
-    if kind != "cx":
+    from peerhub.extensions.adapters.registry import SPECS
+    spec = SPECS.get(kind) if kind else None
+    if spec is None or not spec.supports_host_check:
         raise HostCheckRefusal("not_cx", "--host-check applies to cx asks only")
     if not writable:
         raise HostCheckRefusal("not_writable", "--host-check needs --writable")
@@ -603,7 +614,7 @@ def _lock_folder() -> Path:
 
 
 @contextmanager
-def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Iterator[str | None]:
+def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Generator[str | None]:
     """Register a live writable cx ask (T6). Waits while a host check holds the gate; yields the lease name (None off
     Windows). A held lease file marks a live ask; its lock ends with the process."""
     if sys.platform != "win32":
@@ -636,7 +647,7 @@ def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Iterator[str 
 
 
 @contextmanager
-def host_check_gate(own_lease: str | None) -> Iterator[str | None]:
+def host_check_gate(own_lease: str | None) -> Generator[str | None]:
     """Hold the writable cx gate for one check. Yields None when held and no other writable cx ask is live, else the
     skip reason (`host_check_busy`, `cx_ask_live`). New writable cx asks wait until the gate is released."""
     folder = _lock_folder()
@@ -740,7 +751,7 @@ def _scheduled_tasks(deadline: float) -> set[str] | None:
         return None
     if result.returncode != 0 or result.timed_out or result.output_truncated:
         return None
-    names = set()
+    names: set[str] = set()
     for line in result.stdout.decode("utf-8", "replace").splitlines():
         if line.startswith('"'):
             names.add(line[1:].split('"', 1)[0])
@@ -887,8 +898,9 @@ def run(plan: HostCheckPlan, *, peer_delivered: bool, peer_tree_exited: bool | N
 
 def feedback(evidence: Mapping[str, Any]) -> str:
     """The sanitized result a retry resumes the cx session with (T11): bounded, fenced as data."""
-    attempts = evidence.get("attempts") or [{}]
-    last = attempts[-1] if isinstance(attempts, list) and attempts else {}
+    attempts = evidence.get("attempts")
+    items = cast(list[object], attempts) if isinstance(attempts, list) else []
+    last = cast(dict[str, object], items[-1]) if items and isinstance(items[-1], dict) else {}
     tail = "\n".join(str(last.get(name, "")) for name in ("stdout_tail", "stderr_tail") if last.get(name))
     tail = tail.encode("utf-8", "replace")[-FEEDBACK_BYTES:].decode("utf-8", "ignore").replace("```", "'''")
     return (f"The host check `{evidence.get('id')}` ran on the host after your turn and ended `{evidence.get('status')}`"

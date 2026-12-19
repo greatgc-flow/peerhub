@@ -151,6 +151,14 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         parser.error("ask --host-check needs --writable and --expect-paths")
 
 
+def _record(value: object) -> dict[str, Any] | None:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _records(value: object) -> list[Any]:
+    return list(cast(list[Any], value)) if isinstance(value, list) else []
+
+
 def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Callable[..., dict[str, Any]],
                       notice: Callable[[str], None]) -> dict[str, Any]:
     """#1213 T11: resume the same cx stream with a failed check's sanitized output, up to --host-check-retries times.
@@ -158,19 +166,19 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     HEAD. The last ask's result is returned with every attempt and the retried request IDs."""
     from peerhub.extensions.adapters import host_check as host_checks
 
-    first = result.get("host_check")
-    if not isinstance(first, dict):
+    first = _record(result.get("host_check"))
+    if first is None:
         return result
-    base, attempts = first.get("base"), list(first.get("attempts") or [])
-    policy = result.get("timeout_policy")
-    total = policy.get("total_seconds") if isinstance(policy, dict) else None
-    started = getattr(args, "ask_started_at", time.monotonic())
+    base, attempts = first.get("base"), _records(first.get("attempts"))
+    policy = _record(result.get("timeout_policy"))
+    total: object = policy.get("total_seconds") if policy is not None else None
+    started = float(getattr(args, "ask_started_at", time.monotonic()))
     retried: list[dict[str, Any]] = []
     stop: str | None = None
     current = result
-    for _ in range(args.host_check_retries):
-        check = current.get("host_check")
-        if not isinstance(check, dict) or check.get("status") != "fail" or current.get("status") != "delivered":
+    for _ in range(int(args.host_check_retries)):
+        check = _record(current.get("host_check"))
+        if check is None or check.get("status") != "fail" or current.get("status") != "delivered":
             break
         remaining = (total - (time.monotonic() - started)) if isinstance(total, (int, float)) else None
         if remaining is None or remaining < 30:
@@ -182,15 +190,16 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
                              _host_check_base=base)
         except Exception as exc:  # the first result stays authoritative
             from peerhub.extensions.quota_refusal import QuotaBlockedError
-            stop = "quota" if isinstance(exc, QuotaBlockedError) else getattr(exc, "reason", None) or type(exc).__name__
+            reason: object = getattr(exc, "reason", None)
+            stop = "quota" if isinstance(exc, QuotaBlockedError) else str(reason) if reason else type(exc).__name__
             break
         retried.append({"request_id": current.get("request_id"), "status": check.get("status")})
         current = following
-        followed = current.get("host_check")
-        if isinstance(followed, dict):
-            attempts += list(followed.get("attempts") or [])
+        followed = _record(current.get("host_check"))
+        if followed is not None:
+            attempts += _records(followed.get("attempts"))
     final = dict(current)
-    check = dict(final.get("host_check") or first)
+    check = dict(_record(final.get("host_check")) or first)
     check["attempts"] = attempts
     if retried:
         check["retried_requests"] = retried
@@ -495,7 +504,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         status = failure if failure == "response_output_failed" else result.get("status") or "error"
         if (rules := result.get("cc_local_settings")) is not None:
             detail += f" cc_local_settings={value(rules)}"
-        if isinstance(check := result.get("host_check"), dict):
+        if (check := _record(result.get("host_check"))) is not None:
             detail += f" host_check={value(check.get('status'))}"
             if check.get("reason"):
                 detail += f" host_check_reason={value(check.get('reason'))}"
@@ -815,15 +824,17 @@ def run_ask(args: argparse.Namespace) -> int:
                          checkpoint=True),
                      dry_run=bool(args.dry_run), orphan_receipts=True, **worker_options)
         if getattr(args, "host_check_retries", 0) and not args.dry_run:
-            result = _retry_host_check(args, result, lambda prompt, **options: _direct_ask(ask)(
-                args.db, args.peer, prompt, author=args.author, workspace=args.workspace, model=args.model,
-                effort=args.effort, profile=args.profile, silence_timeout_s=args.silence_timeout_seconds,
-                writable=args.writable, add_dirs=args.add_dir, task_class=args.task_class, usage_phase=args.usage_phase,
-                expect_paths=args.expect_paths, max_bytes=args.max_output_bytes,
-                on_output=show_output if text_output else None,
-                launch_gate=lambda acquire: _wait_for_ask_resources(acquire, notice=notice),
-                before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices, orphan_receipts=True,
-                host_check=args.host_check, host_check_args=args.host_check_arg, **options), notice)
+            def retry_ask(prompt: str, **options: Any) -> dict[str, Any]:
+                return _direct_ask(ask)(
+                    args.db, args.peer, prompt, author=args.author, workspace=args.workspace, model=args.model,
+                    effort=args.effort, profile=args.profile, silence_timeout_s=args.silence_timeout_seconds,
+                    writable=args.writable, add_dirs=args.add_dir, task_class=args.task_class,
+                    usage_phase=args.usage_phase, expect_paths=args.expect_paths, max_bytes=args.max_output_bytes,
+                    on_output=show_output if text_output else None,
+                    launch_gate=lambda acquire: _wait_for_ask_resources(acquire, notice=notice),
+                    before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices, orphan_receipts=True,
+                    host_check=args.host_check, host_check_args=args.host_check_arg, **options)
+            result = _retry_host_check(args, result, retry_ask, notice)
     except (DispatchConfigError, DispatchExcluded) as exc:
         if compact or summary:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
@@ -1040,10 +1051,10 @@ def run_ask(args: argparse.Namespace) -> int:
     if not (args.json or args.final_only or summary) and isinstance(host, dict):
         from peerhub.core.text import clean_text
         host = cast(dict[str, Any], host)
-        attempts = host.get("attempts") or [{}]
-        last = attempts[-1] if isinstance(attempts, list) and attempts else {}
+        attempts = _records(host.get("attempts"))
+        last = (_record(attempts[-1]) if attempts else None) or {}
         reason = f" ({clean_text(str(host['reason']))})" if host.get("reason") else ""
-        code = f" rc={last.get('rc')}" if isinstance(last, dict) and "rc" in last else ""
+        code = f" rc={last.get('rc')}" if "rc" in last else ""
         print(f"host check {clean_text(str(host.get('id')))}: {clean_text(str(host.get('status')))}{reason}{code}"
               + (" (inspect: peerhub explain host_check)" if host.get("inspect") or host.get("status") != "pass" else ""),
               file=sys.stderr)

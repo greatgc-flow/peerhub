@@ -1,0 +1,8 @@
+usage: peerhub host-check show [-h] [--json] id
+
+positional arguments:
+  id          Host check id from the allowlist
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

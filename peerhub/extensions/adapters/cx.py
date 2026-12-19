@@ -123,6 +123,7 @@ class CxSpec(ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
     checks_venv_base = True
+    supports_host_check = True  # #1213: its Windows sandbox cannot run some suites, so a host check may run them
     include_tools_in_prompt = True  # #676: the peer sees its grant in every prompt
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"

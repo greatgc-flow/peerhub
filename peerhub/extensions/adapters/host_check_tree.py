@@ -47,10 +47,10 @@ class TreeUnverified(RuntimeError):
 
 @dataclass
 class TreeReport:
-    changed_outside: list[str] = field(default_factory=list)  # tracked files outside the expected paths that differ
-    exec_config: list[str] = field(default_factory=list)  # execution-config files untracked or differing anywhere
-    untracked_importable: list[str] = field(default_factory=list)  # untracked importable files outside expected paths
-    links: list[str] = field(default_factory=list)  # untracked or changed links and junctions
+    changed_outside: list[str] = field(default_factory=list[str])  # tracked files outside the expected paths that differ
+    exec_config: list[str] = field(default_factory=list[str])  # execution-config files untracked or differing anywhere
+    untracked_importable: list[str] = field(default_factory=list[str])  # untracked importable files outside expected paths
+    links: list[str] = field(default_factory=list[str])  # untracked or changed links and junctions
     digest: str = ""  # the tree that ran: base plus every differing tracked file and every untracked file name
 
     @property
@@ -206,7 +206,9 @@ def _blob_matches(path: Path, oid: str, budget: list[int]) -> bool:
 def scan(workspace: Path, tracked: dict[str, tuple[str, str]], base: str, expect_paths: Sequence[str], *,
          deadline: float) -> TreeReport:
     """Compare `workspace` with the verified base listing. Paths compare case-insensitively on Windows."""
-    fold = (lambda text: text.lower()) if sys.platform == "win32" else (lambda text: text)
+    def fold(text: str) -> str:
+        return text.lower() if sys.platform == "win32" else text
+
     by_key = {fold(path): path for path in tracked}
     tracked_dirs = {fold(path.rsplit("/", i)[0]) for path in tracked for i in range(1, path.count("/") + 1)}
     report = TreeReport()

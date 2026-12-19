@@ -1,0 +1,16 @@
+usage: peerhub host-check [-h] [--json] {list,show,verify,approve} ...
+
+Host checks are owner-approved commands PeerHub may run on the host after a writable cx turn
+(`peerhub ask cx --host-check ID`). The allowlist is <config home>/host-checks.toml; see peerhub
+explain host_check.
+
+positional arguments:
+  {list,show,verify,approve}
+    list                List the allowlist entries and whether the file is approved
+    show                Print one entry
+    verify              Run every static check for an entry and workspace without running it
+    approve             Record the digests of the allowlist and its programs as approved
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output
