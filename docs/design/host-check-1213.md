@@ -1,6 +1,7 @@
 # Host-brokered checks for writable cx asks (#1213)
 
-Status: **Draft**, design only, 2026-12-19, at main `6a3038c1`. Nothing here is implemented. Owner decisions are listed
+Status: **Draft**, design only, 2026-12-19, at main `6a3038c1`; Low-integrity spike done (see
+[Spike result](#spike-result-2026-12-19)). Nothing here is implemented. Owner decisions are listed
 in [Decisions needed](#decisions-needed).
 
 ## Problem and evidence
@@ -61,8 +62,9 @@ token user is still the host user, so the product's ACL check should still pass.
 medium-labelled files, folders or registry keys (profile, Startup, HKCU Run, `.git`, the venv, the allowlist, the
 store, the workspace) and is refused most COM and WMI launches. It does not stop reads or network. It needs the
 per-check scratch labelled Low, and `LOCALAPPDATA` for the check pointed into that scratch when the tests write
-there. This is **unmeasured**: implementation starts with a spike on one Cognia lane. If the tests cannot pass at
-Low, the check runs at medium with the residuals above, and only if the owner accepts that (D2).
+there. Measured by the [spike](#spike-result-2026-12-19): pytest passes at Low with `TEMP`/`TMP` (and, when tests
+write there, `LOCALAPPDATA`/`APPDATA`) pointed into the Low-labelled scratch. The medium fallback is therefore not
+needed (D2 = no stands).
 
 ## Options
 
@@ -75,7 +77,7 @@ The owner declares, per repository, a small set of entries in the user config la
 root = 'D:\Cognia\workspace'                 # canonical main checkout; worktrees matched as in T10
 [[repo.check]]
 id = 'pytest-node'
-argv = ['D:\Cognia\_sys\venv\Scripts\python.exe', '-B', '-m', 'pytest', '-q',
+argv = ['D:\Cognia\_sys\venv\Scripts\python.exe', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
         '--confcutdir={workspace}', '{node...}']
 slots = { node = 'workspace_test_path' }     # {node...} = one or more values; {node} = exactly one
 env = ['COGNIA_TEST_PROFILE']                # extra names copied from the caller's environment
@@ -173,8 +175,67 @@ default off. Keep C as the follow-up if the owner wants credentials and network 
 
 ## Test and live-check plan
 
-Spike first (one host, no provider): run one Cognia private-storage test at Low integrity with a Low-labelled
-scratch; record pass or the exact failure. That result settles D2 before implementation.
+### Spike result (2026-12-19)
+
+Lane AU, one host (Windows 11 26300, standard user at medium, no admin, no provider), PkgDev venv Python 3.15.2,
+pytest 9.2.0. Launcher: a primary duplicate of the caller's own token (`DuplicateTokenEx`), lowered with
+`SetTokenInformation(TokenIntegrityLevel, S-1-16-4096)`, started with `CreateProcessAsUserW` (`CREATE_SUSPENDED |
+CREATE_NO_WINDOW`; no privilege needed), assigned to `win_job.Job(process)` (#1216 kill-on-close, no breakaway),
+then resumed. Per-run scratch outside every writable root, created by the launcher with a protected DACL
+`D:P(A;OICI;FA;;;<user>)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` and label `S:(ML;OICI;NW;;;LW)` via `SetFileSecurityW`
+(no `icacls`); children inherit both. The protected DACL matters: this host's `TEMP` tree already carries the Codex
+sandbox capability SIDs, which an inherited DACL would copy in. Child environment rebuilt from an allowlist,
+`PYTHONSAFEPATH=1`. Spike code and raw output stay in the lane scratch (not committed).
+
+| Run (Low unless noted) | peerhub `tests/communication/core` | peerhub `tests/tools` | sample (Cognia-style private dir) |
+| --- | --- | --- | --- |
+| Medium baseline, `TEMP` and `LOCALAPPDATA` in scratch | 84 passed | 141 passed | 5 passed |
+| V1: no mitigation | **pytest cannot start**: `No usable temporary directory found` | not run | same |
+| V2: `TEMP`/`TMP` in Low scratch | 84 passed, 1 `PytestCacheWarning` | not run | 4 passed, 1 failed (`LOCALAPPDATA` write denied) |
+| V2b: + `LOCALAPPDATA`/`APPDATA` in Low scratch | not run | not run | 5 passed, 1 `PytestCacheWarning` |
+| V3: V2b + `PYTHONDONTWRITEBYTECODE=1` + `-p no:cacheprovider` | 84 passed, clean | 141 passed, clean | 5 passed, clean |
+
+The sample creates a folder, sets a protected DACL for the token user and SYSTEM, and fails with `Publication path
+unavailable` if any other SID has access, like the #1213 Cognia fixture; it passes at Low both under `tmp_path` and
+under the redirected `LOCALAPPDATA`. Every run exited with the job empty (no member left after the root exited). Low
+runs were not slower than the medium baseline. Cognia itself is not on this host; the live check stays on the NW
+checklist.
+
+Access probe from the same launcher (writes outside the scratch are access checks only: a handle opened with write
+access, nothing written):
+
+| Probe | Low | Medium |
+| --- | --- | --- |
+| Create a file in the Low scratch `TEMP` | allowed | allowed |
+| Create a file in the checkout (throwaway worktree) | denied | allowed |
+| Default `TEMP`, `%LOCALAPPDATA%`, Startup folder, `~/.peerhub`, the worktree's git dir: add file | denied | allowed |
+| venv `site-packages`: add file; open `_pytest/__init__.py` for write | denied | allowed |
+| `HKCU\...\CurrentVersion\Run`: open with `KEY_SET_VALUE` | denied | allowed |
+| `Win32_Process.Create` through CIM (`cmd /c exit 0`, outside the job) | denied (access to CIM resource refused) | **created** (`ReturnValue=0`) |
+| Read venv files; `git rev-parse HEAD`; `git status --porcelain` | allowed (exit 0) | allowed |
+| TCP connect `github.com:443` | connected | connected |
+
+What breaks at Low and what fixes it:
+
+- **`TEMP`/`TMP` (required).** Without a Low-writable `TEMP` pytest aborts at start-up (`tempfile` finds no usable
+  directory). Point both at the per-check Low scratch.
+- **`LOCALAPPDATA`/`APPDATA` (per repo).** Tests that create their storage there get access denied. Point them into
+  the scratch; the private-folder check still passes because the token user is unchanged.
+- **`.pytest_cache` in the checkout.** Write denied, reported as `PytestCacheWarning`; harmless unless the repo
+  turns warnings into errors. `-p no:cacheprovider` removes it (now in the A example).
+- **`__pycache__` in the checkout and venv.** Write fails silently; tests unaffected. `-B` or
+  `PYTHONDONTWRITEBYTECODE=1` avoids the attempts. A Low check also cannot leave `.pyc` files behind.
+- **git.** Reads work; `git status` skips its index refresh silently (exit 0).
+- **Network.** Not blocked at Low (as T8 states).
+- Not measured: Task Scheduler task creation and COM launches other than CIM at Low; the before/after task and
+  Run-key comparison (T7) stays.
+
+Implementation notes: `subprocess.Popen` cannot take a token, so the Low child needs a `CreateProcessAsUserW` path.
+The smallest change is in the launch gate (`win_job._run_launch_gate`): when the approval asks for Low, create the
+suspended child from a lowered duplicate of the gate's token, inheriting the gate's std handles through
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (the spike used `bInheritHandles` with the stdio handles only), and resume it as
+today; the gate and the child stay in the same contained job. PeerHub creates and removes the scratch at medium
+(deleting Low-created content works). Record `integrity: low` from the child token, not from the request.
 
 Unit and integration (fakes, no provider): allowlist parsing, refusal of duplicate IDs, unknown keys and schema
 versions, a file or parent under a writable root, a link, a writable DACL, a digest mismatch; slot grammar negative
