@@ -59,7 +59,8 @@ BASE_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "
             "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
             "ALLUSERSPROFILE", "PUBLIC")
 _RESERVED_ENV = frozenset({*BASE_ENV, "PATH", "TEMP", "TMP", "TMPDIR", "PYTHONSAFEPATH", "PYTHONDONTWRITEBYTECODE",
-                           "PYTHONPYCACHEPREFIX", "PYTHONNOUSERSITE", "PYTEST_ADDOPTS"})
+                           "PYTHONPYCACHEPREFIX", "PYTHONNOUSERSITE", "PYTEST_ADDOPTS",
+                           "PYTEST_DISABLE_PLUGIN_AUTOLOAD"})
 _RUN_KEYS = (r"Software\Microsoft\Windows\CurrentVersion\Run", r"Software\Microsoft\Windows\CurrentVersion\RunOnce")
 
 
@@ -623,13 +624,20 @@ def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Generator[str
     folder = _lock_folder()
     name = f"ask-{uuid.uuid4().hex}.lease"
     wait_until = min(wait_until, time.monotonic() + LEASE_WAIT_SECONDS)
-    with open(folder / "gate.lock", "a+b") as gate:
+    try:
+        gate = open(folder / "gate.lock", "a+b")
+    except OSError as exc:
+        raise HostCheckRefusal("lock_unavailable", f"cannot open the writable cx gate: {exc}") from None
+    with gate:
         while not _try_lock(gate):
             if time.monotonic() >= wait_until:
                 raise HostCheckRefusal("host_check_running", "a host check holds the writable cx gate; retry after it ends")
             time.sleep(poll)
-        try:
-            lease = open(folder / name, "a+b")
+        try:  # the lease is locked before the gate opens, so no check sees it unlocked and removes it as stale
+            try:
+                lease = open(folder / name, "a+b")
+            except OSError as exc:
+                raise HostCheckRefusal("lock_unavailable", f"cannot create the writable cx lease: {exc}") from None
             if not _try_lock(lease):
                 lease.close()
                 raise HostCheckRefusal("lock_unavailable", "cannot lock the writable cx lease")
@@ -701,7 +709,8 @@ def build_environment(entry: CheckEntry, scratch: Path, writable_roots: Sequence
     temp = str(scratch / "tmp")
     env.update(TEMP=temp, TMP=temp, TMPDIR=temp, PYTHONSAFEPATH="1", PYTHONDONTWRITEBYTECODE="1",
                NoDefaultCurrentDirectoryInExePath="1",
-               PYTHONPYCACHEPREFIX=str(scratch / "pycache"), PYTHONNOUSERSITE="1", PYTEST_ADDOPTS="-p no:cacheprovider")
+               PYTHONPYCACHEPREFIX=str(scratch / "pycache"), PYTHONNOUSERSITE="1", PYTEST_ADDOPTS="-p no:cacheprovider",
+               PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")  # plugins come only from `-p` in the approved argv
     if entry.appdata_in_scratch:
         env.update(LOCALAPPDATA=str(scratch / "localappdata"), APPDATA=str(scratch / "appdata"))
     return env

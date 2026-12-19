@@ -97,6 +97,18 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 root, with no symlinks or junctions in the path. A path through a file returns
 `invalid_arguments` and exits with code 2. See the [Windows sandbox workflow](adapters/cx.md#windows-sandbox-workflow).
 
+## Host checks on Windows
+
+| Command | Purpose |
+|---|---|
+| `host-check` | Inspect and approve the owner's host checks for writable cx asks (`peerhub ask cx --host-check ID`). Use `--json` for machine-readable output. |
+| `host-check list` | List the repos and check IDs of `<config home>/host-checks.toml` and whether the file is approved. |
+| `host-check show` | Print one entry: its root, argv, slots, env names, timeout and scratch options. |
+| `host-check verify` | Run every static check of an entry for `-w WORKSPACE`, `--host-check-arg NAME=VALUE` and `--expect-paths GLOB` without running it; prints the launch HEAD and the argv. |
+| `host-check approve` | Record the digest of the allowlist and the fingerprint of each program, venv base and site-packages hooks; every later edit refuses with `allowlist_changed`. |
+
+The allowlist lives only in the user config folder. See [host checks](adapters/cx.md#host-checks) and `peerhub explain host_check`.
+
 ## Detached runs
 
 These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace generation beside the selected store.

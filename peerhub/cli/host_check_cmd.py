@@ -69,5 +69,6 @@ def run_host_check(args: argparse.Namespace) -> int:
     plan = host_check.plan(args.id, args.host_check_arg, workspace=Path(args.workspace or os.getcwd()), writable=True,
                            kind="cx", expect_paths=expect)
     emit({"status": "ready", "id": entry.id, "root": repo.root, "base": plan.base, "argv": host_check.redacted_argv(plan),
+          "expect_paths": expect,
           "program_fingerprint": plan.program_fingerprint, "integrity": "low", "network": "not_restricted"}, args.json)
     return 0

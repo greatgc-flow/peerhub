@@ -237,7 +237,7 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
   tree exited, it re-hashes that commit's trees itself and compares the whole workspace with them: the check is
   skipped when a tracked file outside `--expect-paths` differs, an untracked importable or runnable file (`.py`,
   `.pyd`, `.dll`, `.exe`, `.cmd`, `.bat`, `.ps1` and similar) lies outside them, an
-  execution-config file (`conftest.py`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `*.pth`,
+  execution-config file (`conftest.py`, `pytest.ini`, `pytest.toml`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `*.pth`,
   `sitecustomize.py`, a `pytest` namesake, a `python*.exe`) is untracked, ignored or changed anywhere, or an
   untracked link or junction exists.
 - A host-wide lock skips the check (`cx_ask_live`) while another writable cx ask of this user is live, and new
@@ -248,7 +248,8 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
   drops entries under writable roots and `NoDefaultCurrentDirectoryInExePath` keeps the workspace out of program
   lookup; `TEMP` and `TMP` (and with `appdata_in_scratch`, `LOCALAPPDATA` and
   `APPDATA`) point into a per-check folder outside every writable root with a private ACL and a Low label, removed
-  afterwards. `PYTHONSAFEPATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX` and `-p no:cacheprovider` are set.
+  afterwards. `PYTHONSAFEPATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX`, `-p no:cacheprovider` and
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD` are set, so pytest loads only the plugins the entry names with `-p`.
   At Low integrity the check cannot write the workspace, the venv, the profile, the store or the allowlist, and is
   refused most process launches outside the job; it can still read the user's files and use the network
   (`network: not_restricted`).

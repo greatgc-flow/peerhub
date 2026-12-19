@@ -25,7 +25,8 @@ MAX_HASH_BYTES = 1024 * 1024 * 1024  # tracked bytes hashed in one scan
 MAX_LISTING_BYTES = 256 * 1024 * 1024
 # Names that change what an allowed argv runs (pytest and Python start-up), matched case-insensitively.
 EXEC_CONFIG_NAMES = frozenset({
-    "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "sitecustomize.py",
+    "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini",
+    "sitecustomize.py",
     "usercustomize.py", "pytest.py", "py.py", "pytest", "_pytest", "py", "pluggy", "pluggy.py",
 })
 EXEC_CONFIG_SUFFIXES = (".pth",)

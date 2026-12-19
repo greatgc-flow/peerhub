@@ -20,8 +20,10 @@ from peerhub.extensions.adapters import host_check as hc
 from peerhub.extensions.adapters import host_check_tree as tree
 from peerhub.extensions.adapters import low_integrity
 
-windows = pytest.mark.skipif(sys.platform != "win32", reason="host checks run only on Windows")
-needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
+# Host checks run only on Windows, and these tests need Git on PATH: one marker for both.
+windows = pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None,
+                             reason="host checks run only on Windows with Git on PATH")
+needs_git = windows
 PROGRAM = "C:\\tools\\python.exe"
 
 
@@ -160,6 +162,7 @@ def test_environment_is_built_from_an_allowlist(tmp_path: Path) -> None:
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
     assert env["LOCALAPPDATA"] == str(scratch / "localappdata") and env["APPDATA"] == str(scratch / "appdata")
     assert env["PYTHONSAFEPATH"] == "1" and env["PYTEST_ADDOPTS"] == "-p no:cacheprovider"
+    assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"  # a peer-written entry point cannot load a pytest plugin
     assert env["PYTHONPYCACHEPREFIX"] == str(scratch / "pycache")
 
 
@@ -223,6 +226,8 @@ def test_tree_gate_allows_changes_inside_expected_paths(repo: Path) -> None:
     (lambda r: (r / "src" / "helper.py").write_text("", encoding="utf-8"), "untracked_outside_expected"),
     (lambda r: (r / "json.pyd").write_bytes(b"MZ"), "untracked_outside_expected"),
     (lambda r: (r / "git.exe").write_bytes(b"MZ"), "untracked_outside_expected"),
+    (lambda r: (r / "pytest.toml").write_text("[pytest]\naddopts = ['-p', 'evil']\n", encoding="utf-8"), "exec_config_changed"),
+    (lambda r: (r / "tests" / ".pytest.toml").write_text("[pytest]\n", encoding="utf-8"), "exec_config_changed"),
     (lambda r: (r / "node.cmd").write_text("@echo off", encoding="utf-8"), "untracked_outside_expected"),
 ])
 def test_tree_gate_refuses_changes_that_can_redirect_the_check(repo: Path, edit, reason: str) -> None:
@@ -293,8 +298,6 @@ def lane(repo: Path, tmp_path: Path) -> Path:
 @pytest.fixture
 def owner(tmp_path: Path, repo: Path, lane: Path, monkeypatch: pytest.MonkeyPatch):
     """A config home with an allowlist for `repo`; plans default to the linked worktree `lane`."""
-    if sys.platform != "win32":
-        pytest.skip("host checks run only on Windows")
     monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [])
     home = Path(os.environ["PEERHUB_CONFIG_HOME"])
     home.mkdir(parents=True, exist_ok=True)
@@ -489,6 +492,12 @@ def test_a_live_writable_cx_ask_skips_the_check_and_waits_for_it(monkeypatch: py
     with hc.host_check_gate(None) as busy:
         assert busy is None
     assert not (tmp_path / "locks" / "ask-stale.lease").exists()
+    monkeypatch.setattr(hc, "lock_root", lambda: tmp_path / "broken")
+    (tmp_path / "broken" / "gate.lock").mkdir(parents=True)  # the gate cannot be opened as a file
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        with hc.writable_cx_lease(wait_until=time.monotonic() + 1):
+            pass
+    assert caught.value.reason == "lock_unavailable"
 
 
 # ---------------------------------------------------------------- the run (Windows)
@@ -561,7 +570,7 @@ def test_an_ask_runs_its_host_check_after_the_turn(owner, lane: Path, monkeypatc
     assert refused["status"] == "failed_not_started" and refused["error"]["reason"] == "lock_unavailable", refused
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the refusal for other platforms")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only: the refusal on other platforms")
 def test_other_platforms_refuse_before_launch(tmp_path: Path) -> None:
     with pytest.raises(hc.HostCheckRefusal) as caught:
         hc.plan("x", [], workspace=tmp_path, writable=True, kind="cx", expect_paths=["*"])
