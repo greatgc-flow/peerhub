@@ -10,7 +10,7 @@ Updated: 2026-12-19
 - v0.47.7 (2026-12-19 03:11Z) via release-prep #1210: agy 1.6.0 support (#1205), the subagent fail-closed bypass check (`ag_subagent_unverified`, #1208), diag agy self-update alerts (#1203), `diag running` reapers (#1200), codex 0.179.0 observed (#1202).
 - v0.47.6 (2026-12-18 11:50Z) via release-prep #1197: cc 2.1.352 observed (#1186), cc hook `-I -S -B` (#1187), Git-free read-only review export (#1189), `helper_python_site_forced` (#1191 #1195), `invalid_arguments` guidance (#1193). The host venv was upgraded to it by hand at 2026-12-18 15:10Z because the release flow's lease gate kept refusing on NW cx asks from the separate Engram venv.
 - v0.47.5 (2026-12-18 06:19Z): `ag.opus` and `ag.sonnet` record the 2026-12-17 3P PONG (#1181, closes #1178); `diag running` reports `claims_error` and follow-up scans record `claim_refused` (#1182, refs #1140).
-- In progress (PR #1221): #1212 (executable fingerprint v2 with file identity; legacy PASS records refused) and #1209 item 1 (a per-ask read-only agy custom agent with no delegating tools and no web search without `--web`, refs #1162; read-only probe policy 12). After it merges, every agy executable needs a new `ag.read_only_tools` PASS; the PkgDev host agy 1.6.1 already has one.
+- Landed after v0.47.8: #1212 (executable fingerprint v2 with file identity; legacy PASS records refused) and #1209 item 1 (a per-ask read-only agy custom agent with no delegating tools and no web search without `--web`, closes the #1162 gap; read-only probe policy 12). Every agy executable needs a new `ag.read_only_tools` PASS once this ships; the PkgDev host agy 1.6.1 already has one.
 - v0.47.4 (2026-12-17 14:16Z): the ag read-only refusal names a probe-policy mismatch (#1176) and `claim_refused` observations are bounded to a 0.25 s lock wait, deduplicated for 60 s and recorded on more refusal branches (#1177, refs #1140).
 - v0.47.3 (2026-12-17 00:09Z) kept a read-only ag PASS per agy executable (#1172); v0.47.2 (2026-12-16) carried: the ag `run_command` argument fix and agy sandbox bypass detection (#1147, #1164 #1168), ag settings limited to the permission actions agy 1.5.32 accepts (read-only policy 11, so rerun the `ag.read_only_tools` probe), and the #1154 upgrade gate and alerts. v0.47.1 (same day) was the hotfix for codex-cli 0.178.0 `tool_call` items (#1153).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
@@ -20,7 +20,7 @@ Updated: 2026-12-19
 
 ## Next (ordered)
 
-1. Land PR #1221 (#1212 and #1209 item 1), then rerun the `ag.read_only_tools` probe for each agy executable (NW and Engram hosts).
+1. Ship the policy-12 read-only agent in the next release, then rerun the `ag.read_only_tools` probe for each agy executable (NW and Engram hosts).
 2. Upgrade the host venv to 0.47.8; swap the global cc to 2.1.353 once the current sessions end; coordinate the global agy with NW.
 3. Finish the plan review, then run the refactor, performance and monitor waves toward the release planned for about 2026-12-20.
 4. Redesign or park #1042; gather live NW evidence for #1093.
