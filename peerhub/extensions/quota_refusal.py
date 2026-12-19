@@ -65,7 +65,9 @@ def refusal_text(result: dict[str, Any]) -> str | None:
              *((str(cast(dict[str, Any], detail).get(key) or "") for key in ("error", "message"))
                if isinstance(detail, dict) else (str(detail or ""),)),
              *(str(result.get(key) or "") for key in ("message", "refusal_reason"))]
-    if result.get("reason") in _QUOTA_REASONS and isinstance(result.get("reset_time"), str):
+    # #1226: an ag turn a limit ended after tool steps settles as `incomplete` and names the limit in refusal_reason
+    limited = result.get("reason") in _QUOTA_REASONS or result.get("refusal_reason") in _QUOTA_REASONS
+    if limited and isinstance(result.get("reset_time"), str):
         reset = f"Resets in {result['reset_time']}"
         if not reset_in_seconds(reset):
             return None

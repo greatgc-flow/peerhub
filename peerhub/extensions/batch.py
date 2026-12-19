@@ -69,7 +69,19 @@ _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
 _WARNING_MESSAGES = {
     **LOAD_WARNING_MESSAGES,
     "workspace_overlap": "writable tasks {first} and {second} have {relationship} workspaces",
+    # #1226: on 2026-12-19 three parallel ag.opus reviews emptied 3P-5H in about four minutes (docs/adapters/ag.md#quota-pools)
+    "third_party_parallel": ("tasks {tasks} can run in parallel on the ag third-party pool {pool}: one ag.opus review of "
+                             "300-450k input tokens used about 30 pp of 3P-5H; use --max-parallel 1 or a G profile for some"),
 }
+
+
+def third_party_parallel_warning(pools_by_task: Mapping[str, Sequence[str]], max_parallel: int) -> str | None:
+    """The `third_party_parallel` dry-run warning when two or more tasks spend an ag `3P-5H` pool and may overlap."""
+    pool = "quota:ag:3P-5H"
+    tasks = [task_id for task_id, pools in pools_by_task.items() if pool in pools]
+    if max_parallel < 2 or len(tasks) < 2:
+        return None
+    return _WARNING_MESSAGES["third_party_parallel"].format(tasks=", ".join(tasks), pool="3P-5H")
 DEFAULT_PROFILE_DISPLAY = "(peer default)"
 RESOLVED_DEFAULT_PROFILE_DISPLAY = "(default: {profile})"
 REPLAY_LINE = "replay: {settled} settled, {uncertain} uncertain"
@@ -418,7 +430,9 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     error = result.get("error")
     code = cast(dict[str, Any], error).get("code") if isinstance(error, dict) else None
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended and is not usable
-        return "FAILED", str(status)
+        # #1226: an ag turn a provider limit ended after tool steps spent quota, so it is not `quota_refused`
+        limit = result.get("refusal_reason")
+        return "FAILED", f"incomplete:{limit}" if status == "incomplete" and limit in ("quota_exhausted", "usage_limit") else str(status)
     if code == "request_rejected":  # refused before anything was started
         return "FAILED", "request_rejected"
     return "UNCERTAIN", code if isinstance(code, str) and code else f"exit_{returncode}"

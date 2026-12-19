@@ -872,12 +872,116 @@ def test_17a_absent_terminal_with_nonzero_exit_classifies_stderr(kit, bridge_h, 
 
 
 @pytest.mark.parametrize("exit_code,stderr", [(0, ""), (3, "Resets in 1h\n")])
-def test_17b_quota_in_a_terminal_error_is_classified_from_the_terminal_only(kit, bridge_h, exit_code, stderr):
+def test_17b_quota_in_a_terminal_error_is_classified_from_the_terminal_only(kit, bridge_h, tree_exited, exit_code, stderr):
+    # #1226: the limit ended the turn after a tool step: settled as incomplete with the limit class, never not_executed
     result = _cycle(bridge_h, kit.replay(QUOTA_AFTER_TOOL, exit_code=exit_code, stderr=stderr))
+    assert result.status == "incomplete"
+    assert result.detail["message"] == "\n".join(["Individual quota reached (Resets in 20h9m47s)", QUOTA_LINE,
+                                                  f"ag stream result ERROR (exit {exit_code})"])
+    assert (result.detail["refusal_reason"], result.detail["reset_time"]) == ("quota_exhausted", "20h9m47s")
+    assert _provider_limit(result.detail["message"]) == QUOTA
+
+
+# #1226: shape of the 2026-12-19 ag.opus turn (agy logs cli-20261219_143710/143742): tool steps ran, then agy ended the
+# turn with "5-hour third-party usage limit reached" and exit 3. Identifiers, paths and token counts are scrubbed; the
+# recorded terminal carries no error string, so the limit comes from the first stderr line.
+QUOTA_STOP = FIXTURE.with_name("agy-stream-quota-after-tools-v1.ndjson").read_text(encoding="utf-8")
+LIMIT_3P_5H = ("5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. "
+               "Resets in 2h53m9s.")
+STDERR_3P_5H = (f"error: {LIMIT_3P_5H}\n"
+                f'AGY_ERROR: {{"short_error":"RESOURCE_EXHAUSTED (code 429): {LIMIT_3P_5H}"}}\n')
+
+
+@pytest.fixture
+def tree_exited(monkeypatch):
+    """#1226: the harness runs no containment job, so no process proves its tree gone; a real ask's job does."""
+    from dataclasses import replace
+    wait = process.BoundedProcess.wait
+    monkeypatch.setattr(process.BoundedProcess, "wait", lambda self, **kw: replace(wait(self, **kw), tree_exited=True))
+
+
+def _acked(bridge_h, result) -> int:
+    return sql(bridge_h, "SELECT acked FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,))[0][0]
+
+
+@pytest.mark.parametrize("terminal_error", [False, True], ids=["stderr_only", "terminal_error"])
+def test_17j_a_limit_after_tool_steps_settles_incomplete_with_the_limit_class(kit, bridge_h, tree_exited, terminal_error):
+    assert [step["step_type"] for step in parse_ag_stream_json(QUOTA_STOP)["steps"]].count("tool") == 3
+    stdout = QUOTA_STOP
+    if terminal_error:
+        events = [json.loads(line) for line in QUOTA_STOP.splitlines()]
+        events[-1]["result"]["error"] = LIMIT_3P_5H
+        stdout = _nd(events)
+    result = _cycle(bridge_h, kit.replay(stdout, exit_code=3, stderr=STDERR_3P_5H))
+    assert (result.status, result.certainty) == ("incomplete", "STARTED")
+    assert (result.detail["reason"], result.detail["refusal_reason"]) == ("incomplete", "usage_limit")
+    assert (result.detail["reset_time"], result.detail["resets_at"]) == ("2h53m9s", "2h53m9s")
+    assert result.detail["message"].splitlines()[0] == "usage limit reached (Resets in 2h53m9s)"
+    assert result.detail["partial_response"] is None  # agy gives no reply on a non-success terminal: withheld
+    assert "termination_confirmed" in result.detail and result.detail["worker_exit"]["exit_code"] == 3
+    assert _acked(bridge_h, result) == 1  # settled: the stream is not blocked
+    stored = json.loads(sql(bridge_h, "SELECT result_json FROM bridge_deliveries WHERE delivery_id=?",
+                            (result.delivery_id,))[0][0])
+    assert stored["response"] is None and stored["error"]["code"] == "incomplete"
+    assert CID not in json.dumps(stored) and "ag-vendor-session-sentinel" not in json.dumps(stored)
+    assert bridge_h.delivery_cycle("b", "s", kit.replay(stdout, exit_code=3, stderr=STDERR_3P_5H)).status == "idle"
+    assert kit.launches == 1
+
+
+@pytest.mark.parametrize("pools,expected", [(["3P-7D", "3P-5H"], "quota:ag:3P-5H"),
+                                            (["G-5H", "G-7D", "3P-5H", "3P-7D"], "quota:ag:3P-5H"),
+                                            (["G-7D", "G-5H"], "quota:ag:G-5H")],
+                         ids=["opus_pools", "mixed_pools_third_party_marker", "gemini_pools"])
+def test_17k_a_limit_after_tool_steps_records_the_provider_refusal_for_the_profile_pool(kit, bridge_h, tmp_path, tree_exited,
+                                                                                        pools, expected):
+    from dataclasses import asdict
+    from peerhub.extensions.quota_refusal import REFUSAL_SOURCE, record_refusal
+    result = _cycle(bridge_h, kit.replay(QUOTA_STOP, exit_code=3, stderr=STDERR_3P_5H))
+    db = tmp_path / "pools.db"
+    assert record_refusal(db, "ag", pools, {**asdict(result), "requested_record_id": result.record_id},
+                          now=1000.0) == expected
+    with closing(sqlite3.connect(db)) as conn:
+        source, payload = conn.execute("SELECT source,payload_json FROM observations WHERE resource_pool_ref=?",
+                                       (expected,)).fetchone()
+    assert source == REFUSAL_SOURCE and json.loads(payload)["remaining_fraction"] == 0
+    assert json.loads(payload)["resets_at"] == 1000 + 2 * 3600 + 53 * 60 + 9
+
+
+@pytest.mark.parametrize("case", ["unfinished_tool", "unknown_step", "truncated", "no_limit", "gap", "limit_on_a_later_line",
+                                  "session_mismatch"])
+def test_17l_a_limit_after_tool_steps_without_full_proof_stays_uncertain(kit, bridge_h, tree_exited, case):
+    events = [json.loads(line) for line in QUOTA_STOP.splitlines()]
+    kw: dict = {}
+    stderr = STDERR_3P_5H
+    if case == "unfinished_tool":
+        events.insert(-1, _quota_step(7, "tool", "ACTIVE"))
+    elif case == "unknown_step":
+        events.insert(-1, _quota_step(7, "error_message"))
+    elif case == "truncated":
+        kw["max_bytes"] = 512
+    elif case == "no_limit":
+        stderr = "error: transport closed\n"
+    elif case == "gap":
+        del events[5]  # step 3 goes missing: a gap after the first tool step
+    elif case == "limit_on_a_later_line":  # a later line of the error could carry tool text (#1226 review)
+        events[-1]["result"]["error"] = "tool failed\n" + LIMIT_3P_5H
+        stderr = "error: tool failed\n" + STDERR_3P_5H
+    elif case == "session_mismatch":
+        events[-1]["result"]["conversation_id"] = "another-conversation-sentinel"
+    result = _cycle(bridge_h, kit.replay(_nd(events), exit_code=3, stderr=stderr, **kw))
     assert result.status == "uncertain"
-    assert _error(result) == "\n".join(["Individual quota reached (Resets in 20h9m47s)", QUOTA_LINE,
-                                        f"ag stream result ERROR (exit {exit_code})"])
-    assert _provider_limit(_error(result)) == QUOTA
+    assert _acked(bridge_h, result) == 0
+
+
+def test_17m_a_limit_after_tool_steps_needs_the_whole_tree_to_have_exited():
+    from types import SimpleNamespace
+    from peerhub.extensions.adapters.ag import quota_stop_after_work
+    from peerhub.extensions.adapters.sanitize import Sanitizer
+    res = SimpleNamespace(stdout=QUOTA_STOP.encode(), stderr=STDERR_3P_5H.encode(), stdout_truncated=False,
+                          stdin_state="complete", returncode=3, tree_exited=True)
+    assert quota_stop_after_work(res, Sanitizer())["refusal_reason"] == "usage_limit"
+    res.tree_exited = False  # a background child may still change the workspace
+    assert quota_stop_after_work(res, Sanitizer()) is None
 
 
 @pytest.mark.parametrize("steps", [[], [_quota_step(1, "user_input"), _quota_step(2, "agent_response")]], ids=["no_steps", "no_tool_step"])
@@ -906,7 +1010,8 @@ def test_17f_a_finished_tool_step_is_read_as_a_tool():
 
 @pytest.mark.parametrize("case", ["gap_between_steps", "quota_only_in_response"])
 def test_17g_unproven_quota_refusals_stay_uncertain(kit, bridge_h, case):
-    # #503 review: a gap between streamed steps could hide a tool; model text is never refusal evidence.
+    # #503 review: a gap between streamed steps could hide a tool (or an unfinished step, #1226); model text is never
+    # refusal evidence.
     if case == "gap_between_steps":
         stdout = _nd([_events()[0], _quota_step(0, "user_input"), _quota_step(2, "checkpoint"),
                       _terminal("ERROR", error=QUOTA_LINE)])
@@ -1117,13 +1222,13 @@ SCENARIOS = {
 def test_20_no_relaunch_after_one_launch(kit, bridge_h, monkeypatch, tmp_path, name):
     target = SCENARIOS[name](kit, monkeypatch)
     first = _cycle(bridge_h, target)
-    assert first.status in ("uncertain", "delivered")
+    assert first.status in ("uncertain", "delivered", "incomplete")  # incomplete: a limit after a tool step (#1226)
     assert kit.launches == 1
     assert bridge_h.delivery_cycle("b", "s", target).status in ("blocked_uncertain", "idle")
     assert kit.launches == 1
     db = tmp_path / "askdb" / "peerhub.db"
     once = ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
-    assert once["status"] in ("uncertain", "delivered")
+    assert once["status"] in ("uncertain", "delivered", "incomplete")
     assert kit.launches == 2
     ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
     assert kit.launches == 2
@@ -1236,12 +1341,12 @@ def test_23i_a_reset_phrase_over_100_characters_is_dropped():
     assert _provider_limit(error) == {"reason": "quota_exhausted", "reset_time": None}
 
 
-def test_23_delivery_with_exit_0_uses_the_bounded_summary(kit, bridge_h):
+def test_23_delivery_with_exit_0_uses_the_bounded_summary(kit, bridge_h, tree_exited):
     line = "Individual quota reached. " + "x" * 400 + " Resets in 20h9m47s."
     result = _cycle(bridge_h, kit.replay(_nd([_events()[0], _quota_step(1, "tool"), _terminal("ERROR", error=line)])))
-    assert result.status == "uncertain"
-    assert _error(result).split("\n")[0] == "Individual quota reached (Resets in 20h9m47s)"
-    assert _provider_limit(_error(result)) == QUOTA
+    assert result.status == "incomplete"  # #1226: a limit after a tool step
+    assert result.detail["message"].split("\n")[0] == "Individual quota reached (Resets in 20h9m47s)"
+    assert _provider_limit(result.detail["message"]) == QUOTA
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx"])

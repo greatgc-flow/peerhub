@@ -182,6 +182,7 @@ def run_batch(args: argparse.Namespace) -> int:
         selected_profiles: set[tuple[str, str, str, Path]] = set()
         eligible_models: set[str] = set()
         model_seats: dict[str, dict[str, str]] = {}
+        pools_by_task: dict[str, list[str]] = {}
         if args.dry_run:
             # The packaged CLI matrix supplies the concrete IDs recognized across adapters.
             for name, entry in packaged_profile_layer()["profiles"].items():
@@ -226,6 +227,10 @@ def run_batch(args: argparse.Namespace) -> int:
                     model = binding.get("model")
                     if isinstance(model, str) and model in eligible_models:
                         model_seats.setdefault(model, {})[task.task_id] = kind
+                    quota_pools: object = getattr(target, "quota_pools", None)
+                    pools: object = quota_pools() if callable(quota_pools) else None
+                    pools_by_task[task.task_id] = ([str(pool) for pool in cast(list[object], pools)]
+                                                   if isinstance(pools, list) else [])
                 else:
                     identities[task.task_id] = (target.binding(), target.fingerprint())
                     account_slots[task.task_id] = slot
@@ -248,6 +253,8 @@ def run_batch(args: argparse.Namespace) -> int:
 
             load = _batch_load_sample(db)
             warnings.extend(load_warnings(load))
+            if third_party := batch.third_party_parallel_warning(pools_by_task, max_parallel):
+                warnings.append(third_party)
             rows: list[dict[str, Any]] = []
             for task in tasks:
                 stream, request = batch.derive_ids(args.batch_id, task.task_id, chain=chain)

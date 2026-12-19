@@ -1004,6 +1004,21 @@ class CliRuntimeTarget:
         refusal: dict[str, Any] | None = self._spec.refusal_before_work(res, self._model)
         if refusal is None and stream:
             refusal = ag.quota_refusal_before_work(res, san)
+        # #1226: a provider limit that ended the turn after tool steps: settled as incomplete with the limit class.
+        # A denial continuation's second turn stays on the uncertain path (its bypass evidence spans both turns).
+        stopped = (ag.quota_stop_after_work(res, san, writable=self._writable, expected_agent=expected_agent,
+                                             expected_session=requested_vendor_session)
+                   if refusal is None and stream and continuation is None else None)
+        if stopped is not None:
+            conversation_id = stopped.pop("conversation_id", None)
+            stopped.update(termination_confirmed=res.termination_confirmed, worker_exit=worker_exit)
+            if bypass_check:
+                stopped.update(_ag_bypass_evidence(res.stdout, conversation_id, agy_version, bypass_baseline, san,
+                                                   earlier=earlier))
+            self._note("quota_stop_detected", pid=res.pid, returncode=res.returncode, reason=stopped["refusal_reason"],
+                       reset_time=stopped["reset_time"], termination_confirmed=res.termination_confirmed)
+            yield ("incomplete", stopped)
+            return
         stdout_text, stream_validation = raw_text, None
         if refusal is None and stream:
             try:

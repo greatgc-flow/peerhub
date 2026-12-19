@@ -308,7 +308,7 @@ def test_old_bridge_read_and_additive_outcome_migration(old_bridge):
         conn.execute("UPDATE bridge_ask_outcomes SET outcome='accepted'")
 
 
-def _pool_delta_with_other(conn, reset=100, other=None):
+def _pool_delta_with_other(conn, reset=100, other=None, other_call_started=None):
     """Record the delta of ask 'd' (call 19-35, readings at 20 and 30) beside an optional other cx call."""
     ask_budgets.install_ask_metrics(conn)
     conn.execute("INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
@@ -331,7 +331,12 @@ def _pool_delta_with_other(conn, reset=100, other=None):
                      (terminal_at,))
         conn.execute("INSERT INTO bridge_invocations(delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
                      "VALUES ('other',1,'other','cx',1)")
-        evidence("other", "about_to_invoke", {"invocation_no": 1, "quota_invoked_at": invoked_at, "quota_pools": [pool]})
+        marker = {"invocation_no": 1, "quota_pools": [pool]}
+        if invoked_at is not None:
+            marker["quota_invoked_at"] = invoked_at
+        evidence("other", "about_to_invoke", marker)
+        if other_call_started is not None:
+            evidence("other", "session_call", {"started_at": other_call_started})
         if launch_limit is not None:
             evidence("other", "launch_reserved", {"invocation_no": 1, "limit_seconds": launch_limit})
 
@@ -372,6 +377,17 @@ _LAUNCH_END = 5 + ask_budgets.ASK_LEASE_MARGIN_SECONDS
 ])
 def test_quota_writer_bounds_calls_without_terminal_evidence(old_bridge, other, expected):
     _assert_delta(_pool_delta_with_other(old_bridge, other=other), expected)
+
+
+@pytest.mark.parametrize(("call_started", "expected"), [
+    (19 - ask_budgets.ORPHAN_COMPETITOR_SECONDS - 1, 20),  # dated by its session call: past the age bound
+    (10, None),  # dated inside the age bound: it may still be running
+    (None, None),  # no time evidence at all: it still blocks
+])
+def test_quota_writer_dates_a_legacy_marker_without_quota_invoked_at(old_bridge, call_started, expected):
+    # #1226: 0 rows in the 2026-12-19 store. An uncertain delivery whose marker predates `quota_invoked_at` had no start,
+    # so it never ended and blocked every later delta of its provider.
+    _assert_delta(_pool_delta_with_other(old_bridge, other=(None, None, None), other_call_started=call_started), expected)
 
 
 class ScriptedCodex(FakeRuntimeTarget):
