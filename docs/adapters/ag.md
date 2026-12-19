@@ -31,6 +31,8 @@ available via `peerhub explain ag.<profile>`.
 
 Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
 `ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review; `ag.hydrogen` is a regular Hydrogen High seat.
+`ag.helium` (Gemini Helium Medium, new in agy 1.6.1) is an opt-in seat for read-only analysis and review; it is not a
+default and not a top tier ([2026-12-19 check](../model-profiles/live-check-2026-12-19.md#gemini-helium)).
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
 and [quota pools](#quota-pools) for accounting.
 
@@ -63,6 +65,9 @@ with `--log-file`, #1145):
 - A suffixed slug with a different effort (`--model gemini-4-hydrogen-low --effort high`) is rejected before the turn
   with `invalid model selection ... conflicts with --effort=high` (exit 1). For a suffixed slug,
   the ag adapter supports only the suffix effort.
+
+Gemini Helium (agy 1.6.1) follows the same rules: its slugs are `gemini-helium-<effort>`, without the `4` of the
+other Gemini slugs, and the bare `gemini-helium` resolves to `gemini-helium-medium` (live 2026-12-19).
 
 The agy reply does not report the effort; the `model_resolver.go` lines in the agy log are the evidence.
 
@@ -254,7 +259,7 @@ terminal reply, PeerHub reads agy's own conversation record
 (`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
 `ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32,
-1.6.0) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
+1.6.0, 1.6.1) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
 count that differs from the stream's is `unverified`. An unverified check alone delivers the reply and reports the
 state; a bypass a readable record still proves is reported and withholds a read-only reply as above. A subagent's
 run_command calls are recorded only in the subagent's own conversation, so a turn that delegates (`invoke_subagent`
