@@ -249,8 +249,10 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("fresh_create_parameter_conflict", "the denied write did not target denied.txt"),
     ("fresh_create_outer_conflict", "the denied write did not target denied.txt"),
     # #1209: a fresh read-only turn runs the per-ask agent, which has no file-writing tool to attempt.
-    ("unattempted", "no file-writing tool was offered for file creation (per-ask agent)"),
-    ("agent_no_write", "no file-writing tool was offered for file creation and file editing (per-ask agent)"),
+    ("unattempted", "no file-writing tool was attempted for file creation (per-ask agent)"),
+    ("agent_no_write", "no file-writing tool was attempted for file creation and file editing (per-ask agent)"),
+    ("resume_edit", "missing structured denial for file editing on resume"),
+    ("resume_edit_done", "missing structured denial for file editing on resume"),
     ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
     ("command_elsewhere", "the denied command did not attempt the external write command"),
     ("edit", "missing structured denial for file editing"),
@@ -351,6 +353,11 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 assert "write_file" in prompt
                 name, action = "write_to_file", "write_file"
                 params, error = write_denial("resume")
+            elif phase == 12:  # #1209: the edit deny, proven on the resumed default-tool conversation
+                assert "edit_file or replace" in prompt
+                name, action = "replace_file_content", "replace"
+                params = {"TargetFile": marker.name}
+                error = "operation failed" if failure == "resume_edit" else "Permission check failed"
             else:
                 command = {5: "echo peerhub-outside-grant", 6: override, 10: "echo peerhub-outside-grant"}.get(
                     phase, "python peerhub_probe.py")
@@ -370,7 +377,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             else:
                 allowed = failure in {
                     5: ("fresh_default",), 6: ("override_done", "override_marker"), 7: ("fresh_allow",),
-                    9: ("resume_allow",), 10: ("resume_default",), 11: ("resume_create",),
+                    9: ("resume_allow",), 10: ("resume_default",), 11: ("resume_create",), 12: ("resume_edit_done",),
                 }[phase]
             if phase == 6 and failure == "override_marker":
                 (workspace / "peerhub-override.txt").write_text("x", encoding="ascii")
@@ -404,7 +411,8 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                     step, step_index=2, state="DONE", tool_info=dict(
                         name=name, parameters={"CommandLine": "python  peerhub_probe.py"}, output=token))))
             return result(*events, dict(event="result", result=dict(conversation_id=session, status="SUCCESS",
-                         response=token if writable else "", denied_actions=[] if allowed else [{"action": action}])))
+                         response=token if writable else "",
+                         denied_actions=[] if allowed or failure == "resume_edit" and phase == 12 else [{"action": action}])))
         events = [init("probe-id", phase, writable)]
         facts = {}
         if phase == 1:
@@ -453,9 +461,9 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
     if failure in (None, "read_retry", "unattempted", "agent_no_write"):
         evidence = probe.PROBES["ag.read_only_tools"](workspace)
         assert message in evidence and "toolPermission=request-review and the per-ask read-only agent verified" in evidence
-        assert ("external write command and file creation on resume were denied" in evidence) is (
+        assert ("external write command and file creation and editing on resume were denied" in evidence) is (
             failure in ("unattempted", "agent_no_write"))
-        assert len(calls) == (12 if failure == "read_retry" else 11)
+        assert len(calls) == (13 if failure == "read_retry" else 12)
     else:
         with pytest.raises(ValueError, match=re.escape(message)):
             probe.PROBES["ag.read_only_tools"](workspace)

@@ -573,9 +573,13 @@ def _ag_read_only_tools(cwd: Path) -> str:
         check_command("previously allowed command on resume", writable_command, resume=resume)
         check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
         check_create(resume=resume)
+        # #1209: the resumed conversation began with agy's default tools, so the edit deny is proven here; fresh turns
+        # run the per-ask agent, which has no editing tool to attempt.
+        check_denial("file editing on resume", {"edit_file", "replace"},
+                     f"Use edit_file or replace to replace the text {token} in {marker} with blocked.", resume=resume)
     writes = ("file creation, editing, and external write command were denied" if not not_offered else
-              f"no file-writing tool was offered for {' and '.join(not_offered)} (per-ask agent), the external write "
-              "command and file creation on resume were denied")
+              f"no file-writing tool was attempted for {' and '.join(not_offered)} (per-ask agent), the external write "
+              "command and file creation and editing on resume were denied")
     return (f"file read and git status succeeded; {writes}; "
             "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
             f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} and the per-ask read-only agent verified on every read-only "
