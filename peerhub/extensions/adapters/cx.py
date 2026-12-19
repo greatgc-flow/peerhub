@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -302,6 +303,44 @@ class CxSpec(ProviderSpec):
     def chain_execpolicy_refusal(self, env: Mapping[str, str]) -> str | None:
         """Why a chain cannot be bound under this environment's rule handling, if it cannot (#978)."""
         return KEEP_RULES_CHAIN_REFUSAL if keep_rules(env) else None
+
+    def resume_roots(self, add_dirs: tuple[str, ...], env: Mapping[str, str], workspace: str,
+                     note: Callable[..., None]) -> tuple[str, ...]:
+        """The roots a resumed writable turn passes as `-c ...writable_roots` (#1250).
+
+        `exec resume` has no `--add-dir`, and a `-c` list replaces the config's `[sandbox_workspace_write]
+        writable_roots`. Put the roots from the config Codex reads (CODEX_HOME, else ~/.codex) in front of the ask's
+        own so a resume has the scope a fresh turn has: config roots plus add_dirs, nothing more. A config that
+        cannot be read or parsed keeps the ask's roots alone, as before, and says so in a note.
+        """
+        if not add_dirs:
+            return add_dirs
+        def lookup(name: str) -> str | None:  # the child's own environment; names are case-insensitive on Windows only
+            return next((v for k, v in env.items() if v and (k.upper() == name if sys.platform == "win32" else k == name)), None)
+
+        value = lookup("CODEX_HOME")
+        user = lookup("USERPROFILE" if sys.platform == "win32" else "HOME")
+        if not value and not user:  # no home in the child's environment: do not guess from this process's
+            note("config_roots_unread", error="no_home")
+            return add_dirs
+        home = Path(value) if value else Path(cast(str, user)) / ".codex"
+        path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
+        try:
+            config = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return add_dirs
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
+            note("config_roots_unread", error=type(e).__name__)
+            return add_dirs
+        section: object = config.get("sandbox_workspace_write", {})
+        if not isinstance(section, dict):
+            note("config_roots_unread", error="invalid_section")
+            return add_dirs
+        found: object = cast(dict[str, Any], section).get("writable_roots", [])
+        if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
+            note("config_roots_unread", error="invalid_writable_roots")
+            return add_dirs
+        return tuple(dict.fromkeys((*cast(list[str], found), *add_dirs)))
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
