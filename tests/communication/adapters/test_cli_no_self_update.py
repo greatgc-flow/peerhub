@@ -1,6 +1,6 @@
 """R-cli-no-self-update: every provider CLI that PeerHub launches runs with its self-update switched off, on every
 launch path (ask, discover and transport probes, version and catalog reads, quota and account probes), and
-`peerhub update` (the manual path) launches the CLIs untouched. Nothing is written to the user's own config."""
+`peerhub update` (the manual path) launches the CLIs untouched. Nothing is written to the user's own config, except agy's own update-check stamp (#1201)."""
 from __future__ import annotations
 
 import json
