@@ -1619,7 +1619,7 @@ def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool 
         return None
     error = json.loads(term["terminal_line"])["result"].get("error")
     # the first-nonblank-line rule of `stderr_quota`, applied to the terminal's error string and then to stderr
-    match = (stderr_quota(error.encode("utf-8")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
+    match = (stderr_quota(error.encode("utf-8", "replace")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
     if match is None:
         return None
     limit = _quota_refusal(match, san)

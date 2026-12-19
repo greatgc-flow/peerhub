@@ -136,7 +136,8 @@ Run 3P asks one at a time. Read `peerhub diag --plan` before each one, and move 
 
 A limit that ends a turn after tool steps settles the ask as `incomplete` (#1226) when the stream is fully validated
 and the process tree is proven gone; otherwise the ask stays uncertain. The reply is withheld,
-`refusal_reason` and `reset_time` name the limit, and a read-only ask still gets its workspace and sandbox-bypass checks.
+`refusal_reason` and `reset_time` name the limit. A read-only ask still gets its workspace and sandbox-bypass checks,
+and a failed check (`workspace_changed`, `ag_sandbox_bypass`, ...) replaces `incomplete` as the ask's error.
 PeerHub also records a `provider_refusal` reading for the profile's pool (`3P-5H` for `ag.opus`), so later asks on
 that pool are refused until the reset. A limit before any tool step stays a `not_executed` refusal.
 
