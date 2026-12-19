@@ -102,3 +102,50 @@ def test_resumed_ask_launch_carries_the_config_roots(tmp_path: Path, monkeypatch
     assert "--add-dir" in fresh and "resume" in resumed
     roots = _roots(resumed)
     assert roots[0] == cfg_root and str(lane.resolve()) in roots
+
+
+def _project(tmp_path: Path, project_text: str | None, trust: str | None, *, nested: bool = False) -> tuple[Path, Path, str]:
+    root = tmp_path / "proj"
+    (root / ".git").mkdir(parents=True)
+    work = root / "sub" if nested else root
+    work.mkdir(exist_ok=True)
+    if project_text is not None:
+        (root / ".codex").mkdir()
+        (root / ".codex" / "config.toml").write_text(project_text, encoding="utf-8")
+    projects = f"[projects.{json.dumps(str(root))}]\ntrust_level = '{trust}'\n" if trust else ""
+    home = _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/user']\n" + projects)
+    return root, work, str(home)
+
+
+def test_trusted_project_roots_replace_the_user_roots_like_a_fresh_layer(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/proj']\n", "trusted", nested=True)
+    notes: list[str] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
+    assert out == ("/proj", "/ask") and not notes
+
+
+def test_project_without_roots_keeps_the_user_roots(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "model = 'x'\n", "trusted")
+    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda *a, **k: None) == ("/user", "/ask")
+
+
+@pytest.mark.parametrize("trust", [None, "untrusted"])
+def test_untrusted_project_config_is_ignored_with_a_note(tmp_path: Path, trust: str | None) -> None:
+    _, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/proj']\n", trust)
+    notes: list[str] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
+    assert out == ("/user", "/ask") and notes == ["project_roots_skipped"]
+
+
+def test_unreadable_project_config_keeps_the_user_roots_with_a_note(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "not = [toml", "trusted")
+    notes: list[str] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
+    assert out == ("/user", "/ask") and notes == ["project_roots_skipped"]
+
+
+def test_no_project_config_is_silent(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, "trusted")
+    notes: list[str] = []
+    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e)) == ("/user", "/ask")
+    assert not notes

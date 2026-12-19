@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -151,6 +152,20 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     if cause is not None:
         cause.append("unexpected_output")
     return None
+
+
+def _config_roots(config: dict[str, Any], explicit: bool = False) -> list[str] | None:
+    """The `[sandbox_workspace_write] writable_roots` of a parsed config; None when absent and `explicit`, else []."""
+    section: object = config.get("sandbox_workspace_write", {})
+    if not isinstance(section, dict):
+        raise ValueError("invalid_section")
+    sec = cast(dict[str, Any], section)
+    if explicit and "writable_roots" not in sec:
+        return None
+    found: object = sec.get("writable_roots", [])
+    if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
+        raise ValueError("invalid_writable_roots")
+    return list(cast(list[str], found))
 
 
 class CxSpec(ProviderSpec):
@@ -328,19 +343,72 @@ class CxSpec(ProviderSpec):
         try:
             config = tomllib.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return add_dirs
+            config = {}
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
             note("config_roots_unread", error=type(e).__name__)
             return add_dirs
-        section: object = config.get("sandbox_workspace_write", {})
-        if not isinstance(section, dict):
-            note("config_roots_unread", error="invalid_section")
+        try:
+            found = _config_roots(config)
+            project = self._project_roots(config, Path(workspace), note)
+        except ValueError as e:
+            note("config_roots_unread", error=str(e))
             return add_dirs
-        found: object = cast(dict[str, Any], section).get("writable_roots", [])
-        if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
-            note("config_roots_unread", error="invalid_writable_roots")
+        if project is not None:  # an array in a nearer layer replaces the user's, as Codex layers it
+            found = project
+        if not found:
             return add_dirs
-        return tuple(dict.fromkeys((*cast(list[str], found), *add_dirs)))
+        return tuple(dict.fromkeys((*found, *add_dirs)))
+
+    @staticmethod
+    def _project_roots(user: dict[str, Any], workspace: Path, note: Callable[..., None]) -> list[str] | None:
+        """`writable_roots` from the nearest trusted project `.codex/config.toml` that sets them, else None (#1253).
+
+        Codex layers `.codex/config.toml` from the project root down to the working directory (closest wins), and only
+        when the project is trusted in the user config (`[projects."PATH"] trust_level = "trusted"`, PATH the project
+        root or the working directory). Anything uncertain (untrusted, unreadable) adds nothing: never wider than a
+        fresh session.
+        """
+        def norm(p: str | Path) -> str:
+            text = str(p).removeprefix("\\\\?\\")
+            return os.path.normcase(os.path.normpath(text))
+
+        markers = user.get("project_root_markers", [".git"])
+        if not isinstance(markers, list) or not all(isinstance(m, str) for m in cast(list[object], markers)):
+            markers = [".git"]
+        try:
+            start = workspace.resolve()
+        except OSError:
+            return None
+        chain: list[Path] = []
+        root: Path | None = None
+        for d in (start, *start.parents):
+            chain.append(d)
+            if any((d / m).exists() for m in cast(list[str], markers)):
+                root = d
+                break
+        layers = [d for d in reversed(chain if root else [start]) if (d / ".codex" / "config.toml").is_file()]
+        if not layers:
+            return None
+        projects: object = user.get("projects", {})
+        trusted: set[str] = set()
+        if isinstance(projects, dict):
+            for k, v in cast(dict[str, Any], projects).items():
+                if isinstance(v, dict) and cast(dict[str, Any], v).get("trust_level") == "trusted":
+                    trusted.add(norm(k))
+        if not trusted & {norm(start), norm(root or start)}:
+            note("project_roots_skipped", reason="untrusted")
+            return None
+        for d in reversed(layers):  # closest first
+            try:
+                found = _config_roots(tomllib.loads((d / ".codex" / "config.toml").read_text(encoding="utf-8")), explicit=True)
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
+                note("project_roots_skipped", reason=type(e).__name__)
+                return None
+            if found is not None:
+                return found
+        return None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
