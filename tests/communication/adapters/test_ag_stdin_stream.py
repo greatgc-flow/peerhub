@@ -356,6 +356,17 @@ def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(m
         assert cached is not None and (cached.version, cached.failure) == (version, None)
     assert probed == [f"{name} {arg}" for name in ("agy-1.exe", "agy-2.exe") for arg in ("--version", "--help")]
 
+    # A filesystem without file IDs reports 0: the command is probed every time and never read from the cache.
+    real_identity = common.command_identity
+    monkeypatch.setattr(common, "command_identity", lambda *args, **kwargs: tuple(
+        (*file[:5], 0) for file in real_identity(*args, **kwargs) or ()) or None)
+    probed.clear()
+    for binary, version, transport in ((first, "1.5.9", "stream"), (second, "1.6.0", "argv")) * 2:
+        assert ag_transport._detect_ag_transport([str(binary)], env, str(tmp_path)) == ag_transport.AgTransport(
+            transport, "help", version)
+        assert common.read_cached_cli_version([str(binary)], env) is None
+    assert probed == [f"{name} {arg}" for name in ("agy-1.exe", "agy-2.exe") * 2 for arg in ("--version", "--help")]
+
 
 def test_06_wrappers_sharing_executable_and_version_probe_help_independently(monkeypatch):
     calls = []

@@ -640,6 +640,15 @@ def executable_fingerprint(base: list[str], env: Mapping[str, str]) -> str | Non
     return hashlib.sha256(json.dumps([file[:4] for file in identity]).encode("ascii")).hexdigest() if identity else None
 
 
+def cache_identity(base: list[str], env: Mapping[str, str], *,
+                   require_launcher_target: bool = False) -> CommandIdentity | None:
+    """`command_identity` as a disk cache key, or None when a file has no file ID: path, size and mtime alone can
+    merge two executables (#1204), so such a command is probed every time instead."""
+    identity = (command_identity(base, env, require_launcher_target=True) if require_launcher_target
+                else command_identity(base, env))
+    return identity if identity is not None and all(file[5] for file in identity) else None
+
+
 def probe_cache_path(namespace: str, identity: CommandIdentity, env: Mapping[str, str]) -> Path:
     configured = env.get("PEERHUB_CONFIG_HOME", "").strip()
     root = Path(configured).expanduser() if configured else Path.home() / ".peerhub" / "cache"
@@ -771,7 +780,7 @@ def _read_cli_version(path: Path) -> CliVersion | None:
 
 def read_cached_cli_version(base: list[str], env: Mapping[str, str]) -> CliVersion | None:
     """Read evidence for the current executable without acquiring a lock or starting a probe."""
-    identity = command_identity(base, env)
+    identity = cache_identity(base, env)
     if identity is None:
         return None
     try:
@@ -784,7 +793,7 @@ def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[
                        wait_s: float, renew: Callable[[], None] | None = None,
                        cancelled: Callable[[], bool] | None = None) -> CliVersion:
     """Read or probe a binary version under a cross-process lock. Timeout markers carry no output."""
-    identity = command_identity(base, env)
+    identity = cache_identity(base, env)
     if identity is None:
         return probe()
     try:
@@ -796,13 +805,13 @@ def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[
             return CliVersion(failure="probe already in progress")
         if lock == "unavailable":
             return probe()
-        if identity != command_identity(base, env):
+        if identity != cache_identity(base, env):
             return CliVersion(failure="executable changed before probe")
         cached = _read_cli_version(path)
         if cached is not None:
             return cached
         result = probe()
-        if identity == command_identity(base, env) and (cancelled is None or not cancelled()):
+        if identity == cache_identity(base, env) and (cancelled is None or not cancelled()):
             if result.version is not None and result.failure is None:
                 write_probe_cache(path, {"version": result.version})
             elif result.failure in PROBE_TIMEOUT_FLAGS:
