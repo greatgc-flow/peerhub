@@ -55,7 +55,7 @@ DELEGATING_TOOLS = frozenset({"invoke_subagent", "browser_subagent", "manage_sub
 # #1209 item 3: a delegation read from its shape, whatever the tool is called. A delegating call links another
 # conversation: the stream's `subagent_info` carries the child's `conversation_id`, and the parent database records the
 # child's id in the call's result (`step_payload`) and in the system message the child sends back (`metadata`). Measured
-# over 107 agy 1.6.x conversation databases and 266 streams of lanes W, AC, AH and AL: a conversation id other than the
+# over 107 agy 1.6.x conversation databases and 272 streams of lanes W, AC, AH and AL: a conversation id other than the
 # conversation's own appeared only in the 5 delegating parents and their children. The stream signal is any UUID
 # member of a `step_update` payload other than the stream's own conversation id (free `text_delta` text aside); the
 # database signal is any bytes of a step row that spell the id of another conversation database in the same directory.
@@ -371,10 +371,11 @@ def _read(path: Path) -> _Record:
             "CASE WHEN typeof(status) = 'integer' THEN status END, "
             "CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata END, "
             "typeof(metadata), length(CAST(metadata AS BLOB)), "
+            "CASE WHEN length(CAST(metadata AS BLOB)) <= ? THEN CAST(metadata AS BLOB) END, "
             f"CASE WHEN length(CAST({payload} AS BLOB)) <= ? THEN CAST({payload} AS BLOB) END, "
-            f"length(CAST({payload} AS BLOB)) FROM steps ORDER BY idx", (_MAX_BLOB_BYTES, _MAX_BLOB_BYTES))
+            f"length(CAST({payload} AS BLOB)) FROM steps ORDER BY idx", (_MAX_BLOB_BYTES,) * 3)
         try:
-            for count, (idx, status, metadata, kind, size, extra, extra_size) in enumerate(cursor):
+            for count, (idx, status, metadata, kind, size, raw, extra, extra_size) in enumerate(cursor):
                 if count >= _MAX_ROWS or time.monotonic() > deadline:
                     reasons.append(_BOUNDS)
                     break
@@ -383,7 +384,7 @@ def _read(path: Path) -> _Record:
                     reasons.append(_PARTLY)  # a non-integer index
                 if isinstance(extra_size, int) and not isinstance(extra, bytes):
                     reasons.append(_BOUNDS)  # a step payload too large to scan for conversation ids
-                for blob in (metadata, extra):
+                for blob in (raw, extra):  # raw bytes, also of a TEXT value; never decoded
                     if isinstance(blob, bytes):
                         scan -= len(blob)
                         if scan < 0:

@@ -1386,6 +1386,15 @@ def test_a_link_in_an_unparsed_row_still_counts(tmp_path):
     assert ag_bypass._read(ag_bypass.conversations_dir(tmp_path) / f"{CID}.db").reasons == [ag_bypass._PARTLY]
 
 
+def test_a_link_in_a_text_record_still_counts(tmp_path):
+    _db(tmp_path, [(0, 101, 3, USER_INPUT)], cid=CHILD)
+    path = _db(tmp_path, [])
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO steps (idx, status, metadata) VALUES (2, 3, ?)", (f"sender {CHILD}",))
+    conn.close()
+    assert _check(tmp_path, 0)["subagents"] == ["linked_conversation"]
+
+
 def test_a_step_payload_too_large_to_scan_is_unverified(tmp_path, monkeypatch):
     monkeypatch.setattr(ag_bypass, "_MAX_BLOB_BYTES", 64)
     _payload_db(tmp_path, [(2, USER_INPUT, b"x" * 65)])
