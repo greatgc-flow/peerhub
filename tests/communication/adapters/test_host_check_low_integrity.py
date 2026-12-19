@@ -47,8 +47,12 @@ def test_low_integrity_needs_containment_and_an_absolute_program() -> None:
 def test_private_low_scratch_is_created_with_its_descriptor_and_removed_without_following_links(tmp_path: Path) -> None:
     scratch = tmp_path / "scratch"
     low_integrity.create_private_dir(scratch, low=True)
-    assert low_integrity.is_private_low_dir(scratch)
+    assert low_integrity.is_private_low_dir(scratch), (low_integrity.descriptor_sddl(scratch),
+                                                       low_integrity.canonical_sddl(low_integrity.private_descriptor_sddl(
+                                                           low_integrity.current_user_sid(), low=True)))
     assert low_integrity.untrusted_writers(scratch) == []
+    # A SID with an alias renders as the alias (the CI runner's built-in Administrator is `LA`); compare canonically.
+    assert low_integrity.canonical_sddl("D:P(A;OICI;FA;;;S-1-5-32-544)") == "D:P(A;OICI;FA;;;BA)"
     assert not low_integrity.is_private_low_dir(tmp_path)  # an ordinary folder is not private
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -75,9 +79,9 @@ def test_a_low_integrity_child_runs_in_the_job_and_cannot_write_medium_files(tmp
             print("medium: allowed")
         except PermissionError:
             print("medium: denied")
-        try:
-            winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
-                           winreg.KEY_SET_VALUE).Close()
+        try:  # creates the key when a fresh profile has none, so a missing key is not mistaken for a denial
+            winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                               winreg.KEY_SET_VALUE).Close()
             print("run key: allowed")
         except PermissionError:
             print("run key: denied")
