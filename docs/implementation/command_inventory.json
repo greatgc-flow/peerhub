@@ -220,6 +220,36 @@
           "takes_value": false
         },
         {
+          "default": null,
+          "dest": "host_check",
+          "flags": [
+            "--host-check"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "[]",
+          "dest": "host_check_arg",
+          "flags": [
+            "--host-check-arg"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": 0,
+          "dest": "host_check_retries",
+          "flags": [
+            "--host-check-retries"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": "==SUPPRESS==",
           "dest": "json",
           "flags": [
@@ -1098,6 +1128,117 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "host-check approve",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "host-check list",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "host-check show",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "id",
+          "flags": [
+            "id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "host-check verify",
+      "options": [
+        {
+          "default": "[]",
+          "dest": "expect_paths",
+          "flags": [
+            "--expect-paths"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "[]",
+          "dest": "host_check_arg",
+          "flags": [
+            "--host-check-arg"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "workspace",
+          "flags": [
+            "-w",
+            "--workspace"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "id",
+          "flags": [
+            "id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
         }
       ]
     },
@@ -2639,6 +2780,21 @@
     },
     {
       "command": "followup",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "host-check",
       "options": [
         {
           "default": "==SUPPRESS==",
