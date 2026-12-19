@@ -96,8 +96,8 @@ def mark_refresh_omissions(items: list[dict[str, Any]]) -> None:
         if key not in newest or item["capture_seq"] > newest[key]["capture_seq"]:
             newest[key] = item
     for key, latest in newest.items():
-        capture = latest["payload"].get("quota_capture_id")
-        if (not capture or latest["payload"].get("capture_complete") is not False
+        newest_id = latest["payload"].get("quota_capture_id")
+        if (not newest_id or latest["payload"].get("capture_complete") is not False
                 or latest.get("stored_state") != "MEASURED" or latest.get("state") != "MEASURED"):
             continue
         for item in items:
@@ -105,7 +105,7 @@ def mark_refresh_omissions(items: list[dict[str, Any]]) -> None:
             payload = cast(dict[str, Any], raw) if isinstance(raw, dict) else None
             if (payload is not None and item.get("kind") == "quota" and item.get("resource_pool_ref")
                     and (item.get("subject_ref"), payload.get("account_scope")) == key
-                    and payload.get("quota_capture_id") != capture and item["capture_seq"] < latest["capture_seq"]):
+                    and payload.get("quota_capture_id") != newest_id and item["capture_seq"] < latest["capture_seq"]):
                 item[REFRESH_OMITTED_KEY] = latest["age_seconds"]
 
 
