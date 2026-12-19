@@ -279,7 +279,7 @@ class ProviderSpec:
 
     # R-cli-no-self-update: how this CLI's own self-update is turned off on every launch PeerHub makes (ask, probe,
     # catalog read, quota read), never `peerhub update`. `launch_env` names set over the inherited environment;
-    # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config.
+    # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config, except agy's update-check stamp mtime (hold_self_update, #1201).
     launch_env: Mapping[str, str] = {}
     launch_args: tuple[str, ...] = ()
 
@@ -287,6 +287,9 @@ class ProviderSpec:
         """`launch_env` adapted to the inherited environment (an adapter may merge with parent values)."""
         del env
         return self.launch_env
+
+    def hold_self_update(self, env: Mapping[str, str]) -> None:
+        """Extra self-update guard for a CLI whose switch is not enough; `env` is the launch environment. No-op here."""
     # Model-turn switches apply to asks and model pings. Each adapter places its turn arguments.
     turn_env: Mapping[str, str] = {}
     turn_args: tuple[str, ...] = ()
@@ -569,7 +572,9 @@ def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn
             if option in options:
                 overrides.update(values)
     names = {name.upper() for name in (*managed, *overrides)}
-    return {**{k: v for k, v in env.items() if k.upper() not in names}, **overrides}
+    launch = {**{k: v for k, v in env.items() if k.upper() not in names}, **overrides}
+    spec.hold_self_update(launch)
+    return launch
 
 
 def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
