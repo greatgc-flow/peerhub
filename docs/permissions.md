@@ -386,7 +386,7 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   conversation, the Bridge reads that field from every earlier terminal turn of the session and hands it to the
   check. The remembered signals count like this turn's own, so a delegation an earlier ask saw only in its stream keeps
   every later turn `unverified` and a later read-only reply withheld. A turn that never reached a terminal reply taints
-  the session, so it is never resumed. The memory fails closed: a missing or unreadable record (a turn stored before
+  the session, so it is never resumed. The memory fails closed: a turn whose stream could not be parsed, or a missing or unreadable record (a turn stored before
   the field without an `ag_bypass_check`, a result that is not a JSON object, more than 4096 turns, or a read error)
   reports the signal `earlier_turns_unknown` in `subagents`, so a read-only reply is withheld. A turn stored before the
   field with an `ag_bypass_check` gives that check's `subagents`. An earlier stream that was not read in full adds the

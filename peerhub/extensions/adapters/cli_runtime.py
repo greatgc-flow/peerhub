@@ -84,8 +84,8 @@ def _both_turns(facts: ag.StreamFacts, prior: ag.StreamFacts | None) -> ag.Strea
 
 
 def _parse_turn(stdout: bytes, truncated: bool) -> ag.StreamFacts | None:
-    """An ag turn's stream facts, or None when the parse fails: that turn then records no delegation memory, so later
-    turns count it as unknown (#1209), and its check parses again and reports the failure. Never raises."""
+    """An ag turn's stream facts, or None when the parse fails: that turn's delegation memory is then unknown (#1209),
+    and its check parses again and reports the failure. Never raises."""
     try:
         return ag.stream_facts(stdout, truncated=truncated)
     except Exception:  # evidence must never fail the ask
@@ -93,11 +93,11 @@ def _parse_turn(stdout: bytes, truncated: bool) -> ag.StreamFacts | None:
 
 
 def _turn_memory(facts: ag.StreamFacts | None, prior: ag.StreamFacts | None, continued: bool,
-                 check: object) -> dict[str, Any] | None:
-    """This turn's `ag_delegations` (#1209), or None when a stream of it was not parsed: the turn then records no
-    memory and later turns count it as unknown. A denial continuation's value covers both streams."""
+                 check: object) -> dict[str, Any]:
+    """An ag stream turn's `ag_delegations` (#1209). A denial continuation's value covers both streams. When a stream
+    of the turn was not parsed, the value names `earlier_turns_unknown`, so later turns withhold a read-only reply."""
     if facts is None or (continued and prior is None):
-        return None
+        return ag_bypass.turn_memory((ag_bypass.EARLIER_UNKNOWN,), stream_read=False, check=check)
     both = _both_turns(facts, prior)
     return ag_bypass.turn_memory(both.subagents, stream_read=both.run_commands is not None, check=check)
 
@@ -121,7 +121,8 @@ def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str
         check: dict[str, Any] = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
                                  "agy_version": version}
         bypassed = []
-        known = set(earlier.signals).union(*(item.subagents for item in (facts, prior) if isinstance(item, ag.StreamFacts)))
+        known = set(earlier.signals).union(*(item.subagents for item in (facts, prior) if isinstance(item, ag.StreamFacts)),
+                                           baseline.delegations if baseline is not None else ())
         if names := sorted(name for name in known if name in ag_bypass.SUBAGENT_SIGNALS):
             check["subagents"] = names
     evidence: dict[str, Any] = {"ag_bypass_check": dict(check, bypassed=bypassed) if bypassed else check}
@@ -1154,10 +1155,9 @@ class CliRuntimeTarget:
         if bypass_check:
             payload.update(_ag_bypass_evidence(res.stdout, vendor_session_id, agy_version, bypass_baseline, san,
                                                facts=turn_facts, prior=prior_facts, earlier=earlier))
-        # #1209: the Bridge hands this back to the conversation's later asks.
-        if (memory := _turn_memory(turn_facts, prior_facts, continuation is not None,
-                                   payload.get("ag_bypass_check"))) is not None:
-            payload[ag_bypass.MEMORY_FIELD] = memory
+        if is_ag and stream:  # #1209: the Bridge hands this back to the conversation's later asks
+            payload[ag_bypass.MEMORY_FIELD] = _turn_memory(turn_facts, prior_facts, continuation is not None,
+                                                           payload.get("ag_bypass_check"))
         if (continuation is None and settings_path is not None and decision is not None and vendor_session_id is not None
                 and workspace_clean
                 and (self.workspace_activity is None or res.tree_exited)

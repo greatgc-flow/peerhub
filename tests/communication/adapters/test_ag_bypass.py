@@ -1274,9 +1274,12 @@ def test_a_turn_records_memory_only_for_streams_it_parsed(monkeypatch):
                                                                      "complete": True}
     assert cli_runtime._turn_memory(ag.StreamFacts(None, frozenset()), first, True, None) == {
         "signals": ["send_message"], "complete": False}
-    # A stream that was not parsed records nothing, so later turns count the turn as unknown.
-    assert cli_runtime._turn_memory(None, None, False, None) is None
-    assert cli_runtime._turn_memory(second, None, True, None) is None
+    # A stream that was not parsed records `earlier_turns_unknown`, so later read-only turns are withheld; a
+    # continuation whose first stream was not parsed does not fall back to its check, which never saw that stream.
+    unknown = {"signals": [UNKNOWN], "complete": False}
+    assert cli_runtime._turn_memory(None, None, False, None) == unknown
+    assert cli_runtime._turn_memory(second, None, True, {"status": "verified", "run_commands": 1}) == unknown
+    assert ag_bypass.earlier_turns([unknown]) == ag_bypass.UNKNOWN_EARLIER
     monkeypatch.setattr(ag, "stream_facts", lambda *a, **k: 1 / 0)
     assert cli_runtime._parse_turn(b"{}", False) is None
 
@@ -1294,3 +1297,6 @@ def test_a_failed_check_still_reports_the_delegations_it_already_knew(tmp_path, 
     evidence = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(), Sanitizer(),
                                                facts=ag.StreamFacts(0, frozenset({"swarm"})), earlier=earlier)
     assert evidence["ag_bypass_check"]["subagents"] == ["invoke_subagent", "swarm"]
+    evidence = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(delegations=frozenset({"run_workflow"})),
+                                               Sanitizer(), facts=ag.StreamFacts(0, frozenset()))
+    assert evidence["ag_bypass_check"]["subagents"] == ["run_workflow"]
