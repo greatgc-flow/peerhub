@@ -1181,27 +1181,116 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
     return detail
 
 
-def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
-    """The number of distinct run_command tool steps in a captured stream, or None when the capture is truncated,
-    not UTF-8 or cannot be split into events (the count is then unknown, never zero)."""
-    if truncated:
-        return None
+class StreamFacts(NamedTuple):
+    """What one captured stream says for the bypass check (#1147, #1206), parsed once."""
+    run_commands: int | None  # distinct run_command tool steps; None when the stream is cut, unreadable or malformed
+    subagents: frozenset[str]  # delegation signals seen, from ag_bypass.SUBAGENT_SIGNALS
+
+
+class _Repeated(list[Any]):
+    """Every value of a JSON key that occurs more than once in one object."""
+
+
+def _keep_repeated(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key not in out:
+            out[key] = value
+        else:
+            prior = out[key]
+            if isinstance(prior, _Repeated):
+                prior.append(value)
+            else:
+                out[key] = _Repeated([prior, value])
+    return out
+
+
+def _each(value: object) -> list[Any]:
+    return list(value) if isinstance(value, _Repeated) else [value]
+
+
+def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
+    """The run_command step count and the delegation signals of a captured stream, in one bounded pass.
+
+    A delegation signal is a `subagent` step type, a `subagent_info` field or a delegating tool name in either name
+    field, read from the `step_update` payload of a `step_update` event only: another event's member is not
+    attributable to the ask. Each signal is read on its own, also under a repeated JSON key or beside a malformed
+    sibling field, so no malformed value hides one (#1206). The count is None when the capture is truncated, too
+    large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, has a step event whose
+    payload is missing or not an object, has a step whose type or tool name is not a string, or has a run_command step
+    without an integer index: the count is then unknown, never zero."""
+    complete = not truncated and len(stdout) <= MAX_STREAM_BYTES
     try:
-        reason, events = _split_events(stdout.decode("utf-8"))
+        text = stdout.decode("utf-8")
     except UnicodeDecodeError:
-        return None
-    if reason is not None:
-        return None
+        text, complete = stdout.decode("utf-8", errors="replace"), False
     steps: set[int] = set()
-    for event in events:
-        update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
-        if update is None or update.get("step_type") != "tool":
+    subagents: set[str] = set()
+    for line in text.split("\n"):
+        if not line.strip():
             continue
-        index = update.get("step_index")
-        tool = _mapping(update.get("tool_info")) or {}
-        if type(index) is int and "run_command" in (update.get("tool_name"), tool.get("name")):
-            steps.add(index)
-    return len(steps)
+        if len(line.encode("utf-8")) > MAX_EVENT_BYTES:
+            complete = False
+            continue
+        try:
+            event: object = json.loads(line, object_pairs_hook=_keep_repeated)
+        except (ValueError, RecursionError):
+            complete = False
+            continue
+        if not isinstance(event, dict):
+            complete = False
+            continue
+        fields = cast(dict[str, Any], event)
+        if any(isinstance(value, _Repeated) for value in _nested_values(fields)):
+            complete = False  # also a repeated event key: its step_update value still yields signals below
+        if "step_update" not in _each(fields.get("event")):
+            continue
+        updates = _each(fields.get("step_update"))
+        if "step_update" not in fields or not all(isinstance(update, dict) for update in updates):
+            complete = False  # a step event without an object payload may hide a run_command
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            update = cast(dict[str, Any], update)
+            infos = [cast(dict[str, Any], info) for info in _each(update.get("tool_info")) if isinstance(info, dict)]
+            step_types = _each(update.get("step_type"))
+            names = [*_each(update.get("tool_name")), *(name for info in infos for name in _each(info.get("name")))]
+            if "subagent" in step_types or "subagent_info" in update:
+                subagents.add("subagent")
+            subagents.update(name for name in names if isinstance(name, str) and name in ag_bypass.DELEGATING_TOOLS)
+            step_type, name, info = update.get("step_type"), update.get("tool_name"), update.get("tool_info")
+            info_name = infos[0].get("name") if len(infos) == 1 else None
+            if (not isinstance(step_type, str) or not isinstance(name, str | None) or not isinstance(info, dict | None)
+                    or not isinstance(info_name, str | None)):
+                complete = False  # a malformed type or name may hide a run_command
+                continue
+            index = update.get("step_index")
+            if step_type == "tool" and "run_command" in (name, info_name):
+                if type(index) is not int:
+                    complete = False  # a run_command step without an integer index cannot be counted
+                    continue
+                steps.add(index)
+    return StreamFacts(len(steps) if complete else None, frozenset(subagents))
+
+
+def _nested_values(value: dict[str, Any]) -> list[Any]:
+    """Every value inside a parsed event, at any depth (events are bounded by MAX_EVENT_BYTES)."""
+    out: list[Any] = []
+    pending: list[Any] = [value]
+    while pending:
+        item: object = pending.pop()
+        values: list[Any] = (list(cast(dict[str, Any], item).values()) if isinstance(item, dict)
+                             else cast(list[Any], item) if isinstance(item, list) else [])
+        for child in values:
+            out.append(child)
+            if isinstance(child, dict | list):
+                pending.append(child)
+    return out
+
+
+def run_command_steps(stdout: bytes, *, truncated: bool = False) -> int | None:
+    """The number of distinct run_command tool steps in a captured stream, or None when it is unknown."""
+    return stream_facts(stdout, truncated=truncated).run_commands
 
 
 def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> list[str]:

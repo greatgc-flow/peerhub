@@ -92,7 +92,7 @@ def select_guidance_code(
         return "ask_blocked_uncertain"
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended; the error says why, nothing is uncertain
         return status
-    if status == "ag_sandbox_bypass":  # #1147: a read-only reply withheld after agy ran a command outside its sandbox
+    if status in ("ag_sandbox_bypass", "ag_subagent_unverified"):  # #1147, #1206: a read-only ag reply withheld
         return status
     if status == "uncertain" or (certainty in ("STARTED", "MAY_HAVE_STARTED") and status != "not_executed"):
         return "ask_uncertain"

@@ -7,8 +7,9 @@ Why:           Under --sandbox (ag.sandbox_read_only, ag.sandbox_writable) an ag
                agy's own conversation record after the ask and names each such command in
                ag_sandbox_bypass (redacted, up to 200 characters). It detects after the fact and
                does not block. A writable ask keeps its reply and reports the same evidence.
-               ag_bypass_check states whether the check could read agy's record; unverified never
-               withholds a reply.
+               ag_bypass_check states whether the check could read agy's record. An unverified check
+               alone never withholds a reply, but a bypass it still found does, and so does a
+               subagent (ag_subagent_unverified).
 Exit Code:     1
 Avoid:         Do not treat the withheld reply as a sandboxed answer, and do not resume this stream.
 Recovery Steps:
