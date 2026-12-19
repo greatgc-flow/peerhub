@@ -44,7 +44,7 @@ def probe_backed_off(db_path: str | Path, peer: str) -> bool:
     """
     from peerhub.extensions.diag_quota import quota_probe_failures
 
-    streak, age = quota_probe_failures(db_path, peer)
+    streak, age = quota_probe_failures(db_path, ALIASES.get(peer, peer))
     return streak > 0 and age is not None and age < partial_refresh_cooldown(streak)
 
 
@@ -100,14 +100,20 @@ def refresh_monitor_quota(args: argparse.Namespace, before_probe: Callable[[], N
     peers = set(args.peers)
     peers.update(ALIASES.get(peer, peer) for peer in args.peers)
     try:
-        if peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS) or all(probe_backed_off(args.db, p) for p in args.peers):
+        if peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
+            return None
+        due = [p for p in args.peers if not probe_backed_off(args.db, p)]  # failed ones wait (#1245)
+        if not due:
             return None
         with quota_capture.quota_refresh_lock(args.db) as acquired:
             if not acquired or peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
                 return None
+            due = [p for p in due if not probe_backed_off(args.db, p)]
+            if not due:
+                return None
             if before_probe is not None:
                 before_probe()
-            return refresh_with_profile_pools(args.db, args.peers, sys_dir=args.sys_dir,
+            return refresh_with_profile_pools(args.db, due, sys_dir=args.sys_dir,
                                               deadline_sec=args.timeout, retry_timeouts=True)
     except (OSError, sqlite3.Error):
         return None

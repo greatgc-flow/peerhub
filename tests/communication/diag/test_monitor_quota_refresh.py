@@ -654,3 +654,21 @@ def test_scripted_monitor_does_not_stack_a_probe_on_a_recent_failure(monkeypatch
     args = SimpleNamespace(db=__file__, peers=["cc"], sys_dir=None, timeout=30)
     monitor_refresh.refresh_monitor_quota(args)
     assert len(calls) == launches
+
+
+def test_scripted_monitor_skips_only_the_backed_off_peers(monkeypatch):
+    from types import SimpleNamespace
+
+    _probe_store(monkeypatch, [(20, "c1", ["ERROR"])])
+    monkeypatch.setattr(diag_quota, "quota_items", lambda *a, **kw: [])
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
+    calls = []
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda db, peers, **kw: calls.append(list(peers)) or {})
+    monitor_refresh.refresh_monitor_quota(SimpleNamespace(db=__file__, peers=["cc", "cx"], sys_dir=None, timeout=30))
+    assert calls == [["cx"]]
+
+
+def test_unreadable_store_and_future_failure_never_delay_a_probe(monkeypatch, tmp_path):
+    assert diag_quota.quota_probe_failures(tmp_path / "missing.db", "cc") == (0, None)
+    _probe_store(monkeypatch, [(-3600, "c1", ["ERROR"])])
+    assert monitor_refresh.probe_backed_off(__file__, "cc") is False
