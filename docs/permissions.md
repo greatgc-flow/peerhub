@@ -106,12 +106,14 @@ remain on disk for the caller to inspect. The receipt only covers the inventorie
 before the final snapshot.
 
 PeerHub's own Git reads (the workspace checks, the read-only Git filter and submodule listing, scratch placement and
-store discovery) start Git by absolute path: the first `git` on an absolute `PATH` entry that is not the current folder
-and does not lie inside the workspace or an `--add-dir` root, also once links are resolved (#1233). A Git that a peer
-leaves in the workspace never runs. Without such a Git, a read-only ask is refused before launch and the other reads
-report Git as unavailable. On Windows the `peerhub` command also sets `NoDefaultCurrentDirectoryInExePath=1` at start-up,
-so its process does not search the current folder for programs started by bare name; peers inherit that setting with
-the environment.
+store discovery) start Git by absolute path: the first `git` on an absolute `PATH` entry that lies neither inside the
+current folder nor inside the workspace or an `--add-dir` root of a running ask, also once links are resolved (#1233).
+A current folder that is a drive or filesystem root excludes only itself. Git runs from its own folder with `-C` naming
+the repository. A Git that a peer leaves in one of those folders never runs. A Git installed inside the current folder,
+such as a per-user Git when PeerHub runs from the home folder, is not used either. Without a usable Git, a read-only
+ask is refused before launch and the other reads report Git as unavailable. On Windows the `peerhub` command also sets
+`NoDefaultCurrentDirectoryInExePath=1` at start-up, so its process does not search the current folder for programs
+started by bare name; peers inherit that setting with the environment.
 
 ### Read-only reviews of a checkout
 

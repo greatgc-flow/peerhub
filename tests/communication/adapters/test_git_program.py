@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from peerhub.cli import store_select
-from peerhub.core.git_program import GIT_NAME, GitUnavailable, block_current_folder_search, git_program
+from peerhub.core.git_program import (GIT_NAME, GitUnavailable, block_current_folder_search, git_program,
+                                      hold_excluded_roots)
 from peerhub.extensions import ask, workspace_changes
 from peerhub.extensions.adapters import ask_scratch, common
 
@@ -89,6 +90,8 @@ def test_every_peerhub_git_read_runs_the_trusted_git_not_one_planted_in_the_work
 
     def spy(argv, *args, **kwargs):
         started.append(argv[0])
+        # The child runs in Git's own folder; -C or --git-dir names the repository.
+        assert os.path.normcase(kwargs["cwd"]) == os.path.normcase(os.path.dirname(real))
         return run(argv, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", spy)
@@ -131,3 +134,87 @@ def test_read_only_ask_refuses_with_a_clear_error_without_a_trusted_git(tmp_path
     monkeypatch.setenv("PATH", str(workspace))
     with pytest.raises(PrespawnError, match="git was not found on PATH outside the current folder"):
         _deliver_env(monkeypatch, workspace, writable=False)
+
+
+def test_git_program_skips_every_path_entry_inside_the_current_folder(tmp_path, monkeypatch):
+    workspace, trusted = tmp_path / "workspace", tmp_path / "trusted"
+    _plant(workspace / ".venv" / "Scripts")
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("PATH", str(workspace / ".venv" / "Scripts"))
+    with pytest.raises(GitUnavailable):
+        git_program()
+    # A current folder that is a drive or filesystem root excludes only itself, not every entry below it.
+    _plant(trusted)
+    monkeypatch.chdir(Path(tmp_path.anchor))
+    monkeypatch.setenv("PATH", str(trusted))
+    assert git_program() == str(trusted / GIT_NAME)
+
+
+def test_held_roots_cover_a_git_read_of_another_root_until_released(tmp_path, monkeypatch):
+    try:
+        real = git_program()
+    except GitUnavailable:
+        pytest.skip("no git on PATH")
+    workspace, other, elsewhere = tmp_path / "workspace", tmp_path / "other", tmp_path / "elsewhere"
+    planted = _plant(workspace / ".venv" / "Scripts")
+    other.mkdir()
+    elsewhere.mkdir()
+    subprocess.run([real, "init", "--quiet", "--template=", str(other)], check=True, capture_output=True, timeout=30)
+    monkeypatch.chdir(elsewhere)  # the cwd rule does not help here: the workspace is not the current folder
+    monkeypatch.setenv("PATH", os.pathsep.join([str(planted.parent), os.path.dirname(real)]))
+    started: list[str] = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda argv, *a, **kw: started.append(argv[0]) or run(argv, *a, **kw))
+    release = hold_excluded_roots((workspace, other))
+    try:
+        assert workspace_changes.Worktree.discover(other) is not None
+        assert git_program((other,)) == real
+    finally:
+        release()
+    release()  # a second release is a no-op
+    assert set(started) == {real}
+    assert git_program((other,)) == str(planted)  # released: only the explicit roots apply again
+
+
+def test_an_ask_holds_its_workspace_and_added_roots_for_the_delivery(tmp_path, monkeypatch):
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    added = tmp_path / "added"
+    added.mkdir()
+    held: list[set[str]] = []
+    released: list[bool] = []
+
+    def hold(roots):
+        held.append({os.path.normcase(os.path.abspath(root)) for root in roots})
+        return lambda: released.append(True)
+
+    monkeypatch.setattr(ask, "hold_excluded_roots", hold)
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, FAKE], env_extra={"FAKE_KIND": "cx"},
+                               timeout_s=120, writable=True, add_dirs=[added])
+    result = ask.ask(tmp_path / "core.db", "cx", "question", request_id="r1", writable=True, runtime=runtime)
+    assert result["status"] == "delivered"
+    assert held == [{os.path.normcase(str(tmp_path.resolve())), os.path.normcase(str(added.resolve()))}]
+    assert released == [True]
+
+
+def test_read_only_check_env_excludes_the_added_roots(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    from peerhub.extensions.adapters import CliRuntimeTarget
+
+    workspace, added = tmp_path / "workspace", tmp_path / "added"
+    workspace.mkdir()
+    added.mkdir()
+    seen: list[tuple[str, ...]] = []
+
+    def listing(workspace, env, exclude=()):
+        seen.append(tuple(exclude))
+        return ()
+
+    monkeypatch.setattr(common, "git_filter_drivers", listing)
+    monkeypatch.setattr(common, "git_submodule_names", listing)
+    target = CliRuntimeTarget("cc", workspace, command=["fake-claude"], writable=False, add_dirs=[added])
+    with ExitStack() as stack:
+        target._read_only_check_env(stack, {})
+    assert seen == [(str(added.resolve()),)] * 2

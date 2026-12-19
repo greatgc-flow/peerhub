@@ -25,7 +25,7 @@ from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, Reque
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.ask_budgets import read_phase_usage
-from peerhub.core.git_program import git_program
+from peerhub.core.git_program import git_program, hold_excluded_roots
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
@@ -1603,6 +1603,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     token: ClaimToken = acquired
     started_at = time.monotonic()
     recovery_result: dict[str, Any] | None = None
+    # #1233: while the ask runs, every PeerHub Git read skips a git inside any of its roots, not only the one it reads.
+    release_git_roots = hold_excluded_roots(
+        str(root) for root in (getattr(target, "workspace", None), workspace, *getattr(target, "add_dirs", ()))
+        if root is not None)
     try:
         if account_binding is not None:
             from peerhub.extensions import accounts
@@ -1836,6 +1840,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             result.setdefault("env_scrubbed", list(cast(CliRuntimeTarget, target).env_scrubbed))
         return result
     finally:
+        release_git_roots()
         finish_storage_admission()
         try:
             claims.release(token)

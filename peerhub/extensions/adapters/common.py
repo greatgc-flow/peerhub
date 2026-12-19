@@ -72,9 +72,10 @@ def git_filter_drivers(workspace: str, env: Mapping[str, str],
     # GIT_CONFIG redirects `git config` without changing the config Git display commands use.
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     try:
-        git = git_program((workspace, *exclude))
-        done = subprocess.run([git, "config", "-z", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
-                              env=probe_env, capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+        git = [program := git_program((workspace, *exclude)), "-C", os.path.abspath(workspace)]
+        done = subprocess.run([*git, "config", "-z", "--name-only", "--get-regexp", _FILTER_KEYS.pattern],
+                              cwd=os.path.dirname(program), env=probe_env, capture_output=True, timeout=30, check=False,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode == 1 and not done.stdout:  # no key matched
@@ -99,8 +100,8 @@ def git_submodule_names(workspace: str, env: Mapping[str, str],
     would override the global suppression; None on failure. #1233: Git as in `git_filter_drivers`."""
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     try:
-        git = git_program((workspace, *exclude))
-        top = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=workspace, env=probe_env,
+        git = [program := git_program((workspace, *exclude)), "-C", os.path.abspath(workspace)]
+        top = subprocess.run([*git, "rev-parse", "--show-toplevel"], cwd=os.path.dirname(program), env=probe_env,
                              capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -134,7 +135,8 @@ def git_submodule_names(workspace: str, env: Mapping[str, str],
     for source in sources:
         if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
             try:
-                present = subprocess.run([git, "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,
+                present = subprocess.run([*git, "cat-file", "-e", source[1]], cwd=os.path.dirname(program),
+                                         env=probe_env,
                                          capture_output=True, timeout=30, check=False,
                                          stdin=subprocess.DEVNULL).returncode == 0
             except (OSError, subprocess.SubprocessError):
@@ -142,8 +144,8 @@ def git_submodule_names(workspace: str, env: Mapping[str, str],
             if not present:
                 continue
         try:
-            done = subprocess.run([git, "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
-                                  cwd=workspace, env=probe_env, capture_output=True, timeout=30, check=False,
+            done = subprocess.run([*git, "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
+                                  cwd=os.path.dirname(program), env=probe_env, capture_output=True, timeout=30, check=False,
                                   stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None

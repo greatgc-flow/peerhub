@@ -153,8 +153,9 @@ def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S,
          ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
     try:
         git = git_program((workspace,))  # #1233: by absolute path, never a git inside the workspace
-        done = subprocess.run([git, "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
-                              timeout=timeout_s, check=False,
+        # -C names the folder (made absolute: the child runs in Git's own folder, outside the workspace).
+        done = subprocess.run([git, "-C", os.path.abspath(workspace), "-c", "core.fsmonitor=false", *args],
+                              cwd=os.path.dirname(git), capture_output=True, timeout=timeout_s, check=False,
                               env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
