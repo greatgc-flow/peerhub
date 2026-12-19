@@ -274,7 +274,10 @@ class CxSpec(ProviderSpec):
 
         value = lookup("CODEX_HOME")
         user = lookup("USERPROFILE" if sys.platform == "win32" else "HOME")
-        home = Path(value) if value else (Path(user) if user else Path.home()) / ".codex"
+        if not value and not user:  # no home in the child's environment: do not guess from this process's
+            note("config_roots_unread", error="no_home")
+            return add_dirs
+        home = Path(value) if value else Path(cast(str, user)) / ".codex"
         path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
         try:
             config = tomllib.loads(path.read_text(encoding="utf-8"))
