@@ -319,7 +319,8 @@ terminal reply, PeerHub reads agy's own conversation record
 count that differs from the stream's is `unverified`. An unverified check alone delivers the reply and reports the
 state; a bypass a readable record still proves is reported and withholds a read-only reply as above. A subagent's
 run_command calls are recorded only in the subagent's own conversation, so a turn that delegates (`invoke_subagent`
-and the other delegating tools, or a `subagent` stream step) is `unverified` with `subagents` named; a read-only ask
+and the other delegating tools, a `subagent` stream step, or a stream step or record that names another
+conversation, `linked_conversation`, #1209) is `unverified` with `subagents` named; a read-only ask
 then withholds its reply with status `ag_subagent_unverified` (#1206). A delegation anywhere in the conversation,
 earlier turns included, keeps every later turn of it `unverified`. That includes a delegation an earlier ask saw only
 in its stream: each ag ask stores its delegation signals in its result, and a resumed ask's check reads those of every
