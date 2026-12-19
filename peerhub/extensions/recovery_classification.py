@@ -15,6 +15,17 @@ def _is_prompt_too_large_text(text: object) -> bool:
     return isinstance(text, str) and re.search(r"exceeding the \w+ inline limit", text) is not None
 
 
+def is_storage_busy(exception: BaseException | None) -> bool:
+    """True for a SQLite busy/locked failure (a retryable lock), not for a corrupt or read-only store."""
+    import sqlite3
+
+    if not isinstance(exception, sqlite3.OperationalError):
+        return False
+    code = (getattr(exception, "sqlite_errorcode", None) or 0) & 0xFF
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (
+        code == 0 and "locked" in str(exception).lower())
+
+
 def select_guidance_code(
     *,
     status: str | None = None,
@@ -37,6 +48,8 @@ def select_guidance_code(
         from peerhub.core.schema_version import SchemaVersionError
         from peerhub.core.store import CasMismatchError, IdempotencyConflictError, StorageReadOnlyError, StorageFullError, StorageCorruptError
 
+        if is_storage_busy(exception):
+            return "storage_busy"
         if isinstance(exception, SchemaVersionError):
             return "ask_schema_version_error"
         if isinstance(exception, CasMismatchError):

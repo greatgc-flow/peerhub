@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -24,6 +25,7 @@ from peerhub.cli.store_select import DEFAULT_DB_PATH, report_missing_store, sele
 from peerhub.cli.support import error_line
 from peerhub.cli.update import register_update_parser, run_update, validate_update_args
 from peerhub.core.schema_version import SchemaVersionError
+from peerhub.extensions.recovery_classification import is_storage_busy
 from peerhub.core.store import (
     CasMismatchError,
     IdempotencyConflictError,
@@ -260,6 +262,13 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
 
     except (StorageReadOnlyError, StorageFullError, StorageCorruptError) as e:
         error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", 4, getattr(e, "session", None), exception=e)
+        return 4
+    except sqlite3.OperationalError as e:
+        if args.subcommand != "ask" or not is_storage_busy(e):
+            error_output("delivery_failed", f"ERROR: {e}", 1, getattr(e, "session", None), exception=e)
+            return 1
+        error_output("storage_busy", f"STORAGE BUSY: {e}; retry after the lock clears, but inspect the stream "
+                     "(peerhub diag health) before replaying provider work", 4, getattr(e, "session", None), exception=e)
         return 4
     except SchemaVersionError as e:
         error_output("schema_version_error", f"SCHEMA VERSION ERROR: {e}", 6, exception=e)

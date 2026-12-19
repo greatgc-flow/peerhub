@@ -1,6 +1,6 @@
 Guidance Code: storage_busy
-Meaning:       The batch could not read a locked store to check dispatch policy. Retry after the
-               lock clears.
+Meaning:       A locked store stopped the command (an ask or a batch dispatch-policy check). Retry
+               after the lock clears; inspect the stream before replaying provider work.
 Why:           The selected store, command arguments or persisted state did not satisfy the
                operation's requirements.
 Exit Code:     4

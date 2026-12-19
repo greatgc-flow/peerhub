@@ -1274,12 +1274,21 @@ def test_context_exit_registry_matches_cli(tmp_path, monkeypatch, capsys, except
     assert explanation["exits"] == REGISTRY[guidance_code].exits
 
 
+def _busy_error():
+    import sqlite3
+
+    exc = sqlite3.OperationalError("database is locked")
+    exc.sqlite_errorcode = sqlite3.SQLITE_BUSY  # type: ignore[attr-defined]
+    return exc
+
+
 @pytest.mark.parametrize("exception, error_code, guidance_code, expected_exit", [
     (RuntimeError("dispatch failed"), "delivery_failed", "ask_unexpected_failure", 1),
     (ValueError("invalid input"), "invalid_arguments", "invalid_arguments", 2),
     (IdempotencyConflictError("conflicting request"), "idempotency_conflict", "ask_idempotency_conflict", 2),
     (CasMismatchError("revision changed"), "cas_conflict", "ask_cas_conflict", 3),
     (SchemaVersionError("unsupported schema"), "schema_version_error", "ask_schema_version_error", 6),
+    (_busy_error(), "storage_busy", "storage_busy", 4),  # #1246: a lock is retryable, not an unexpected failure
 ])
 def test_failure_exit_contexts(tmp_path, monkeypatch, capsys, exception, error_code, guidance_code, expected_exit):
     from peerhub.cli.app import main

@@ -98,7 +98,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `started_unreconciled` | 0 | A claimed follow-up batch holds: its invocation was reserved but no verified reply exists. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
-| `storage_busy` | 4 | The batch could not read a locked store to check dispatch policy. Retry after the lock clears. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `storage_busy` | 4 | A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `storage_corrupt` | 4 | The selected store could not complete a storage operation. | `peerhub diag integrity` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `store_missing` | 5 | The selected database does not exist. | `peerhub explain store-missing` (Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe) | Do not create a substitute store when you intend to use existing data. |
 | `stream_claimed` | 0 | Queued follow-ups wait because a running ask holds the stream claim. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Do not bypass the claim or queue duplicates; run the drain after the turn ends. |
@@ -701,7 +701,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 #### `storage_busy`
 
 - **Exit Code**: 4
-- **Meaning**: The batch could not read a locked store to check dispatch policy. Retry after the lock clears.
+- **Meaning**: A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work.
 - **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
 - **Safe Recovery Actions**:
   1. `peerhub diag health`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
