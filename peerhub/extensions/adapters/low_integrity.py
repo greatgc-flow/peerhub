@@ -124,7 +124,7 @@ def create_private_dir(path: Path, *, low: bool) -> None:
 
 def descriptor_sddl(path: Path, *, label: bool = True) -> str:
     """The DACL (and label) of `path` as SDDL, read without following a final link."""
-    advapi, kernel = _dlls()
+    advapi, _ = _dlls()
     info = _DACL_SI | (_LABEL_SI if label else 0)
     advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
                                         ctypes.POINTER(wintypes.DWORD)]
@@ -135,13 +135,35 @@ def descriptor_sddl(path: Path, *, label: bool = True) -> str:
     buffer = ctypes.create_string_buffer(max(size.value, 1))
     if not advapi.GetFileSecurityW(str(path), info, buffer, len(buffer), ctypes.byref(size)):
         raise _error("GetFileSecurityW")
+    return _descriptor_text(ctypes.cast(buffer, ctypes.c_void_p), info)
+
+
+def _descriptor_text(descriptor: ctypes.c_void_p, info: int) -> str:
+    advapi, kernel = _dlls()
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p]
     text = ctypes.c_wchar_p()
-    if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(buffer, 1, info, ctypes.byref(text), None):
+    if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, info, ctypes.byref(text), None):
         raise _error("ConvertSecurityDescriptorToStringSecurityDescriptorW")
     try:
         return text.value or ""
     finally:
         kernel.LocalFree(text)
+
+
+def canonical_sddl(sddl: str) -> str:
+    """`sddl` as Windows renders it back (SIDs with an alias, such as the built-in Administrator account `LA`, are
+    shown by the alias), so it compares equal with a descriptor read from disk."""
+    advapi, kernel = _dlls()
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG)]
+    descriptor = ctypes.c_void_p()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
+        raise _error("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+    try:
+        return _descriptor_text(descriptor, _DACL_SI | _LABEL_SI)
+    finally:
+        kernel.LocalFree(descriptor)
 
 
 def is_private_low_dir(path: Path) -> bool:
@@ -151,9 +173,10 @@ def is_private_low_dir(path: Path) -> bool:
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return False
         text = descriptor_sddl(path)
+        expected = canonical_sddl(private_descriptor_sddl(current_user_sid(), low=True))
     except OSError:
         return False
-    return _split_sddl(text) == _split_sddl(private_descriptor_sddl(current_user_sid(), low=True))
+    return _split_sddl(text) == _split_sddl(expected)
 
 
 def _split_sddl(text: str) -> tuple[bool, str, str]:
