@@ -67,7 +67,7 @@ def _cached_help(base: list[str], env: Mapping[str, str], probe: Callable[[], st
     if identity is None:
         return probe()
     try:
-        path = common.probe_cache_path("ag-transport-v3", identity, env)
+        path = common.probe_cache_path("ag-transport-v4", identity, env)
     except (OSError, RuntimeError, ValueError):
         return probe()
     with common.probe_cache_lock(path, 2 * _AG_PROBE_TIMEOUT_S * BUSY_PROBE_TIMEOUT_FACTOR, renew=renew) as lock:

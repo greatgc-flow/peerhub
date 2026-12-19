@@ -185,7 +185,7 @@ def read_only_check_env(env: Mapping[str, str], basetemp: str, drivers: tuple[st
 VERSION_CACHE_MAX_AGE_SECONDS = 900.0
 VERSION_PROBE_BACKOFF_SECONDS = 300.0
 PROBE_TIMEOUT_FLAGS = ("timed_out", "silence_timed_out", "drain_timed_out")
-_FileIdentity = tuple[str, str, int, int]
+_FileIdentity = tuple[str, str, int, int, int, int]  # path, real path, size, mtime, device, file ID
 CommandIdentity = tuple[_FileIdentity, ...]
 _LAUNCHER_EXE = re.compile(r'^[ \t]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.exe)"|([^\s"]+\.exe))[ \t]+%\*[ \t]*\r?$',
                            re.IGNORECASE | re.MULTILINE)
@@ -593,7 +593,10 @@ def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: 
 def _fingerprint(path: Path) -> _FileIdentity:
     real = path.resolve(strict=True)
     stat = real.stat()
-    return os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_size, stat.st_mtime_ns
+    # normcase folds case, so in a case-sensitive directory two executables named alike up to case could match on
+    # path, size and mtime alone; the device and file ID tell them apart (#1204).
+    return (os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_size, stat.st_mtime_ns,
+            stat.st_dev, stat.st_ino)
 
 
 def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
@@ -633,7 +636,8 @@ def command_identity(base: list[str], env: Mapping[str, str], *, require_launche
 def executable_fingerprint(base: list[str], env: Mapping[str, str]) -> str | None:
     """Identify the executable without retaining its machine-specific path in evidence."""
     identity = command_identity(base, env, require_launcher_target=True)
-    return hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest() if identity else None
+    # Without the device and file ID: saved read-only probe PASS evidence and instruction caches use this hash.
+    return hashlib.sha256(json.dumps([file[:4] for file in identity]).encode("ascii")).hexdigest() if identity else None
 
 
 def probe_cache_path(namespace: str, identity: CommandIdentity, env: Mapping[str, str]) -> Path:
@@ -771,7 +775,7 @@ def read_cached_cli_version(base: list[str], env: Mapping[str, str]) -> CliVersi
     if identity is None:
         return None
     try:
-        return _read_cli_version(probe_cache_path("cli-version-v1", identity, env))
+        return _read_cli_version(probe_cache_path("cli-version-v2", identity, env))
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -784,7 +788,7 @@ def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[
     if identity is None:
         return probe()
     try:
-        path = probe_cache_path("cli-version-v1", identity, env)
+        path = probe_cache_path("cli-version-v2", identity, env)
     except (OSError, RuntimeError, ValueError):
         return probe()
     with probe_cache_lock(path, wait_s, renew=renew, cancelled=cancelled) as lock:

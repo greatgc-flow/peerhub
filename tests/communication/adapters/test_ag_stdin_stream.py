@@ -1,6 +1,7 @@
 """#366 B1: the ag prompt travels over stdin as one stream-json user line (design v4, section 5)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -310,12 +311,50 @@ def test_06_cache_shares_version_across_callers_and_reprobes_on_mtime_change(mon
     assert probes.calls == ["--version", "--help"]
     identity = common.command_identity(command, env)
     assert identity is not None
-    cache_file = common.probe_cache_path("cli-version-v1", identity, env)
+    cache_file = common.probe_cache_path("cli-version-v2", identity, env)
     expired = time.time() - common.VERSION_CACHE_MAX_AGE_SECONDS - 1
     os.utime(cache_file, (expired, expired))
     probes.version = b"agy 1.7.0\n"
     assert detect() == ag_transport.AgTransport("argv", "help", "1.7.0")
     assert probes.calls[2:] == ["--version"]
+
+
+def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(monkeypatch, tmp_path):
+    """#1204: a case-sensitive directory can hold `agy` and `AGY`, which normcase folds to one path. Making such a
+    directory needs admin rights on Windows, so two other names fold to one path here, with equal size and mtime."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    first, second = folder / "agy-1.exe", folder / "agy-2.exe"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    mtime = first.stat().st_mtime_ns
+    os.utime(second, ns=(mtime, mtime))
+    real_normcase = os.path.normcase
+    monkeypatch.setattr(os.path, "normcase", lambda path: re.sub(r"agy-[12]", "agy", real_normcase(path)))
+    env = {"PEERHUB_CONFIG_HOME": str(tmp_path / "cache")}
+    first_identity, second_identity = (common.command_identity([str(binary)], env) for binary in (first, second))
+    assert first_identity is not None and second_identity is not None
+    assert [file[:4] for file in first_identity] == [file[:4] for file in second_identity]  # the pre-#1204 key
+    # Saved read-only probe PASS evidence stays keyed by the executable fingerprint without the file ID.
+    legacy = [[os.path.normcase(str(first)), os.path.normcase(str(first.resolve())), 3, mtime]]
+    assert common.executable_fingerprint([str(first)], env) == hashlib.sha256(json.dumps(legacy).encode()).hexdigest()
+
+    probed: list[str] = []
+
+    def probe(base, args, *, env, cwd, timeout_s, max_bytes):
+        name = Path(base[0]).name
+        probed.append(f"{name} {args[0]}")
+        if args[0] == "--version":
+            return _probe_result(b"agy 1.5.9\n" if name == "agy-1.exe" else b"agy 1.6.0\n")
+        return _probe_result(b"--input-format stream-json\n" if name == "agy-1.exe" else b"usage: agy -p PROMPT\n")
+
+    monkeypatch.setattr(common, "probe_cli", probe)
+    for binary, version, transport in ((first, "1.5.9", "stream"), (second, "1.6.0", "argv")) * 2:
+        assert ag_transport._detect_ag_transport([str(binary)], env, str(tmp_path)) == ag_transport.AgTransport(
+            transport, "help", version)
+        cached = common.read_cached_cli_version([str(binary)], env)  # diag's read, as ag_version_unmeasured uses it
+        assert cached is not None and (cached.version, cached.failure) == (version, None)
+    assert probed == [f"{name} {arg}" for name in ("agy-1.exe", "agy-2.exe") for arg in ("--version", "--help")]
 
 
 def test_06_wrappers_sharing_executable_and_version_probe_help_independently(monkeypatch):
