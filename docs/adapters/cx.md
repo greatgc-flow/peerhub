@@ -82,7 +82,8 @@ commands use `-c` for reasoning effort (`model_reasoning_effort`), web search
 (`web_search='live'` with a web grant, else `web_search='disabled'`, since Codex
 defaults to `cached`), and the workspace network override
 (`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
-mode and additional writable roots (`sandbox_workspace_write.writable_roots`). PeerHub writes
+mode and additional writable roots (`sandbox_workspace_write.writable_roots`), because `exec resume` has no
+`--add-dir`; the list is the config's own `writable_roots` followed by the ask's roots, since a `-c` list replaces the config's (#1250). PeerHub writes
 these string values as TOML literal strings (single quotes): when `codex.cmd`
 cannot be resolved to its Node entry point, `cmd.exe` runs it and PeerHub
 refuses `"` in its arguments (#983).

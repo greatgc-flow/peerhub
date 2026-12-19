@@ -747,8 +747,12 @@ class CliRuntimeTarget:
                                           web=web, base=base, settings_path=settings_path)
                 stdin_payload = ag.encode_user_line(prompt) if stream else None
             else:
+                argv_roots = roots
+                resume_roots = getattr(self._spec, "resume_roots", None)
+                if requested_vendor_session is not None and self._writable and resume_roots is not None:
+                    argv_roots = resume_roots(roots, peer_env, self._workspace, self._note)  # #1250
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
-                                                options=turn_options, add_dirs=roots, web=web)]
+                                                options=turn_options, add_dirs=argv_roots, web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
                 if structured:
                     argv, structured = self._attach_schema(invocation, base, argv)
