@@ -35,6 +35,19 @@ def partial_refresh_cooldown(streak: int) -> int:
     return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS)
 
 
+def probe_backed_off(db_path: str | Path, peer: str) -> bool:
+    """True while the stored probe failures of `peer` say another probe would only add load (#1245).
+
+    The store is the shared memory, so every monitor process sees the same wait. It never freshens a reading: the aged
+    or missing quota stays as the policy reads it, and only the launch of one more probe is skipped. The wait is the
+    partial-refresh cooldown (60, 120, then 210 seconds) counted in consecutive failed probes.
+    """
+    from peerhub.extensions.diag_quota import quota_probe_failures
+
+    streak, age = quota_probe_failures(db_path, ALIASES.get(peer, peer))
+    return streak > 0 and age is not None and age < partial_refresh_cooldown(streak)
+
+
 def quota_workspace(db_path: str | Path) -> Path:
     database = Path(db_path).resolve()
     return database.parent.parent if database.parent.name == ".peerhub" else database.parent
@@ -89,12 +102,18 @@ def refresh_monitor_quota(args: argparse.Namespace, before_probe: Callable[[], N
     try:
         if peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
             return None
+        due = [p for p in args.peers if not probe_backed_off(args.db, p)]  # failed ones wait (#1245)
+        if not due:
+            return None
         with quota_capture.quota_refresh_lock(args.db) as acquired:
             if not acquired or peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
                 return None
+            due = [p for p in due if not probe_backed_off(args.db, p)]
+            if not due:
+                return None
             if before_probe is not None:
                 before_probe()
-            return refresh_with_profile_pools(args.db, args.peers, sys_dir=args.sys_dir,
+            return refresh_with_profile_pools(args.db, due, sys_dir=args.sys_dir,
                                               deadline_sec=args.timeout, retry_timeouts=True)
     except (OSError, sqlite3.Error):
         return None
@@ -287,6 +306,7 @@ class RefreshJob:
         from peerhub.extensions.quota_probes.common import ProbeCancellation
 
         self.peers = peers
+        self.backed_off: tuple[str, ...] = ()
         self.result: dict[str, Any] | None = None
         self._cancel = ProbeCancellation()
         self._worker = Thread(target=self._run, args=(args, required, retry), name="peerhub-quota-refresh", daemon=True)
@@ -325,6 +345,8 @@ class RefreshJob:
                 check.update(read_quota_readings(args.db), 0)
                 due = set(check.due(0)) | set(retry)
                 self.peers = tuple(peer for peer in self.peers if peer in due)
+                self.backed_off = tuple(peer for peer in self.peers if probe_backed_off(args.db, peer))
+                self.peers = tuple(peer for peer in self.peers if peer not in self.backed_off)
                 timeout = args.timeout
                 if timeout >= MONITOR_REFRESH_LEAD_SECONDS:
                     timeout = MONITOR_PROBE_MAX_TIMEOUT_SECONDS

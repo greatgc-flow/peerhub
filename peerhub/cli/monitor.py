@@ -658,6 +658,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 stop = None
                 if completed is not None:
                     job = None
+                    schedule.deferred(completed.backed_off, now, lock=False)  # stored failures say wait (#1245)
                     if completed.result is not None:
                         schedule.completed(completed.peers, completed.result, now)
                         warnings = completed.result.get("warnings", [])

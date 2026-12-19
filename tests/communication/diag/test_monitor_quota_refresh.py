@@ -2,6 +2,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing, nullcontext
 from pathlib import Path
 from threading import Event
@@ -570,3 +571,104 @@ def test_nonblocking_guard_never_sleeps_for_os_lock_or_live_pid(monkeypatch, os_
                                                               sleep=lambda _: pytest.fail("dispatch polled the lock")))
     with quota_capture.quota_refresh_lock(__file__, wait=False) as locked:
         assert not locked
+
+
+def _probe_store(monkeypatch, probes):
+    """In-memory store; `probes` are (age_s, capture_id, [states]) rows of one cc probe each."""
+    from peerhub.extensions import diag, observation
+    from peerhub.extensions.observation_model import EvidenceState, Observation, epoch_to_iso
+
+    now = time.time()
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(observation._DDL)
+    for sql in observation._TRIGGERS:
+        conn.execute(sql)
+    for age, capture, states in probes:
+        for number, state in enumerate(states):
+            pool = f"quota:cc:P{number}" if state == "MEASURED" else None
+            if pool:
+                conn.execute("INSERT OR IGNORE INTO resource_pools(resource_pool_id,provider,kind) VALUES (?, 'cc', 'QUOTA')", (pool,))
+            payload = {"quota_capture_id": capture, "condition": "probe_failed", "reason": "quota_probe_delayed_by_load"} if state == "ERROR" else {
+                "quota_capture_id": capture, "remaining_fraction": .5, "resets_at": now + 999}
+            observation.ObservationStore.append(conn, Observation(
+                observation_id=f"{capture}-{number}", subject_ref="cc", kind="quota", resource_pool_ref=pool,
+                source="claude_cli_usage", state=EvidenceState(state), payload=payload, observed_at=epoch_to_iso(now - age),
+                captured_at=epoch_to_iso(now - age)))
+    monkeypatch.setattr(diag, "_default_factory", lambda _: conn)
+    return now
+
+
+def test_probe_failures_count_whole_failed_probes_until_a_reading(monkeypatch):
+    now = _probe_store(monkeypatch, [(10, "c4", ["ERROR", "ERROR"]), (40, "c3", ["ERROR"]), (70, "c2", ["ERROR", "MEASURED"]),
+                               (100, "c1", ["ERROR"])])
+    assert diag_quota.quota_probe_failures(__file__, "cc", read_at=now) == (2, 10.0)  # c2 measured a pool: it breaks the run
+    assert diag_quota.quota_probe_failures(__file__, "cx", read_at=now) == (0, None)
+
+
+@pytest.mark.parametrize("age,streak,backed_off", [
+    (30, 1, True), (monitor_refresh.QUOTA_REFRESH_COOLDOWN_SECONDS + 1, 1, False),
+    (100, 2, True), (monitor_refresh.PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS + 1, 9, False)])
+def test_probe_waits_grow_with_consecutive_failures(monkeypatch, age, streak, backed_off):
+    # Spread older failures 5 s apart behind the newest one, all inside the read window.
+    _probe_store(monkeypatch, [(age + 5 * n, f"c{n}", ["ERROR"]) for n in range(streak)])
+    assert monitor_refresh.probe_backed_off(__file__, "cc") is backed_off
+
+
+def test_a_good_reading_ends_the_wait(monkeypatch):
+    _probe_store(monkeypatch, [(5, "c2", ["MEASURED"]), (30, "c1", ["ERROR"])])
+    assert monitor_refresh.probe_backed_off(__file__, "cc") is False
+
+
+def _job_args():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(db=__file__, timeout=30, sys_dir=None)
+
+
+@pytest.mark.parametrize("failed,launches", [(True, 0), (False, 1)])
+def test_monitor_job_does_not_stack_a_probe_on_a_recent_failure(monkeypatch, failed, launches):
+    """#1245: another process's failed probe in the store holds this process back instead of probing again."""
+    _probe_store(monkeypatch, [(20, "c1", ["ERROR"])] if failed else [])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
+    calls = []
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools",
+                        lambda *a, **kw: calls.append(a[1]) or {"status": "OK", "observations": []})
+    job = monitor_refresh.RefreshJob(_job_args(), ("cc",), {"cc": {"quota:cc:C-7D"}}, retry=("cc",))
+    job._run(_job_args(), {"cc": {"quota:cc:C-7D"}}, ("cc",))
+    assert len(calls) == launches
+    assert job.backed_off == (("cc",) if failed else ())
+    assert (job.result is None) is failed
+
+
+@pytest.mark.parametrize("failed,launches", [(True, 0), (False, 1)])
+def test_scripted_monitor_does_not_stack_a_probe_on_a_recent_failure(monkeypatch, failed, launches):
+    from types import SimpleNamespace
+
+    _probe_store(monkeypatch, [(20, "c1", ["ERROR"])] if failed else [])
+    monkeypatch.setattr(diag_quota, "quota_items", lambda *a, **kw: [])
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
+    calls = []
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: calls.append(a) or {"status": "OK"})
+    args = SimpleNamespace(db=__file__, peers=["cc"], sys_dir=None, timeout=30)
+    monitor_refresh.refresh_monitor_quota(args)
+    assert len(calls) == launches
+
+
+def test_scripted_monitor_skips_only_the_backed_off_peers(monkeypatch):
+    from types import SimpleNamespace
+
+    _probe_store(monkeypatch, [(20, "c1", ["ERROR"])])
+    monkeypatch.setattr(diag_quota, "quota_items", lambda *a, **kw: [])
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
+    calls = []
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda db, peers, **kw: calls.append(list(peers)) or {})
+    monitor_refresh.refresh_monitor_quota(SimpleNamespace(db=__file__, peers=["cc", "cx"], sys_dir=None, timeout=30))
+    assert calls == [["cx"]]
+
+
+def test_unreadable_store_and_future_failure_never_delay_a_probe(monkeypatch, tmp_path):
+    assert diag_quota.quota_probe_failures(tmp_path / "missing.db", "cc") == (0, None)
+    _probe_store(monkeypatch, [(-3600, "c1", ["ERROR"])])
+    assert monitor_refresh.probe_backed_off(__file__, "cc") is False

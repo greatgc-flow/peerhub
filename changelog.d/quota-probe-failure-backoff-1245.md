@@ -1,0 +1,1 @@
+- Monitor quota refresh no longer stacks probes on a loaded host: while the store shows a peer's newest probes only failed, the watch waits 60, 120 then 210 seconds before probing again, across processes. Readings keep their age (#1245).

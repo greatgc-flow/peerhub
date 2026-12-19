@@ -464,6 +464,45 @@ def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float =
     return False
 
 
+def quota_probe_failures(db_path: str | Path, peer: str, *, read_at: float | None = None,
+                         max_age_seconds: float = QUOTA_MAX_AGE_SECONDS) -> tuple[int, float | None]:
+    """Count the newest consecutive probes of one subject that only failed, and the age of the latest one (#1245).
+
+    A probe is one `quota_capture_id`; it failed when every row it wrote is ERROR. The count stops at the first probe that
+    wrote any other state (a reading, or an explicit absence), so a good reading restarts it. A fact read only: it never
+    makes an old reading fresh. Unreadable evidence counts as no failure, so it can never delay a probe.
+    """
+    now_us = round((time.time() if read_at is None else read_at) * 1_000_000)
+    cutoff_us = now_us - round(max_age_seconds * 1_000_000)
+    probes: dict[str, list[tuple[bool, int]]] = {}
+    try:
+        with closing(ReadonlyDiag(db_path)._open()) as conn:  # pyright: ignore[reportPrivateUsage]
+            scope = probe_quota_scope(peer)
+            rows = conn.execute(
+                "SELECT * FROM observations WHERE subject_ref=? AND kind='quota' AND effective_at_us>=? "
+                "ORDER BY effective_at_us DESC, capture_seq DESC LIMIT ?", (peer, cutoff_us, PLAN_HISTORY_ROWS))
+            for row in rows:
+                try:
+                    obs, _ = row_to_observation(row)
+                except ObservationCorruptError:
+                    continue
+                at = effective_us(obs)
+                if foreign_scope(obs.payload, scope) or not cutoff_us <= at <= now_us:
+                    continue
+                key = str(obs.payload.get("quota_capture_id") or obs.observation_id)
+                probes.setdefault(key, []).append((obs.state.value == "ERROR", at))
+    except (OSError, sqlite3.Error, DiagReadOnlyError, SchemaVersionError):
+        return 0, None
+    streak = 0
+    newest: int | None = None
+    for rows_of_probe in probes.values():  # dicts keep the newest-first order of their first row
+        if not all(failed for failed, _ in rows_of_probe):
+            break
+        streak += 1
+        newest = max(at for _, at in rows_of_probe) if newest is None else newest
+    return streak, None if newest is None else max(0.0, (now_us - newest) / 1_000_000)
+
+
 def _num(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
