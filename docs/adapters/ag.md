@@ -31,6 +31,13 @@ available via `peerhub explain ag.<profile>`.
 
 Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
 `ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review; `ag.hydrogen` is a regular Hydrogen High seat.
+`ag.effort` uses Gemini Helium Medium (new in agy 1.6.1) since defaults `2026-12-19.3`, after three paired rounds
+against Hydrogen Medium ([benchmark](../benchmarks/helium-paired-2026-12-19.md)). `ag.helium` (Helium High) is an
+opt-in seat for read-only analysis and review; it is not a default and not a top tier.
+`ag.opus` (Claude Opus 5.5 Medium) and `ag.sonnet` (Claude Sonnet 5.5 Medium) spend the third-party pools `3P-5H`
+and `3P-7D`, which run out much sooner than the Gemini pools. One `ag.opus` review with about 300–450k input tokens
+(cache reads included) used about 30 pp of `3P-5H` and 15 pp of `3P-7D`. Run 3P asks one at a time and check
+`peerhub diag --plan` before each one ([third-party cost](#third-party-cost)).
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
 and [quota pools](#quota-pools) for accounting.
 
@@ -44,10 +51,33 @@ A read-only `ag` ask passes `--mode plan` as the mode pin: without `--mode`, agy
 which ran an out-of-grant command. Plan mode's planning prompt is not applied and was never a write boundary. What
 binds the ask is the `write_file(*)` deny, the pinned `toolPermission` `request-review`, the anchored command allow
 rules and the mode pin (agy 1.5.32, 2026-12-16). The settings allow only `read_file(*)` besides the commands, plus
-`read_url(*)` with `--web`; agy has no permission action for `search_web`, so it runs even without `--web`. The ask
-requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
+`read_url(*)` with `--web`. agy has no permission action for `search_web` or for its delegating tools, so a read-only
+turn runs a per-ask custom agent instead of agy's default one (#1209, #1162). The agent file sits in an `agent-root` folder
+inside the ask's private `peerhub-ag-*` settings directory. The turn adds only that folder with `--add-dir`, so
+`settings.json` is under no root agy is given, and `--agent` selects the agent. A denial continuation rewrites the file
+by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
+`excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
+`run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
+`read_url_content` with `--web`. Its prompt names the workspace folder: `excludeDefaultComponents` also drops
+agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
+`run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,
+2026-12-19). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
+user agent cannot take its place, and the prompt is sent only after agy's `init` names it. agy fixes a conversation's
+tools when the conversation starts: resuming a conversation that began with the default agent keeps the default tools
+even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, a read-only ask without `--web`
+never resumes a conversation begun with `--web` (the session binding includes it), and the
+[bypass check](../permissions.md#ag-sandbox-bypass-gap) still withholds any reply from a turn that delegated. Writable asks keep agy's default
+agent. The ask requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
+
+Reads outside the roots: on agy 1.6.1 a read-only ask cannot read an absolute path outside the workspace and its
+`--add-dir` roots (observed 2026-12-19; agy 1.5.32 reportedly could). PeerHub warns on stderr before dispatch when the
+prompt names such a path. Add the folder with `--add-dir DIR` or inline
+the content instead. For a read-only ask an `--add-dir` root is read-only like the workspace (plan mode and the
+per-ask deny settings). PeerHub also watches every `--add-dir` root, as it watches the workspace, for the
+read-only `workspace_changed` check: a change in any root during the ask withholds the reply. Add only roots that do
+not change while the ask runs, not a folder another process writes to.
 
 ### Effort selection
 
@@ -63,6 +93,9 @@ with `--log-file`, #1145):
 - A suffixed slug with a different effort (`--model gemini-4-hydrogen-low --effort high`) is rejected before the turn
   with `invalid model selection ... conflicts with --effort=high` (exit 1). For a suffixed slug,
   the ag adapter supports only the suffix effort.
+
+Gemini Helium (agy 1.6.1) follows the same rules: its slugs are `gemini-helium-<effort>`, without the `4` of the
+other Gemini slugs, and the bare `gemini-helium` resolves to `gemini-helium-medium` (live 2026-12-19).
 
 The agy reply does not report the effort; the `model_resolver.go` lines in the agy log are the evidence.
 
@@ -84,6 +117,29 @@ The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark
 runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low and
 Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
 pool evidence.
+
+Gemini Helium (`gemini-helium-*`, `ag.helium`) bills to the Gemini pools. On 2026-12-19, 17 Helium runs over two hours
+left `3P-5H` and `3P-7D` flat while `G-5H` fell (#1201).
+
+<a id="third-party-cost"></a>
+
+**Third-party cost (2026-12-19, #1201).** The 3P pools are small next to an Opus review:
+
+- One `ag.opus` review with about 300–450k input tokens, cache reads included, used about 30 pp of `3P-5H` and about
+  15 pp of `3P-7D`. Two measured NW reviews took 98k + 338k cached and 88k + 223k cached input tokens.
+- Three `ag.opus` asks run in parallel emptied `3P-5H` from 95% in about four minutes. agy then ended the third turn
+  with `5-hour third-party usage limit reached ... Resets in 2h53m9s`.
+- In that window, 1 pp of `3P-5H` matched about 0.5 pp of `3P-7D`.
+
+Run 3P asks one at a time. Read `peerhub diag --plan` before each one, and move short or bulk work to a G profile.
+`peerhub batch run --dry-run` warns with `third_party_parallel` when two or more tasks can run at once on `3P-5H`.
+
+A limit that ends a turn after tool steps settles the ask as `incomplete` (#1226) when the stream is fully validated
+and the process tree is proven gone; otherwise the ask stays uncertain. The reply is withheld,
+`refusal_reason` and `reset_time` name the limit. A read-only ask still gets its workspace and sandbox-bypass checks,
+and a failed check (`workspace_changed`, `ag_sandbox_bypass`, ...) replaces `incomplete` as the ask's error.
+PeerHub also records a `provider_refusal` reading for the profile's pool (`3P-5H` for `ag.opus`), so later asks on
+that pool are refused until the reset. A limit before any tool step stays a `not_executed` refusal.
 
 ## Verify and troubleshoot
 
@@ -151,15 +207,20 @@ PeerHub does not create this file: it is a host change for the owner.
 ### "Read-only ag requires a saved tool-denial PASS"
 
 A read-only ag ask runs only an agy executable with a saved `ag.read_only_tools` probe PASS for the current policy
-version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size and modification time,
-so no path is stored): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
+version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size, modification time,
+device and file ID, so no path is stored; version 2, #1212): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
 needs a new one. Each executable keeps its own saved result, so probing one copy never drops another copy's PASS
 (#1171). The file keeps at most 32 executables; past that, results that are not a current-policy PASS go first, then
 the oldest PASS.
 
 The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
 executables only, the last probe of this executable did not PASS, its PASS has no evidence, its result is for
-another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions).
+another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions). A PASS
+saved under the version 1 fingerprint (by any PeerHub before this change) left out the file ID and so cannot prove which
+executable was probed; it is refused, not migrated, and the refusal says so. An executable on a filesystem that reports
+no file ID cannot be fingerprinted: read-only ag refuses it, `tools.model_ping` records no CLI identity for it, profile
+verification cannot reach `verified`, and cc and cx instruction evidence for it is collected on every run instead of
+cached.
 
 1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
    that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH
@@ -254,13 +315,17 @@ terminal reply, PeerHub reads agy's own conversation record
 (`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
 `ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32,
-1.6.0) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
+1.6.0, 1.6.1) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
 count that differs from the stream's is `unverified`. An unverified check alone delivers the reply and reports the
 state; a bypass a readable record still proves is reported and withholds a read-only reply as above. A subagent's
 run_command calls are recorded only in the subagent's own conversation, so a turn that delegates (`invoke_subagent`
-and the other delegating tools, or a `subagent` stream step) is `unverified` with `subagents` named; a read-only ask
+and the other delegating tools, a `subagent` stream step, or a stream step or record that names another
+conversation, `linked_conversation`, #1209) is `unverified` with `subagents` named; a read-only ask
 then withholds its reply with status `ag_subagent_unverified` (#1206). A delegation anywhere in the conversation,
-earlier turns included, keeps every later turn of it `unverified`. A timed-out or failed ask gets no check.
+earlier turns included, keeps every later turn of it `unverified`. That includes a delegation an earlier ask saw only
+in its stream: each ag ask stores its delegation signals in its result, and a resumed ask's check reads those of every
+earlier turn. An earlier turn with no such record counts as a subagent (`earlier_turns_unknown`, #1209). A timed-out
+or failed ask gets no check.
 `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:
 [ag sandbox bypass](../permissions.md#ag-sandbox-bypass-gap).

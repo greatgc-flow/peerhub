@@ -1,0 +1,251 @@
+```python
+def evaluate(src: str):
+    if not isinstance(src, str):
+        return "SYNTAX"
+
+    LIMIT = 10**18
+    LIMIT_STR = str(LIMIT)
+    SYMBOLS = frozenset("+-*/%^()=;")
+    BINOPS = frozenset("+-*/%^")
+    PREC = {
+        "(": 0,
+        "+": 1,
+        "-": 1,
+        "*": 2,
+        "/": 2,
+        "%": 2,
+        "u+": 3,
+        "u-": 3,
+        "^": 4,
+    }
+
+    TOK_NUM = 0
+    TOK_NAME = 1
+    TOK_SYM = 2
+
+    OP_NUM = 0
+    OP_LOAD = 1
+    OP_NEG = 2
+    OP_BIN = 3
+    OP_STORE = 4
+    OP_END = 5
+
+    # Lexing
+    toks = []
+    n = len(src)
+    i = 0
+    while i < n:
+        ch = src[i]
+        if ch == " " or ch == "\t" or ch == "\n":
+            i += 1
+        elif "0" <= ch <= "9":
+            j = i + 1
+            while j < n and "0" <= src[j] <= "9":
+                j += 1
+            length = j - i
+            if length > 1 and ch == "0":
+                return "SYNTAX"
+            s = src[i:j]
+            if length < 19 or (length == 19 and s <= LIMIT_STR):
+                toks.append((TOK_NUM, int(s)))
+            else:
+                toks.append((TOK_NUM, None))
+            i = j
+        elif ("a" <= ch <= "z") or ch == "_":
+            j = i + 1
+            while j < n:
+                c = src[j]
+                if ("a" <= c <= "z") or ("0" <= c <= "9") or c == "_":
+                    j += 1
+                else:
+                    break
+            toks.append((TOK_NAME, src[i:j]))
+            i = j
+        elif ch in SYMBOLS:
+            toks.append((TOK_SYM, ch))
+            i += 1
+        else:
+            return "SYNTAX"
+
+    ntoks = len(toks)
+    if ntoks == 0:
+        return "SYNTAX"
+
+    # Full iterative parse & compile to bytecode (all SYNTAX checks before eval)
+    code = []
+    pos = 0
+    while True:
+        if (
+            pos + 1 < ntoks
+            and toks[pos][0] == TOK_NAME
+            and toks[pos + 1] == (TOK_SYM, "=")
+        ):
+            target = toks[pos][1]
+            pos += 2
+        else:
+            target = None
+
+        expect_operand = True
+        op_stack = []
+        paren_depth = 0
+
+        while pos < ntoks:
+            kind, val = toks[pos]
+            if expect_operand:
+                if kind == TOK_NUM:
+                    code.append((OP_NUM, val))
+                    expect_operand = False
+                    pos += 1
+                elif kind == TOK_NAME:
+                    code.append((OP_LOAD, val))
+                    expect_operand = False
+                    pos += 1
+                elif val == "(":
+                    op_stack.append("(")
+                    paren_depth += 1
+                    pos += 1
+                elif val == "+":
+                    op_stack.append("u+")
+                    pos += 1
+                elif val == "-":
+                    op_stack.append("u-")
+                    pos += 1
+                else:
+                    return "SYNTAX"
+            else:
+                if kind != TOK_SYM:
+                    return "SYNTAX"
+                if val in BINOPS:
+                    if val != "^":
+                        p = PREC[val]
+                        while op_stack and PREC[op_stack[-1]] >= p:
+                            op = op_stack.pop()
+                            if op == "u-":
+                                code.append((OP_NEG, None))
+                            elif op != "u+":
+                                code.append((OP_BIN, op))
+                    op_stack.append(val)
+                    expect_operand = True
+                    pos += 1
+                elif val == ")":
+                    if paren_depth == 0:
+                        return "SYNTAX"
+                    while op_stack[-1] != "(":
+                        op = op_stack.pop()
+                        if op == "u-":
+                            code.append((OP_NEG, None))
+                        elif op != "u+":
+                            code.append((OP_BIN, op))
+                    op_stack.pop()
+                    paren_depth -= 1
+                    pos += 1
+                elif val == ";":
+                    break
+                else:
+                    return "SYNTAX"
+
+        if expect_operand or paren_depth != 0:
+            return "SYNTAX"
+
+        while op_stack:
+            op = op_stack.pop()
+            if op == "u-":
+                code.append((OP_NEG, None))
+            elif op != "u+":
+                code.append((OP_BIN, op))
+
+        if target is not None:
+            code.append((OP_STORE, target))
+        code.append((OP_END, None))
+
+        if pos == ntoks:
+            break
+        pos += 1  # consume ';'
+        if pos == ntoks:
+            break
+
+    # Evaluation
+    env = {}
+    stack = []
+    last_val = 0
+    for kind, val in code:
+        if kind == OP_NUM:
+            if val is None:
+                return "OVERFLOW"
+            stack.append(val)
+        elif kind == OP_LOAD:
+            v = env.get(val)
+            if v is None:
+                return "UNDEFINED"
+            stack.append(v)
+        elif kind == OP_NEG:
+            v = -stack.pop()
+            if v > LIMIT or v < -LIMIT:
+                return "OVERFLOW"
+            stack.append(v)
+        elif kind == OP_BIN:
+            b = stack.pop()
+            a = stack.pop()
+            if val == "+":
+                v = a + b
+                if v > LIMIT or v < -LIMIT:
+                    return "OVERFLOW"
+            elif val == "-":
+                v = a - b
+                if v > LIMIT or v < -LIMIT:
+                    return "OVERFLOW"
+            elif val == "*":
+                v = a * b
+                if v > LIMIT or v < -LIMIT:
+                    return "OVERFLOW"
+            elif val == "/":
+                if b == 0:
+                    return "DIV_ZERO"
+                q = (-a if a < 0 else a) // (-b if b < 0 else b)
+                v = -q if (a < 0) != (b < 0) else q
+            elif val == "%":
+                if b == 0:
+                    return "DIV_ZERO"
+                q = (-a if a < 0 else a) // (-b if b < 0 else b)
+                if (a < 0) != (b < 0):
+                    q = -q
+                v = a - b * q
+            else:  # "^"
+                if b < 0:
+                    return "NEG_EXP"
+                if b == 0:
+                    v = 1
+                elif a == 0:
+                    v = 0
+                elif a == 1:
+                    v = 1
+                elif a == -1:
+                    v = -1 if (b & 1) else 1
+                elif b == 1:
+                    v = a
+                elif b >= 60:
+                    return "OVERFLOW"
+                else:
+                    base = -a if a < 0 else a
+                    neg = (a < 0) and bool(b & 1)
+                    res = 1
+                    exp = b
+                    while exp:
+                        if exp & 1:
+                            res *= base
+                            if res > LIMIT:
+                                return "OVERFLOW"
+                        exp >>= 1
+                        if exp:
+                            base *= base
+                            if base > LIMIT:
+                                return "OVERFLOW"
+                    v = -res if neg else res
+            stack.append(v)
+        elif kind == OP_STORE:
+            env[val] = stack[-1]
+        else:  # OP_END
+            last_val = stack.pop()
+
+    return last_val
+```

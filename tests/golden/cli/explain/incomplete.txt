@@ -1,10 +1,13 @@
 Guidance Code: incomplete
-Meaning:       The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit;
-               the ask is not delivered.
+Meaning:       The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit,
+               or a provider usage limit ended an ag turn after tool steps; the ask is not
+               delivered.
 Why:           The provider ended the reply without completing it (for example ca stop_reason
                refusal, an oa status other than completed, or a ga finishReason other than STOP or a
                blocked prompt). The call may have incurred a charge. The error names the reason, and
-               any text is kept in partial_response (--json).
+               any text is kept in partial_response (--json). For ag, refusal_reason and reset_time
+               name the limit: its tools may have run, so check workspace_changes, and later asks on
+               that quota pool are refused until the reset (#1226).
 Exit Code:     1
 Avoid:         Do not count the partial text as a reply (for example as a vote), and do not ask
                again on the same stream.

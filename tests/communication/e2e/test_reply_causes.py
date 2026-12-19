@@ -45,6 +45,9 @@ CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-
     (_row(terminal_at=DONE, result=json.dumps({"response": "", "error": {"code": "e"}})), ("failed", "error")),
     *[(_row(live=live, result=json.dumps({"reason": reason, "error": {"code": reason}})), ("failed", "incomplete"))
       for reason in ("truncated", "incomplete") for live in (0, 1)],
+    # #1226: an ag turn a provider limit ended after tool steps
+    (_row(result=json.dumps({"reason": "incomplete", "refusal_reason": "usage_limit", "error": {"code": "incomplete"}})),
+     ("failed", "quota")),
     (_row(live=1), ("open", None)),
     (_row(delivery_id=None, stream_live=1), ("open", None)),  # appended, its claim still about to create the delivery
     (_row(delivery_id=None), ("refused", "no_delivery")),  # C: queued behind an uncertain turn, never claimed

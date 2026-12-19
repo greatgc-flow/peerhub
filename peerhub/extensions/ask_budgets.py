@@ -372,7 +372,10 @@ def _competing_calls(conn: sqlite3.Connection, delivery_id: str, provider: str, 
         "(SELECT json_extract(CASE WHEN json_valid(l.detail) THEN l.detail END,'$.limit_seconds') "
         "FROM bridge_evidence l WHERE l.delivery_id=d.delivery_id AND l.kind='launch_reserved' "
         "AND json_extract(CASE WHEN json_valid(l.detail) THEN l.detail END,'$.invocation_no')=i.invocation_no "
-        "ORDER BY l.seq DESC LIMIT 1) AS launch_limit "
+        "ORDER BY l.seq DESC LIMIT 1) AS launch_limit,"
+        "(SELECT json_extract(CASE WHEN json_valid(s.detail) THEN s.detail END,'$.started_at') "
+        "FROM bridge_evidence s WHERE s.delivery_id=d.delivery_id AND s.kind='session_call' "
+        "ORDER BY s.seq LIMIT 1) AS call_started,r.appended_at "
         "FROM candidates c CROSS JOIN bridge_deliveries d ON d.delivery_id=c.delivery_id "
         "CROSS JOIN bridge_invocations i ON i.delivery_id=d.delivery_id "
         "LEFT JOIN records r ON r.record_id=d.record_id "
@@ -386,11 +389,19 @@ def _competing_calls(conn: sqlite3.Connection, delivery_id: str, provider: str, 
         (iso_timestamp(started), delivery_id, provider)):
         marker = json_object(row["detail"])
         start = marker.get("quota_invoked_at")
+        launch_limit = row["launch_limit"]
+        if not valid_observed_at(start):
+            # #1226: a marker written before `quota_invoked_at` existed. Without a start such a call never ended, so
+            # one old uncertain delivery blocked every later delta of its provider. Its first session call, else its
+            # prompt's append time (never after the call began), dates it. Such a date can precede the launch, so
+            # only the age bound ends it, never the launch limit.
+            start = row["call_started"] if valid_observed_at(row["call_started"]) else _epoch(row["appended_at"])
+            launch_limit = None
         end = _epoch(row["terminal_at"])
         if end is None and row["result_digest"] is not None:
             end = json_object(row["telemetry"]).get("observed_at")
         if end is None:
-            end = _orphan_end(start, row["launch_limit"])
+            end = _orphan_end(start, launch_limit)
         if (start is None or start <= stopped) and (end is None or end >= started):
             competitors.append((start, end, marker.get("quota_pools")))
     return competitors

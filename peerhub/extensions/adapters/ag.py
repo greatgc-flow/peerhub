@@ -1,9 +1,13 @@
 """Antigravity CLI arguments and output parsing."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
+import secrets
+import stat
 import string
 import sys
 import tempfile
@@ -319,9 +323,40 @@ AGY_PERMISSION_ACTIONS = frozenset({"command", "read_file", "write_file", "read_
 _WEB_RULES = ("read_url(*)",)
 _READ_ONLY_TOOLS = ("read_file(*)",)
 READ_ONLY_PROBE = "read_only_tools"
+# 12 (#1209, #1162): read-only turns run a per-ask custom agent offered only the READ_ONLY_AGENT_TOOLS, selected with
+# --agent from --add-dir; the probe saves the PASS under the version 2 executable fingerprint (#1212).
 # 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
 # glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
-READ_ONLY_POLICY_VERSION = 11
+READ_ONLY_POLICY_VERSION = 12
+# #1209 item 1 (folds #1162): agy has no permission action for its delegating tools (invoke_subagent, browser_subagent,
+# manage_subagents, run_workflow, send_message, define_subagent) or search_web, so a read-only turn runs a custom main
+# agent whose frontmatter lists its tools: with excludeDefaultComponents agy offers only those (live, agy 1.6.0 and
+# 1.6.1, 2026-12-19). agy 1.6.1 offers command_status as manage_task. The agent file sits in its own `agent-root` folder
+# inside the ask's private settings directory, and the turn adds only that folder with --add-dir (agy reads
+# `.agents/agents/` under an added root), so settings.json is not under any root agy is given. The name is per
+# settings directory, so no workspace or user agent of the same name can stand in for it, and the read-only stdin gate
+# sends the prompt only after init names it. agy fixes a conversation's tools when it starts: a resumed conversation
+# that began without this agent keeps the default tools, so the bypass check still fails closed on delegation (#1206).
+READ_ONLY_AGENT_PREFIX = "peerhub-read-only-"
+READ_ONLY_AGENT_TOOLS = ("read_file", "run_command", "command_status")
+# With --web the agent also gets agy's web search and page reader, so search runs only under the web grant (#1162).
+READ_ONLY_AGENT_WEB_TOOLS = ("search_web", "read_url_content")
+_READ_ONLY_AGENT = """---
+name: {name}
+description: PeerHub read-only ask. Reads files and runs granted commands only.
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+inheritCustomizations: false
+tools: [{tools}]
+---
+# {name}
+Answer the request with the tools you have. Run one granted command per run_command call.
+{folders}"""
+# excludeDefaultComponents drops agy's default prompt, which names the workspace; without it the model passed
+# read_file a relative path, which agy refuses (agy 1.6.1, 2026-12-19). The agent's prompt names the folders instead.
+_AGENT_FOLDERS = ("Commands run in the workspace folder `{workspace}`. read_file needs an absolute path: join a "
+                  "workspace-relative path to that folder.\n")
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -430,6 +465,27 @@ def stream_tool_permission(stdout: bytes) -> str | None:
     return None if reason is not None else tool_permission(events)
 
 
+def init_agent(events: list[dict[str, Any]]) -> str | None:
+    """The agent agy resolved for this turn, from the single leading `init` event (agy 1.6.x names it in `init.agent`)."""
+    if not events or events[0].get("event") != "init" or sum(event.get("event") == "init" for event in events) > 1:
+        return None
+    value = (_mapping(events[0].get("init")) or {}).get("agent")
+    return value if isinstance(value, str) else None
+
+
+def stream_init_agent(stdout: bytes) -> str | None:
+    """`init_agent` of a captured stream; a stream that does not split into events names none."""
+    reason, events = _split_events(stdout.decode("utf-8", "replace"))
+    return None if reason is not None else init_agent(events)
+
+
+def agent_error(value: str | None, expected: str | None) -> str | None:
+    """Why a read-only turn's init does not name the per-ask agent, or None when it does (or none is expected)."""
+    if expected is None or value == expected:
+        return None
+    return f"ag read-only agent not verified ({'missing' if value is None else 'other'}, expected {expected}); reply withheld"
+
+
 def stream_init_session(stdout: bytes) -> str | None:
     """The conversation_id of the single leading `init` event in a captured stream, or None."""
     reason, events = _split_events(stdout.decode("utf-8", "replace"))
@@ -453,10 +509,10 @@ def tool_permission_error(value: str | None, *, writable: bool = False) -> str |
 read_only_permission_error = tool_permission_error
 
 
-def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> bool:
+def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expected_agent: str | None = None) -> bool:
     """The stdin gate of an ag stream turn: agy prints `init` before it reads the prompt (agy 1.5.29, fresh
-    and resumed, #1043, #1048, #1049), so the prompt is sent only after that line shows the pinned toolPermission
-    and, for resumed/continued turns, the requested session."""
+    and resumed, #1043, #1048, #1049), so the prompt is sent only after that line shows the pinned toolPermission,
+    for resumed/continued turns the requested session, and for read-only turns the per-ask agent (#1209)."""
     try:
         event: object = json.loads(line.decode("utf-8"), object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -467,6 +523,8 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> b
     if tool_permission([parsed]) != READ_ONLY_TOOL_PERMISSION:
         return False
     if expected_session is not None and _conversation_id(parsed) != expected_session:
+        return False
+    if agent_error(init_agent([parsed]), expected_agent) is not None:
         return False
     return True
 
@@ -537,9 +595,12 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
     """Why no saved PASS covers this agy. The path appears in this text, never in launch-option-probes.json."""
     shown = base[0] if base else "none found on PATH"
     own = entries.get(fingerprint) if fingerprint is not None else None
+    # #1212: a PASS saved under a version 1 fingerprint names no single executable, so it covers none.
+    legacy = any(common.legacy_fingerprint(key) and entry.get("status") == "PASS" for key, entry in entries.items())
+    entries = {key: entry for key, entry in entries.items() if not common.legacy_fingerprint(key)}
     others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
     if fingerprint is None:
-        cause = "PeerHub cannot fingerprint it."
+        cause = "PeerHub cannot fingerprint it (a file has no file ID)."
     elif own is not None and _policy_version(own.get("policy_version")) != READ_ONLY_POLICY_VERSION:
         version = _policy_version(own.get("policy_version"))
         shown_version = "unknown" if version is None else version
@@ -559,6 +620,9 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
                   f"this PeerHub needs {READ_ONLY_POLICY_VERSION}."] if stale else []
         if READ_ONLY_POLICY_VERSION in versions:
             causes.append("A saved PASS for another agy executable has no evidence.")
+        if legacy:
+            causes.append("A PASS saved under the old executable fingerprint (before version 2) does not identify "
+                          "its agy executable, so it is not accepted.")
         cause = " ".join(causes) or "No PASS is saved for any agy executable."
     else:
         cause = ""
@@ -611,9 +675,64 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
         note("ag_settings_cleanup_failed", allocation=Path(directory.name).name)
 
 
+def read_only_agent_name(settings_path: Path) -> str:
+    """The per-ask agent of a read-only turn, named after its private settings directory (#1209)."""
+    return READ_ONLY_AGENT_PREFIX + hashlib.sha256(settings_path.parent.name.encode("utf-8")).hexdigest()[:16]
+
+
+def read_only_agent_root(settings_path: Path) -> Path:
+    """The folder a read-only turn adds with `--add-dir`: it holds only the agent file, never settings.json."""
+    return settings_path.parent / "agent-root"
+
+
+def _plain_directory(path: Path) -> None:
+    """Create `path`, or accept it only as a real directory: never a symlink, junction or other reparse point."""
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        raise OSError(f"not a plain directory: {path.name}")
+
+
+def write_read_only_agent(settings_path: Path, *, web: bool, workspace: Path) -> str:
+    """(Re)write the read-only agent file under `read_only_agent_root`; returns its name. Each turn of a denial
+    continuation rewrites it, so a continued turn never runs a file the previous turn could have changed: the folders
+    must be plain directories, and the file is replaced by a new one rather than written through an existing link."""
+    name = read_only_agent_name(settings_path)
+    root = read_only_agent_root(settings_path)
+    tools = (*READ_ONLY_AGENT_TOOLS, *(READ_ONLY_AGENT_WEB_TOOLS if web else ()))
+    shown = str(workspace)
+    # A path with a control character or backtick could break out of its line; the prompt then names no folder.
+    folders = "" if any(ord(char) < 32 or char == "`" for char in shown) else _AGENT_FOLDERS.format(workspace=shown)
+    text = _READ_ONLY_AGENT.format(name=name, tools=", ".join(tools), folders=folders).encode("utf-8")
+    try:
+        for folder in (root, root / ".agents", root / ".agents" / "agents"):
+            _plain_directory(folder)
+        staged = folder / f"{name}.{secrets.token_hex(8)}.tmp"
+        descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(text)
+        os.replace(staged, folder / f"{name}.md")
+    except OSError as exc:
+        raise PrespawnError("cannot write the agy read-only agent file") from exc
+    return name
+
+
+def turn_agent(settings_path: Path, *, writable: bool, web: bool, workspace: Path, rewrite: bool) -> str | None:
+    """The agent a turn's init must name: None for a writable turn. A continued read-only turn rewrites the file."""
+    if writable:
+        return None
+    if rewrite:
+        return write_read_only_agent(settings_path, web=web, workspace=workspace)
+    return read_only_agent_name(settings_path)
+
+
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
-    """Write permissions in a private directory owned by the invocation's cleanup stack."""
+    """Write permissions, and for a read-only ask its agent file, in a private directory owned by the invocation's
+    cleanup stack."""
     content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
@@ -631,6 +750,8 @@ def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[st
             invocation.callback(_cleanup_settings, directory, note)
             path = Path(directory.name) / "settings.json"
             path.write_text(content, encoding="ascii")
+            if not writable:
+                write_read_only_agent(path, web=web, workspace=roots[0])
             return path
         except (OSError, RuntimeError):
             continue
@@ -719,6 +840,11 @@ class AgSpec(common.ProviderSpec):
         return frozenset({suffix}) if suffix else None
 
     read_only_launch_probe = True
+    # #1209: agy fixes a conversation's tools when it starts, so a read-only conversation begun before the per-ask
+    # agent keeps the delegating tools; this binding starts a fresh one.
+    read_only_binding_revision = "agent:1"
+    # #1209: each earlier ask's delegation signals, so a delegation seen only in a stream keeps later checks unverified.
+    session_memory_keys = ag_bypass.MEMORY_KEYS
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:
@@ -765,6 +891,8 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         for directory in add_dirs:
             a += ["--add-dir", directory]
+        if settings_path is not None and not writable:  # #1209: the per-ask read-only agent beside settings.json
+            a += ["--add-dir", str(read_only_agent_root(settings_path)), "--agent", read_only_agent_name(settings_path)]
         a += ["--settings", str(settings_path) if settings_path is not None else _permission_json(writable=writable, web=web)]
         if prompt is None:
             a += ["-p="]
@@ -1181,6 +1309,9 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
     return detail
 
 
+_UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
 class StreamFacts(NamedTuple):
     """What one captured stream says for the bypass check (#1147, #1206), parsed once."""
     run_commands: int | None  # distinct run_command tool steps; None when the stream is cut, unreadable or malformed
@@ -1215,10 +1346,15 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
     A delegation signal is a `subagent` step type, a `subagent_info` field or a delegating tool name in either name
     field, read from the `step_update` payload of a `step_update` event only: another event's member is not
     attributable to the ask. Each signal is read on its own, also under a repeated JSON key or beside a malformed
-    sibling field, so no malformed value hides one (#1206). The count is None when the capture is truncated, too
-    large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, has a step event whose
-    payload is missing or not an object, has a step whose type or tool name is not a string, or has a run_command step
-    without an integer index: the count is then unknown, never zero."""
+    sibling field, so no malformed value hides one (#1206). A payload member at any depth (its free `text_delta` text
+    aside) whose value is a UUID other than the stream's own conversation id is the shape signal
+    `linked_conversation`, whatever the tool is called (#1209). The own id is the `init` event's `conversation_id`, or
+    without one the first step's; a step of another conversation is a link too.
+
+    The count is None when the capture is truncated, too large, not UTF-8, has a line that is not one JSON object
+    within the limits, repeats a key, has a step event whose payload is missing or not an object, has a step whose
+    type or tool name is not a string, or has a run_command step without an integer index: the count is then unknown,
+    never zero."""
     complete = not truncated and len(stdout) <= MAX_STREAM_BYTES
     try:
         text = stdout.decode("utf-8")
@@ -1226,6 +1362,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
         text, complete = stdout.decode("utf-8", errors="replace"), False
     steps: set[int] = set()
     subagents: set[str] = set()
+    own: set[str] = set()  # the init event's conversation ids
+    tops: list[str] = []  # each step payload's own `conversation_id`, in order
+    ids: set[str] = set()  # every other UUID value inside a step payload
     for line in text.split("\n"):
         if not line.strip():
             continue
@@ -1243,6 +1382,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
         fields = cast(dict[str, Any], event)
         if any(isinstance(value, _Repeated) for value in _nested_values(fields)):
             complete = False  # also a repeated event key: its step_update value still yields signals below
+        if "init" in _each(fields.get("event")):
+            own.update(value.lower() for value in _each(fields.get("conversation_id"))
+                       if isinstance(value, str) and _UUID_TEXT.fullmatch(value))
         if "step_update" not in _each(fields.get("event")):
             continue
         updates = _each(fields.get("step_update"))
@@ -1252,6 +1394,14 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
             if not isinstance(update, dict):
                 continue
             update = cast(dict[str, Any], update)
+            for key, value in update.items():
+                for item in _each(value):
+                    if isinstance(item, str) and key == "conversation_id":
+                        if _UUID_TEXT.fullmatch(item):
+                            tops.append(item.lower())
+                    elif not (isinstance(item, str) and key == "text_delta"):  # free text is never a link
+                        ids.update(found.lower() for found in _nested_values({key: item})
+                                   if isinstance(found, str) and _UUID_TEXT.fullmatch(found))
             infos = [cast(dict[str, Any], info) for info in _each(update.get("tool_info")) if isinstance(info, dict)]
             step_types = _each(update.get("step_type"))
             names = [*_each(update.get("tool_name")), *(name for info in infos for name in _each(info.get("name")))]
@@ -1270,6 +1420,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                     complete = False  # a run_command step without an integer index cannot be counted
                     continue
                 steps.add(index)
+    own = own or set(tops[:1])
+    if (ids | set(tops)) - own:
+        subagents.add(ag_bypass.LINKED_CONVERSATION)  # a member naming another conversation (#1209 item 3)
     return StreamFacts(len(steps) if complete else None, frozenset(subagents))
 
 
@@ -1461,6 +1614,45 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     return None if match is None else _quota_refusal(match, san)
 
 
+def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool = False,
+                          expected_agent: str | None = None,
+                          expected_session: str | None = None) -> dict[str, Any] | None:
+    """A quota or usage-limit terminal that ended a validated stream after work began, else None (#1226).
+
+    `quota_refusal_before_work` settles a limit that proves nothing ran. When tool steps ran first, the same limit
+    still ends the turn, but only with full proof: the whole process tree has exited, every step is known and finished
+    and the streamed steps are contiguous (a gap could hide an unfinished step), one non-success terminal comes last,
+    the FIRST nonblank line of its direct error string or of stderr states the limit (a later line could carry tool
+    text), the prompt was written whole, and the init event matches the ask's mode, agent and session. agy gives no
+    response on a non-success terminal, so the reply is withheld. The delivery settles as `incomplete` with the limit
+    class in `refusal_reason`; anything less stays uncertain. `conversation_id` is for the read-only bypass check only
+    and is never stored.
+    """
+    if res.stdout_truncated or res.stdin_state != "complete" or res.tree_exited is not True:
+        return None
+    term = terminal_result(res.stdout)
+    if term["observation"] != "complete" or term["status"] == "SUCCESS" or term["validation"] is not None:
+        return None
+    if (tool_permission_error(term["tool_permission"], writable=writable) is not None
+            or agent_error(stream_init_agent(res.stdout), expected_agent) is not None):
+        return None
+    session = stream_init_session(res.stdout)
+    if session is None or term["conversation_id"] != session or expected_session not in (None, session):
+        return None
+    indices = [step["step_index"] for step in parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]]
+    if any(b != a + 1 for a, b in zip(indices, indices[1:])):
+        return None
+    error = json.loads(term["terminal_line"])["result"].get("error")
+    # the first-nonblank-line rule of `stderr_quota`, applied to the terminal's error string and then to stderr
+    match = (stderr_quota(error.encode("utf-8", "replace")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
+    if match is None:
+        return None
+    limit = _quota_refusal(match, san)
+    return {"code": "incomplete", "refusal_reason": match.reason, "reset_time": limit["reset_time"],
+            "message": _ag_quota_error(match, term["status"], res.returncode, san),
+            "conversation_id": term["conversation_id"]}
+
+
 def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
@@ -1517,8 +1709,9 @@ def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str
     return {"reason": "invalid_model", "reset_time": None, "message": "invalid model selection"}
 
 
-def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
-                  writable: bool = False, expected_session: str | None = None) -> tuple[str, dict[str, Any] | None]:
+def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writable: bool = False,
+                  expected_session: str | None = None, expected_agent: str | None = None
+                  ) -> tuple[str, dict[str, Any] | None]:
     """Decide an exited ag stream delivery (design v4 §3.5 rows 4-12, decision D of #369).
 
     Returns the flat stdout of a delivered SUCCESS and the validator's telemetry verdict (None when complete).
@@ -1548,6 +1741,8 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
             elif actual != expected_session:
                 error = f"ag {scope} init session mismatch; prompt not sent"
         if error is None:
+            error = agent_error(stream_init_agent(res.stdout), expected_agent)
+        if error is None:
             error = f"ag {'writable' if writable else 'read-only'} init was not verified"
         raise fail(error.replace("reply withheld", "prompt not sent") + tail)
     term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
@@ -1568,6 +1763,8 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
         raise fail(f"ag stream result {status}{_cause_part(json.dumps(errors) + ' ' + flat)}" + tail)
     if permission_error := tool_permission_error(term["tool_permission"], writable=writable):
         raise fail(permission_error + tail)
+    if mismatch := agent_error(stream_init_agent(res.stdout), expected_agent):
+        raise fail(mismatch + tail)
     if rc != 0:
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":

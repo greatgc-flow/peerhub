@@ -1,0 +1,1008 @@
+```python
+def search(pattern: str, text: str):
+    try:
+        if not isinstance(pattern, str) or not isinstance(text, str):
+            return "ERROR"
+
+        class _ParseError(Exception):
+            pass
+
+        _LITERAL_ESCAPES = frozenset("\\.|*+?()[]{}^$-")
+        _META = frozenset("\\.|*+?()[]{}^$")
+
+        _MASK_128 = (1 << 128) - 1
+        _SH_D = 0
+        for _c in range(48, 58):
+            _SH_D |= 1 << _c
+        _SH_W = _SH_D | (1 << 95)
+        for _c in range(65, 91):
+            _SH_W |= 1 << _c
+        for _c in range(97, 123):
+            _SH_W |= 1 << _c
+        _SH_S = (1 << 32) | (1 << 9) | (1 << 10)
+        _SH_MAP = {
+            "d": (_SH_D, False),
+            "w": (_SH_W, False),
+            "s": (_SH_S, False),
+            "D": (_MASK_128 ^ _SH_D, True),
+            "W": (_MASK_128 ^ _SH_W, True),
+            "S": (_MASK_128 ^ _SH_S, True),
+        }
+
+        def _make_class_pred(negated, ascii_mask, high_chars, high_ranges, pos_high):
+            if negated:
+                am = _MASK_128 ^ ascii_mask
+            else:
+                am = ascii_mask
+            hc = frozenset(high_chars)
+            hr = tuple(high_ranges)
+            if not hc and not hr:
+                if negated:
+                    hi_const = not pos_high
+                else:
+                    hi_const = pos_high
+
+                def _pred_fast(ch):
+                    o = ord(ch)
+                    if o < 128:
+                        return ((am >> o) & 1) != 0
+                    return hi_const
+
+                return _pred_fast
+
+            def _pred(ch):
+                o = ord(ch)
+                if o < 128:
+                    return ((am >> o) & 1) != 0
+                matched = pos_high or (o in hc)
+                if not matched:
+                    for lo_r, hi_r in hr:
+                        if lo_r <= o <= hi_r:
+                            matched = True
+                            break
+                return (not matched) if negated else matched
+
+            return _pred
+
+        def _make_shorthand_pred(sh):
+            sm, ph = _SH_MAP[sh]
+            return _make_class_pred(False, sm, (), (), ph)
+
+        _SH_PREDS = {k: _make_shorthand_pred(k) for k in _SH_MAP}
+
+        class _Parser:
+            def __init__(self, p):
+                self.p = p
+                self.n = len(p)
+                self.pos = 0
+                self.num_groups = 0
+                self.max_backref = 0
+                self.has_backref = False
+
+            def parse(self):
+                ast = self._parse_alt()
+                if self.pos != self.n:
+                    raise _ParseError()
+                if self.max_backref > self.num_groups:
+                    raise _ParseError()
+                return ast
+
+            def _parse_alt(self):
+                branches = [self._parse_seq()]
+                while self.pos < self.n and self.p[self.pos] == "|":
+                    self.pos += 1
+                    branches.append(self._parse_seq())
+                if len(branches) == 1:
+                    return branches[0]
+                return ("alt", branches)
+
+            def _parse_seq(self):
+                items = []
+                while self.pos < self.n:
+                    ch = self.p[self.pos]
+                    if ch == "|" or ch == ")":
+                        break
+                    if ch == "^":
+                        self.pos += 1
+                        items.append(("bol",))
+                    elif ch == "$":
+                        self.pos += 1
+                        items.append(("eol",))
+                    else:
+                        atom = self._parse_atom()
+                        q = self._parse_quant()
+                        if q is not None:
+                            lo, hi, greedy = q
+                            items.append(("quant", atom, lo, hi, greedy))
+                        else:
+                            items.append(atom)
+                if len(items) == 1:
+                    return items[0]
+                return ("seq", items)
+
+            def _parse_atom(self):
+                if self.pos >= self.n:
+                    raise _ParseError()
+                ch = self.p[self.pos]
+                if ch == ".":
+                    self.pos += 1
+                    return ("dot",)
+                if ch == "[":
+                    return self._parse_class()
+                if ch == "\\":
+                    kind, val = self._parse_escape(False)
+                    if kind == "char":
+                        return ("char", val)
+                    if kind == "shorthand":
+                        return ("class", _SH_PREDS[val])
+                    return ("backref", val)
+                if ch == "(":
+                    self.pos += 1
+                    if (
+                        self.pos + 1 < self.n
+                        and self.p[self.pos] == "?"
+                        and self.p[self.pos + 1] == ":"
+                    ):
+                        self.pos += 2
+                        gid = None
+                    else:
+                        self.num_groups += 1
+                        gid = self.num_groups
+                    inner = self._parse_alt()
+                    if self.pos >= self.n or self.p[self.pos] != ")":
+                        raise _ParseError()
+                    self.pos += 1
+                    return ("group", gid, inner)
+                if ch in _META:
+                    raise _ParseError()
+                self.pos += 1
+                return ("char", ch)
+
+            def _parse_escape(self, in_class):
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise _ParseError()
+                ch = self.p[self.pos]
+                self.pos += 1
+                if ch in _LITERAL_ESCAPES:
+                    return ("char", ch)
+                if ch == "n":
+                    return ("char", "\n")
+                if ch == "t":
+                    return ("char", "\t")
+                if ch in _SH_MAP:
+                    return ("shorthand", ch)
+                if "1" <= ch <= "9":
+                    if in_class:
+                        raise _ParseError()
+                    g = ord(ch) - 48
+                    self.has_backref = True
+                    if g > self.max_backref:
+                        self.max_backref = g
+                    return ("backref", g)
+                raise _ParseError()
+
+            def _parse_class_item(self):
+                if self.pos >= self.n:
+                    raise _ParseError()
+                ch = self.p[self.pos]
+                if ch == "\\":
+                    return self._parse_escape(True)
+                self.pos += 1
+                return ("char", ch)
+
+            def _parse_class(self):
+                self.pos += 1
+                negated = False
+                if self.pos < self.n and self.p[self.pos] == "^":
+                    negated = True
+                    self.pos += 1
+                ascii_mask = 0
+                high_chars = set()
+                high_ranges = []
+                pos_high = False
+                while True:
+                    if self.pos >= self.n:
+                        raise _ParseError()
+                    if self.p[self.pos] == "]":
+                        self.pos += 1
+                        break
+                    kind, val = self._parse_class_item()
+                    if (
+                        self.pos + 1 < self.n
+                        and self.p[self.pos] == "-"
+                        and self.p[self.pos + 1] != "]"
+                    ):
+                        self.pos += 1
+                        if kind != "char":
+                            raise _ParseError()
+                        kind2, val2 = self._parse_class_item()
+                        if kind2 != "char":
+                            raise _ParseError()
+                        o1 = ord(val)
+                        o2 = ord(val2)
+                        if o1 > o2:
+                            raise _ParseError()
+                        if o1 < 128:
+                            top = o2 if o2 < 127 else 127
+                            for c in range(o1, top + 1):
+                                ascii_mask |= 1 << c
+                        if o2 >= 128:
+                            lo_h = o1 if o1 >= 128 else 128
+                            if lo_h == o2:
+                                high_chars.add(lo_h)
+                            else:
+                                high_ranges.append((lo_h, o2))
+                    else:
+                        if kind == "char":
+                            o = ord(val)
+                            if o < 128:
+                                ascii_mask |= 1 << o
+                            else:
+                                high_chars.add(o)
+                        else:
+                            sm, ph = _SH_MAP[val]
+                            ascii_mask |= sm
+                            if ph:
+                                pos_high = True
+                return (
+                    "class",
+                    _make_class_pred(
+                        negated, ascii_mask, high_chars, high_ranges, pos_high
+                    ),
+                )
+
+            def _parse_digits(self):
+                start = self.pos
+                while self.pos < self.n and "0" <= self.p[self.pos] <= "9":
+                    self.pos += 1
+                if self.pos == start:
+                    return None
+                return int(self.p[start : self.pos])
+
+            def _parse_quant(self):
+                if self.pos >= self.n:
+                    return None
+                ch = self.p[self.pos]
+                if ch == "*":
+                    lo, hi = 0, None
+                    self.pos += 1
+                elif ch == "+":
+                    lo, hi = 1, None
+                    self.pos += 1
+                elif ch == "?":
+                    lo, hi = 0, 1
+                    self.pos += 1
+                elif ch == "{":
+                    self.pos += 1
+                    m = self._parse_digits()
+                    if m is None or m > 1000 or self.pos >= self.n:
+                        raise _ParseError()
+                    sep = self.p[self.pos]
+                    if sep == "}":
+                        lo = hi = m
+                        self.pos += 1
+                    elif sep == ",":
+                        self.pos += 1
+                        if self.pos >= self.n:
+                            raise _ParseError()
+                        if self.p[self.pos] == "}":
+                            lo, hi = m, None
+                            self.pos += 1
+                        else:
+                            nn = self._parse_digits()
+                            if (
+                                nn is None
+                                or nn > 1000
+                                or m > nn
+                                or self.pos >= self.n
+                                or self.p[self.pos] != "}"
+                            ):
+                                raise _ParseError()
+                            lo, hi = m, nn
+                            self.pos += 1
+                    else:
+                        raise _ParseError()
+                else:
+                    return None
+                greedy = True
+                if self.pos < self.n and self.p[self.pos] == "?":
+                    greedy = False
+                    self.pos += 1
+                return (lo, hi, greedy)
+
+        try:
+            parser = _Parser(pattern)
+            ast = parser.parse()
+        except _ParseError:
+            return "ERROR"
+
+        num_groups = parser.num_groups
+        has_backref = parser.has_backref
+
+        def _min_len(node):
+            tag = node[0]
+            if tag == "char" or tag == "dot" or tag == "class":
+                return 1
+            if tag == "seq":
+                s = 0
+                for it in node[1]:
+                    s += _min_len(it)
+                return s
+            if tag == "alt":
+                return min(_min_len(br) for br in node[1])
+            if tag == "group":
+                return _min_len(node[2])
+            if tag == "quant":
+                return node[2] * _min_len(node[1])
+            return 0
+
+        def _can_be_empty(node):
+            tag = node[0]
+            if tag == "char" or tag == "dot" or tag == "class":
+                return False
+            if tag == "seq":
+                return all(_can_be_empty(it) for it in node[1])
+            if tag == "alt":
+                return any(_can_be_empty(br) for br in node[1])
+            if tag == "group":
+                return _can_be_empty(node[2])
+            if tag == "quant":
+                return node[2] == 0 or _can_be_empty(node[1])
+            return True
+
+        def _anchored_start(node):
+            tag = node[0]
+            if tag == "bol":
+                return True
+            if tag == "seq":
+                for it in node[1]:
+                    if _anchored_start(it):
+                        return True
+                    if not _can_be_empty(it):
+                        return False
+                return False
+            if tag == "alt":
+                return all(_anchored_start(br) for br in node[1])
+            if tag == "group":
+                return _anchored_start(node[2])
+            if tag == "quant":
+                return node[2] >= 1 and _anchored_start(node[1])
+            return False
+
+        def _collect_groups(node, out):
+            tag = node[0]
+            if tag == "group":
+                if node[1] is not None:
+                    out.append(node[1])
+                _collect_groups(node[2], out)
+            elif tag == "alt":
+                for br in node[1]:
+                    _collect_groups(br, out)
+            elif tag == "seq":
+                for it in node[1]:
+                    _collect_groups(it, out)
+            elif tag == "quant":
+                _collect_groups(node[1], out)
+
+        def _extract_single_char_specs(node):
+            tag = node[0]
+            if tag == "char" or tag == "dot" or tag == "class":
+                return ([node], False)
+            if tag == "group":
+                return _extract_single_char_specs(node[2])
+            if tag == "seq":
+                if not node[1]:
+                    return ([], True)
+                if len(node[1]) == 1:
+                    return _extract_single_char_specs(node[1][0])
+                return (None, False)
+            if tag == "alt":
+                specs = []
+                can_empty = False
+                for br in node[1]:
+                    bs, be = _extract_single_char_specs(br)
+                    if bs is None:
+                        return (None, False)
+                    specs.extend(bs)
+                    if be:
+                        can_empty = True
+                return (specs, can_empty)
+            return (None, False)
+
+        total_min_len = _min_len(ast)
+        n = len(text)
+        if total_min_len > n:
+            return None
+
+        OP_CHAR = 0
+        OP_DOT = 1
+        OP_CLASS = 2
+        OP_BOL = 3
+        OP_EOL = 4
+        OP_BACKREF = 5
+        OP_SAVE_OPEN = 6
+        OP_SAVE_CLOSE = 7
+        OP_UNSET = 8
+        OP_JUMP = 9
+        OP_SPLIT = 10
+        OP_Q_INIT = 11
+        OP_Q_STEP = 12
+        OP_Q_NEXT = 13
+        OP_Q_EXIT = 14
+        OP_MATCH = 15
+
+        code = []
+        q_lo = []
+        q_hi = []
+        q_single_specs = []
+        q_body_empty = []
+
+        def _compile(node, after_min):
+            tag = node[0]
+            if tag == "char":
+                code.append((OP_CHAR, node[1]))
+            elif tag == "dot":
+                code.append((OP_DOT,))
+            elif tag == "class":
+                code.append((OP_CLASS, node[1]))
+            elif tag == "bol":
+                code.append((OP_BOL,))
+            elif tag == "eol":
+                code.append((OP_EOL,))
+            elif tag == "backref":
+                code.append((OP_BACKREF, node[1]))
+            elif tag == "group":
+                gid = node[1]
+                if gid is not None:
+                    code.append((OP_SAVE_OPEN, gid))
+                    _compile(node[2], after_min)
+                    code.append((OP_SAVE_CLOSE, gid))
+                else:
+                    _compile(node[2], after_min)
+            elif tag == "seq":
+                items = node[1]
+                if not items:
+                    return
+                k = len(items)
+                mins = [_min_len(it) for it in items]
+                suffix = [0] * (k + 1)
+                suffix[k] = after_min
+                for i in range(k - 1, -1, -1):
+                    suffix[i] = mins[i] + suffix[i + 1]
+                for i in range(k):
+                    _compile(items[i], suffix[i + 1])
+            elif tag == "alt":
+                branches = node[1]
+                jumps = []
+                for br in branches[:-1]:
+                    split_pc = len(code)
+                    code.append(None)
+                    t1 = len(code)
+                    _compile(br, after_min)
+                    jmp_pc = len(code)
+                    code.append(None)
+                    t2 = len(code)
+                    code[split_pc] = (OP_SPLIT, t1, t2)
+                    jumps.append(jmp_pc)
+                _compile(branches[-1], after_min)
+                end_pc = len(code)
+                for jmp_pc in jumps:
+                    code[jmp_pc] = (OP_JUMP, end_pc)
+            elif tag == "quant":
+                body, lo, hi, greedy = node[1], node[2], node[3], node[4]
+                qid = len(q_lo)
+                q_lo.append(lo)
+                q_hi.append(hi)
+                specs, b_empty = _extract_single_char_specs(body)
+                q_single_specs.append(specs)
+                q_body_empty.append(b_empty)
+                bg = []
+                _collect_groups(body, bg)
+                body_groups = tuple(bg)
+                atom_min = _min_len(body)
+                init_pc = len(code)
+                code.append(None)
+                step_pc = len(code)
+                code.append(None)
+                body_pc = len(code)
+                if body_groups:
+                    code.append((OP_UNSET, body_groups))
+                _compile(body, 0)
+                code.append((OP_Q_NEXT, qid, lo, step_pc))
+                exit_pc = len(code)
+                code.append(None)
+                end_pc = len(code)
+                code[init_pc] = (OP_Q_INIT, qid, step_pc, after_min)
+                code[step_pc] = (
+                    OP_Q_STEP,
+                    qid,
+                    lo,
+                    hi,
+                    greedy,
+                    body_pc,
+                    exit_pc,
+                    end_pc,
+                    atom_min,
+                )
+                code[exit_pc] = (OP_Q_EXIT, end_pc)
+
+        _compile(ast, 0)
+        code.append((OP_MATCH,))
+        code_len = len(code)
+
+        # Compute backward reachability bitmasks (relaxed NFA over-approximation)
+        all_bits = (1 << (n + 1)) - 1
+        eol_bit = 1 << n
+
+        char_mask_cache = {}
+        dot_mask = None
+
+        def _get_char_mask(ch):
+            m = char_mask_cache.get(ch)
+            if m is None:
+                m = 0
+                idx = text.find(ch)
+                while idx != -1:
+                    m |= 1 << idx
+                    idx = text.find(ch, idx + 1)
+                char_mask_cache[ch] = m
+            return m
+
+        def _get_dot_mask():
+            nonlocal dot_mask
+            if dot_mask is None:
+                nl = _get_char_mask("\n")
+                dot_mask = ((1 << n) - 1) ^ nl
+            return dot_mask
+
+        def _get_class_mask(pred):
+            m = 0
+            for i in range(n):
+                if pred(text[i]):
+                    m |= 1 << i
+            return m
+
+        def _spec_mask(spec):
+            t = spec[0]
+            if t == "char":
+                return _get_char_mask(spec[1])
+            if t == "dot":
+                return _get_dot_mask()
+            return _get_class_mask(spec[1])
+
+        def _cf_star(cm, t):
+            if cm == 0 or t == 0:
+                return t
+            run = cm
+            v = t
+            s = 1
+            while run and s <= n:
+                v |= run & (v >> s)
+                run &= run >> s
+                s <<= 1
+            return v
+
+        op_masks = [0] * code_len
+        for pc in range(code_len):
+            op = code[pc]
+            tag = op[0]
+            if tag == OP_CHAR:
+                op_masks[pc] = _get_char_mask(op[1])
+            elif tag == OP_DOT:
+                op_masks[pc] = _get_dot_mask()
+            elif tag == OP_CLASS:
+                op_masks[pc] = _get_class_mask(op[1])
+
+        q_single_cm = [None] * len(q_lo)
+        for qid, specs in enumerate(q_single_specs):
+            if specs is not None:
+                m = 0
+                for sp in specs:
+                    m |= _spec_mask(sp)
+                q_single_cm[qid] = m
+
+        preds = [[] for _ in range(code_len)]
+        for pc in range(code_len):
+            op = code[pc]
+            tag = op[0]
+            if tag == OP_MATCH:
+                continue
+            if tag == OP_JUMP:
+                preds[op[1]].append(pc)
+            elif tag == OP_SPLIT:
+                preds[op[1]].append(pc)
+                preds[op[2]].append(pc)
+            elif tag == OP_Q_INIT:
+                preds[op[2]].append(pc)
+            elif tag == OP_Q_STEP:
+                preds[op[5]].append(pc)
+                preds[op[7]].append(pc)
+            elif tag == OP_Q_NEXT:
+                preds[op[3]].append(pc)
+            elif tag == OP_Q_EXIT:
+                preds[op[1]].append(pc)
+            else:
+                preds[pc + 1].append(pc)
+
+        cf = [0] * code_len
+        cf[code_len - 1] = all_bits
+        in_q = [False] * code_len
+        work = []
+        for p in preds[code_len - 1]:
+            if not in_q[p]:
+                in_q[p] = True
+                work.append(p)
+
+        has_cf = True
+        cf_steps = 0
+        cf_limit = 200000
+        while work:
+            cf_steps += 1
+            if cf_steps > cf_limit:
+                has_cf = False
+                break
+            pc = work.pop()
+            in_q[pc] = False
+            op = code[pc]
+            tag = op[0]
+            if tag == OP_CHAR or tag == OP_DOT or tag == OP_CLASS:
+                nv = op_masks[pc] & (cf[pc + 1] >> 1)
+            elif tag == OP_BOL:
+                nv = cf[pc + 1] & 1
+            elif tag == OP_EOL:
+                nv = cf[pc + 1] & eol_bit
+            elif tag == OP_BACKREF:
+                t = cf[pc + 1]
+                nv = ((1 << t.bit_length()) - 1) if t else 0
+            elif tag == OP_JUMP:
+                nv = cf[op[1]]
+            elif tag == OP_SPLIT:
+                nv = cf[op[1]] | cf[op[2]]
+            elif tag == OP_Q_INIT:
+                qid, step_pc = op[1], op[2]
+                scm = q_single_cm[qid]
+                if q_lo[qid] >= 1 and scm is not None and not q_body_empty[qid]:
+                    nv = scm & (cf[step_pc] >> 1)
+                else:
+                    nv = cf[step_pc]
+            elif tag == OP_Q_STEP:
+                qid, hi, body_pc, end_pc = op[1], op[3], op[5], op[7]
+                if hi == 0:
+                    nv = cf[end_pc]
+                elif q_single_cm[qid] is not None:
+                    nv = _cf_star(q_single_cm[qid], cf[end_pc])
+                else:
+                    nv = cf[body_pc] | cf[end_pc]
+            elif tag == OP_Q_NEXT:
+                nv = cf[op[3]]
+            elif tag == OP_Q_EXIT:
+                nv = cf[op[1]]
+            else:
+                nv = cf[pc + 1]
+            if nv != cf[pc]:
+                cf[pc] = nv
+                for p in preds[pc]:
+                    if not in_q[p]:
+                        in_q[p] = True
+                        work.append(p)
+
+        if has_cf and cf[0] == 0:
+            return None
+
+        # Compute live backreferenced groups per pc for sound memoization
+        live_in = [()] * code_len
+        if has_backref:
+            live = [set() for _ in range(code_len)]
+            changed = True
+            while changed:
+                changed = False
+                for pc in range(code_len - 1, -1, -1):
+                    op = code[pc]
+                    tag = op[0]
+                    nl = set()
+                    if tag == OP_MATCH:
+                        pass
+                    elif tag == OP_BACKREF:
+                        nl.update(live[pc + 1])
+                        nl.add(op[1])
+                    elif tag == OP_SAVE_CLOSE:
+                        nl.update(live[pc + 1])
+                        nl.discard(op[1])
+                    elif tag == OP_UNSET:
+                        nl.update(live[pc + 1])
+                        for g in op[1]:
+                            nl.discard(g)
+                    elif tag == OP_JUMP:
+                        nl.update(live[op[1]])
+                    elif tag == OP_SPLIT:
+                        nl.update(live[op[1]])
+                        nl.update(live[op[2]])
+                    elif tag == OP_Q_INIT:
+                        nl.update(live[op[2]])
+                    elif tag == OP_Q_STEP:
+                        nl.update(live[op[5]])
+                        nl.update(live[op[7]])
+                    elif tag == OP_Q_NEXT:
+                        nl.update(live[op[3]])
+                    elif tag == OP_Q_EXIT:
+                        nl.update(live[op[1]])
+                    else:
+                        nl.update(live[pc + 1])
+                    if nl != live[pc]:
+                        live[pc] = nl
+                        changed = True
+            live_in = [tuple(sorted(s)) for s in live]
+
+        q_lo_t = tuple(q_lo)
+        q_hi_t = tuple(q_hi)
+        dead = set()
+
+        def _memo_key(pc, pos, qstack, groups):
+            if qstack:
+                qk = tuple(
+                    (
+                        qid,
+                        c if (q_hi_t[qid] is not None or c < q_lo_t[qid]) else q_lo_t[qid],
+                        sp == pos and c >= q_lo_t[qid],
+                    )
+                    for qid, c, sp, _, _ in qstack
+                )
+            else:
+                qk = ()
+            if has_backref:
+                li = live_in[pc]
+                if li:
+                    rk = tuple(
+                        None
+                        if groups[g] is None
+                        else text[groups[g][0] : groups[g][1]]
+                        for g in li
+                    )
+                    return (pc, pos, qk, rk)
+            return (pc, pos, qk)
+
+        max_start = 0 if _anchored_start(ast) else (n - total_min_len)
+        cf0 = cf[0] if has_cf else 0
+
+        for start in range(max_start + 1):
+            if has_cf and not ((cf0 >> start) & 1):
+                continue
+            groups = [None] * (num_groups + 1)
+            open_pos = [0] * (num_groups + 1)
+            qstack = []
+            undo = []
+            choices = []
+            pc = 0
+            pos = start
+            failed = False
+
+            while True:
+                if failed:
+                    failed = False
+                    while True:
+                        if not choices:
+                            break
+                        ch_item = choices.pop()
+                        ctag = ch_item[0]
+                        if ctag == 1:
+                            dead.add(ch_item[1])
+                            continue
+                        ul = ch_item[3]
+                        while len(undo) > ul:
+                            u = undo.pop()
+                            ut = u[0]
+                            if ut == 0:
+                                groups[u[1]] = u[2]
+                            elif ut == 1:
+                                open_pos[u[1]] = u[2]
+                            elif ut == 2:
+                                qstack.pop()
+                            elif ut == 3:
+                                qstack.append(u[1])
+                            else:
+                                qstack[-1] = u[1]
+                        pc = ch_item[1]
+                        pos = ch_item[2]
+                        if ctag == 3:
+                            undo.append((4, qstack[-1]))
+                            qstack[-1] = ch_item[4]
+                        break
+                    else:
+                        break
+                    if not choices and ctag == 1:
+                        break
+                    if ctag == 1:
+                        break
+
+                op = code[pc]
+                tag = op[0]
+
+                if tag == OP_CHAR:
+                    if pos < n and text[pos] == op[1]:
+                        pos += 1
+                        pc += 1
+                    else:
+                        failed = True
+                elif tag == OP_DOT:
+                    if pos < n and text[pos] != "\n":
+                        pos += 1
+                        pc += 1
+                    else:
+                        failed = True
+                elif tag == OP_CLASS:
+                    if pos < n and op[1](text[pos]):
+                        pos += 1
+                        pc += 1
+                    else:
+                        failed = True
+                elif tag == OP_BOL:
+                    if pos == 0:
+                        pc += 1
+                    else:
+                        failed = True
+                elif tag == OP_EOL:
+                    if pos == n:
+                        pc += 1
+                    else:
+                        failed = True
+                elif tag == OP_BACKREF:
+                    gv = groups[op[1]]
+                    if gv is None:
+                        pc += 1
+                    else:
+                        gs, ge = gv
+                        gl = ge - gs
+                        if gl == 0:
+                            pc += 1
+                        elif pos + gl <= n and text[pos : pos + gl] == text[gs:ge]:
+                            pos += gl
+                            pc += 1
+                        else:
+                            failed = True
+                elif tag == OP_SAVE_OPEN:
+                    g = op[1]
+                    undo.append((1, g, open_pos[g]))
+                    open_pos[g] = pos
+                    pc += 1
+                elif tag == OP_SAVE_CLOSE:
+                    g = op[1]
+                    undo.append((0, g, groups[g]))
+                    groups[g] = (open_pos[g], pos)
+                    pc += 1
+                elif tag == OP_UNSET:
+                    for g in op[1]:
+                        old = groups[g]
+                        if old is not None:
+                            undo.append((0, g, old))
+                            groups[g] = None
+                    pc += 1
+                elif tag == OP_JUMP:
+                    pc = op[1]
+                elif tag == OP_SPLIT:
+                    t1, t2 = op[1], op[2]
+                    if has_cf:
+                        c1 = ((cf[t1] >> pos) & 1) != 0
+                        c2 = ((cf[t2] >> pos) & 1) != 0
+                    else:
+                        c1 = c2 = True
+                    if not c1 and not c2:
+                        failed = True
+                        continue
+                    mk = _memo_key(pc, pos, qstack, groups)
+                    if mk in dead:
+                        failed = True
+                        continue
+                    if c1 and c2:
+                        choices.append((1, mk))
+                        choices.append((2, t2, pos, len(undo)))
+                        pc = t1
+                    elif c1:
+                        choices.append((1, mk))
+                        pc = t1
+                    else:
+                        choices.append((1, mk))
+                        pc = t2
+                elif tag == OP_Q_INIT:
+                    qid, step_pc, q_after_min = op[1], op[2], op[3]
+                    outer_tail = qstack[-1][4] if qstack else 0
+                    q_tail_min = outer_tail + q_after_min
+                    qstack.append((qid, 0, -1, q_tail_min, q_tail_min))
+                    undo.append((2,))
+                    pc = step_pc
+                elif tag == OP_Q_STEP:
+                    qid, lo, hi, greedy, body_pc, exit_pc, end_pc, atom_min = (
+                        op[1],
+                        op[2],
+                        op[3],
+                        op[4],
+                        op[5],
+                        op[6],
+                        op[7],
+                        op[8],
+                    )
+                    _, count, _, q_tail_min, _ = qstack[-1]
+                    if hi is not None and count >= hi:
+                        if pos + q_tail_min > n or (
+                            has_cf and not ((cf[end_pc] >> pos) & 1)
+                        ):
+                            failed = True
+                        else:
+                            undo.append((3, qstack.pop()))
+                            pc = end_pc
+                    elif count < lo:
+                        rem_min = (lo - count) * atom_min + q_tail_min
+                        if pos + rem_min > n or (
+                            has_cf and not ((cf[body_pc] >> pos) & 1)
+                        ):
+                            failed = True
+                        else:
+                            body_base_tail = q_tail_min + (lo - count - 1) * atom_min
+                            old_e = qstack[-1]
+                            qstack[-1] = (qid, count, pos, q_tail_min, body_base_tail)
+                            undo.append((4, old_e))
+                            pc = body_pc
+                    else:
+                        mk = _memo_key(pc, pos, qstack, groups)
+                        if mk in dead:
+                            failed = True
+                            continue
+                        step_need = atom_min if atom_min > 1 else 1
+                        can_body = (pos + step_need + q_tail_min <= n) and (
+                            not has_cf or ((cf[body_pc] >> pos) & 1) != 0
+                        )
+                        can_end = (pos + q_tail_min <= n) and (
+                            not has_cf or ((cf[end_pc] >> pos) & 1) != 0
+                        )
+                        if not can_body and not can_end:
+                            dead.add(mk)
+                            failed = True
+                            continue
+                        choices.append((1, mk))
+                        new_e = (qid, count, pos, q_tail_min, q_tail_min)
+                        if greedy:
+                            if can_body and can_end:
+                                choices.append((2, exit_pc, pos, len(undo)))
+                                undo.append((4, qstack[-1]))
+                                qstack[-1] = new_e
+                                pc = body_pc
+                            elif can_body:
+                                undo.append((4, qstack[-1]))
+                                qstack[-1] = new_e
+                                pc = body_pc
+                            else:
+                                undo.append((3, qstack.pop()))
+                                pc = end_pc
+                        else:
+                            if can_body and can_end:
+                                choices.append((3, body_pc, pos, len(undo), new_e))
+                                undo.append((3, qstack.pop()))
+                                pc = end_pc
+                            elif can_end:
+                                undo.append((3, qstack.pop()))
+                                pc = end_pc
+                            else:
+                                undo.append((4, qstack[-1]))
+                                qstack[-1] = new_e
+                                pc = body_pc
+                elif tag == OP_Q_NEXT:
+                    qid, lo, step_pc = op[1], op[2], op[3]
+                    _, count, start_pos, q_tail_min, body_base_tail = qstack[-1]
+                    if count >= lo and pos == start_pos:
+                        failed = True
+                    else:
+                        undo.append((4, qstack[-1]))
+                        qstack[-1] = (qid, count + 1, -1, q_tail_min, body_base_tail)
+                        pc = step_pc
+                elif tag == OP_Q_EXIT:
+                    undo.append((3, qstack.pop()))
+                    pc = op[1]
+                else:
+                    # OP_MATCH
+                    groups[0] = (start, pos)
+                    return tuple(groups)
+
+        return None
+    except Exception:
+        return "ERROR"
+```

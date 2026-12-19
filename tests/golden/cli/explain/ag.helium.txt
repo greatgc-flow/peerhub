@@ -1,0 +1,8 @@
+Profile: ag.helium (gemini-helium-high / provider default)
+use_for:         opt-in read-only analysis and review with Helium High (not a top tier)  [packaged]
+avoid_for:       short lookups and votes, a seat beside ag.effort, ops outside the grant  [packaged]
+traits:          hard 100, review 18/18 (3 rounds); top regex 115, 113, 115; 3x medium time; bills to G (pool data <DATE>)  [packaged]
+evidence:        docs/model-profiles/README.md; docs/benchmarks/helium-paired-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md; ag-recipe  [packaged]
+card_checked:    <DATE>  [packaged]
+effort_evidence: measured <DATE> (3 paired rounds): high passed 2 hard cases medium missed  [packaged]
+context_window:  unknown  [packaged]

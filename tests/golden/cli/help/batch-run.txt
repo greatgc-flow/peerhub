@@ -51,6 +51,6 @@ Manifest example (task_id and peer required):
   ]
 }
 or prompt_file instead of prompt
-Dry-run warning kinds: free_ram, cpu_busy, workspace_overlap
+Dry-run warning kinds: free_ram, cpu_busy, workspace_overlap, third_party_parallel
 --responses prints each completed task's reply in full (can be large).
 Reusing a --batch-id replays settled tasks. Reconcile uncertain rows first.

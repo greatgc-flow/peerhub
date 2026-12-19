@@ -64,7 +64,7 @@ Enforcement and known gaps by peer (details in the sections below):
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network off by default; no command gate | Default configuration: no network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
-| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search, so `search_web` runs without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32 and 1.6.0 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged, and a turn that ran a subagent is never `verified` ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search or for its delegating tools, so a read-only turn runs a per-ask custom agent offered only `read_file`, `run_command` and `command_status`, plus `search_web` and `read_url_content` with `--web` (no subagent tools; [details](adapters/ag.md#current-contract)); a writable ask keeps agy's default agent, so `search_web` runs there without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32, 1.6.0 and 1.6.1 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged, and a turn that ran a subagent is never `verified` ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
@@ -131,8 +131,10 @@ download separately and falls back to the publisher page or abstract, naming eac
 PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
 the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
-agy 1.5.25. agy has no permission action for `search_web`, so an ag ask can search without `--web`; the grant only
-adds `read_url(*)` (agy 1.5.32, 2026-12-16, [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
+agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and, for a read-only ask, gives its
+per-ask agent the `search_web` and `read_url_content` tools; without `--web` that agent has neither. A writable ag ask
+keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
+[#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
 
 ## cc (Claude Code)
 
@@ -360,10 +362,11 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   `workspace_check_unavailable`. See `peerhub explain ag_sandbox_bypass`. A read-only ask whose check is `unverified`
   delivers its reply and only reports the check state, except after a subagent (next item).
 - **Subagents ([#1206](https://github.com/greatgc-flow/peerhub/issues/1206)).** agy's delegating tools
-  (`invoke_subagent`, `browser_subagent`, `manage_subagents`, `run_workflow`, `send_message`) run another agent in its
-  own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that conversation's
-  database, not in the asking conversation or its stream (measured live on agy 1.5.32 and 1.6.0,
-  2026-12-18). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows,
+  (`invoke_subagent`, `browser_subagent`, `manage_subagents`, `run_workflow`, `send_message`, `swarm`) run another
+  agent in its own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that
+  conversation's database, not in the asking conversation or its stream (measured live on agy 1.5.32 and 1.6.0,
+  2026-12-18, and 1.6.1, 2026-12-19). `swarm` is offered to the model but is missing from the stream's `init` tool
+  list (agy 1.6.1). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows,
   in the payload of a `step_update` event, a `subagent` step, a `subagent_info` field or a delegating tool name in
   either name field (each read on its own, also under a repeated JSON key or beside a malformed field), or whose
   conversation database records anywhere, earlier turns included, a call (a nested message with a call id or
@@ -376,12 +379,42 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
   not read. An earlier turn's subagent may still be running, so once a conversation has delegated, every later turn
   of it is `unverified` too, and a read-only ask resuming it withholds its reply.
+- **Delegation by shape ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The tool names are a
+  second signal. A delegating call links another conversation, whatever the tool is called: the stream's
+  `subagent_info` carries the child's `conversation_id`, and the parent database records the child's id in the call's
+  result (`steps.step_payload`) and in the message the child sends back (`steps.metadata`). Measured over 107 agy
+  1.6.x conversation databases and 272 streams, a conversation id other than the conversation's own appeared only in
+  delegating parents and their children. So the signal `linked_conversation` is reported when a `step_update`
+  payload holds, at any depth, a UUID value other than the stream's own conversation id (the `init` event's, or
+  without one the first step's; free `text_delta` text is not read), or when the bytes of any step row's `metadata`
+  or `step_payload` spell the id of another conversation database in the same directory. The database signal needs
+  the child's database: a child agy has not created when the check runs is caught only by the stream and the names.
+  A step payload over 1 MiB, more than 64 MiB scanned, or a conversations directory that cannot be listed (or holds
+  more than 100,000 entries) makes the check `unverified`.
+- **Delegation memory ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The measured agy versions
+  also record a delegating call in the parent database, but PeerHub does not rely on that for earlier asks. Every ag stream ask,
+  with or without `--sandbox`, stores its delegation signals (stream and check) and whether its stream was read in
+  full in its terminal result (`ag_delegations`). Stored results are write-once. When an ask resumes an agy
+  conversation, the Bridge reads that field from every earlier terminal turn of the session and hands it to the
+  check. The remembered signals count like this turn's own, so a delegation an earlier ask saw only in its stream keeps
+  every later turn `unverified` and a later read-only reply withheld. A turn that never reached a terminal reply taints
+  the session, so it is never resumed. The memory fails closed: a turn whose stream could not be parsed, or a missing or unreadable record (a turn stored before
+  the field without an `ag_bypass_check`, a result that is not a JSON object, more than 4096 turns, or a read error)
+  reports the signal `earlier_turns_unknown` in `subagents`, so a read-only reply is withheld. A turn stored before the
+  field with an `ag_bypass_check` gives that check's `subagents`. An earlier stream that was not read in full adds the
+  unverified reason `earlier turn not fully read`; like this turn's own unreadable stream, it withholds nothing by
+  itself.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
-- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32 and 1.6.0
+- **Rewritten records ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The resume baseline keys each
+  `run_command` call by its id and a digest of its decoded arguments (key order and JSON spacing aside), and a settled
+  bypass record by row, call id, command, status and that digest. A call the baseline read that the later scan finds
+  with other arguments (for example another working directory) makes the check `unverified` with reason
+  `conversation record changed after the baseline`, and a bypass record whose arguments changed is reported again.
+- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32, 1.6.0 and 1.6.1
   (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`; 1.6.0 adds the `step_payload` and
-  `step_format` columns and keeps `run_command` calls in `steps.metadata`). Any other or unknown version reports
-  `ag_bypass_check.status` `unverified` without reading the file.
+  `step_format` columns and keeps `run_command` calls in `steps.metadata`, and 1.6.1 keeps that layout). Any other or
+  unknown version reports `ag_bypass_check.status` `unverified` without reading the file.
 - **Unverified states** never withhold or fail an ask by themselves (a found bypass and a subagent do, above) and are
   never reported as clean. Only a full read of the measured schema is `verified`. The reason is a fixed phrase with the
   agy version: subagent commands not read, version not measured,
@@ -399,7 +432,7 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   direction (`run_command count drift`, a schema change). The database is still read when the stream is not.
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
   `ag bypass check: measured version (agy 1.5.32), conversations directory present`, or an `unverified` line such as
-  `ag bypass check: unverified (agy X not measured; measured 1.5.32, 1.6.0)` or `ag bypass check: unverified (agy 1.5.32;
+  `ag bypass check: unverified (agy X not measured; measured 1.5.32, 1.6.0, 1.6.1)` or `ag bypass check: unverified (agy 1.5.32;
   conversations directory missing)`, so an agy update cannot silently disable detection. The line reads no
   conversation, so it never says the schema is verified; only each ask's check does. It is a fact and does not change
   either command's status.

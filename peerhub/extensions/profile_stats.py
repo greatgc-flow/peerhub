@@ -159,7 +159,8 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     A runtime error outranks `processes_dead`, which the reaper adds later to the same delivery."""
     stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
     if stored.get("reason") in ("truncated", "incomplete") and stored.get("error") is not None:
-        return "failed", "incomplete"
+        # #1226: an ag turn a provider limit ended after tool steps
+        return "failed", "quota" if _LIMIT_CAUSES.get(str(stored.get("refusal_reason"))) == "quota" else "incomplete"
     state = reply_state(row["terminal_at"], row["result"], row["live"])
     if state == "usable":
         proof = dict(row).get("materialized_reply")

@@ -13,7 +13,7 @@ import zlib
 from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -365,6 +365,47 @@ def test_workspace_change_supersedes_provider_refusal(evidence, reason) -> None:
     assert payload["response"] is None
     assert not {"task_outcome", "refusal_reason", "message", "reset_time", "resets_at"} & payload.keys()
     bridge._settle_refusal.assert_not_called()
+
+
+@pytest.mark.parametrize(("evidence", "extra", "reason"), [
+    ({"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}, {}, "workspace_changed"),
+    ({"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN, "partial": True}, {},
+     "workspace_check_unavailable"),
+    ({"status": "observed", "count": 0}, {"ag_sandbox_bypass": ["rm x"]}, "ag_sandbox_bypass"),
+    ({"status": "observed", "count": 0}, {"ag_bypass_check": {"status": "unverified", "subagents": ["invoke_subagent"]}},
+     "ag_subagent_unverified"),
+    ({"status": "observed", "count": 0}, {}, None),
+], ids=["changed", "partial", "bypass", "subagent", "clean"])
+def test_a_failed_read_only_check_overrules_a_limit_after_tool_steps(evidence, extra, reason) -> None:
+    # #1226: tools ran before the limit; a read-only check that fails becomes the terminal error, never `incomplete`
+    from peerhub.extensions.ask import _check_read_only_terminal
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    bridge.before_workspace_invocation = None
+    checks: list[dict] = []
+
+    def check(_, detail):
+        checks.append(detail)
+        return _check_read_only_terminal(detail, evidence)
+
+    bridge.check_workspace_terminal = check
+    stop = {"code": "incomplete", "refusal_reason": "usage_limit", "reset_time": "2h53m9s",
+            "message": "usage limit reached (Resets in 2h53m9s)", **extra}
+    runtime = SimpleNamespace(runtime_kind="ag", deliver=lambda *_: iter((("started", "exec"), ("incomplete", stop))))
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, SimpleNamespace(peer_id="ag", stream_id="stream"), runtime,
+                                    SimpleNamespace(record_id="record"), "delivery", "session", 1, [], None, cleanup)
+    assert len(checks) == 1  # checked once, never again on the terminal
+    if reason is None:
+        bridge._settle_without_response.assert_called_once()
+        bridge._finalize.assert_not_called()
+        return
+    payload = bridge._finalize.call_args.args[2]
+    assert payload["reason"] == payload["error"]["code"] == reason
+    assert payload["response"] is None and payload["refusal_reason"] == "usage_limit"
+    bridge._settle_without_response.assert_not_called()
+    bridge._mark_lost.assert_called_with(ANY, "tainted")
 
 
 @pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation",

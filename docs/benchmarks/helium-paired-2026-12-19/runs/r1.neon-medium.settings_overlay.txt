@@ -1,0 +1,6 @@
+FINDING 69 EDGE Passing "page..width" to resolve() or Settings.setting() silently drops the empty component and resolves it as "page.width", when it should raise SettingsError because empty components are invalid.
+FINDING 79 EDGE Setting "page.width" to 160 raises SettingsError because the upper bound check uses >= high, when 160 should be accepted since numeric bounds include both endpoints.
+FINDING 90 SAFETY Setting "page.margin" to True succeeds and stores True because isinstance(True, int) is true, when it should raise SettingsError because value types must be exact.
+FINDING 115 EDGE Calling Settings.setting(" Page.Color ") raises SettingsError quoting 'page.color' instead of quoting the original submitted key ' Page.Color '.
+FINDING 136 SAFETY Applying Layer("site", {"page.width": 100, "width": 120}) accepts both entries and resolves "page.width" to 120 because seen tracks normalized spellings rather than canonical rule names, when it should raise SettingsError for a duplicate setting.
+FINDING 141 SAFETY Resolving (Layer("site", {"page.width": 100}), Layer("job", {"page.width": None})) keeps the lower layer's value 100 with source "job", when a null entry should restore the built-in default 80.

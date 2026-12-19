@@ -23,7 +23,9 @@ When exclusions are active, `storage_busy` means a lock prevented the policy che
 `--batch-id` and `--max-parallel` are required. PeerHub does not cap the count.
 
 Dry-run warnings cover equal or nested workspaces for writable pairs
-(`workspace_overlap`), low free RAM (`free_ram`), and high CPU load (`cpu_busy`).
+(`workspace_overlap`), low free RAM (`free_ram`), high CPU load (`cpu_busy`), and two or
+more tasks that can run at once on the ag third-party pool `3P-5H` (`third_party_parallel`;
+see [ag quota pools](adapters/ag.md#quota-pools)).
 Dry runs show the same `load` object as `diag --plan`. The text line includes the
 ownership split when other or unknown asks are active. JSON provides
 `load.active_by_relation` with null counts for an unavailable sample. Pool
@@ -207,7 +209,7 @@ inspect the saved evidence and use the exact reply locator in the original store
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
 `<peer>.<top>` (`cx.astra`, `ag.neon`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
-`ag.effort` (Hydrogen Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` is the opt-in top seat (Neon High) for hard read-only review. When two Gemini seats vote, use one Hydrogen seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
+`ag.effort` (Helium Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` is the opt-in top seat (Neon High) for hard read-only review. When two Gemini seats vote, use one Helium seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
 
 ### Context windows
 
@@ -222,7 +224,7 @@ Check the effective profile card with `peerhub profile show ID` or `peerhub expl
 | cc | `cc.effort`, `cc.deepthink`, `cc.fable` | Unknown |
 | cx | `cx.effort`, `cx.deepthink` | 475,000 tokens |
 | cx | `cx.standard`, `cx.astra` | Unknown |
-| ag | `ag.standard`, `ag.effort`, `ag.deepthink`, `ag.neon`, `ag.sonnet`, `ag.opus`, `ag.hydrogen` | Unknown |
+| ag | `ag.standard`, `ag.effort`, `ag.deepthink`, `ag.neon`, `ag.sonnet`, `ag.opus`, `ag.hydrogen`, `ag.helium` | Unknown |
 | ca | `ca.standard`, `ca.effort`, `ca.deepthink` | Unknown |
 | oa | `oa.standard`, `oa.effort`, `oa.deepthink` | Unknown |
 | ga | `ga.standard`, `ga.effort` | Unknown |

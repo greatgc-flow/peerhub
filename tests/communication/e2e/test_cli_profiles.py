@@ -31,7 +31,8 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert profiles["ag.neon"]["top_tier"] is True and "one seat" in profiles["ag.neon"]["use_for"]
     assert "routine work" in hydrogen["avoid_for"] and "18/115" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
-    assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
+    assert "top regex 115 x3, 18/115 crash x2" in hydrogen["traits"]  # the card names its adverse evidence too
+    assert "docs/benchmarks/helium-paired-2026-12-19.md" in hydrogen["evidence"]
     assert main(["profile", "show", "ag.hydrogen"]) == 0
     assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
     benchmark_note = "docs/model-profiles/live-check-2026-12-02.md"
@@ -78,7 +79,8 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     pending_path = "docs/model-profiles/live-check-2026-12-06.md"
     last_pong_path = "docs/model-profiles/live-check-2026-12-13.md"
     current_path = "docs/model-profiles/live-check-2026-12-16.md"
-    latest_path = "docs/model-profiles/live-check-2026-12-18.md"
+    previous_path = "docs/model-profiles/live-check-2026-12-18.md"
+    latest_path = "docs/model-profiles/live-check-2026-12-19.md"
     note = Path(catalog_path).read_text(encoding="utf-8")
     probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
@@ -93,16 +95,19 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"]
         assert card["pools_source"] == exact[model]["pools_source"]
         assert card["pools_source"].startswith("agy /usage")
-        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it, and
-        # the 2026-12-18 PONG on agy 1.6.0 (#1199) is the current one.
-        assert card["checked"] == card["card_checked"] == "2026-12-18" and "PONG 2026-12-18 (agy 1.6.0)" in card["traits"]
+        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it, then
+        # came the 2026-12-18 PONG on agy 1.6.0 (#1199), and the 2026-12-19 PONG on agy 1.6.1 is the current one.
+        assert card["checked"] == card["card_checked"] == "2026-12-19" and "PONG 2026-12-19 (agy 1.6.1)" in card["traits"]
         assert not any("pending" in trait for trait in card["traits"])
-        for version, day in (("1.5.32", "2026-12-17"), ("1.6.0", "2026-12-18")):
+        for version, day in (("1.5.32", "2026-12-17"), ("1.6.0", "2026-12-18"), ("1.6.1", "2026-12-19")):
             assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == version
                        and row["started_at"].startswith(day)
                        and row["observed"]["model"] == row["requested"]["model"] == model for row in ping_attempts)
-        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path, latest_path} <= set(card["evidence"])
+        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path, previous_path,
+                latest_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.6.0 | `{model}` | `{model}` | PONG |")
+                   for row in Path(previous_path).read_text(encoding="utf-8").splitlines())
+        assert any(row.startswith(f"| `{name}` | `agy` 1.6.1 | `{model}` | `{model}` | PONG |")
                    for row in Path(latest_path).read_text(encoding="utf-8").splitlines())
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")

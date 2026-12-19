@@ -349,6 +349,12 @@ class ProviderSpec:
 
     # A read-only launch needs a saved live probe of the provider's tool policy (`require_read_only_launch`).
     read_only_launch_probe: bool = False
+    # Part of a read-only session binding: a new value keeps native sessions begun under an older read-only launch
+    # contract from being resumed.
+    read_only_binding_revision: str | None = None
+    # Terminal result fields the Bridge hands back to a resumed native session, from each earlier terminal turn of it
+    # (`CliRuntimeTarget.remember_session`, #1209).
+    session_memory_keys: tuple[str, ...] = ()
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:
@@ -537,7 +543,7 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "Individual quota reached / resource exhausted",
         }
     # 2. Usage limit / rate limit (handles both ASCII and curly apostrophes)
-    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
+    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|\d+-day|weekly|session)\s+(?:third-party\s+)?(?:usage\s+)?limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
         return {
             "reason": "usage_limit",
@@ -633,11 +639,22 @@ def command_identity(base: list[str], env: Mapping[str, str], *, require_launche
         return None
 
 
+# #1212: version 2 of the executable fingerprint. Version 1 (a bare hex digest) left out the device and file ID, so two
+# executables whose paths differ only in case, with equal size and mtime, shared one fingerprint. Evidence saved under
+# a version 1 fingerprint cannot prove which executable it was made for, so it is refused, never migrated.
+FINGERPRINT_PREFIX = "v2:"
+
+
 def executable_fingerprint(base: list[str], env: Mapping[str, str]) -> str | None:
-    """Identify the executable without retaining its machine-specific path in evidence."""
-    identity = command_identity(base, env, require_launcher_target=True)
-    # Without the device and file ID: saved read-only probe PASS evidence and instruction caches use this hash.
-    return hashlib.sha256(json.dumps([file[:4] for file in identity]).encode("ascii")).hexdigest() if identity else None
+    """Identify the executable without retaining its machine-specific path in evidence: the read-only probe PASS,
+    instruction evidence and profile verification are keyed by it. None when a file has no file ID."""
+    identity = cache_identity(base, env, require_launcher_target=True)
+    return FINGERPRINT_PREFIX + hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest() if identity else None
+
+
+def legacy_fingerprint(value: object) -> bool:
+    """A fingerprint saved by a PeerHub before version 2: it proves no single executable (#1212)."""
+    return isinstance(value, str) and bool(value) and not value.startswith(FINGERPRINT_PREFIX)
 
 
 def cache_identity(base: list[str], env: Mapping[str, str], *,

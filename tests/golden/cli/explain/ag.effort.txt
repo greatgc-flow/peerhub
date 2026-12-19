@@ -1,8 +1,8 @@
-Profile: ag.effort (gemini-4-hydrogen-medium / provider default)
+Profile: ag.effort (gemini-helium-medium / provider default)
 use_for:         read-only review and analysis with the file reader and grant-qualified commands  [packaged]
 avoid_for:       short votes or writes in plan mode  [packaged]
-traits:          stage 1: 18/18 defects, score 100; hard benchmark: 98/100, 58 s (1 run); pool mapping unverified  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/runs/results.txt; docs/design/peer-efficiency-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+traits:          top regex 115/115 in 3 of 3, mean 76 s; hard 98-100, review 18/18 (3 rounds); bills to G (pool data <DATE>)  [packaged]
+evidence:        docs/model-profiles/README.md; docs/benchmarks/helium-paired-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md; docs/design/peer-efficiency-<DATE>.md; ag-recipe  [packaged]
 card_checked:    <DATE>  [packaged]
-effort_evidence: owner decision <DATE> (qualitative): 18/18, score 100 at medium (stage 1)  [packaged]
+effort_evidence: measured <DATE> (3 paired rounds): kept every Hydrogen Medium find  [packaged]
 context_window:  unknown  [packaged]

@@ -200,7 +200,7 @@ def compose(profiles: list[dict[str, Any]], observations: list[dict[str, Any]],
             "pools": pools, "profiles": profiles, "error": None}
 
 
-READINESS_ROWS = 15  # every packaged CLI profile fits (cx 4, cc 4, ag 7); more only via --json
+READINESS_ROWS = 16  # every packaged CLI profile fits (cx 4, cc 4, ag 8); more only via --json
 
 
 def format_readiness(report: dict[str, Any]) -> str:
