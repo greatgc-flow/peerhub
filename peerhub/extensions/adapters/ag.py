@@ -1309,6 +1309,9 @@ def command_excerpt(command: str, san: Sanitizer) -> str:
     return detail
 
 
+_UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
 class StreamFacts(NamedTuple):
     """What one captured stream says for the bypass check (#1147, #1206), parsed once."""
     run_commands: int | None  # distinct run_command tool steps; None when the stream is cut, unreadable or malformed
@@ -1343,10 +1346,15 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
     A delegation signal is a `subagent` step type, a `subagent_info` field or a delegating tool name in either name
     field, read from the `step_update` payload of a `step_update` event only: another event's member is not
     attributable to the ask. Each signal is read on its own, also under a repeated JSON key or beside a malformed
-    sibling field, so no malformed value hides one (#1206). The count is None when the capture is truncated, too
-    large, not UTF-8, has a line that is not one JSON object within the limits, repeats a key, has a step event whose
-    payload is missing or not an object, has a step whose type or tool name is not a string, or has a run_command step
-    without an integer index: the count is then unknown, never zero."""
+    sibling field, so no malformed value hides one (#1206). A payload member at any depth (its free `text_delta` text
+    aside) whose value is a UUID other than the stream's own conversation id is the shape signal
+    `linked_conversation`, whatever the tool is called (#1209). The own id is the `init` event's `conversation_id`, or
+    without one the first step's; a step of another conversation is a link too.
+
+    The count is None when the capture is truncated, too large, not UTF-8, has a line that is not one JSON object
+    within the limits, repeats a key, has a step event whose payload is missing or not an object, has a step whose
+    type or tool name is not a string, or has a run_command step without an integer index: the count is then unknown,
+    never zero."""
     complete = not truncated and len(stdout) <= MAX_STREAM_BYTES
     try:
         text = stdout.decode("utf-8")
@@ -1354,6 +1362,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
         text, complete = stdout.decode("utf-8", errors="replace"), False
     steps: set[int] = set()
     subagents: set[str] = set()
+    own: set[str] = set()  # the init event's conversation ids
+    tops: list[str] = []  # each step payload's own `conversation_id`, in order
+    ids: set[str] = set()  # every other UUID value inside a step payload
     for line in text.split("\n"):
         if not line.strip():
             continue
@@ -1371,6 +1382,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
         fields = cast(dict[str, Any], event)
         if any(isinstance(value, _Repeated) for value in _nested_values(fields)):
             complete = False  # also a repeated event key: its step_update value still yields signals below
+        if "init" in _each(fields.get("event")):
+            own.update(value.lower() for value in _each(fields.get("conversation_id"))
+                       if isinstance(value, str) and _UUID_TEXT.fullmatch(value))
         if "step_update" not in _each(fields.get("event")):
             continue
         updates = _each(fields.get("step_update"))
@@ -1380,6 +1394,14 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
             if not isinstance(update, dict):
                 continue
             update = cast(dict[str, Any], update)
+            for key, value in update.items():
+                for item in _each(value):
+                    if isinstance(item, str) and key == "conversation_id":
+                        if _UUID_TEXT.fullmatch(item):
+                            tops.append(item.lower())
+                    elif not (isinstance(item, str) and key == "text_delta"):  # free text is never a link
+                        ids.update(found.lower() for found in _nested_values({key: item})
+                                   if isinstance(found, str) and _UUID_TEXT.fullmatch(found))
             infos = [cast(dict[str, Any], info) for info in _each(update.get("tool_info")) if isinstance(info, dict)]
             step_types = _each(update.get("step_type"))
             names = [*_each(update.get("tool_name")), *(name for info in infos for name in _each(info.get("name")))]
@@ -1398,6 +1420,9 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                     complete = False  # a run_command step without an integer index cannot be counted
                     continue
                 steps.add(index)
+    own = own or set(tops[:1])
+    if (ids | set(tops)) - own:
+        subagents.add(ag_bypass.LINKED_CONVERSATION)  # a member naming another conversation (#1209 item 3)
     return StreamFacts(len(steps) if complete else None, frozenset(subagents))
 
 
