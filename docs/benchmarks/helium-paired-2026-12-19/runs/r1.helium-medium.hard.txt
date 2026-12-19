@@ -1,0 +1,214 @@
+```python
+def evaluate(src: str):
+    LIMIT = 10**18
+
+    # Lexing
+    tokens = []
+    n = len(src)
+    i = 0
+    while i < n:
+        c = src[i]
+        if c == " " or c == "\t" or c == "\n":
+            i += 1
+        elif "0" <= c <= "9":
+            start = i
+            i += 1
+            while i < n and "0" <= src[i] <= "9":
+                i += 1
+            length = i - start
+            if length > 1 and c == "0":
+                return "SYNTAX"
+            if length > 19:
+                val = None
+            else:
+                v = int(src[start:i])
+                val = None if v > LIMIT else v
+            tokens.append(("NUM", val))
+        elif ("a" <= c <= "z") or c == "_":
+            start = i
+            i += 1
+            while i < n:
+                ch = src[i]
+                if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_":
+                    i += 1
+                else:
+                    break
+            tokens.append(("NAME", src[start:i]))
+        elif c in "+-*/%^()=;":
+            tokens.append((c, c))
+            i += 1
+        else:
+            return "SYNTAX"
+
+    class _SyntaxError(Exception):
+        pass
+
+    class _RuntimeError(Exception):
+        def __init__(self, code: str):
+            self.code = code
+
+    # Parsing
+    m = len(tokens)
+    pos = 0
+
+    def parse_program():
+        nonlocal pos
+        if pos >= m:
+            raise _SyntaxError()
+        stmts = [parse_stmt()]
+        while pos < m and tokens[pos][0] == ";":
+            pos += 1
+            if pos >= m:
+                break
+            stmts.append(parse_stmt())
+        if pos != m:
+            raise _SyntaxError()
+        return stmts
+
+    def parse_stmt():
+        nonlocal pos
+        if pos + 1 < m and tokens[pos][0] == "NAME" and tokens[pos + 1][0] == "=":
+            name = tokens[pos][1]
+            pos += 2
+            return ("ASSIGN", name, parse_expr())
+        return parse_expr()
+
+    def parse_expr():
+        nonlocal pos
+        node = parse_term()
+        while pos < m and tokens[pos][0] in ("+", "-"):
+            op = tokens[pos][0]
+            pos += 1
+            node = ("BIN", op, node, parse_term())
+        return node
+
+    def parse_term():
+        nonlocal pos
+        node = parse_unary()
+        while pos < m and tokens[pos][0] in ("*", "/", "%"):
+            op = tokens[pos][0]
+            pos += 1
+            node = ("BIN", op, node, parse_unary())
+        return node
+
+    def parse_unary():
+        nonlocal pos
+        ops = []
+        while pos < m and tokens[pos][0] in ("+", "-"):
+            ops.append(tokens[pos][0])
+            pos += 1
+        node = parse_power()
+        for op in reversed(ops):
+            node = ("UNARY", op, node)
+        return node
+
+    def parse_power():
+        nonlocal pos
+        node = parse_primary()
+        if pos < m and tokens[pos][0] == "^":
+            pos += 1
+            node = ("BIN", "^", node, parse_unary())
+        return node
+
+    def parse_primary():
+        nonlocal pos
+        if pos >= m:
+            raise _SyntaxError()
+        kind, val = tokens[pos]
+        if kind == "NUM":
+            pos += 1
+            return ("NUM", val)
+        if kind == "NAME":
+            pos += 1
+            return ("VAR", val)
+        if kind == "(":
+            pos += 1
+            node = parse_expr()
+            if pos >= m or tokens[pos][0] != ")":
+                raise _SyntaxError()
+            pos += 1
+            return node
+        raise _SyntaxError()
+
+    try:
+        stmts = parse_program()
+    except _SyntaxError:
+        return "SYNTAX"
+
+    # Evaluation
+    env = {}
+
+    def eval_node(node):
+        kind = node[0]
+        if kind == "NUM":
+            val = node[1]
+            if val is None:
+                raise _RuntimeError("OVERFLOW")
+            return val
+        if kind == "VAR":
+            name = node[1]
+            if name not in env:
+                raise _RuntimeError("UNDEFINED")
+            return env[name]
+        if kind == "ASSIGN":
+            val = eval_node(node[2])
+            env[node[1]] = val
+            return val
+        if kind == "UNARY":
+            val = eval_node(node[2])
+            if node[1] == "-":
+                val = -val
+            if val > LIMIT or val < -LIMIT:
+                raise _RuntimeError("OVERFLOW")
+            return val
+        # kind == "BIN"
+        op = node[1]
+        left = eval_node(node[2])
+        right = eval_node(node[3])
+        if op == "+":
+            res = left + right
+        elif op == "-":
+            res = left - right
+        elif op == "*":
+            res = left * right
+        elif op == "/":
+            if right == 0:
+                raise _RuntimeError("DIV_ZERO")
+            q = abs(left) // abs(right)
+            res = -q if (left < 0) ^ (right < 0) else q
+        elif op == "%":
+            if right == 0:
+                raise _RuntimeError("DIV_ZERO")
+            q = abs(left) // abs(right)
+            q = -q if (left < 0) ^ (right < 0) else q
+            res = left - right * q
+        elif op == "^":
+            if right < 0:
+                raise _RuntimeError("NEG_EXP")
+            if right == 0:
+                return 1
+            if left == 0:
+                return 0
+            if left == 1:
+                return 1
+            if left == -1:
+                return 1 if right % 2 == 0 else -1
+            if right >= 60:
+                raise _RuntimeError("OVERFLOW")
+            res = left**right
+        else:
+            raise _SyntaxError()
+        if res > LIMIT or res < -LIMIT:
+            raise _RuntimeError("OVERFLOW")
+        return res
+
+    try:
+        result = 0
+        for stmt in stmts:
+            result = eval_node(stmt)
+        return result
+    except _RuntimeError as e:
+        return e.code
+    except _SyntaxError:
+        return "SYNTAX"
+```

@@ -161,13 +161,13 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-19.2`.
+Defaults revision `2026-12-19.3`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D | - | - | - |
-| ag.effort | gemini-4-hydrogen-medium | medium | G-5H, G-7D (unverified) | - | - | - |
-| ag.helium | gemini-helium-medium | medium | G-5H, G-7D (unverified) | - | - | - |
+| ag.effort | gemini-helium-medium | medium | G-5H, G-7D (unverified) | - | - | - |
+| ag.helium | gemini-helium-high | high | G-5H, G-7D (unverified) | - | - | - |
 | ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | - |
 | ag.neon | gemini-4-neon-high | high | G-5H, G-7D | - | - | Yes |
 | ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.deepthink | - |
@@ -202,8 +202,8 @@ details recorded at the time. A dash means the source has no value for that fiel
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | 2026-12-19 | 1.6.1 | gemini-4-neon-medium | PONG | - | 246f8ef08e5b |
-| ag.effort | 2026-12-19 | 1.6.1 | gemini-4-hydrogen-medium | PONG | - | 1d9baa7295b1 |
-| ag.helium | 2026-12-19 | 1.6.1 | gemini-helium-medium | PONG | - | 3b4af7d07f09 |
+| ag.effort | 2026-12-19 | 1.6.1 | gemini-helium-medium | PONG | - | 28a279008f4d |
+| ag.helium | 2026-12-19 | 1.6.1 | gemini-helium-high | PONG | - | dc44658a1942 |
 | ag.hydrogen | 2026-12-19 | 1.6.1 | gemini-4-hydrogen-high | PONG | - | a96d2e833c7a |
 | ag.neon | 2026-12-19 | 1.6.1 | gemini-4-neon-high | PONG | - | 0343afb5beae |
 | ag.opus | 2026-12-19 | 1.6.1 | claude-opus-5-5-medium | PONG | - | fea16b5cff21 |

@@ -1,0 +1,6 @@
+FINDING 83 SAFETY Reconciling Checkpoint() with conflicting duplicate fresh events [Event(1, "p1", "register"), Event(1, "p2", "register")] silently keeps the first event and ignores the second instead of raising LogError.
+FINDING 93 EDGE Reconciling Checkpoint() with [Event(1, "p1", "register", route="")] accepts the empty-string route on a non-dispatch event instead of raising LogError.
+FINDING 104 EDGE Reconciling a checkpoint containing registered parcel "p1" with [Event(2, "p1", "dispatch", route="   ")] accepts and stores the whitespace-only route instead of raising LogError.
+FINDING 127 SAFETY Reconciling Checkpoint() with [Event(1, "p1", "register"), Event(2, "p1", "deliver")] delivers the registered parcel with route None instead of raising LogError because only dispatched parcels can be delivered.
+FINDING 148 SAFETY Reconciling a checkpoint with [Event(1, "p1", "register")] or a failing poll [Event(1, "p1", "register"), Event(3, "p2", "register")] mutates checkpoint.parcels in place instead of leaving the supplied checkpoint unchanged and discarding progress on validation failure.
+FINDING 154 EDGE Reconciling Checkpoint() with [Event(2, "p1", "register")] raises LogError with "expected sequence 2, received 1" instead of reporting expected sequence 1 and received sequence 2.

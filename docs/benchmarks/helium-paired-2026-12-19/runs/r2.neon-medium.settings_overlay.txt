@@ -1,0 +1,6 @@
+FINDING 69 EDGE Passing a setting name with empty dot-separated components such as "page..width" silently drops the empty component and resolves to "page.width" instead of raising SettingsError.
+FINDING 79 EDGE Setting "page.width" to its inclusive upper bound 160 raises SettingsError because of the check value >= high instead of being accepted as valid.
+FINDING 90 SAFETY Setting "page.margin" to the boolean True passes isinstance(value, int) and is stored as True instead of raising SettingsError for a non-integer type.
+FINDING 115 EDGE Calling Settings.setting("  Page.Color  ") raises SettingsError quoting the normalized spelling 'page.color' instead of quoting the original submitted key '  Page.Color  '.
+FINDING 136 SAFETY Applying Layer("site", {"page.width": 90, "width": 100}) fails to detect the alias duplicate and overwrites the value to 100 instead of raising SettingsError.
+FINDING 141 SAFETY Applying Layer("site", {"page.width": 100}) followed by Layer("job", {"page.width": None}) keeps the value 100 from the earlier layer instead of restoring the built-in default 80.

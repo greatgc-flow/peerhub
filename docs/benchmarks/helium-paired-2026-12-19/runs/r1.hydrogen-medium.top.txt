@@ -1,0 +1,511 @@
+```python
+class _ParseError(Exception):
+    pass
+
+
+def _match_builtin(code, ch):
+    if code == 'd':
+        return '0' <= ch <= '9'
+    if code == 'w':
+        return 'a' <= ch <= 'z' or 'A' <= ch <= 'Z' or '0' <= ch <= '9' or ch == '_'
+    if code == 's':
+        return ch == ' ' or ch == '\t' or ch == '\n'
+    if code == 'D':
+        return not ('0' <= ch <= '9')
+    if code == 'W':
+        return not ('a' <= ch <= 'z' or 'A' <= ch <= 'Z' or '0' <= ch <= '9' or ch == '_')
+    if code == 'S':
+        return not (ch == ' ' or ch == '\t' or ch == '\n')
+    return False
+
+
+def _build_class(ranges, builtins, negated):
+    table = []
+    for i in range(128):
+        ch = chr(i)
+        matched = False
+        for lo, hi in ranges:
+            if lo <= i <= hi:
+                matched = True
+                break
+        if not matched:
+            for b in builtins:
+                if _match_builtin(b, ch):
+                    matched = True
+                    break
+        table.append(not matched if negated else matched)
+    return ('class', tuple(table), tuple(ranges), tuple(builtins), negated)
+
+
+def _match_class(ascii_table, ranges, builtins, negated, ch):
+    o = ord(ch)
+    if o < 128:
+        return ascii_table[o]
+    matched = False
+    for lo, hi in ranges:
+        if lo <= o <= hi:
+            matched = True
+            break
+    if not matched:
+        for b in builtins:
+            if _match_builtin(b, ch):
+                matched = True
+                break
+    return not matched if negated else matched
+
+
+def _collect_groups(node):
+    kind = node[0]
+    if kind == 'group':
+        return (node[1],) + _collect_groups(node[2])
+    if kind == 'seq':
+        res = []
+        for item in node[1]:
+            res.extend(_collect_groups(item))
+        return tuple(res)
+    if kind == 'alt':
+        res = []
+        for branch in node[1]:
+            res.extend(_collect_groups(branch))
+        return tuple(res)
+    if kind == 'quant':
+        return node[6]
+    return ()
+
+
+class _Parser:
+    def __init__(self, pattern):
+        self.p = pattern
+        self.n = len(pattern)
+        self.pos = 0
+        self.num_groups = 0
+        self.max_backref = 0
+        self.backref_groups = set()
+        self.qmeta = []
+
+    def parse(self):
+        node = self.parse_alt()
+        if self.pos != self.n or self.max_backref > self.num_groups:
+            raise _ParseError()
+        return node
+
+    def parse_alt(self):
+        branches = [self.parse_seq()]
+        while self.pos < self.n and self.p[self.pos] == '|':
+            self.pos += 1
+            branches.append(self.parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return ('alt', branches)
+
+    def parse_seq(self):
+        items = []
+        while self.pos < self.n and self.p[self.pos] not in ('|', ')'):
+            items.append(self.parse_item())
+        return ('seq', items)
+
+    def parse_item(self):
+        ch = self.p[self.pos]
+        if ch == '^':
+            self.pos += 1
+            return ('bol',)
+        if ch == '$':
+            self.pos += 1
+            return ('eol',)
+        atom = self.parse_atom()
+        quant = self.parse_quant()
+        if quant is not None:
+            min_r, max_r, lazy = quant
+            qid = len(self.qmeta)
+            self.qmeta.append((min_r, max_r))
+            inner_groups = _collect_groups(atom)
+            return ('quant', qid, atom, min_r, max_r, lazy, inner_groups)
+        return atom
+
+    def parse_atom(self):
+        ch = self.p[self.pos]
+        if ch == '.':
+            self.pos += 1
+            return ('any',)
+        if ch == '[':
+            return self.parse_class()
+        if ch == '\\':
+            esc = self.parse_escape(False)
+            if esc[0] == 'builtin':
+                return _build_class((), (esc[1],), False)
+            return esc
+        if ch == '(':
+            self.pos += 1
+            if self.pos + 1 < self.n and self.p[self.pos:self.pos + 2] == '?:':
+                self.pos += 2
+                inner = self.parse_alt()
+                if self.pos >= self.n or self.p[self.pos] != ')':
+                    raise _ParseError()
+                self.pos += 1
+                return inner
+            self.num_groups += 1
+            gid = self.num_groups
+            inner = self.parse_alt()
+            if self.pos >= self.n or self.p[self.pos] != ')':
+                raise _ParseError()
+            self.pos += 1
+            return ('group', gid, inner)
+        if ch in ('\\', '.', '|', '*', '+', '?', '(', ')', '[', ']', '{', '}', '^', '$'):
+            raise _ParseError()
+        self.pos += 1
+        return ('char', ch)
+
+    def parse_quant(self):
+        if self.pos >= self.n:
+            return None
+        ch = self.p[self.pos]
+        if ch == '*':
+            self.pos += 1
+            min_r, max_r = 0, None
+        elif ch == '+':
+            self.pos += 1
+            min_r, max_r = 1, None
+        elif ch == '?':
+            self.pos += 1
+            min_r, max_r = 0, 1
+        elif ch == '{':
+            self.pos += 1
+            m = self.parse_digits()
+            if self.pos >= self.n:
+                raise _ParseError()
+            if self.p[self.pos] == '}':
+                self.pos += 1
+                min_r, max_r = m, m
+            elif self.p[self.pos] == ',':
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise _ParseError()
+                if self.p[self.pos] == '}':
+                    self.pos += 1
+                    min_r, max_r = m, None
+                else:
+                    n = self.parse_digits()
+                    if self.pos >= self.n or self.p[self.pos] != '}':
+                        raise _ParseError()
+                    self.pos += 1
+                    if m > n:
+                        raise _ParseError()
+                    min_r, max_r = m, n
+            else:
+                raise _ParseError()
+        else:
+            return None
+        lazy = False
+        if self.pos < self.n and self.p[self.pos] == '?':
+            self.pos += 1
+            lazy = True
+        return (min_r, max_r, lazy)
+
+    def parse_digits(self):
+        start = self.pos
+        while self.pos < self.n and '0' <= self.p[self.pos] <= '9':
+            self.pos += 1
+        if self.pos == start:
+            raise _ParseError()
+        val = int(self.p[start:self.pos])
+        if val > 1000:
+            raise _ParseError()
+        return val
+
+    def parse_escape(self, in_class):
+        self.pos += 1
+        if self.pos >= self.n:
+            raise _ParseError()
+        ch = self.p[self.pos]
+        self.pos += 1
+        if ch in ('\\', '.', '|', '*', '+', '?', '(', ')', '[', ']', '{', '}', '^', '$', '-'):
+            return ('char', ch)
+        if ch == 'n':
+            return ('char', '\n')
+        if ch == 't':
+            return ('char', '\t')
+        if ch in ('d', 'w', 's', 'D', 'W', 'S'):
+            return ('builtin', ch)
+        if '1' <= ch <= '9':
+            if in_class:
+                raise _ParseError()
+            gid = int(ch)
+            if gid > self.max_backref:
+                self.max_backref = gid
+            self.backref_groups.add(gid)
+            return ('backref', gid)
+        raise _ParseError()
+
+    def parse_class(self):
+        self.pos += 1
+        negated = False
+        if self.pos < self.n and self.p[self.pos] == '^':
+            negated = True
+            self.pos += 1
+        ranges = []
+        builtins = set()
+        prev_item = None
+        while self.pos < self.n and self.p[self.pos] != ']':
+            ch = self.p[self.pos]
+            if ch == '-' and prev_item is not None and self.pos + 1 < self.n and self.p[self.pos + 1] != ']':
+                self.pos += 1
+                if prev_item[0] != 'char':
+                    raise _ParseError()
+                next_item = self.parse_class_item()
+                if next_item[0] != 'char':
+                    raise _ParseError()
+                lo, hi = ord(prev_item[1]), ord(next_item[1])
+                if lo > hi:
+                    raise _ParseError()
+                ranges.append((lo, hi))
+                prev_item = None
+            else:
+                if prev_item is not None:
+                    if prev_item[0] == 'char':
+                        o = ord(prev_item[1])
+                        ranges.append((o, o))
+                    else:
+                        builtins.add(prev_item[1])
+                prev_item = self.parse_class_item()
+        if self.pos >= self.n or self.p[self.pos] != ']':
+            raise _ParseError()
+        self.pos += 1
+        if prev_item is not None:
+            if prev_item[0] == 'char':
+                o = ord(prev_item[1])
+                ranges.append((o, o))
+            else:
+                builtins.add(prev_item[1])
+        return _build_class(ranges, builtins, negated)
+
+    def parse_class_item(self):
+        if self.p[self.pos] == '\\':
+            return self.parse_escape(True)
+        ch = self.p[self.pos]
+        self.pos += 1
+        return ('char', ch)
+
+
+_OP_END = 0
+_OP_CHAR = 1
+_OP_ANY = 2
+_OP_CLASS = 3
+_OP_BOL = 4
+_OP_EOL = 5
+_OP_BACKREF = 6
+_OP_GOPEN = 7
+_OP_GCLOSE = 8
+_OP_SPLIT = 9
+_OP_JUMP = 10
+_OP_QINIT = 11
+_OP_QLOOP = 12
+_OP_QNEXT = 13
+
+
+def _compile(node, code):
+    kind = node[0]
+    if kind == 'char':
+        code.append((_OP_CHAR, node[1]))
+    elif kind == 'any':
+        code.append((_OP_ANY,))
+    elif kind == 'class':
+        code.append((_OP_CLASS, node[1], node[2], node[3], node[4]))
+    elif kind == 'bol':
+        code.append((_OP_BOL,))
+    elif kind == 'eol':
+        code.append((_OP_EOL,))
+    elif kind == 'backref':
+        code.append((_OP_BACKREF, node[1]))
+    elif kind == 'seq':
+        for item in node[1]:
+            _compile(item, code)
+    elif kind == 'group':
+        code.append((_OP_GOPEN, node[1]))
+        _compile(node[2], code)
+        code.append((_OP_GCLOSE, node[1]))
+    elif kind == 'alt':
+        branches = node[1]
+        jumps = []
+        for i in range(len(branches) - 1):
+            split_idx = len(code)
+            code.append(None)
+            b_start = len(code)
+            _compile(branches[i], code)
+            jump_idx = len(code)
+            code.append(None)
+            jumps.append(jump_idx)
+            code[split_idx] = (_OP_SPLIT, b_start, len(code))
+        _compile(branches[-1], code)
+        end_pc = len(code)
+        for j in jumps:
+            code[j] = (_OP_JUMP, end_pc)
+    elif kind == 'quant':
+        _, qid, atom, min_r, max_r, lazy, inner_groups = node
+        code.append((_OP_QINIT, qid))
+        loop_pc = len(code)
+        code.append(None)
+        body_pc = len(code)
+        _compile(atom, code)
+        code.append((_OP_QNEXT, qid, min_r, loop_pc))
+        exit_pc = len(code)
+        code[loop_pc] = (_OP_QLOOP, qid, min_r, max_r, lazy, inner_groups, body_pc, exit_pc)
+
+
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+    try:
+        parser = _Parser(pattern)
+        ast = parser.parse()
+    except _ParseError:
+        return "ERROR"
+
+    code = []
+    _compile(ast, code)
+    code.append((_OP_END,))
+
+    num_groups = parser.num_groups
+    backref_groups = tuple(sorted(parser.backref_groups))
+    qmeta = parser.qmeta
+    text_len = len(text)
+    failed = set()
+
+    for start_pos in range(text_len + 1):
+        pc = 0
+        pos = start_pos
+        groups = [None] * (num_groups + 1)
+        group_starts = [0] * (num_groups + 1)
+        quant_stack = []
+        choices = []
+
+        while True:
+            ins = code[pc]
+            op = ins[0]
+
+            if op == _OP_END:
+                return ((start_pos, pos),) + tuple(groups[1:])
+
+            if op == _OP_CHAR:
+                if pos < text_len and text[pos] == ins[1]:
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_ANY:
+                if pos < text_len and text[pos] != '\n':
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_CLASS:
+                if pos < text_len and _match_class(ins[1], ins[2], ins[3], ins[4], text[pos]):
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_BOL:
+                if pos == 0:
+                    pc += 1
+                    continue
+            elif op == _OP_EOL:
+                if pos == text_len:
+                    pc += 1
+                    continue
+            elif op == _OP_BACKREF:
+                span = groups[ins[1]]
+                if span is None:
+                    pc += 1
+                    continue
+                sub = text[span[0]:span[1]]
+                if text.startswith(sub, pos):
+                    pos += len(sub)
+                    pc += 1
+                    continue
+            elif op == _OP_GOPEN:
+                group_starts[ins[1]] = pos
+                pc += 1
+                continue
+            elif op == _OP_GCLOSE:
+                gid = ins[1]
+                groups[gid] = (group_starts[gid], pos)
+                pc += 1
+                continue
+            elif op == _OP_JUMP:
+                pc = ins[1]
+                continue
+            elif op == _OP_SPLIT:
+                qkey = tuple(
+                    (qid, min(cnt, qmeta[qid][0]) if qmeta[qid][1] is None else cnt, pos == istart)
+                    for qid, cnt, istart in quant_stack
+                )
+                bkey = (
+                    tuple(text[groups[g][0]:groups[g][1]] if groups[g] is not None else None for g in backref_groups)
+                    if backref_groups else ()
+                )
+                key = (pc, pos, qkey, bkey)
+                if key not in failed:
+                    choices.append((0, key))
+                    choices.append((1, ins[2], pos, groups[:], quant_stack[:]))
+                    pc = ins[1]
+                    continue
+            elif op == _OP_QINIT:
+                quant_stack.append((ins[1], 0, -1))
+                pc += 1
+                continue
+            elif op == _OP_QLOOP:
+                _, qid, min_r, max_r, lazy, inner_groups, body_pc, exit_pc = ins
+                _, count, _ = quant_stack[-1]
+                if count < min_r:
+                    for g in inner_groups:
+                        groups[g] = None
+                    quant_stack[-1] = (qid, count, pos)
+                    pc = body_pc
+                    continue
+                if max_r is not None and count == max_r:
+                    quant_stack.pop()
+                    pc = exit_pc
+                    continue
+                qkey = tuple(
+                    (q_id, min(cnt, qmeta[q_id][0]) if qmeta[q_id][1] is None else cnt, pos == istart)
+                    for q_id, cnt, istart in quant_stack
+                )
+                bkey = (
+                    tuple(text[groups[g][0]:groups[g][1]] if groups[g] is not None else None for g in backref_groups)
+                    if backref_groups else ()
+                )
+                key = (pc, pos, qkey, bkey)
+                if key not in failed:
+                    choices.append((0, key))
+                    if not lazy:
+                        choices.append((1, exit_pc, pos, groups[:], quant_stack[:-1]))
+                        for g in inner_groups:
+                            groups[g] = None
+                        quant_stack[-1] = (qid, count, pos)
+                        pc = body_pc
+                    else:
+                        iter_groups = groups[:]
+                        for g in inner_groups:
+                            iter_groups[g] = None
+                        iter_qstack = quant_stack[:]
+                        iter_qstack[-1] = (qid, count, pos)
+                        choices.append((1, body_pc, pos, iter_groups, iter_qstack))
+                        quant_stack.pop()
+                        pc = exit_pc
+                    continue
+            elif op == _OP_QNEXT:
+                _, qid, min_r, loop_pc = ins
+                _, count, iter_start = quant_stack[-1]
+                if not (count >= min_r and pos == iter_start):
+                    quant_stack[-1] = (qid, count + 1, -1)
+                    pc = loop_pc
+                    continue
+
+            while choices:
+                c = choices.pop()
+                if c[0] == 0:
+                    failed.add(c[1])
+                else:
+                    _, pc, pos, groups, quant_stack = c
+                    break
+            else:
+                break
+
+    return None
+```

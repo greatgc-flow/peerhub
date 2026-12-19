@@ -1,0 +1,842 @@
+```python
+_LITERAL_ESCAPES = {
+    "\\": "\\",
+    ".": ".",
+    "|": "|",
+    "*": "*",
+    "+": "+",
+    "?": "?",
+    "(": "(",
+    ")": ")",
+    "[": "[",
+    "]": "]",
+    "{": "{",
+    "}": "}",
+    "^": "^",
+    "$": "$",
+    "-": "-",
+    "n": "\n",
+    "t": "\t",
+}
+
+_CLASS_MASKS = {
+    "d": 1,
+    "w": 2,
+    "s": 4,
+    "D": 8,
+    "W": 16,
+    "S": 32,
+}
+
+_META_CHARS = frozenset("\\.|*+?()[]{}^$")
+
+_OP_MATCH = 0
+_OP_CHAR = 1
+_OP_ANY = 2
+_OP_CLASS = 3
+_OP_BOL = 4
+_OP_EOL = 5
+_OP_BACKREF = 6
+_OP_JMP = 7
+_OP_SPLIT = 8
+_OP_SAVE_START = 9
+_OP_SAVE_END = 10
+_OP_UNSET = 11
+_OP_INIT_CTR = 12
+_OP_MAND_LOOP = 13
+_OP_OPT_LOOP = 14
+_OP_UNB_LOOP = 15
+_OP_SET_MARK = 16
+_OP_CHECK_NE = 17
+
+_U_GRP = 0
+_U_PEND = 1
+_U_CTR = 2
+_U_MARK = 3
+
+
+def _parse(pattern: str):
+    n = len(pattern)
+    pos = 0
+    num_groups = 0
+    backrefs = []
+
+    def parse_alt():
+        alts = []
+        s = parse_seq()
+        if s is None:
+            return None
+        alts.append(s)
+        nonlocal pos
+        while pos < n and pattern[pos] == "|":
+            pos += 1
+            s = parse_seq()
+            if s is None:
+                return None
+            alts.append(s)
+        return ("alt", tuple(alts))
+
+    def parse_seq():
+        nonlocal pos
+        items = []
+        while pos < n and pattern[pos] not in ("|", ")"):
+            ch = pattern[pos]
+            if ch == "^":
+                pos += 1
+                items.append(("bol",))
+            elif ch == "$":
+                pos += 1
+                items.append(("eol",))
+            else:
+                atom = parse_atom()
+                if atom is None:
+                    return None
+                q = parse_quant_opt()
+                if q is False:
+                    return None
+                if q is not None:
+                    min_c, max_c, lazy = q
+                    items.append(("quant", atom, min_c, max_c, lazy))
+                else:
+                    items.append(atom)
+        return ("seq", tuple(items))
+
+    def parse_atom():
+        nonlocal pos, num_groups
+        if pos >= n:
+            return None
+        ch = pattern[pos]
+        if ch == ".":
+            pos += 1
+            return ("any",)
+        if ch == "[":
+            return parse_class()
+        if ch == "\\":
+            pos += 1
+            if pos >= n:
+                return None
+            ec = pattern[pos]
+            pos += 1
+            if ec in _LITERAL_ESCAPES:
+                return ("char", _LITERAL_ESCAPES[ec])
+            if ec in _CLASS_MASKS:
+                return ("class", False, frozenset(), (), _CLASS_MASKS[ec])
+            if "1" <= ec <= "9":
+                gid = int(ec)
+                backrefs.append(gid)
+                return ("backref", gid)
+            return None
+        if ch == "(":
+            pos += 1
+            if pos < n and pattern[pos] == "?":
+                if pos + 1 < n and pattern[pos + 1] == ":":
+                    pos += 2
+                    inner = parse_alt()
+                    if inner is None or pos >= n or pattern[pos] != ")":
+                        return None
+                    pos += 1
+                    return inner
+                return None
+            num_groups += 1
+            gid = num_groups
+            inner = parse_alt()
+            if inner is None or pos >= n or pattern[pos] != ")":
+                return None
+            pos += 1
+            return ("group", gid, inner)
+        if ch in _META_CHARS:
+            return None
+        pos += 1
+        return ("char", ch)
+
+    def parse_class_item():
+        nonlocal pos
+        if pos >= n:
+            return None
+        ch = pattern[pos]
+        pos += 1
+        if ch == "\\":
+            if pos >= n:
+                return None
+            ec = pattern[pos]
+            pos += 1
+            if ec in _LITERAL_ESCAPES:
+                return ("char", _LITERAL_ESCAPES[ec])
+            if ec in _CLASS_MASKS:
+                return ("mask", _CLASS_MASKS[ec])
+            return None
+        return ("char", ch)
+
+    def parse_class():
+        nonlocal pos
+        pos += 1  # consume '['
+        negated = False
+        if pos < n and pattern[pos] == "^":
+            negated = True
+            pos += 1
+        singles = set()
+        ranges = []
+        mask = 0
+        while pos < n and pattern[pos] != "]":
+            item_x = parse_class_item()
+            if item_x is None:
+                return None
+            if pos + 1 < n and pattern[pos] == "-" and pattern[pos + 1] != "]":
+                pos += 1  # consume '-'
+                item_y = parse_class_item()
+                if item_y is None:
+                    return None
+                if item_x[0] != "char" or item_y[0] != "char":
+                    return None
+                lo = ord(item_x[1])
+                hi = ord(item_y[1])
+                if lo > hi:
+                    return None
+                ranges.append((lo, hi))
+            else:
+                if item_x[0] == "char":
+                    singles.add(item_x[1])
+                else:
+                    mask |= item_x[1]
+        if pos >= n:
+            return None
+        pos += 1  # consume ']'
+        return ("class", negated, frozenset(singles), tuple(ranges), mask)
+
+    def parse_quant_opt():
+        nonlocal pos
+        if pos >= n:
+            return None
+        ch = pattern[pos]
+        if ch == "*":
+            pos += 1
+            min_c, max_c = 0, None
+        elif ch == "+":
+            pos += 1
+            min_c, max_c = 1, None
+        elif ch == "?":
+            pos += 1
+            min_c, max_c = 0, 1
+        elif ch == "{":
+            j = pos + 1
+            m_start = j
+            while j < n and "0" <= pattern[j] <= "9":
+                j += 1
+            if j == m_start or j >= n:
+                return False
+            m = int(pattern[m_start:j])
+            if m > 1000:
+                return False
+            if pattern[j] == "}":
+                min_c, max_c = m, m
+                pos = j + 1
+            elif pattern[j] == ",":
+                j += 1
+                if j >= n:
+                    return False
+                if pattern[j] == "}":
+                    min_c, max_c = m, None
+                    pos = j + 1
+                else:
+                    n_start = j
+                    while j < n and "0" <= pattern[j] <= "9":
+                        j += 1
+                    if j == n_start or j >= n or pattern[j] != "}":
+                        return False
+                    max_val = int(pattern[n_start:j])
+                    if max_val > 1000 or m > max_val:
+                        return False
+                    min_c, max_c = m, max_val
+                    pos = j + 1
+            else:
+                return False
+        else:
+            return None
+        lazy = False
+        if pos < n and pattern[pos] == "?":
+            lazy = True
+            pos += 1
+        return (min_c, max_c, lazy)
+
+    ast = parse_alt()
+    if ast is None or pos != n:
+        return None
+    for gid in backrefs:
+        if gid > num_groups:
+            return None
+    return ast, num_groups
+
+
+def _collect_groups(node):
+    kind = node[0]
+    if kind == "group":
+        return (node[1],) + _collect_groups(node[2])
+    if kind == "seq" or kind == "alt":
+        out = []
+        for child in node[1]:
+            out.extend(_collect_groups(child))
+        return tuple(out)
+    if kind == "quant":
+        return _collect_groups(node[1])
+    return ()
+
+
+def _min_len(node):
+    kind = node[0]
+    if kind == "char" or kind == "any" or kind == "class":
+        return 1
+    if kind == "seq":
+        return sum(_min_len(it) for it in node[1])
+    if kind == "alt":
+        return min(_min_len(a) for a in node[1])
+    if kind == "group":
+        return _min_len(node[2])
+    if kind == "quant":
+        _, atom, min_c, max_c, _ = node
+        if max_c == 0 or min_c == 0:
+            return 0
+        return min_c * _min_len(atom)
+    return 0
+
+
+def _req_chars(node):
+    kind = node[0]
+    if kind == "char":
+        return {node[1]}
+    if kind == "seq":
+        out = set()
+        for it in node[1]:
+            out.update(_req_chars(it))
+        return out
+    if kind == "alt":
+        alts = node[1]
+        out = _req_chars(alts[0])
+        for a in alts[1:]:
+            if not out:
+                break
+            out.intersection_update(_req_chars(a))
+        return out
+    if kind == "group":
+        return _req_chars(node[2])
+    if kind == "quant":
+        _, atom, min_c, max_c, _ = node
+        if min_c >= 1 and (max_c is None or max_c >= 1):
+            return _req_chars(atom)
+        return set()
+    return set()
+
+
+def _must_start_at_0(node):
+    kind = node[0]
+    if kind == "bol":
+        return True
+    if kind == "seq":
+        return any(_must_start_at_0(it) for it in node[1])
+    if kind == "alt":
+        return bool(node[1]) and all(_must_start_at_0(a) for a in node[1])
+    if kind == "group":
+        return _must_start_at_0(node[2])
+    if kind == "quant":
+        _, atom, min_c, max_c, _ = node
+        return min_c >= 1 and (max_c is None or max_c >= 1) and _must_start_at_0(atom)
+    return False
+
+
+def _compile(ast):
+    code = []
+    meta = []
+    active_mand = []
+    active_opt = []
+    active_marks = []
+    num_ctrs = 0
+    num_marks = 0
+
+    def emit(instr):
+        pc = len(code)
+        code.append(instr)
+        meta.append((tuple(active_mand), tuple(active_opt), tuple(active_marks)))
+        return pc
+
+    def compile_node(node):
+        nonlocal num_ctrs, num_marks
+        kind = node[0]
+        if kind == "char":
+            emit((_OP_CHAR, node[1]))
+        elif kind == "any":
+            emit((_OP_ANY,))
+        elif kind == "class":
+            _, negated, singles, ranges, mask = node
+            emit((_OP_CLASS, negated, singles, ranges, mask))
+        elif kind == "bol":
+            emit((_OP_BOL,))
+        elif kind == "eol":
+            emit((_OP_EOL,))
+        elif kind == "backref":
+            emit((_OP_BACKREF, node[1]))
+        elif kind == "seq":
+            for it in node[1]:
+                compile_node(it)
+        elif kind == "alt":
+            alts = node[1]
+            if len(alts) == 1:
+                compile_node(alts[0])
+                return
+            end_jmps = []
+            for i, a in enumerate(alts):
+                if i < len(alts) - 1:
+                    sp_idx = emit(None)
+                    a_start = len(code)
+                    compile_node(a)
+                    end_jmps.append(emit(None))
+                    b_start = len(code)
+                    code[sp_idx] = (_OP_SPLIT, a_start, b_start)
+                else:
+                    compile_node(a)
+            end_pc = len(code)
+            for ji in end_jmps:
+                code[ji] = (_OP_JMP, end_pc)
+        elif kind == "group":
+            _, gid, inner = node
+            emit((_OP_SAVE_START, gid))
+            compile_node(inner)
+            emit((_OP_SAVE_END, gid))
+        elif kind == "quant":
+            _, atom, min_c, max_c, lazy = node
+            if max_c == 0:
+                return
+            if min_c == 1 and max_c == 1:
+                compile_node(atom)
+                return
+            agroups = _collect_groups(atom)
+            a_min_len = _min_len(atom)
+
+            if min_c == 1:
+                if agroups:
+                    emit((_OP_UNSET, agroups))
+                compile_node(atom)
+            elif min_c > 1:
+                mslot = num_ctrs
+                num_ctrs += 1
+                emit((_OP_INIT_CTR, mslot, min_c, 0))
+                active_mand.append(mslot)
+                l_mloop = emit(None)
+                l_miter = len(code)
+                if agroups:
+                    emit((_OP_UNSET, agroups))
+                compile_node(atom)
+                emit((_OP_JMP, l_mloop))
+                active_mand.pop()
+                l_mend = len(code)
+                code[l_mloop] = (_OP_MAND_LOOP, mslot, l_miter, l_mend, a_min_len)
+
+            if max_c is None:
+                mark_slot = num_marks
+                num_marks += 1
+                l_oloop = emit(None)
+                l_oiter = len(code)
+                active_marks.append(mark_slot)
+                emit((_OP_SET_MARK, mark_slot))
+                if agroups:
+                    emit((_OP_UNSET, agroups))
+                compile_node(atom)
+                emit((_OP_CHECK_NE, mark_slot))
+                active_marks.pop()
+                emit((_OP_JMP, l_oloop))
+                l_oend = len(code)
+                code[l_oloop] = (_OP_UNB_LOOP, l_oiter, l_oend, lazy)
+            elif max_c > min_c:
+                rem = max_c - min_c
+                oslot = num_ctrs
+                num_ctrs += 1
+                mark_slot = num_marks
+                num_marks += 1
+                emit((_OP_INIT_CTR, oslot, rem, a_min_len if a_min_len > 1 else 1))
+                active_opt.append(oslot)
+                l_oloop = emit(None)
+                l_oiter = len(code)
+                active_marks.append(mark_slot)
+                emit((_OP_SET_MARK, mark_slot))
+                if agroups:
+                    emit((_OP_UNSET, agroups))
+                compile_node(atom)
+                emit((_OP_CHECK_NE, mark_slot))
+                active_marks.pop()
+                emit((_OP_JMP, l_oloop))
+                active_opt.pop()
+                l_oend = len(code)
+                code[l_oloop] = (_OP_OPT_LOOP, oslot, l_oiter, l_oend, lazy)
+
+    compile_node(ast)
+    emit((_OP_MATCH,))
+
+    n_code = len(code)
+    ref_sets = [set() for _ in range(n_code)]
+    succs = []
+    for i, instr in enumerate(code):
+        op = instr[0]
+        if op == _OP_MATCH:
+            succs.append(())
+        elif op == _OP_JMP:
+            succs.append((instr[1],))
+        elif op == _OP_SPLIT:
+            succs.append((instr[1], instr[2]))
+        elif op == _OP_MAND_LOOP:
+            succs.append((instr[2], instr[3]))
+        elif op == _OP_OPT_LOOP:
+            succs.append((instr[2], instr[3]))
+        elif op == _OP_UNB_LOOP:
+            succs.append((instr[1], instr[2]))
+        else:
+            if op == _OP_BACKREF:
+                ref_sets[i].add(instr[1])
+            succs.append((i + 1,) if i + 1 < n_code else ())
+
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n_code - 1, -1, -1):
+            rs = ref_sets[i]
+            before = len(rs)
+            for s in succs[i]:
+                rs.update(ref_sets[s])
+            if len(rs) != before:
+                changed = True
+
+    ref_gids = [tuple(sorted(rs)) for rs in ref_sets]
+    return code, meta, ref_gids, num_ctrs, num_marks
+
+
+def search(pattern: str, text: str):
+    try:
+        if not isinstance(pattern, str) or not isinstance(text, str):
+            return "ERROR"
+        parsed = _parse(pattern)
+        if parsed is None:
+            return "ERROR"
+        ast, num_groups = parsed
+
+        text_len = len(text)
+        root_min_len = _min_len(ast)
+        if root_min_len > text_len:
+            return None
+
+        req = _req_chars(ast)
+        max_start = 0 if _must_start_at_0(ast) else text_len - root_min_len
+        if req:
+            for ch in req:
+                last_idx = text.rfind(ch)
+                if last_idx < 0:
+                    return None
+                if last_idx < max_start:
+                    max_start = last_idx
+        if max_start < 0:
+            return None
+
+        code, meta, ref_gids, num_ctrs, num_marks = _compile(ast)
+        failed_set = set()
+        failed_max = {}
+        grp_count = num_groups + 1
+
+        for start in range(max_start + 1):
+            groups = [None] * grp_count
+            pending = [0] * grp_count
+            ctrs = [0] * num_ctrs
+            marks = [-1] * num_marks
+            choices = []
+            undo = []
+            pc = 0
+            pos = start
+
+            while True:
+                instr = code[pc]
+                op = instr[0]
+
+                if op == _OP_CHAR:
+                    if pos < text_len and text[pos] == instr[1]:
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_ANY:
+                    if pos < text_len and text[pos] != "\n":
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_CLASS:
+                    if pos < text_len:
+                        _, negated, singles, ranges, mask = instr
+                        ch = text[pos]
+                        hit = ch in singles
+                        if not hit and ranges:
+                            oc = ord(ch)
+                            for lo, hi in ranges:
+                                if lo <= oc <= hi:
+                                    hit = True
+                                    break
+                        if not hit and mask:
+                            is_d = "0" <= ch <= "9"
+                            if ((mask & 1) and is_d) or ((mask & 8) and not is_d):
+                                hit = True
+                            else:
+                                is_w = is_d or "A" <= ch <= "Z" or "a" <= ch <= "z" or ch == "_"
+                                if ((mask & 2) and is_w) or ((mask & 16) and not is_w):
+                                    hit = True
+                                else:
+                                    is_s = ch == " " or ch == "\t" or ch == "\n"
+                                    if ((mask & 4) and is_s) or ((mask & 32) and not is_s):
+                                        hit = True
+                        if negated:
+                            hit = not hit
+                        if hit:
+                            pos += 1
+                            pc += 1
+                            continue
+                elif op == _OP_BOL:
+                    if pos == 0:
+                        pc += 1
+                        continue
+                elif op == _OP_EOL:
+                    if pos == text_len:
+                        pc += 1
+                        continue
+                elif op == _OP_BACKREF:
+                    span = groups[instr[1]]
+                    if span is None:
+                        pc += 1
+                        continue
+                    s, e = span
+                    blen = e - s
+                    if blen == 0:
+                        pc += 1
+                        continue
+                    if pos + blen <= text_len and text[pos:pos + blen] == text[s:e]:
+                        pos += blen
+                        pc += 1
+                        continue
+                elif op == _OP_JMP:
+                    pc = instr[1]
+                    continue
+                elif op == _OP_SAVE_START:
+                    gid = instr[1]
+                    undo.append((_U_PEND, gid, pending[gid]))
+                    pending[gid] = pos
+                    pc += 1
+                    continue
+                elif op == _OP_SAVE_END:
+                    gid = instr[1]
+                    undo.append((_U_GRP, gid, groups[gid]))
+                    groups[gid] = (pending[gid], pos)
+                    pc += 1
+                    continue
+                elif op == _OP_UNSET:
+                    for gid in instr[1]:
+                        old = groups[gid]
+                        if old is not None:
+                            undo.append((_U_GRP, gid, old))
+                            groups[gid] = None
+                    pc += 1
+                    continue
+                elif op == _OP_INIT_CTR:
+                    _, slot, val, clamp_step = instr
+                    if clamp_step:
+                        rem = text_len - pos
+                        max_iters = rem if clamp_step == 1 else rem // clamp_step
+                        if max_iters < val:
+                            val = max_iters
+                    undo.append((_U_CTR, slot, ctrs[slot]))
+                    ctrs[slot] = val
+                    pc += 1
+                    continue
+                elif op == _OP_MAND_LOOP:
+                    _, slot, l_iter, l_end, a_min_len = instr
+                    c = ctrs[slot]
+                    if c == 0:
+                        pc = l_end
+                        continue
+                    if not (a_min_len and pos + c * a_min_len > text_len):
+                        undo.append((_U_CTR, slot, c))
+                        ctrs[slot] = c - 1
+                        pc = l_iter
+                        continue
+                elif op == _OP_SET_MARK:
+                    ms = instr[1]
+                    undo.append((_U_MARK, ms, marks[ms]))
+                    marks[ms] = pos
+                    pc += 1
+                    continue
+                elif op == _OP_CHECK_NE:
+                    if pos != marks[instr[1]]:
+                        pc += 1
+                        continue
+                elif op == _OP_SPLIT:
+                    mand_s, opt_s, mark_s = meta[pc]
+                    if mark_s:
+                        eq_mask = 0
+                        for bi, ms in enumerate(mark_s):
+                            if marks[ms] == pos:
+                                eq_mask |= 1 << bi
+                    else:
+                        eq_mask = 0
+                    rgs = ref_gids[pc]
+                    if rgs:
+                        ref_key = tuple("" if groups[g] is None else text[groups[g][0]:groups[g][1]] for g in rgs)
+                    else:
+                        ref_key = ()
+                    if not mand_s and len(opt_s) == 1:
+                        cur_c = ctrs[opt_s[0]]
+                        base_key = (pc, pos, eq_mask, ref_key)
+                        prev = failed_max.get(base_key)
+                        if prev is None or cur_c > prev:
+                            ulen = len(undo)
+                            choices.append((-2, base_key, cur_c, ulen))
+                            choices.append((instr[2], pos, ulen))
+                            pc = instr[1]
+                            continue
+                    else:
+                        ctr_key = tuple(ctrs[s] for s in mand_s) + tuple(ctrs[s] for s in opt_s) if (mand_s or opt_s) else ()
+                        key = (pc, pos, eq_mask, ref_key, ctr_key)
+                        if key not in failed_set:
+                            ulen = len(undo)
+                            choices.append((-1, key, ulen))
+                            choices.append((instr[2], pos, ulen))
+                            pc = instr[1]
+                            continue
+                elif op == _OP_UNB_LOOP:
+                    _, l_iter, l_end, lazy = instr
+                    mand_s, opt_s, mark_s = meta[pc]
+                    if mark_s:
+                        eq_mask = 0
+                        for bi, ms in enumerate(mark_s):
+                            if marks[ms] == pos:
+                                eq_mask |= 1 << bi
+                    else:
+                        eq_mask = 0
+                    rgs = ref_gids[pc]
+                    if rgs:
+                        ref_key = tuple("" if groups[g] is None else text[groups[g][0]:groups[g][1]] for g in rgs)
+                    else:
+                        ref_key = ()
+                    if not mand_s and len(opt_s) == 1:
+                        cur_c = ctrs[opt_s[0]]
+                        base_key = (pc, pos, eq_mask, ref_key)
+                        prev = failed_max.get(base_key)
+                        if prev is None or cur_c > prev:
+                            ulen = len(undo)
+                            choices.append((-2, base_key, cur_c, ulen))
+                            if lazy:
+                                choices.append((l_iter, pos, ulen))
+                                pc = l_end
+                            else:
+                                choices.append((l_end, pos, ulen))
+                                pc = l_iter
+                            continue
+                    else:
+                        ctr_key = tuple(ctrs[s] for s in mand_s) + tuple(ctrs[s] for s in opt_s) if (mand_s or opt_s) else ()
+                        key = (pc, pos, eq_mask, ref_key, ctr_key)
+                        if key not in failed_set:
+                            ulen = len(undo)
+                            choices.append((-1, key, ulen))
+                            if lazy:
+                                choices.append((l_iter, pos, ulen))
+                                pc = l_end
+                            else:
+                                choices.append((l_end, pos, ulen))
+                                pc = l_iter
+                            continue
+                elif op == _OP_OPT_LOOP:
+                    _, slot, l_iter, l_end, lazy = instr
+                    c = ctrs[slot]
+                    if c == 0:
+                        pc = l_end
+                        continue
+                    mand_s, opt_s, mark_s = meta[pc]
+                    if mark_s:
+                        eq_mask = 0
+                        for bi, ms in enumerate(mark_s):
+                            if marks[ms] == pos:
+                                eq_mask |= 1 << bi
+                    else:
+                        eq_mask = 0
+                    rgs = ref_gids[pc]
+                    if rgs:
+                        ref_key = tuple("" if groups[g] is None else text[groups[g][0]:groups[g][1]] for g in rgs)
+                    else:
+                        ref_key = ()
+                    if not mand_s and len(opt_s) == 1:
+                        base_key = (pc, pos, eq_mask, ref_key)
+                        prev = failed_max.get(base_key)
+                        if prev is None or c > prev:
+                            ulen_before = len(undo)
+                            choices.append((-2, base_key, c, ulen_before))
+                            undo.append((_U_CTR, slot, c))
+                            ctrs[slot] = c - 1
+                            if lazy:
+                                choices.append((l_iter, pos, len(undo)))
+                                pc = l_end
+                            else:
+                                choices.append((l_end, pos, ulen_before))
+                                pc = l_iter
+                            continue
+                    else:
+                        ctr_key = tuple(ctrs[s] for s in mand_s) + tuple(ctrs[s] for s in opt_s)
+                        key = (pc, pos, eq_mask, ref_key, ctr_key)
+                        if key not in failed_set:
+                            ulen_before = len(undo)
+                            choices.append((-1, key, ulen_before))
+                            undo.append((_U_CTR, slot, c))
+                            ctrs[slot] = c - 1
+                            if lazy:
+                                choices.append((l_iter, pos, len(undo)))
+                                pc = l_end
+                            else:
+                                choices.append((l_end, pos, ulen_before))
+                                pc = l_iter
+                            continue
+                elif op == _OP_MATCH:
+                    return ((start, pos),) + tuple(groups[1:])
+
+                dead = False
+                while True:
+                    if not choices:
+                        dead = True
+                        break
+                    frame = choices.pop()
+                    f0 = frame[0]
+                    if f0 < 0:
+                        target_len = frame[-1]
+                        while len(undo) > target_len:
+                            uk, ui, uv = undo.pop()
+                            if uk == _U_GRP:
+                                groups[ui] = uv
+                            elif uk == _U_PEND:
+                                pending[ui] = uv
+                            elif uk == _U_CTR:
+                                ctrs[ui] = uv
+                            else:
+                                marks[ui] = uv
+                        if f0 == -1:
+                            failed_set.add(frame[1])
+                        else:
+                            bk = frame[1]
+                            fc = frame[2]
+                            if fc > failed_max.get(bk, -1):
+                                failed_max[bk] = fc
+                        continue
+                    pc, pos, target_len = frame
+                    while len(undo) > target_len:
+                        uk, ui, uv = undo.pop()
+                        if uk == _U_GRP:
+                            groups[ui] = uv
+                        elif uk == _U_PEND:
+                            pending[ui] = uv
+                        elif uk == _U_CTR:
+                            ctrs[ui] = uv
+                        else:
+                            marks[ui] = uv
+                    break
+                if dead:
+                    break
+
+        return None
+    except Exception:
+        return "ERROR"
+```

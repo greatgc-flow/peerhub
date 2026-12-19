@@ -3206,6 +3206,52 @@
         "model": "gemini-4-hydrogen-low"
       },
       "started_at": "2026-12-19T03:33:23.311046+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "a00c54d4be2801ba0efb7552e0f013c6c7fa653966ec85ff85b1e95371172f21",
+        "version": "1.6.1"
+      },
+      "digest": "28a279008f4d2dd89b29d97a41a29c8a2eff06c4a3ba5aa0f7eddf701471a3de",
+      "finished_at": "2026-12-19T05:52:09.749840+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-helium-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-helium-medium"
+      },
+      "started_at": "2026-12-19T05:52:00.163720+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "a00c54d4be2801ba0efb7552e0f013c6c7fa653966ec85ff85b1e95371172f21",
+        "version": "1.6.1"
+      },
+      "digest": "dc44658a1942dc15f1f403581ed5f8fb5992c16a805b06fe77bd751d1d1c50e0",
+      "finished_at": "2026-12-19T05:52:20.715673+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-helium-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.helium",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-helium-high"
+      },
+      "started_at": "2026-12-19T05:52:09.782403+00:00"
     }
   ],
   "schema_version": 1

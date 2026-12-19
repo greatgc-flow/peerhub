@@ -1,0 +1,6 @@
+FINDING 141 SAFETY For `resolve((Layer("site", {"page.width": 100}), Layer("job", {"page.width": None})))`, the `None` reset keeps `100` from the lower layer instead of restoring the built-in default `80`.
+FINDING 136 SAFETY For `resolve((Layer("job", {"page.width": 60, "width": 100}),))`, checking `spelling in seen` allows a canonical name and its alias in the same layer and resolves `page.width` to `100` instead of raising `SettingsError`.
+FINDING 90 EDGE For `resolve((Layer("job", {"page.margin": False}),))`, `isinstance(False, int)` accepts a boolean as `0` instead of raising `SettingsError` for a non-integer value.
+FINDING 79 EDGE For `resolve((Layer("job", {"page.width": 160}),))`, `value >= high` rejects the inclusive upper bound `160` with `SettingsError` instead of accepting it.
+FINDING 69 EDGE For `resolve((Layer("job", {"page..width": 80}),))`, filtering `if part` drops empty components and resolves `"page..width"` as `"page.width"` instead of raising `SettingsError`.
+FINDING 115 EDGE For `resolve(()).setting("  Page.Unknown  ")`, the raised `SettingsError` quotes `'page.unknown'` instead of the original submitted key `'  Page.Unknown  '`.
