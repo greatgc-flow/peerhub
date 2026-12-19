@@ -279,12 +279,12 @@ class CxSpec(ProviderSpec):
         except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
             note("config_roots_unread", error=type(e).__name__)
             return add_dirs
-        section = config.get("sandbox_workspace_write", {})
-        found = section.get("writable_roots", []) if isinstance(section, dict) else []
-        if not isinstance(found, list) or not all(isinstance(r, str) and r for r in found):
+        section: object = config.get("sandbox_workspace_write", {})
+        found: object = cast(dict[str, Any], section).get("writable_roots", []) if isinstance(section, dict) else []
+        if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
             note("config_roots_unread", error="invalid_writable_roots")
             return add_dirs
-        return tuple(dict.fromkeys((*found, *add_dirs)))
+        return tuple(dict.fromkeys((*cast(list[str], found), *add_dirs)))
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
