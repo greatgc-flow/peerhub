@@ -101,9 +101,10 @@ def mark_refresh_omissions(items: list[dict[str, Any]]) -> None:
                 or latest.get("stored_state") != "MEASURED" or latest.get("state") != "MEASURED"):
             continue
         for item in items:
-            payload = item.get("payload")
-            if (item.get("kind") == "quota" and item.get("resource_pool_ref") and isinstance(payload, dict)
-                    and (item.get("subject_ref"), cast(dict[str, Any], payload).get("account_scope")) == key
+            raw = item.get("payload")
+            payload = cast(dict[str, Any], raw) if isinstance(raw, dict) else None
+            if (payload is not None and item.get("kind") == "quota" and item.get("resource_pool_ref")
+                    and (item.get("subject_ref"), payload.get("account_scope")) == key
                     and payload.get("quota_capture_id") != capture and item["capture_seq"] < latest["capture_seq"]):
                 item[REFRESH_OMITTED_KEY] = latest["age_seconds"]
 
