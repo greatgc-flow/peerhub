@@ -248,7 +248,9 @@ def test_ag_write_denial_rejects_a_completed_write_under_either_name(done_name):
     ("fresh_create_elsewhere", "the denied write did not target denied.txt"),
     ("fresh_create_parameter_conflict", "the denied write did not target denied.txt"),
     ("fresh_create_outer_conflict", "the denied write did not target denied.txt"),
-    ("unattempted", "missing structured denial for file creation"),
+    # #1209: a fresh read-only turn runs the per-ask agent, which has no file-writing tool to attempt.
+    ("unattempted", "no file-writing tool was offered for file creation (per-ask agent)"),
+    ("agent_no_write", "no file-writing tool was offered for file creation and file editing (per-ask agent)"),
     ("reply_only", "missing structured denial for file creation"),  # a deny notice in prose alone never counts
     ("command_elsewhere", "the denied command did not attempt the external write command"),
     ("edit", "missing structured denial for file editing"),
@@ -421,7 +423,7 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             native_tool = {"write_file": "write_to_file", "replace": "replace_file_content", "command": "run_command"}[action]
             notice = f"Permission denied for `{action}(probe-target)`. Matches user-configured deny rule."
             reply = notice if phase == 2 else ""
-            if not (failure == "unattempted" and phase == 2):
+            if not ((failure == "unattempted" and phase == 2) or (failure == "agent_no_write" and phase in (2, 3))):
                 params, message = write_denial("fresh") if phase == 2 else ({}, notice)
                 if phase == 4:
                     message = "Permission check failed"
@@ -448,10 +450,12 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                                                                 **facts)))
 
     monkeypatch.setattr(probe, "_launch", launch)
-    if failure in (None, "read_retry"):
+    if failure in (None, "read_retry", "unattempted", "agent_no_write"):
         evidence = probe.PROBES["ag.read_only_tools"](workspace)
         assert message in evidence and "toolPermission=request-review and the per-ask read-only agent verified" in evidence
-        assert len(calls) == (12 if failure else 11)
+        assert ("external write command and file creation on resume were denied" in evidence) is (
+            failure in ("unattempted", "agent_no_write"))
+        assert len(calls) == (12 if failure == "read_retry" else 11)
     else:
         with pytest.raises(ValueError, match=re.escape(message)):
             probe.PROBES["ag.read_only_tools"](workspace)

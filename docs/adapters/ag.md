@@ -51,7 +51,8 @@ turn runs a per-ask custom agent instead of agy's default one (#1209, #1162). Th
 `peerhub-ag-*` settings directory, which the turn adds with `--add-dir`, and `--agent` selects it. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
 `run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
-`read_url_content` with `--web`. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
+`read_url_content` with `--web`. Its prompt names the workspace folder: `excludeDefaultComponents` also drops
+agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
 `run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,
 2026-12-19). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
 user agent cannot take its place, and the prompt is sent only after agy's `init` names it. agy fixes a conversation's

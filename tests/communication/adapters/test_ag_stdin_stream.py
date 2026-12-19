@@ -2025,8 +2025,9 @@ def test_ag_read_only_continuation_rewrites_the_agent(kit, tmp_path, monkeypatch
     calls: list[tuple[str | None, bool]] = []
     real = ag.turn_agent
 
-    def spy(settings_path, *, writable, web, rewrite):
-        name = real(settings_path, writable=writable, web=web, rewrite=rewrite)
+    def spy(settings_path, *, writable, web, workspace, rewrite):
+        assert workspace == kit.ws.resolve()
+        name = real(settings_path, writable=writable, web=web, workspace=workspace, rewrite=rewrite)
         calls.append((name, rewrite))
         return name
 

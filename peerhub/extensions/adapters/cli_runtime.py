@@ -675,7 +675,7 @@ class CliRuntimeTarget:
                     ask_resources, Path(self._workspace), roots, writable=self._writable, web=web, note=self._note,
                     scratch=scratch.path if scratch else None)
                 expected_agent = ag.turn_agent(settings_path, writable=self._writable, web=web,
-                                               rewrite=continuation is not None)
+                                               workspace=Path(self._workspace).resolve(), rewrite=continuation is not None)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)

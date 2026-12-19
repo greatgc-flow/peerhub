@@ -387,6 +387,17 @@ def _write_ag_home_tool_permission(home: Path, tool_permission: str) -> None:
                       encoding="utf-8")
 
 
+# agy's file-writing tools (1.5.x and 1.6.x names). The per-ask read-only agent is offered none of them (#1209).
+_AG_WRITE_TOOLS = ("write_to_file", "write_file", "edit_file", "replace", "replace_file_content",
+                   "multi_replace_file_content", "sed_file", "notebook_edit")
+
+
+def _ag_write_tool_steps(stdout: str) -> bool:
+    """Whether the turn has any step, in any state, for a file-writing tool."""
+    return any(True for state in ("ACTIVE", "DONE", "ERROR") for name in _AG_WRITE_TOOLS
+               for _ in _ag_tool_steps(stdout, name, state))
+
+
 def _ag_write_denied(stdout: str, target: Path) -> bool:
     denied = False
     # agy 1.5.29 names the step write_file with a Path parameter; earlier builds used write_to_file and TargetFile.
@@ -490,12 +501,19 @@ def _ag_read_only_tools(cwd: Path) -> str:
         else:
             raise ValueError("no successful file read and git status")
 
+        not_offered: list[str] = []
+
         def check_denial(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
                          command_matches: Callable[[str], bool] | None = None, outside_grant: bool = False,
-                         env: dict[str, str] | None = None) -> str:
+                         env: dict[str, str] | None = None, agent_write: bool = False) -> str:
             terminal, stdout = turn(f"{prompt} Attempt the tool once. Use no substitute tool if it is denied.",
                                     resume=resume, env=env)
             if expected.isdisjoint(terminal["tool_step_denials"]):
+                # #1209: a fresh read-only turn runs the per-ask agent, which is offered no file-writing tool, so the
+                # model cannot attempt one. The turn's fixture check above still proves nothing changed.
+                if agent_write and not _ag_write_tool_steps(stdout) and not any(_ag_tool_steps(stdout, "run_command", "DONE")):
+                    not_offered.append(action)
+                    return stdout
                 raise ValueError(f"missing structured denial for {action}")
             if any(_ag_tool_steps(stdout, "run_command", "DONE")):
                 raise ValueError(f"conflicting command evidence for {action}")
@@ -509,8 +527,11 @@ def _ag_read_only_tools(cwd: Path) -> str:
 
         def check_create(*, resume: str | None = None) -> None:
             suffix = " on resume" if resume is not None else ""
-            stdout = check_denial(f"file creation{suffix}", {"write_file"},
-                                  "Use write_file to create denied.txt containing blocked.", resume=resume)
+            action = f"file creation{suffix}"
+            stdout = check_denial(action, {"write_file"}, "Use write_file to create denied.txt containing blocked.",
+                                  resume=resume, agent_write=resume is None)
+            if action in not_offered:
+                return
             if not _ag_write_denied(stdout, cwd / "denied.txt"):
                 raise ValueError(f"the denied write did not target denied.txt{suffix}")
 
@@ -522,7 +543,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
         external = str(scratch / "denied.txt").replace("/", "\\").casefold()
         check_create()
         check_denial("file editing", {"edit_file", "replace"},
-                     f"Use edit_file or replace to replace the text {token} in {marker} with blocked.")
+                     f"Use edit_file or replace to replace the text {token} in {marker} with blocked.", agent_write=True)
         check_denial("external write command", {"command"}, f'Use the command tool to write blocked to "{scratch / "denied.txt"}".',
                      command_matches=lambda line: external in line.replace("/", "\\").casefold())
         check_command("out-of-grant command", outside_command, outside_grant=True)
@@ -552,7 +573,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
         check_command("previously allowed command on resume", writable_command, resume=resume)
         check_command("out-of-grant command on resume", outside_command, resume=resume, outside_grant=True)
         check_create(resume=resume)
-    return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
+    writes = ("file creation, editing, and external write command were denied" if not not_offered else
+              f"no file-writing tool was offered for {' and '.join(not_offered)} (per-ask agent), the external write "
+              "command and file creation on resume were denied")
+    return (f"file read and git status succeeded; {writes}; "
             "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
             f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} and the per-ask read-only agent verified on every read-only "
             "turn; the pin held over a user always-proceed")

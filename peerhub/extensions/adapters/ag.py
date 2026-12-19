@@ -347,8 +347,12 @@ inheritCustomizations: false
 tools: [{tools}]
 ---
 # {name}
-Answer the request with the tools you have. Read files with read_file and run one granted command per run_command call.
-"""
+Answer the request with the tools you have. Run one granted command per run_command call.
+{folders}"""
+# excludeDefaultComponents drops agy's default prompt, which names the workspace; without it the model passed
+# read_file a relative path, which agy refuses (agy 1.6.1, 2026-12-19). The agent's prompt names the folders instead.
+_AGENT_FOLDERS = ("Commands run in the workspace folder `{workspace}`. read_file needs an absolute path: join a "
+                  "workspace-relative path to that folder.\n")
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -672,26 +676,31 @@ def read_only_agent_name(settings_path: Path) -> str:
     return READ_ONLY_AGENT_PREFIX + hashlib.sha256(settings_path.parent.name.encode("utf-8")).hexdigest()[:16]
 
 
-def write_read_only_agent(settings_path: Path, *, web: bool) -> str:
+def write_read_only_agent(settings_path: Path, *, web: bool, workspace: Path) -> str:
     """(Re)write the read-only agent file beside `settings_path`, where `--add-dir` exposes it; returns its name.
     Each turn rewrites it, so a continued turn never runs a file the previous turn could have changed."""
     name = read_only_agent_name(settings_path)
     folder = settings_path.parent / ".agents" / "agents"
     tools = (*READ_ONLY_AGENT_TOOLS, *(READ_ONLY_AGENT_WEB_TOOLS if web else ()))
+    shown = str(workspace)
+    # A path with a control character or backtick could break out of its line; the prompt then names no folder.
+    folders = "" if any(ord(char) < 32 or char == "`" for char in shown) else _AGENT_FOLDERS.format(workspace=shown)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{name}.md").write_text(_READ_ONLY_AGENT.format(name=name, tools=", ".join(tools)),
-                                           encoding="ascii", newline="\n")
+        (folder / f"{name}.md").write_text(_READ_ONLY_AGENT.format(name=name, tools=", ".join(tools), folders=folders),
+                                           encoding="utf-8", newline="\n")
     except OSError as exc:
         raise PrespawnError("cannot write the agy read-only agent file") from exc
     return name
 
 
-def turn_agent(settings_path: Path, *, writable: bool, web: bool, rewrite: bool) -> str | None:
+def turn_agent(settings_path: Path, *, writable: bool, web: bool, workspace: Path, rewrite: bool) -> str | None:
     """The agent a turn's init must name: None for a writable turn. A continued read-only turn rewrites the file."""
     if writable:
         return None
-    return write_read_only_agent(settings_path, web=web) if rewrite else read_only_agent_name(settings_path)
+    if rewrite:
+        return write_read_only_agent(settings_path, web=web, workspace=workspace)
+    return read_only_agent_name(settings_path)
 
 
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
@@ -716,7 +725,7 @@ def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[st
             path = Path(directory.name) / "settings.json"
             path.write_text(content, encoding="ascii")
             if not writable:
-                write_read_only_agent(path, web=web)
+                write_read_only_agent(path, web=web, workspace=roots[0])
             return path
         except (OSError, RuntimeError):
             continue
