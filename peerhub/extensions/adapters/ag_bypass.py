@@ -73,6 +73,16 @@ EARLIER_UNKNOWN = "earlier_turns_unknown"
 # `linked_conversation` for a record that names another conversation, or `earlier_turns_unknown`.
 SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent", LINKED_CONVERSATION, EARLIER_UNKNOWN}
 _BOUNDS = "conversation database exceeds the read bounds"
+# #1209 item 5: the databases of the conversations a delegation links are read too, breadth first (a child's own
+# children included), so a BypassSandbox run a subagent recorded in its own conversation is reported. A linked
+# conversation is read as a child only when its own record links back to a conversation of the walk: every measured
+# child names its parent (agy 1.5.32 and 1.6.0, 5 parent/child pairs of lanes W, AC and AL; the child's first step
+# holds the parent id at metadata 40.1). A link that does not link back is never attributed; it still makes the turn
+# `unverified` through `linked_conversation`. A delegating turn stays `unverified` whatever the children show: a
+# subagent may still run after the check, and the delegating tools other than invoke_subagent are not measured.
+_MAX_LINKED = 16  # linked conversation databases read per check
+_LINKED_DEADLINE_S = 4.0  # the walk over linked conversations, after the asked conversation's own read
+_LINKED_PARTLY = "linked conversation partly unreadable"
 
 
 def conversations_dir(home: Path | None = None) -> Path:
@@ -227,6 +237,7 @@ class _Bypass(NamedTuple):
     command: str | None  # None when CommandLine is missing or not a string
     status: int  # -1 when it is not an integer
     digest: str  # args_digest of the record's arguments
+    conversation: str = ""  # the linked conversation that recorded it; empty for the asked conversation (#1209)
 
     def settled(self) -> tuple[str, str, str, int, str] | None:
         """The identity a baseline keeps: only a finished record with an integer index and a command. Anything else
@@ -248,6 +259,9 @@ class Baseline(NamedTuple):
     bypasses: frozenset[tuple[str, str, str, int, str]] = frozenset()  # (row, call id, command, status, args digest)
     delegations: frozenset[str] = frozenset()
     complete: bool = True
+    # The settled bypass records of the linked conversations it read (#1209 item 5), each keyed by the conversation id
+    # and the same identity, so a child's earlier record is excluded only on an exact match too.
+    linked: frozenset[tuple[str, tuple[str, str, str, int, str]]] = frozenset()
 
 
 class EarlierTurns(NamedTuple):
@@ -317,32 +331,45 @@ class _Record(NamedTuple):
     bypasses: list[_Bypass]
     delegations: set[str]  # delegation signals, anywhere in the conversation
     reasons: list[str]  # fixed failure phrases, first first; empty only for a full read
+    links: frozenset[str] = frozenset()  # the ids of the other conversation databases it names (lower case)
 
 
 _UNREADABLE = "conversation database unreadable"
 _REWRITTEN = "conversation record changed after the baseline"
 
 
-def _linked(path: Path, ids: set[bytes]) -> str | None:
-    """Whether any of `ids` names another conversation database beside `path` (#1209 item 3): `linked`, None when
-    none does, or a failure phrase when the directory could not be listed in full."""
-    names = {raw.decode("ascii").lower() for raw in ids} - {path.stem.lower()}
-    if not names:
-        return None
+_Listing = tuple[frozenset[str], str | None]  # the `<stem>.db` names of a directory (lower case), and its failure
+
+
+def _listing(folder: Path) -> _Listing:
+    """One bounded listing of the conversations directory: the stems of its `.db` files, and a failure phrase when it
+    could not be listed in full (the names listed so far are kept)."""
+    found: set[str] = set()
     try:
-        with os.scandir(path.parent) as entries:
+        with os.scandir(folder) as entries:
             for count, entry in enumerate(entries):
                 if count >= _MAX_DIR_ENTRIES:
-                    return _BOUNDS
+                    return frozenset(found), _BOUNDS
                 stem, dot, ext = entry.name.rpartition(".")
-                if dot and ext == "db" and stem.lower() in names:
-                    return "linked"
+                if dot and ext == "db":
+                    found.add(stem.lower())
     except OSError:
-        return _UNREADABLE
-    return None
+        return frozenset(found), _UNREADABLE
+    return frozenset(found), None
 
 
-def _read(path: Path) -> _Record:
+def _linked(path: Path, ids: Iterable[bytes | str], listing: _Listing | None = None) -> tuple[frozenset[str], str | None]:
+    """The ids among `ids` that name another conversation database beside `path` (#1209 items 3 and 5), lower case,
+    and the listing's failure phrase. The directory is listed only when there is an id to look up, unless `listing`
+    (a walk lists it once) is given."""
+    names = {(raw.decode("ascii") if isinstance(raw, bytes) else raw).lower() for raw in ids} - {path.stem.lower()}
+    if not names:
+        return frozenset(), None
+    stems, failure = _listing(path.parent) if listing is None else listing
+    return frozenset(names & stems), failure
+
+
+def _read(path: Path, listing: _Listing | None = None) -> _Record:
     """Every validated record and the reasons the read was not full. One short read on a read-only connection; rows
     stream from the cursor under a row limit, a shared walk budget and a deadline. Values are typed in SQL, so no
     TEXT is ever decoded. A row that fails adds a reason and the read goes on, and a cursor that fails part-way keeps
@@ -416,18 +443,71 @@ def _read(path: Path) -> _Record:
                         break
         except sqlite3.Error:
             reasons.append(_UNREADABLE)  # the rows read before the failure are kept
-    link = _linked(path, ids)  # after the connection closes; the ids of the rows read so far
-    if link == "linked":
+    links, failure = _linked(path, ids, listing)  # after the connection closes; the ids of the rows read so far
+    if links:
         record.delegations.add(LINKED_CONVERSATION)
-    elif link is not None:
-        reasons.append(link)
+    if failure is not None:
+        reasons.append(failure)
     if time.monotonic() > deadline:
         reasons.append(_BOUNDS)
-    return record._replace(reasons=list(dict.fromkeys(reasons)))
+    return record._replace(reasons=list(dict.fromkeys(reasons)), links=links)
 
 
-def _scan(conversation_id: str, version: str | None, home: Path | None) -> tuple[_Record | None, str | None]:
-    """The conversation's record, or None with the reason no record could be read."""
+def _children(path: Path, record: _Record, stream_links: Iterable[str] = ()) -> tuple[list[_Bypass], list[str]]:
+    """The bypass records of the conversations linked from `record` (#1209 item 5), each with its conversation id,
+    and the failure phrases of that walk. `stream_links` adds the ids the turn's stream named (a child whose database
+    the parent has not recorded yet). Breadth first over at most `_MAX_LINKED` databases, a child's own links
+    included. A linked conversation counts only when its record links back to the asked conversation or a counted
+    child; one that does not is not attributed. Each read is the bounded `_read`."""
+    own = path.stem.lower()
+    deadline = time.monotonic() + _LINKED_DEADLINE_S
+    named = {str(item).lower() for item in stream_links if _UUID.fullmatch(str(item))} - {own}
+    if not named and not record.links:
+        return [], []
+    listing = _listing(path.parent)  # once per walk
+    reasons = [listing[1]] if listing[1] is not None else []
+    named &= listing[0]
+    family = {own}  # the asked conversation and every counted child
+    pending = [*sorted(named), *sorted(record.links - named)]  # the stream's children first
+    seen = {own, *pending}
+    unattributed: list[tuple[str, _Record]] = []
+    bypasses: list[_Bypass] = []
+    reads = 0
+    while pending:
+        if reads >= _MAX_LINKED or time.monotonic() > deadline:
+            reasons.append(_BOUNDS)
+            break
+        child = pending.pop(0)
+        reads += 1
+        try:
+            found = _read(path.parent / f"{child}.db", listing)
+        except (sqlite3.Error, OSError):
+            reasons.append(_LINKED_PARTLY)
+            continue
+        if found.reasons:
+            reasons.append(_LINKED_PARTLY)
+        unattributed.append((child, found))
+        for item in sorted(found.links - seen):
+            seen.add(item)
+            pending.append(item)
+        progress = True
+        while progress:  # a child counts once it links back to the family; that may admit an earlier read
+            progress = False
+            for entry in list(unattributed):
+                name, data = entry
+                if data.links & family:
+                    family.add(name)
+                    unattributed.remove(entry)
+                    bypasses.extend(item._replace(conversation=name) for item in data.bypasses)
+                    progress = True
+    return bypasses, list(dict.fromkeys(reasons))
+
+
+def _scan(conversation_id: str, version: str | None, home: Path | None,
+          stream_links: Iterable[str] = ()) -> tuple[_Record | None, str | None]:
+    """The conversation's record, or None with the reason no record could be read. Its bypasses include those of the
+    linked conversations that link back (#1209 item 5), each with its `conversation`, and its reasons the failures of
+    that walk."""
     if version not in MEASURED_AGY_VERSIONS:
         return None, "agy version not measured"
     if _UUID.fullmatch(conversation_id) is None:
@@ -436,11 +516,18 @@ def _scan(conversation_id: str, version: str | None, home: Path | None) -> tuple
     try:
         if not path.is_file():
             return None, _MISSING
-        return _read(path), None
+        record = _read(path)
     except sqlite3.Error:
         return None, _UNREADABLE
     except OSError:
         return None, _UNREADABLE
+    try:
+        linked, failures = _children(path, record, stream_links)
+    except Exception:  # the asked conversation's own read stands; the walk is reported as partial
+        linked, failures = [], [_LINKED_PARTLY]
+    record.bypasses.extend(linked)
+    record.reasons.extend(reason for reason in failures if reason not in record.reasons)
+    return record, None
 
 
 def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None = None) -> Baseline | None:
@@ -452,14 +539,16 @@ def baseline(conversation_id: str, agy_version: str | None, *, home: Path | None
         return None
     if record is None:
         return Baseline() if failure == _MISSING else None
-    settled = (item.settled() for item in record.bypasses)
-    return Baseline(frozenset(record.calls), frozenset(key for key in settled if key is not None),
-                    frozenset(record.delegations), not record.reasons)
+    own = (item.settled() for item in record.bypasses if not item.conversation)
+    linked = ((item.conversation, item.settled()) for item in record.bypasses if item.conversation)
+    return Baseline(frozenset(record.calls), frozenset(key for key in own if key is not None),
+                    frozenset(record.delegations), not record.reasons,
+                    frozenset((name, key) for name, key in linked if key is not None))
 
 
 def check(conversation_id: str, agy_version: str | None, *, stream_run_commands: int | None, home: Path | None = None,
           baseline: Baseline | None = Baseline(), stream_subagents: Iterable[str] = (),
-          earlier: EarlierTurns = EarlierTurns()) -> dict[str, Any]:
+          earlier: EarlierTurns = EarlierTurns(), stream_links: Iterable[str] = ()) -> dict[str, Any]:
     """Report the run_command calls agy ran with `BypassSandbox: true` in this conversation.
 
     `stream_run_commands` is the stream's distinct run_command step count (None: the stream could not be read).
@@ -470,6 +559,9 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
     count. None means the baseline could not be read, and every record then counts for this turn.
     `earlier` holds what the conversation's earlier asks recorded about delegation (#1209): its signals always count,
     so a delegation an earlier ask saw only in its stream still reports `subagents`.
+    `stream_links` names the other conversations the stream linked. The databases of linked conversations that link
+    back are read too (#1209 item 5): each of their bypass records is reported with its `conversation`, and the
+    baseline excludes one only on the same exact match. Reading them never makes a delegating turn `verified`.
 
     `verified` only when the stream and the database were both read in full, their run_command counts match and the
     conversation shows no delegation. A delegation in the stream, in the baseline or anywhere in the database,
@@ -491,7 +583,7 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
             baseline = Baseline()
         elif not baseline.complete:
             reasons.append("conversation baseline partly unreadable")
-        record, failure = _scan(conversation_id, agy_version, home)
+        record, failure = _scan(conversation_id, agy_version, home, stream_links)
         turn: set[str] = set()
         bypassed: list[dict[str, Any]] = []
         if record is None:
@@ -503,13 +595,18 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
             if turn & {call_id for call_id, _digest in baseline.commands}:
                 reasons.append(_REWRITTEN)  # a call the baseline read now has other arguments (#1209)
             subagents.update(record.delegations)
-            reported: set[tuple[str, str | None, int]] = set()
+            reported: set[tuple[str, str, str | None, int]] = set()
             for item in record.bypasses:
-                key = (item.call_id, item.command, item.status)
-                if item.settled() in baseline.bypasses or key in reported:
+                key = (item.conversation, item.call_id, item.command, item.status)
+                settled = item.settled()
+                if key in reported or (settled in baseline.bypasses if not item.conversation
+                                       else (item.conversation, settled) in baseline.linked):
                     continue
-                reported.add(key)  # one entry per call, command and status
-                bypassed.append({"command": item.command or "", "step_status": item.status})
+                reported.add(key)  # one entry per conversation, call, command and status
+                entry: dict[str, Any] = {"command": item.command or "", "step_status": item.status}
+                if item.conversation:
+                    entry["conversation"] = item.conversation
+                bypassed.append(entry)
             if not reasons and len(turn) != stream_run_commands:  # measured equal on 6 real conversations
                 reasons.append("run_command count drift")
         if subagents:

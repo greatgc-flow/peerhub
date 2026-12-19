@@ -377,7 +377,8 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   detected bypass take precedence over it, and it takes precedence over `workspace_check_unavailable`. See
   `peerhub explain ag_subagent_unverified`. A writable ask keeps its reply and reports the check. The subagent still
   obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
-  not read. An earlier turn's subagent may still be running, so once a conversation has delegated, every later turn
+  read for bypass records (Linked conversations, below), and the turn stays `unverified` whatever it shows. An earlier turn's
+  subagent may still be running, so once a conversation has delegated, every later turn
   of it is `unverified` too, and a read-only ask resuming it withholds its reply.
 - **Delegation by shape ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The tool names are a
   second signal. A delegating call links another conversation, whatever the tool is called: the stream's
@@ -391,6 +392,24 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   the child's database: a child agy has not created when the check runs is caught only by the stream and the names.
   A step payload over 1 MiB, more than 64 MiB scanned, or a conversations directory that cannot be listed (or holds
   more than 100,000 entries) makes the check `unverified`.
+- **Linked conversations ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The check also reads, with
+  the same bounded reader, the database of every conversation the turn links: an id the parent database names (as
+  above) and an id another `step_update` payload of this turn's stream names (`subagent_info`), when its `<id>.db`
+  exists in the same directory. It walks breadth first, so a child's own children are read too, and reads each
+  database once: at most 16 per check, and no read starts 4 seconds after the walk began. A linked conversation counts as a child only when its
+  own record names the asking conversation or a counted child back: every measured child names its parent (agy
+  1.5.32 and 1.6.0, the child's first step, `metadata` 40.1; 5 parent/child pairs). A linked conversation that does
+  not name one back is never attributed to the turn (it may be one whose id the model only read), and it still keeps
+  the check `unverified` through `linked_conversation`. Each `BypassSandbox` record of a child is reported in
+  `bypassed` with the child's `conversation` id and in `ag_sandbox_bypass`, so a read-only ask withholds its reply as
+  `ag_sandbox_bypass` (it takes precedence over `ag_subagent_unverified`) and a writable ask reports it. Measured offline
+  on lane AC's 1.5.32 and 1.6.0 pairs: each child had run `git status --short` with `BypassSandbox: true`, which the
+  check did not report before. A resume baseline reads the children too and excludes a child's earlier bypass record
+  only on the same exact match (row, call id, command, status and arguments' digest) in the same conversation. A child
+  database that cannot be read in full, or a walk that hits a bound, adds the reason `linked conversation partly
+  unreadable` or `conversation database exceeds the read bounds` and keeps what the other reads proved. Reading the
+  children never makes a delegating turn `verified`: a subagent may still run after the check, and only
+  `invoke_subagent` children were measured.
 - **Delegation memory ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The measured agy versions
   also record a delegating call in the parent database, but PeerHub does not rely on that for earlier asks. Every ag stream ask,
   with or without `--sandbox`, stores its delegation signals (stream and check) and whether its stream was read in

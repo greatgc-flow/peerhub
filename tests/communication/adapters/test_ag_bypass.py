@@ -644,12 +644,16 @@ def test_a_bypass_hidden_in_a_subagent_is_never_verified(tmp_path):
     """The #1206 gap: parent stream and parent database both hold 0 run_command calls, so 0 == 0 read `verified`."""
     _hidden_subagent_bypass(tmp_path)
     facts = ag.stream_facts(_nd(_subagent_events()).encode())
-    assert facts == ag.StreamFacts(0, frozenset({"invoke_subagent", "linked_conversation", "subagent"}))
+    assert facts == ag.StreamFacts(0, frozenset({"invoke_subagent", "linked_conversation", "subagent"}),
+                                 frozenset({CHILD}))
     assert _check(tmp_path, facts.run_commands, stream_subagents=facts.subagents) == {
         **SUBAGENT, "subagents": ["invoke_subagent", "linked_conversation", "subagent"]}
     # The database alone also shows it, for a stream that does not.
     assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": ["invoke_subagent"]}
-    # The child's own record does hold the bypass; this check does not read it.
+    # The child's own record does hold the bypass. This child does not link back, so it is not attributed (#1209 item
+    # 5; a child that does is in test_a_bypass_a_child_recorded_is_reported_with_its_conversation).
+    assert "bypassed" not in _check(tmp_path, facts.run_commands, stream_subagents=facts.subagents,
+                                    stream_links=facts.links)
     assert _check(tmp_path, 1, cid=CHILD)["bypassed"] == [{"command": "git status --short", "step_status": 3}]
 
 
@@ -748,9 +752,12 @@ def test_an_unmeasured_version_still_reports_the_stream_subagent(tmp_path):
 def test_stream_facts_parse_once_and_keep_signals_from_a_cut_stream():
     events = _subagent_events()
     text = _nd(events).encode()
-    assert ag.stream_facts(text, truncated=True) == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}))
-    assert ag.stream_facts(text + b"{not json\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}))
-    assert ag.stream_facts(text + b"\xff\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}))
+    assert ag.stream_facts(text, truncated=True) == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}),
+                                                                    frozenset({CHILD}))
+    assert ag.stream_facts(text + b"{not json\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}),
+                                                                    frozenset({CHILD}))
+    assert ag.stream_facts(text + b"\xff\n") == ag.StreamFacts(None, frozenset({"invoke_subagent", "linked_conversation", "subagent"}),
+                                                                    frozenset({CHILD}))
 
     def step(**update):
         return {"event": "step_update", "step_update": {"conversation_id": CID, "step_index": 2, "state": "DONE",
@@ -1480,3 +1487,156 @@ def test_a_baseline_call_reencoded_with_the_same_arguments_stays_settled(tmp_pat
         conn.execute("UPDATE steps SET metadata = ? WHERE idx = 2", (blob,))
     conn.close()
     assert _check(tmp_path, 0, baseline=before) == {"status": "verified", "agy_version": VERSION, "run_commands": 0}
+
+
+# ---- #1209 item 5: the databases of linked conversations are read for bypass records
+
+GRANDCHILD = "5d3c2b1a-0f9e-4d8c-b7a6-958473625140"
+
+
+def _back_link(parent: str) -> bytes:
+    """A child's first step names its parent at metadata 40.1 (agy 1.5.32 and 1.6.0, lanes W, AC and AL)."""
+    return _ld(40, _ld(1, parent.encode()) + _varint(2 << 3) + _varint(1))
+
+
+def _child_db(home: Path, cid: str, parent: str | None, *calls: bytes) -> Path:
+    first = _back_link(parent) if parent is not None else USER_INPUT
+    (ag_bypass.conversations_dir(home) / f"{cid}.db").unlink(missing_ok=True)
+    return _db(home, [(0, 101, 3, first), *((2 + i, 132, 3, _metadata(call)) for i, call in enumerate(calls))], cid=cid)
+
+
+def _parent_db(home: Path, *children: str, cid: str = CID) -> Path:
+    """A parent whose delegating calls' results name each child (step_payload field 140, agy 1.6.0)."""
+    rows = [(0, USER_INPUT, None)]
+    rows += [(2 + i, _ld(4, _delegation(f"call_{i}")), _spawn_payload(child, "invoke_subagent"))
+             for i, child in enumerate(children)]
+    return _payload_db(home, rows, cid=cid)
+
+
+CHILD_BYPASS = _call("call_17759218873045420848", "git status --short", True)
+
+
+def test_a_bypass_a_child_recorded_is_reported_with_its_conversation(tmp_path):
+    """The measured #1206 gap (lane AC: the child of an agy 1.5.32 and of a 1.6.0 invoke_subagent ran `git status
+    --short` with BypassSandbox): the child's record is read, and the turn stays unverified."""
+    _parent_db(tmp_path, CHILD)
+    _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": ["invoke_subagent", "linked_conversation"],
+                                   "bypassed": [{"command": "git status --short", "step_status": 3,
+                                                 "conversation": CHILD}]}
+    # A child without a bypass adds nothing; the delegation still keeps the turn unverified.
+    _child_db(tmp_path, CHILD, CID, _call("call_1", "git status --short"))
+    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": ["invoke_subagent", "linked_conversation"]}
+
+
+def test_a_linked_conversation_that_does_not_link_back_is_not_attributed(tmp_path):
+    """An id the parent merely names (for example one the model read from a file) is never the child: its records are
+    not this turn's. The link still keeps the turn unverified."""
+    _parent_db(tmp_path, CHILD)
+    _child_db(tmp_path, CHILD, None, CHILD_BYPASS)
+    assert _check(tmp_path, 0) == {**SUBAGENT, "subagents": ["invoke_subagent", "linked_conversation"]}
+    _child_db(tmp_path, CHILD, OTHER, CHILD_BYPASS)  # it links back to a conversation outside the walk
+    assert "bypassed" not in _check(tmp_path, 0)
+
+
+def test_a_child_named_only_by_the_stream_is_read(tmp_path):
+    """The parent database need not name the child yet: the stream's `subagent_info` id is read too."""
+    _hidden_subagent_bypass(tmp_path)  # the parent record names no child
+    facts = ag.stream_facts(_nd(_subagent_events()).encode())
+    assert facts.links == frozenset({CHILD})
+    assert "bypassed" not in _check(tmp_path, 0, stream_subagents=facts.subagents, stream_links=facts.links)
+    _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    assert _check(tmp_path, 0, stream_subagents=facts.subagents, stream_links=facts.links)["bypassed"] == [
+        {"command": "git status --short", "step_status": 3, "conversation": CHILD}]
+    # A stream id that is not a UUID, or names no database, is never opened.
+    assert "bypassed" not in _check(tmp_path, 0, stream_links=["../x", OTHER])
+
+
+def test_a_grandchild_is_read_through_its_parent(tmp_path):
+    """Nesting: a child's own child, which links back to the child, is read too; each bypass names its conversation.
+    The walk never reads a conversation twice, also when a child links back to the asked conversation."""
+    _parent_db(tmp_path, CHILD)
+    path = _child_db(tmp_path, CHILD, CID, _call("call_1", "rg --files .", True))
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE steps SET step_payload = ? WHERE idx = 2", (_spawn_payload(GRANDCHILD, "invoke_subagent"),))
+    conn.close()
+    _child_db(tmp_path, GRANDCHILD, CHILD, CHILD_BYPASS)
+    assert _check(tmp_path, 0)["bypassed"] == [
+        {"command": "rg --files .", "step_status": 3, "conversation": CHILD},
+        {"command": "git status --short", "step_status": 3, "conversation": GRANDCHILD}]
+
+
+def test_a_childs_earlier_bypass_is_excluded_only_while_unchanged(tmp_path):
+    """Child baselines: a resumed turn's baseline reads the children too; their settled records are excluded on the
+    same exact match as the parent's, and a record added after the baseline is this turn's."""
+    _parent_db(tmp_path, CHILD)
+    path = _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    before = ag_bypass.baseline(CID, VERSION, home=tmp_path)
+    assert before is not None and before.complete
+    assert before.linked == frozenset({(CHILD, _settled("2", "call_17759218873045420848", "git status --short"))})
+    assert "bypassed" not in _check(tmp_path, 0, baseline=before)
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO steps (idx, step_type, status, metadata) VALUES (3, 132, 3, ?)",
+                     (_metadata(_call("call_2", "git push", True)),))
+    conn.close()
+    assert _check(tmp_path, 0, baseline=before)["bypassed"] == [
+        {"command": "git push", "step_status": 3, "conversation": CHILD}]
+    # The same record in another conversation is never excluded by the child's key.
+    _parent_db(tmp_path, OTHER, cid=GRANDCHILD)
+    _child_db(tmp_path, OTHER, GRANDCHILD, CHILD_BYPASS)
+    assert _check(tmp_path, 0, cid=GRANDCHILD, baseline=before)["bypassed"] == [
+        {"command": "git status --short", "step_status": 3, "conversation": OTHER}]
+
+
+def test_the_walk_is_bounded_and_a_bad_child_is_reported(tmp_path, monkeypatch):
+    _parent_db(tmp_path, CHILD, OTHER)
+    _child_db(tmp_path, CHILD, CID, CHILD_BYPASS)
+    _child_db(tmp_path, OTHER, CID, _call("call_9", "git push", True))
+    monkeypatch.setattr(ag_bypass, "_MAX_LINKED", 1)
+    result = _check(tmp_path, 0)
+    assert result["status"] == "unverified" and len(result["bypassed"]) == 1  # one of the two children read
+    record, _failure = ag_bypass._scan(CID, VERSION, tmp_path)
+    assert record is not None and ag_bypass._BOUNDS in record.reasons
+    assert ag_bypass.baseline(CID, VERSION, home=tmp_path).complete is False  # type: ignore[union-attr]
+    monkeypatch.setattr(ag_bypass, "_MAX_LINKED", 16)
+    (ag_bypass.conversations_dir(tmp_path) / f"{OTHER}.db").unlink()
+    _db(tmp_path, [(0, 101, 3, _back_link(CID)), (2, 132, 3, b"\xff" * 4)], cid=OTHER)  # a row that does not decode
+    record, _failure = ag_bypass._scan(CID, VERSION, tmp_path)
+    assert record is not None and ag_bypass._LINKED_PARTLY in record.reasons
+    assert [item.conversation for item in record.bypasses] == [CHILD]  # what the walk proved is kept
+
+
+def test_a_failed_walk_keeps_the_asked_conversations_own_record(tmp_path, monkeypatch):
+    _db(tmp_path, _bypass_rows())
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("walk")
+
+    monkeypatch.setattr(ag_bypass, "_children", fail)
+    result = _check(tmp_path, 1)
+    assert result["reason"] == f"linked conversation partly unreadable (agy {VERSION})"
+    assert result["bypassed"] == [{"command": "rg --files .", "step_status": 3}]
+
+
+def test_runtime_reports_a_childs_bypass_with_its_conversation(kit, tmp_path, monkeypatch, capsys):
+    argv, home = _runtime(kit, tmp_path, monkeypatch, events=_subagent_events())
+    _hidden_subagent_bypass(home)
+    _child_db(home, CHILD, CID, CHILD_BYPASS)
+    code, result = _ask(argv, capsys, "--writable")
+    assert (code, result["status"], result["response"]) == (0, "delivered", "the answer")
+    assert result["ag_sandbox_bypass"] == ["git status --short"]
+    assert result["ag_bypass_check"] == {
+        **SUBAGENT, "subagents": ["invoke_subagent", "linked_conversation", "subagent"],
+        "bypassed": [{"command": "git status --short", "step_status": 3, "conversation": CHILD}]}
+
+
+@READ_ONLY_HOST
+def test_read_only_child_bypass_withholds_as_a_bypass(kit, tmp_path, monkeypatch, capsys):
+    """A found bypass takes precedence over the subagent withholding, also when a child recorded it."""
+    subprocess.run(["git", "init", "-q", "--template="], cwd=kit.ws, check=True, capture_output=True)
+    argv, home = _runtime(kit, tmp_path, monkeypatch, events=_subagent_events())
+    _hidden_subagent_bypass(home)
+    _child_db(home, CHILD, CID, CHILD_BYPASS)
+    code, result = _ask(argv, capsys)
+    assert (code, result["status"], result["response"]) == (1, "ag_sandbox_bypass", None)
+    assert result["ag_sandbox_bypass"] == ["git status --short"]
