@@ -676,9 +676,8 @@ class CliRuntimeTarget:
                 settings_path = continuation.settings_path if continuation is not None else ag.ask_settings_file(
                     ask_resources, Path(self._workspace), roots, writable=self._writable, web=web, note=self._note,
                     scratch=scratch.path if scratch else None)
-                if continuation is not None and not self._writable:
-                    ag.write_read_only_agent(settings_path, web=web)
-                expected_agent = None if self._writable else ag.read_only_agent_name(settings_path)
+                expected_agent = ag.turn_agent(settings_path, writable=self._writable, web=web,
+                                               rewrite=continuation is not None)
                 argv = ag.AgSpec.turn_argv(self._model, self._effort, None if stream else prompt, self._writable,
                                           requested_vendor_session, options=self._launch_options, add_dirs=roots,
                                           web=web, base=base, settings_path=settings_path)

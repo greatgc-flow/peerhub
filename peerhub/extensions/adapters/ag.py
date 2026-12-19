@@ -687,6 +687,13 @@ def write_read_only_agent(settings_path: Path, *, web: bool) -> str:
     return name
 
 
+def turn_agent(settings_path: Path, *, writable: bool, web: bool, rewrite: bool) -> str | None:
+    """The agent a turn's init must name: None for a writable turn. A continued read-only turn rewrites the file."""
+    if writable:
+        return None
+    return write_read_only_agent(settings_path, web=web) if rewrite else read_only_agent_name(settings_path)
+
+
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
     """Write permissions, and for a read-only ask its agent file, in a private directory owned by the invocation's

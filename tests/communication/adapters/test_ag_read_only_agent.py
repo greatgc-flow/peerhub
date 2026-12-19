@@ -47,6 +47,12 @@ def test_read_only_settings_directory_holds_the_agent_and_argv_selects_it(privat
         agent.write_text("tampered", encoding="ascii")
         assert ag.write_read_only_agent(path, web=False) == name
         assert _frontmatter(agent.read_text(encoding="ascii"))["excludeDefaultComponents"] == "true"
+        agent.write_text("tampered", encoding="ascii")
+        assert ag.turn_agent(path, writable=False, web=False, rewrite=False) == name
+        assert agent.read_text(encoding="ascii") == "tampered"  # a first turn uses the file the settings call wrote
+        assert ag.turn_agent(path, writable=False, web=False, rewrite=True) == name  # a continued turn rewrites it
+        assert ag.turn_agent(path, writable=True, web=False, rewrite=True) is None
+        assert _frontmatter(agent.read_text(encoding="ascii"))["excludeDefaultComponents"] == "true"
     assert not path.parent.exists()
 
 
