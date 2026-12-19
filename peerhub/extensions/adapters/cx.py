@@ -12,6 +12,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
+from peerhub.core.load_limits import probe_timeout_factor
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
@@ -79,35 +80,76 @@ WORKSPACE_UNVERIFIED = "cx_workspace_unverified"
 _FOLDER_ACTION = "use a workspace folder the Codex sandbox can read whose access is approved for this material"
 
 
+_PROBE_SECONDS = 15
+
+
+def _probe_failure(result: ProcessResult) -> str | None:
+    """Why a sandbox cwd probe gave no complete answer, or None when it did."""
+    if result.aborted:
+        return "aborted"
+    if result.timed_out or result.drain_timed_out:
+        return "timeout" if result.tree_exited else "timeout_tree_alive"  # a live tree is never relaunched over
+    if result.returncode != 0:
+        return f"exit_code_{result.returncode}"
+    if not result.tree_exited:
+        return "tree_alive"
+    if (not (result.stdout_eof and result.stderr_eof) or result.stdout_truncated or result.output_truncated
+            or result.output_exceeded):
+        return "incomplete_capture"
+    return None
+
+
 def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
-                 probe: Callable[..., ProcessResult] | None = None) -> str | None:
+                 probe: Callable[..., ProcessResult] | None = None, cause: list[str] | None = None) -> str | None:
     """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None without
     a complete answer. `cmd /u /c cd` needs no interpreter grant and prints the directory as UTF-16LE. `probe` is the
-    runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited."""
+    runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited.
+    The timeout scales with machine load (#1247). The probe only reads, so one timeout is retried once with the load
+    read again; any other failure stays final (fail closed). `cause` receives why no answer was complete."""
     mode = "workspace-write" if writable else "read-only"
     args = ["-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
-    if probe is not None:
-        result = probe(base, args, env=env, cwd=workspace, timeout_s=15, max_bytes=8192)
-    else:
-        proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192)
-        proc.start(suspended=True, contain_tree=True)
-        try:
-            proc.release_launch()
-            result = proc.wait()
-        except BaseException:
-            proc.abort()
-            raise
-    if (result.returncode != 0 or result.timed_out or result.drain_timed_out or not result.tree_exited
-            or result.aborted or not (result.stdout_eof and result.stderr_eof)  # a complete capture only
-            or result.stdout_truncated or result.output_truncated or result.output_exceeded):
+    factor = 1.0
+    reason: str | None = None
+    result: ProcessResult | None = None
+    for attempt in range(2):
+        factor = max(factor, probe_timeout_factor())
+        timeout_s = _PROBE_SECONDS * factor
+        if probe is not None:
+            result = probe(base, args, env=env, cwd=workspace, timeout_s=timeout_s, max_bytes=8192)
+        else:
+            proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=timeout_s, max_bytes=8192)
+            proc.start(suspended=True, contain_tree=True)
+            try:
+                proc.release_launch()
+                result = proc.wait()
+            except BaseException:
+                proc.abort()
+                raise
+        reason = _probe_failure(result)
+        if reason is None:
+            break
+        retryable = reason == "timeout" and not attempt
+        if reason == "timeout":
+            reason = f"timeout_after_{timeout_s:g}s" + ("" if retryable else "_after_retry")
+        if not retryable:
+            break
+    if reason is not None or result is None:
+        if cause is not None:
+            cause.append(reason or "unknown")
         return None
     try:
         text = result.stdout.decode("utf-16-le")
     except UnicodeDecodeError:
+        if cause is not None:
+            cause.append("undecodable_output")
         return None
     # Exactly one CRLF-terminated record, taken verbatim: a path may end in or hold Unicode spaces (U+00A0).
     path = text.removesuffix("\r\n")
-    return path if text.endswith("\r\n") and not {"\r", "\n"} & set(path) and Path(path).is_absolute() else None
+    if text.endswith("\r\n") and not {"\r", "\n"} & set(path) and Path(path).is_absolute():
+        return path
+    if cause is not None:
+        cause.append("unexpected_output")
+    return None
 
 
 class CxSpec(ProviderSpec):
@@ -185,15 +227,19 @@ class CxSpec(ProviderSpec):
             return
         observed: str | None = None
         same = False
+        cause: list[str] = []
         try:
-            observed = _sandbox_cwd(base, workspace, env, writable, probe)
+            observed = _sandbox_cwd(base, workspace, env, writable, probe, cause)
             same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
-            note("workspace_preflight", status="unverified", error=type(e).__name__)
+            cause.append(f"probe_error_{type(e).__name__}")
             observed = None
         if observed is None:
+            why = cause[-1] if cause else "unknown"
+            note("workspace_preflight", status="unverified", cause=why)
             raise PrespawnError(f"{WORKSPACE_UNVERIFIED}: Next: retry the ask; if it repeats, {_FOLDER_ACTION}. "
-                                "cx was not launched: no complete check that the Codex sandbox starts in the workspace.",
+                                "cx was not launched: no complete check that the Codex sandbox starts in the workspace "
+                                f"(cause: {why}).",
                                 reason=WORKSPACE_UNVERIFIED)
         if not same:
             raise PrespawnError(f"{WORKSPACE_UNREACHABLE}: Next: {_FOLDER_ACTION}, or if local Users may read it: "

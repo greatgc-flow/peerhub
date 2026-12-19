@@ -148,3 +148,59 @@ def test_refusal_stops_the_ask_before_cx_starts(monkeypatch: pytest.MonkeyPatch,
                 list(target.deliver("session" if resume else target.create_session(), record, []))
             assert caught.value.reason == reason, (writable, resume)
     assert not marker.exists()
+
+
+def _load(monkeypatch: pytest.MonkeyPatch, factor: float) -> None:
+    monkeypatch.setattr(cx, "probe_timeout_factor", lambda: factor)
+
+
+def test_probe_timeout_scales_with_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1247: a busy host gets a longer probe timeout than the fixed 15 s."""
+    process = _process(monkeypatch, _result(_utf16("C:\\ws\r\n")))
+    for factor, seconds in ((1.0, 15), (2.0, 30)):
+        _load(monkeypatch, factor)
+        assert cx._sandbox_cwd(["codex.cmd"], "C:\\ws", {}, False) == "C:\\ws"
+        assert process.call_args.kwargs["timeout_s"] == seconds
+
+
+def test_probe_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    _load(monkeypatch, 1.0)
+    waits = [_result(b"", timed_out=True, returncode=None), _result(_utf16("C:\\ws\r\n"))]
+    process = Mock(return_value=Mock(wait=Mock(side_effect=waits)))
+    monkeypatch.setattr(cx, "BoundedProcess", process)
+    cause: list[str] = []
+    assert cx._sandbox_cwd(["codex.cmd"], "C:\\ws", {}, False, None, cause) == "C:\\ws" and not cause
+    assert process.call_count == 2
+
+
+def test_probe_timeout_twice_records_cause_and_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    _load(monkeypatch, 2.0)
+    process = _process(monkeypatch, _result(b"", timed_out=True, returncode=None))
+    cause: list[str] = []
+    assert cx._sandbox_cwd(["codex.cmd"], "C:\\ws", {}, False, None, cause) is None
+    assert process.call_count == 2 and cause == ["timeout_after_30s_after_retry"]
+
+
+@pytest.mark.parametrize("result, expected", [
+    (_result(_CWD, returncode=1), "exit_code_1"), (_result(_CWD, stdout_eof=False), "incomplete_capture"),
+    (_result(_CWD, timed_out=True, tree_exited=False), "timeout_tree_alive"), (_result(_CWD, aborted=True), "aborted"), (_result(_CWD, aborted=True, timed_out=True), "aborted"),
+    (_result(b"\x00\xd8"), "undecodable_output"), (_result(_utf16("relative\r\n")), "unexpected_output")])
+def test_other_failures_are_final_and_named(monkeypatch: pytest.MonkeyPatch, result: SimpleNamespace, expected: str) -> None:
+    _load(monkeypatch, 1.0)
+    process = _process(monkeypatch, result)
+    cause: list[str] = []
+    assert cx._sandbox_cwd(["codex.cmd"], "C:\\ws", {}, False, None, cause) is None
+    assert process.call_count == 1 and cause == [expected]  # no retry: only a clean timeout is retried
+
+
+def test_unverified_refusal_names_the_cause(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
+    _load(monkeypatch, 1.0)
+    _process(monkeypatch, _result(b"", timed_out=True, returncode=None))
+    note = Mock()
+    with pytest.raises(PrespawnError) as caught:
+        CX_SPEC.workspace_preflight(base=["codex.cmd"], workspace=str(tmp_path), env={},  # pyright: ignore[reportAttributeAccessIssue]
+                                    writable=False, note=note)
+    assert caught.value.reason == cx.WORKSPACE_UNVERIFIED
+    assert "(cause: timeout_after_15s_after_retry)" in str(caught.value)
+    assert note.call_args.kwargs["cause"] == "timeout_after_15s_after_retry"

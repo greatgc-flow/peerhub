@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -260,6 +261,18 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
 
     except (StorageReadOnlyError, StorageFullError, StorageCorruptError) as e:
         error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", 4, getattr(e, "session", None), exception=e)
+        return 4
+    except sqlite3.OperationalError as e:
+        busy = False
+        if args.subcommand == "ask":  # ask needs the extensions, which may be disabled for other commands
+            from peerhub.extensions.recovery_classification import is_storage_busy
+
+            busy = is_storage_busy(e)
+        if not busy:
+            error_output("delivery_failed", f"ERROR: {e}", 1, getattr(e, "session", None), exception=e)
+            return 1
+        error_output("storage_busy", f"STORAGE BUSY: {e}; retry after the lock clears, but inspect the stream "
+                     "(peerhub diag health) before replaying provider work", 4, getattr(e, "session", None), exception=e)
         return 4
     except SchemaVersionError as e:
         error_output("schema_version_error", f"SCHEMA VERSION ERROR: {e}", 6, exception=e)
