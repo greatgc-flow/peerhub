@@ -87,7 +87,7 @@
         "-v": null,
         "-w": "[name]"
       },
-      "help_sha256": "7b807da605fb0864d707020486a013b1f88aab58262e04a923971e174000a15e"
+      "help_sha256": "e56e2e5cdd485fcf60b58985100c4d40899978409e740e158d7eff6b1e2ccf8f"
     },
     "accept-program": {
       "env_vars": [],
@@ -119,7 +119,7 @@
         "--strict-mcp-config": null,
         "-h": null
       },
-      "help_sha256": "f2e97b81333820b5096d973b42f84aa18c925d917531fa48019339c4a9d51791"
+      "help_sha256": "606feb8eae668714048e305fffce57f194f4afd04081b95bfee953b2501c0fe3"
     },
     "attach": {
       "env_vars": [],
@@ -421,7 +421,7 @@
         "-h": null,
         "-s": "<scope>"
       },
-      "help_sha256": "929b5a5f8207dad65ae769f72f75d75dfdd593f2a5f86760ccdb6cf03f862882"
+      "help_sha256": "3e2c9f530a5fe2304a2332f7fca239924f91e7d91c5e8107f87f50a367a5c426"
     },
     "plugin enable": {
       "env_vars": [],
@@ -758,7 +758,7 @@
         "-h": null,
         "-s": "<scope>"
       },
-      "help_sha256": "929b5a5f8207dad65ae769f72f75d75dfdd593f2a5f86760ccdb6cf03f862882"
+      "help_sha256": "3e2c9f530a5fe2304a2332f7fca239924f91e7d91c5e8107f87f50a367a5c426"
     },
     "plugins enable": {
       "env_vars": [],
@@ -1112,5 +1112,5 @@
       "help_sha256": "e340d3365198d4ac431676ab05a5d7095e2b950c693e60468228a0bc302cde24"
     }
   },
-  "version": "2.1.352"
+  "version": "2.1.353"
 }
