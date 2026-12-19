@@ -369,12 +369,14 @@ class CxSpec(ProviderSpec):
         fresh session.
         """
         def norm(p: str | Path) -> str:
-            text = str(p).removeprefix("\\\\?\\")
+            text = str(p)
+            text = "\\\\" + text[8:] if text.startswith("\\\\?\\UNC\\") else text.removeprefix("\\\\?\\")
             return os.path.normcase(os.path.normpath(text))
 
         markers = user.get("project_root_markers", [".git"])
         if not isinstance(markers, list) or not all(isinstance(m, str) for m in cast(list[object], markers)):
-            markers = [".git"]
+            note("project_roots_skipped", reason="invalid_project_root_markers")
+            return None
         try:
             start = workspace.resolve()
         except OSError:
@@ -390,12 +392,17 @@ class CxSpec(ProviderSpec):
         if not layers:
             return None
         projects: object = user.get("projects", {})
-        trusted: set[str] = set()
+        levels: dict[str, str | None] = {}  # conflicting spellings of one path fail closed
         if isinstance(projects, dict):
             for k, v in cast(dict[str, Any], projects).items():
-                if isinstance(v, dict) and cast(dict[str, Any], v).get("trust_level") == "trusted":
-                    trusted.add(norm(k))
-        if not trusted & {norm(start), norm(root or start)}:
+                level = cast(dict[str, Any], v).get("trust_level") if isinstance(v, dict) else None
+                key = norm(k)
+                levels[key] = level if isinstance(level, str) and levels.get(key, level) == level else "untrusted"
+        # Codex checks the working directory before the project root, and an explicit level there wins
+        level = levels.get(norm(start))
+        if level is None and root is not None:
+            level = levels.get(norm(root))
+        if level != "trusted":
             note("project_roots_skipped", reason="untrusted")
             return None
         for d in reversed(layers):  # closest first

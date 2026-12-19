@@ -149,3 +149,36 @@ def test_no_project_config_is_silent(tmp_path: Path) -> None:
     notes: list[str] = []
     assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e)) == ("/user", "/ask")
     assert not notes
+
+
+def test_explicitly_untrusted_workspace_inside_a_trusted_root_is_ignored(tmp_path: Path) -> None:
+    root, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/proj']\n", "trusted", nested=True)
+    config = Path(home) / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8") + f"[projects.{json.dumps(str(work))}]\ntrust_level = 'untrusted'\n",
+                      encoding="utf-8")
+    notes: list[str] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
+    assert out == ("/user", "/ask") and notes == ["project_roots_skipped"]
+
+
+def test_nearest_layer_wins_falls_through_and_empty_clears(tmp_path: Path) -> None:
+    root, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/root']\n", "trusted", nested=True)
+    (work / ".codex").mkdir()
+    layer = work / ".codex" / "config.toml"
+    cx = SPECS["cx"]
+    run = lambda: cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda *a, **k: None)  # noqa: E731
+    layer.write_text("[sandbox_workspace_write]\nwritable_roots = ['/near']\n", encoding="utf-8")
+    assert run() == ("/near", "/ask")
+    layer.write_text("model = 'x'\n", encoding="utf-8")
+    assert run() == ("/root", "/ask")
+    layer.write_text("[sandbox_workspace_write]\nwritable_roots = []\n", encoding="utf-8")
+    assert run() == ("/ask",)
+
+
+def test_invalid_project_root_markers_skip_the_project_layer(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/proj']\n", "trusted")
+    config = Path(home) / "config.toml"
+    config.write_text("project_root_markers = 'x'\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    notes: list[str] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
+    assert out == ("/user", "/ask") and notes == ["project_roots_skipped"]
