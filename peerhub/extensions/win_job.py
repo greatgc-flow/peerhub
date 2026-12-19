@@ -285,6 +285,200 @@ def _job_has_provider_members(handle: int) -> bool:
     return False
 
 
+LOW_INTEGRITY_SID = "S-1-16-4096"
+_TOKEN_QUERY, _TOKEN_DUPLICATE, _TOKEN_ASSIGN_PRIMARY, _TOKEN_ADJUST_DEFAULT = 0x0008, 0x0002, 0x0001, 0x0080
+_TOKEN_INTEGRITY_LEVEL = 25
+_SE_GROUP_INTEGRITY = 0x20
+_EXTENDED_STARTUPINFO_PRESENT, _CREATE_UNICODE_ENVIRONMENT, _CREATE_NO_WINDOW = 0x00080000, 0x00000400, 0x08000000
+_STARTF_USESTDHANDLES = 0x00000100
+_PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
+
+
+class _SidAndAttributes(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+
+class _StartupInfo(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
+                ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD),
+                ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p),
+                ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
+
+
+class _StartupInfoEx(ctypes.Structure):
+    _fields_ = [("StartupInfo", _StartupInfo), ("lpAttributeList", ctypes.c_void_p)]
+
+
+class _ProcessInformation(ctypes.Structure):
+    _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+                ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
+
+
+def token_integrity_sid(token: int) -> str:
+    """The mandatory integrity SID (`S-1-16-...`) of an open token handle with TOKEN_QUERY access."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    info = advapi.GetTokenInformation
+    info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    info.restype = wintypes.BOOL
+    to_text = advapi.ConvertSidToStringSidW
+    to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    to_text.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    size = wintypes.DWORD()
+    info(token, _TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(size))
+    buffer = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(_SidAndAttributes)))
+    if not info(token, _TOKEN_INTEGRITY_LEVEL, buffer, len(buffer), ctypes.byref(size)):
+        raise _last_error("GetTokenInformation")
+    text = ctypes.c_wchar_p()
+    if not to_text(_SidAndAttributes.from_buffer(buffer).Sid, ctypes.byref(text)):
+        raise _last_error("ConvertSidToStringSidW")
+    try:
+        return text.value or ""
+    finally:
+        kernel.LocalFree(text)
+
+
+def process_integrity_sid(process_handle: int) -> str:
+    """The integrity SID of a process handle opened with PROCESS_QUERY_LIMITED_INFORMATION."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_token = advapi.OpenProcessToken
+    open_token.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    open_token.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    token = wintypes.HANDLE()
+    if not open_token(process_handle, _TOKEN_QUERY, ctypes.byref(token)):
+        raise _last_error("OpenProcessToken")
+    try:
+        return token_integrity_sid(token.value or 0)
+    finally:
+        kernel.CloseHandle(token)
+
+
+class LowIntegrityChild:
+    """#1213: a suspended child created by CreateProcessAsUserW from a duplicate of this process's token lowered to Low
+    mandatory integrity. It inherits only the three standard handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST) and the
+    caller's Job membership; the caller resumes it only after `integrity` confirmed the child's own token."""
+
+    def __init__(self, argv: list[str]) -> None:
+        if not argv or not os.path.isabs(argv[0]):
+            raise OSError(0, "a Low-integrity launch needs an absolute program path")
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel = kernel
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel.GetStdHandle.restype = wintypes.HANDLE
+        kernel.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                                             ctypes.POINTER(ctypes.c_size_t)]
+        kernel.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+        kernel.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p,
+                                                     ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+        kernel.UpdateProcThreadAttribute.restype = wintypes.BOOL
+        kernel.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+        kernel.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel.ResumeThread.restype = wintypes.DWORD
+        kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi.DuplicateTokenEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                            ctypes.POINTER(wintypes.HANDLE)]
+        advapi.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+        advapi.GetLengthSid.restype = wintypes.DWORD
+        advapi.CreateProcessAsUserW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p,
+                                                ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p,
+                                                wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+        self.process = self._thread = 0
+        source = wintypes.HANDLE()
+        access = _TOKEN_DUPLICATE | _TOKEN_QUERY | _TOKEN_ASSIGN_PRIMARY | _TOKEN_ADJUST_DEFAULT
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), access, ctypes.byref(source)):
+            raise _last_error("OpenProcessToken")
+        token = wintypes.HANDLE()
+        try:
+            if not advapi.DuplicateTokenEx(source, access, None, 2, 1, ctypes.byref(token)):  # impersonation, primary
+                raise _last_error("DuplicateTokenEx")
+        finally:
+            kernel.CloseHandle(source)
+        attributes = None
+        try:
+            sid = ctypes.c_void_p()
+            if not advapi.ConvertStringSidToSidW(LOW_INTEGRITY_SID, ctypes.byref(sid)):
+                raise _last_error("ConvertStringSidToSidW")
+            try:
+                label = _SidAndAttributes(sid.value, _SE_GROUP_INTEGRITY)
+                if not advapi.SetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, ctypes.byref(label),
+                                                  ctypes.sizeof(label) + advapi.GetLengthSid(sid)):
+                    raise _last_error("SetTokenInformation")
+            finally:
+                kernel.LocalFree(sid)
+            # STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE: the gate's pipes from PeerHub.
+            std_in, std_out, std_err = (kernel.GetStdHandle(std & 0xFFFFFFFF) or 0 for std in (-10, -11, -12))
+            handles = list(dict.fromkeys(h for h in (std_in, std_out, std_err) if h and h != ctypes.c_void_p(-1).value))
+            for value in handles:
+                os.set_handle_inheritable(value, True)
+            size = ctypes.c_size_t()
+            kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+            attributes = ctypes.create_string_buffer(size.value)
+            if not kernel.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)):
+                raise _last_error("InitializeProcThreadAttributeList")
+            handle_array = (wintypes.HANDLE * max(1, len(handles)))(*handles)
+            if handles and not kernel.UpdateProcThreadAttribute(attributes, 0, _PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_array,
+                                                                ctypes.sizeof(wintypes.HANDLE) * len(handles), None, None):
+                raise _last_error("UpdateProcThreadAttribute")
+            startup = _StartupInfoEx()
+            startup.StartupInfo.cb = ctypes.sizeof(_StartupInfoEx)
+            startup.StartupInfo.dwFlags = _STARTF_USESTDHANDLES
+            startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError = std_in, std_out, std_err
+            startup.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)
+            entries = sorted(((name, value) for name, value in os.environ.items() if name and "=" not in name),
+                             key=lambda item: item[0].upper())
+            environment = ctypes.create_unicode_buffer("".join(f"{name}={value}\0" for name, value in entries) + "\0")
+            command = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
+            info = _ProcessInformation()
+            flags = CREATE_SUSPENDED | _CREATE_NO_WINDOW | _CREATE_UNICODE_ENVIRONMENT | _EXTENDED_STARTUPINFO_PRESENT
+            if not advapi.CreateProcessAsUserW(token, argv[0], command, None, None, bool(handles), flags, environment,
+                                               os.getcwd(), ctypes.byref(startup), ctypes.byref(info)):
+                raise _last_error("CreateProcessAsUserW")
+            self.process, self._thread = info.hProcess or 0, info.hThread or 0
+        finally:
+            if attributes is not None:
+                kernel.DeleteProcThreadAttributeList(attributes)
+            kernel.CloseHandle(token)
+
+    def integrity(self) -> str:
+        """The integrity SID read from the child's own token (not from the request)."""
+        return process_integrity_sid(self.process)
+
+    def resume(self) -> None:
+        if self._kernel.ResumeThread(self._thread) == 0xFFFFFFFF:
+            raise _last_error("ResumeThread")
+
+    def kill(self) -> None:
+        self._kernel.TerminateProcess(self.process, _JOB_TERMINATION_EXIT_CODE)
+
+    def wait(self) -> int:
+        self._kernel.WaitForSingleObject(self.process, 0xFFFFFFFF)
+        code = wintypes.DWORD()
+        if not self._kernel.GetExitCodeProcess(self.process, ctypes.byref(code)):
+            raise _last_error("GetExitCodeProcess")
+        return code.value
+
+    def close(self) -> None:
+        for handle in (self._thread, self.process):
+            if handle:
+                self._kernel.CloseHandle(handle)
+        self.process = self._thread = 0
+
+
 def _run_launch_gate() -> None:
     import msvcrt
 
@@ -294,6 +488,9 @@ def _run_launch_gate() -> None:
     approval = os.read(gate, 32)
     if not approval:
         raise SystemExit(125)
+    if approval.startswith(b"l"):  # #1213: suspended at Low integrity
+        _run_low_integrity(gate, status, int(approval[1:]))
+        return
     suspended = approval.startswith(b"s")
     job_handle = int(approval.removeprefix(b"s"))
     try:
@@ -317,6 +514,41 @@ def _run_launch_gate() -> None:
         os.close(gate)
         os.close(status)
     code = child.wait()
+    while _job_has_provider_members(job_handle):
+        time.sleep(0.05)
+    raise SystemExit(code)
+
+
+def _run_low_integrity(gate: int, status: int, job_handle: int) -> None:
+    """Create the child suspended at Low integrity, report `ready low` only after its own token says Low, and resume it
+    on the second approval. Any other answer or failure kills the child before it ran."""
+    child: LowIntegrityChild | None = None
+    try:
+        try:
+            child = LowIntegrityChild(sys.argv[3:])
+            observed = child.integrity()
+            if observed != LOW_INTEGRITY_SID:
+                raise OSError(0, f"the child token reports integrity {observed}, not Low")
+            os.write(status, b"ready low")
+            if os.read(gate, 1) != b"1":
+                raise SystemExit(125)
+            child.resume()
+        except BaseException:
+            if child is not None:
+                child.kill()
+                child.wait()
+                child.close()
+            raise
+    except OSError as exc:
+        os.write(status, str(exc.strerror or exc).encode("utf-8", "replace")[:1024])
+        raise SystemExit(126) from None
+    finally:
+        os.close(gate)
+        os.close(status)
+    try:
+        code = child.wait()
+    finally:
+        child.close()
     while _job_has_provider_members(job_handle):
         time.sleep(0.05)
     raise SystemExit(code)
