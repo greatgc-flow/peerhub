@@ -25,7 +25,7 @@ from peerhub.extensions.adapters.profiles import (
 )
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
-from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
+from peerhub.extensions.quota_probes import real_command, resolve_sys_dir, run_text_probe
 from peerhub.extensions.runtime_contract import has_complete_reply, reply_verification
 from peerhub._reply_completeness import linked_reply_proof_sql
 from peerhub.extensions.schema_guard import refuse_future_schema
@@ -404,9 +404,10 @@ def _installed_catalog(provider: str, workspace: Path) -> tuple[dict[str, frozen
         command = real_command(provider, resolve_sys_dir())
         if command is None:
             return {}, "CLI not found"
-        result = subprocess.run([*command, *spec.launch_prefix(workspace), *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8",
-                                errors="replace", check=False, env=launch_environment(spec, os.environ))
+        # #1201: a Windows job ends the catalog's tree too, so agy's background updater dies with `agy models`.
+        result = run_text_probe([*command, *spec.launch_prefix(workspace), *spec.catalog_args], cwd=workspace,
+                                stdin=subprocess.DEVNULL, timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8",
+                                errors="replace", env=launch_environment(spec, os.environ), cancellation=None)
         stdout, stderr = strip_terminal_controls(result.stdout or ""), strip_terminal_controls(result.stderr or "")
         models = spec.parse_model_catalog(stdout, stderr)
         if result.returncode:

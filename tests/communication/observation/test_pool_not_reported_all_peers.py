@@ -135,7 +135,7 @@ def run_ag(monkeypatch, tmp_path, stdout, **kw):
     monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command",
                         lambda peer, _sys_dir=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: completed)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda argv, **kwargs: completed)
     return poll_agy_usage(DummyIdSource(), "ag", "standard", clock=lambda: 1_790_000_000, sys_dir=tmp_path / "_sys", **kw)
 
 

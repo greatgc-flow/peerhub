@@ -244,7 +244,7 @@ def test_poll_claude_usage_timeout_fail_closed(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -330,7 +330,7 @@ def test_poll_claude_usage_unparseable_output_fail_closed(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -360,7 +360,7 @@ def test_poll_claude_usage_success_parsing(monkeypatch, used, step, remaining):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -414,7 +414,7 @@ def test_poll_claude_usage_2_1_346_measures_weekly_and_marks_missing_session_abs
             return (CLAUDE_2_1_346_USAGE, "")
 
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: FakeProc())
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -461,7 +461,7 @@ def test_poll_codex_usage_timeout_fail_closed(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -503,7 +503,7 @@ def test_poll_codex_usage_malformed_response(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -566,7 +566,7 @@ def test_poll_codex_usage_success_parsing(monkeypatch, used, remaining):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -615,7 +615,7 @@ def _poll_cx(monkeypatch, rate_limits):
             return None
 
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *a, **k: None)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common._real_binary", lambda _peer, _sys_dir=None: "dummy.exe")
     return [r for r in poll_codex_usage(DummyIdSource(), "inst-1", "prof-1", deadline_sec=1.0) if hasattr(r, "evidence")]
 
@@ -714,7 +714,7 @@ def test_poll_codex_usage_fallback_rate_limits_by_limit_id(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common._real_binary",
         lambda _peer, _sys_dir=None: "dummy.exe",
@@ -808,7 +808,7 @@ def test_poll_agy_usage_prefers_live_slash_command(monkeypatch, tmp_path):
         "peerhub.extensions.quota_probes.common.real_command",
         lambda peer, _sys_dir=None: ["agy.exe"] if peer == "ag" else None,
     )
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", fake_run)
     ids = DummyIdSource()
     observed_at = 1_790_000_000
 
@@ -946,7 +946,7 @@ def test_poll_claude_usage_config_dir_override(monkeypatch, tmp_path):
         return FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common.real_command",
         lambda _peer, _sys_dir=None: ["dummy.exe"],
@@ -987,7 +987,7 @@ def test_poll_claude_usage_standalone_does_not_inject_portable_config(
     monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "peerhub.extensions.quota_probes.common.real_command",
         lambda _peer, _sys_dir=None: ["claude.cmd"],
@@ -1359,9 +1359,7 @@ def test_agy_argon_weekly_bucket_maps_to_a_7d_without_unknown_pools(monkeypatch,
     sys_dir = tmp_path / "_sys"
     sys_dir.mkdir(parents=True)
     monkeypatch.setattr(common, "real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe",
         lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=json.dumps(payload), stderr=""),
     )
 
@@ -1418,9 +1416,7 @@ def test_poll_agy_usage_with_fixture_measures_all_five_pools_without_drift(monke
     sys_dir = tmp_path / "_sys"
     sys_dir.mkdir(parents=True)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe",
         lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=text, stderr=""),
     )
 
@@ -1456,9 +1452,7 @@ def test_poll_agy_usage_preserves_unregistered_bucket_as_drift_without_mapping_p
     sys_dir = tmp_path / "_sys"
     sys_dir.mkdir(parents=True)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe",
         lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=json.dumps(payload), stderr=""),
     )
 
@@ -1498,9 +1492,7 @@ def test_poll_agy_usage_emits_conflict_observation_on_envelope_group_conflict(mo
     sys_dir = tmp_path / "_sys"
     sys_dir.mkdir(parents=True)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe",
         lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=json.dumps(payload), stderr=""),
     )
 
@@ -1544,9 +1536,7 @@ def test_poll_agy_usage_emits_conflict_observation_on_envelope_window_conflict(m
     sys_dir = tmp_path / "_sys"
     sys_dir.mkdir(parents=True)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe",
         lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=json.dumps(payload), stderr=""),
     )
 

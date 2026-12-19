@@ -40,7 +40,7 @@ def disabled(**extra):
 def poll(monkeypatch, root, text, **options):
     monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=text, stderr=""))
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=text, stderr=""))
     return poll_agy_usage(DummyIdSource(), "ag", "standard", clock=lambda: OBSERVED, sys_dir=root / "_sys", **options)
 
 
@@ -134,7 +134,7 @@ def test_refresh_persists_disabled_then_reenabled_measures_again(monkeypatch, tm
     monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
 
     def refresh(text):
-        monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=text, stderr=""))
+        monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", lambda *a, **k: subprocess.CompletedProcess(args=["agy.exe"], returncode=0, stdout=text, stderr=""))
         return refresh_quota(h.db_path, ["ag"], sys_dir=tmp_path / "_sys", version_checker=lambda k: None)
 
     refresh(usage())

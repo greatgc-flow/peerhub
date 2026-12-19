@@ -148,14 +148,14 @@ def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatc
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: ["agy"] if provider == "ag" else None)
-    real_run = subprocess.run
+    real_run = profile_stats.run_text_probe
 
     def run(argv, **kwargs):
         if argv == ["agy", "models"]:
             return subprocess.CompletedProcess(argv, 0, stdout)
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "run_text_probe", run)
     monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
@@ -186,7 +186,7 @@ def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provide
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
+    monkeypatch.setattr(profile_stats, "run_text_probe", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
     assert profile_stats.installed_models(provider, Path(".")) == expected
 
 
@@ -202,7 +202,7 @@ def test_agy_models_catalog_reads_the_shape_agy_prints(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
+    monkeypatch.setattr(profile_stats, "run_text_probe", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
     assert profile_stats.installed_models("ag", Path(".")) == {"gemini-4-neon-low", "gemini-4-hydrogen-high", "claude-sonnet-5-5-high"}
 
 
@@ -212,7 +212,7 @@ def test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run",
+    monkeypatch.setattr(profile_stats, "run_text_probe",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", AGY_MODELS_OUTPUT))
     assert "gemini-4-neon-low" in profile_stats.installed_models("ag", Path(".")) and not profile_stats.catalog_failures
 
@@ -223,7 +223,7 @@ def test_cx_catalog_failure_before_agy_check(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run",
+    monkeypatch.setattr(profile_stats, "run_text_probe",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, '{"models": []}', ""))
     assert profile_stats.installed_models("cx", Path(".")) is None
     assert profile_stats.catalog_failures == {"cx": "no model rows"}
@@ -241,7 +241,7 @@ def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys,
 
     from peerhub.extensions import profile_stats
 
-    real_run = subprocess.run
+    real_run = profile_stats.run_text_probe
 
     def run(argv, **kwargs):
         if argv[0] != "fake":
@@ -254,7 +254,7 @@ def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys,
         return subprocess.CompletedProcess(argv, 3 if outcome.startswith("exit") else 0, text, "")
 
     monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: None if provider == "ag" and outcome == "missing" else ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "run_text_probe", run)
     monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0

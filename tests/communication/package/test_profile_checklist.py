@@ -229,7 +229,7 @@ def test_profile_check_exits_one_for_confirmed_catalog_effort_and_version_findin
             return subprocess.CompletedProcess(argv, 0, json.dumps(catalog) + "\ntrailing text", "")
         return subprocess.CompletedProcess(argv, 0, "", "gemini-model-xhigh\tVisible\n")
 
-    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "run_text_probe", run)
     args = ["--db", str(ROOT / "docs/missing.db"), "profile", "check", "--workspace", str(ROOT / "docs")]
     assert main([*args, "--json"]) == 1
     captured = capsys.readouterr()
