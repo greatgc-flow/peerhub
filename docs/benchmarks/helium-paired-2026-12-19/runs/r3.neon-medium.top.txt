@@ -1,0 +1,522 @@
+```python
+_SPECIAL = frozenset(r"\.|*+?()[]{}^$")
+_ESCAPED_LIT = frozenset(r"\.|*+?()[]{}^$-")
+_SHORTHANDS = frozenset("dwsDWS")
+
+_OP_CHAR = 0
+_OP_DOT = 1
+_OP_CLASS = 2
+_OP_BOL = 3
+_OP_EOL = 4
+_OP_BACKREF = 5
+_OP_JMP = 6
+_OP_SPLIT = 7
+_OP_CAP_START = 8
+_OP_CAP_END = 9
+_OP_LOOP_INIT = 10
+_OP_LOOP_HEAD = 11
+_OP_LOOP_END = 12
+_OP_MATCH = 13
+
+
+class _ParseError(Exception):
+    pass
+
+
+def _match_shorthand(code, ch):
+    if code == "d":
+        return "0" <= ch <= "9"
+    if code == "w":
+        return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_"
+    if code == "s":
+        return ch == " " or ch == "\t" or ch == "\n"
+    if code == "D":
+        return not ("0" <= ch <= "9")
+    if code == "W":
+        return not (("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_")
+    return not (ch == " " or ch == "\t" or ch == "\n")
+
+
+def _make_class_matcher(negated, chars, ranges, shorthands):
+    chars_set = frozenset(chars)
+    ranges_tup = tuple(ranges)
+    shorthands_tup = tuple(shorthands)
+
+    def _raw(ch):
+        matched = ch in chars_set
+        if not matched and ranges_tup:
+            for lo, hi in ranges_tup:
+                if lo <= ch <= hi:
+                    matched = True
+                    break
+        if not matched and shorthands_tup:
+            for sh in shorthands_tup:
+                if _match_shorthand(sh, ch):
+                    matched = True
+                    break
+        return (not matched) if negated else matched
+
+    ascii_tbl = tuple(_raw(chr(i)) for i in range(128))
+
+    def _match(ch, _tbl=ascii_tbl, _r=_raw):
+        o = ord(ch)
+        if o < 128:
+            return _tbl[o]
+        return _r(ch)
+
+    return _match
+
+
+_SHORTHAND_MATCHERS = {
+    code: _make_class_matcher(False, (), (), (code,)) for code in _SHORTHANDS
+}
+
+
+class _Parser:
+    def __init__(self, pattern):
+        self.p = pattern
+        self.n = len(pattern)
+        self.i = 0
+        self.num_groups = 0
+        self.backrefs = set()
+
+    def parse(self):
+        node = self.parse_alt()
+        if self.i != self.n:
+            raise _ParseError()
+        for gid in self.backrefs:
+            if gid > self.num_groups:
+                raise _ParseError()
+        return node, self.num_groups, tuple(sorted(self.backrefs))
+
+    def parse_alt(self):
+        branches = [self.parse_seq()]
+        while self.i < self.n and self.p[self.i] == "|":
+            self.i += 1
+            branches.append(self.parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return ("alt", branches)
+
+    def parse_seq(self):
+        items = []
+        while self.i < self.n and self.p[self.i] not in ("|", ")"):
+            items.append(self.parse_item())
+        if len(items) == 1:
+            return items[0]
+        return ("seq", items)
+
+    def parse_item(self):
+        ch = self.p[self.i]
+        if ch == "^":
+            self.i += 1
+            return ("bol",)
+        if ch == "$":
+            self.i += 1
+            return ("eol",)
+        g_start = self.num_groups + 1
+        atom = self.parse_atom()
+        g_end = self.num_groups + 1
+        if self.i < self.n and self.p[self.i] in ("*", "+", "?", "{"):
+            min_c, max_c, lazy = self.parse_quant()
+            reset = (g_start, g_end) if g_start < g_end else None
+            return ("quant", atom, min_c, max_c, lazy, reset)
+        return atom
+
+    def parse_atom(self):
+        ch = self.p[self.i]
+        if ch == ".":
+            self.i += 1
+            return ("dot",)
+        if ch == "[":
+            return self.parse_class()
+        if ch == "\\":
+            return self.parse_escape()
+        if ch == "(":
+            self.i += 1
+            if self.i + 1 < self.n and self.p[self.i] == "?" and self.p[self.i + 1] == ":":
+                self.i += 2
+                body = self.parse_alt()
+                if self.i >= self.n or self.p[self.i] != ")":
+                    raise _ParseError()
+                self.i += 1
+                return body
+            self.num_groups += 1
+            gid = self.num_groups
+            body = self.parse_alt()
+            if self.i >= self.n or self.p[self.i] != ")":
+                raise _ParseError()
+            self.i += 1
+            return ("group", gid, body)
+        if ch in _SPECIAL:
+            raise _ParseError()
+        self.i += 1
+        return ("char", ch)
+
+    def parse_quant(self):
+        ch = self.p[self.i]
+        self.i += 1
+        if ch == "*":
+            min_c, max_c = 0, None
+        elif ch == "+":
+            min_c, max_c = 1, None
+        elif ch == "?":
+            min_c, max_c = 0, 1
+        else:
+            m = self.parse_number()
+            if self.i < self.n and self.p[self.i] == "}":
+                self.i += 1
+                min_c, max_c = m, m
+            elif self.i < self.n and self.p[self.i] == ",":
+                self.i += 1
+                if self.i < self.n and self.p[self.i] == "}":
+                    self.i += 1
+                    min_c, max_c = m, None
+                else:
+                    n = self.parse_number()
+                    if self.i >= self.n or self.p[self.i] != "}":
+                        raise _ParseError()
+                    self.i += 1
+                    if m > n:
+                        raise _ParseError()
+                    min_c, max_c = m, n
+            else:
+                raise _ParseError()
+        lazy = False
+        if self.i < self.n and self.p[self.i] == "?":
+            lazy = True
+            self.i += 1
+        return min_c, max_c, lazy
+
+    def parse_number(self):
+        start = self.i
+        while self.i < self.n and "0" <= self.p[self.i] <= "9":
+            self.i += 1
+        if self.i == start:
+            raise _ParseError()
+        val = int(self.p[start : self.i])
+        if val > 1000:
+            raise _ParseError()
+        return val
+
+    def parse_escape(self):
+        self.i += 1
+        if self.i >= self.n:
+            raise _ParseError()
+        ch = self.p[self.i]
+        self.i += 1
+        if ch in _ESCAPED_LIT:
+            return ("char", ch)
+        if ch == "n":
+            return ("char", "\n")
+        if ch == "t":
+            return ("char", "\t")
+        if ch in _SHORTHANDS:
+            return ("class", _SHORTHAND_MATCHERS[ch])
+        if "1" <= ch <= "9":
+            gid = ord(ch) - 48
+            self.backrefs.add(gid)
+            return ("backref", gid)
+        raise _ParseError()
+
+    def parse_class(self):
+        self.i += 1
+        if self.i >= self.n:
+            raise _ParseError()
+        negated = False
+        if self.p[self.i] == "^":
+            negated = True
+            self.i += 1
+        chars = set()
+        ranges = []
+        shorthands = set()
+        while self.i < self.n and self.p[self.i] != "]":
+            x = self.parse_class_item()
+            if (
+                self.i < self.n
+                and self.p[self.i] == "-"
+                and self.i + 1 < self.n
+                and self.p[self.i + 1] != "]"
+            ):
+                self.i += 1
+                y = self.parse_class_item()
+                if x[0] != "char" or y[0] != "char" or x[1] > y[1]:
+                    raise _ParseError()
+                ranges.append((x[1], y[1]))
+            else:
+                if x[0] == "char":
+                    chars.add(x[1])
+                else:
+                    shorthands.add(x[1])
+        if self.i >= self.n or self.p[self.i] != "]":
+            raise _ParseError()
+        self.i += 1
+        return ("class", _make_class_matcher(negated, chars, ranges, shorthands))
+
+    def parse_class_item(self):
+        if self.i >= self.n:
+            raise _ParseError()
+        ch = self.p[self.i]
+        self.i += 1
+        if ch == "\\":
+            if self.i >= self.n:
+                raise _ParseError()
+            esc = self.p[self.i]
+            self.i += 1
+            if esc in _ESCAPED_LIT:
+                return ("char", esc)
+            if esc == "n":
+                return ("char", "\n")
+            if esc == "t":
+                return ("char", "\t")
+            if esc in _SHORTHANDS:
+                return ("shorthand", esc)
+            raise _ParseError()
+        return ("char", ch)
+
+
+def _compile(ast):
+    prog = []
+    next_qid = [0]
+
+    def emit(node):
+        kind = node[0]
+        if kind == "char":
+            prog.append((_OP_CHAR, node[1]))
+        elif kind == "dot":
+            prog.append((_OP_DOT,))
+        elif kind == "class":
+            prog.append((_OP_CLASS, node[1]))
+        elif kind == "bol":
+            prog.append((_OP_BOL,))
+        elif kind == "eol":
+            prog.append((_OP_EOL,))
+        elif kind == "backref":
+            prog.append((_OP_BACKREF, node[1]))
+        elif kind == "seq":
+            for item in node[1]:
+                emit(item)
+        elif kind == "group":
+            gid = node[1]
+            prog.append((_OP_CAP_START, gid))
+            emit(node[2])
+            prog.append((_OP_CAP_END, gid))
+        elif kind == "alt":
+            branches = node[1]
+            jmp_pcs = []
+            for idx in range(len(branches) - 1):
+                split_pc = len(prog)
+                prog.append(None)
+                body_pc = len(prog)
+                emit(branches[idx])
+                jmp_pcs.append(len(prog))
+                prog.append(None)
+                next_pc = len(prog)
+                prog[split_pc] = (_OP_SPLIT, body_pc, next_pc)
+            emit(branches[-1])
+            end_pc = len(prog)
+            for jpc in jmp_pcs:
+                prog[jpc] = (_OP_JMP, end_pc)
+        elif kind == "quant":
+            _, atom, min_c, max_c, lazy, reset = node
+            if max_c == 0:
+                return
+            qid = next_qid[0]
+            next_qid[0] = qid + 1
+            prog.append((_OP_LOOP_INIT, qid))
+            head_pc = len(prog)
+            prog.append(None)
+            body_pc = len(prog)
+            emit(atom)
+            prog.append((_OP_LOOP_END, qid, min_c, max_c, head_pc))
+            exit_pc = len(prog)
+            none_pad = (None,) * (reset[1] - reset[0]) if reset is not None else None
+            prog[head_pc] = (
+                _OP_LOOP_HEAD,
+                qid,
+                min_c,
+                max_c,
+                lazy,
+                reset,
+                none_pad,
+                body_pc,
+                exit_pc,
+            )
+
+    emit(ast)
+    prog.append((_OP_MATCH,))
+    return tuple(prog)
+
+
+def search(pattern: str, text: str):
+    try:
+        if not isinstance(pattern, str) or not isinstance(text, str):
+            return "ERROR"
+        try:
+            ast, num_groups, ref_groups = _Parser(pattern).parse()
+        except _ParseError:
+            return "ERROR"
+
+        prog = _compile(ast)
+        n = len(text)
+        init_caps = (None,) * (num_groups + 1)
+        init_cap_starts = (-1,) * (num_groups + 1)
+        has_backrefs = bool(ref_groups)
+        failed = set()
+
+        for start_pos in range(n + 1):
+            pc = 0
+            pos = start_pos
+            caps = init_caps
+            cap_starts = init_cap_starts
+            loop_stack = ()
+            stack = []
+
+            while True:
+                inst = prog[pc]
+                op = inst[0]
+
+                if op == _OP_CHAR:
+                    if pos < n and text[pos] == inst[1]:
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_DOT:
+                    if pos < n and text[pos] != "\n":
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_CLASS:
+                    if pos < n and inst[1](text[pos]):
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_BOL:
+                    if pos == 0:
+                        pc += 1
+                        continue
+                elif op == _OP_EOL:
+                    if pos == n:
+                        pc += 1
+                        continue
+                elif op == _OP_BACKREF:
+                    span = caps[inst[1]]
+                    if span is None:
+                        pc += 1
+                        continue
+                    s, e = span
+                    length = e - s
+                    if pos + length <= n and text[pos : pos + length] == text[s:e]:
+                        pos += length
+                        pc += 1
+                        continue
+                elif op == _OP_JMP:
+                    pc = inst[1]
+                    continue
+                elif op == _OP_CAP_START:
+                    gid = inst[1]
+                    cap_starts = cap_starts[:gid] + (pos,) + cap_starts[gid + 1 :]
+                    pc += 1
+                    continue
+                elif op == _OP_CAP_END:
+                    gid = inst[1]
+                    s = cap_starts[gid]
+                    cap_starts = cap_starts[:gid] + (-1,) + cap_starts[gid + 1 :]
+                    caps = caps[:gid] + ((s, pos),) + caps[gid + 1 :]
+                    pc += 1
+                    continue
+                elif op == _OP_SPLIT:
+                    if not loop_stack:
+                        lkey = ()
+                    elif len(loop_stack) == 1:
+                        lq, lc, ls = loop_stack[0]
+                        lkey = (lq, lc, ls == pos)
+                    else:
+                        lkey = tuple((lq, lc, ls == pos) for lq, lc, ls in loop_stack)
+                    if has_backrefs:
+                        bkey = tuple(
+                            ("" if caps[g] is None else text[caps[g][0] : caps[g][1]], cap_starts[g])
+                            for g in ref_groups
+                        )
+                        mkey = (pc, pos, lkey, bkey)
+                    else:
+                        mkey = (pc, pos, lkey)
+                    if mkey not in failed:
+                        failed.add(mkey)
+                        stack.append((inst[2], pos, caps, cap_starts, loop_stack))
+                        pc = inst[1]
+                        continue
+                elif op == _OP_LOOP_INIT:
+                    loop_stack = loop_stack + ((inst[1], 0, -1),)
+                    pc += 1
+                    continue
+                elif op == _OP_LOOP_HEAD:
+                    if not loop_stack:
+                        lkey = ()
+                    elif len(loop_stack) == 1:
+                        lq, lc, ls = loop_stack[0]
+                        lkey = (lq, lc, ls == pos)
+                    else:
+                        lkey = tuple((lq, lc, ls == pos) for lq, lc, ls in loop_stack)
+                    if has_backrefs:
+                        bkey = tuple(
+                            ("" if caps[g] is None else text[caps[g][0] : caps[g][1]], cap_starts[g])
+                            for g in ref_groups
+                        )
+                        mkey = (pc, pos, lkey, bkey)
+                    else:
+                        mkey = (pc, pos, lkey)
+                    if mkey not in failed:
+                        failed.add(mkey)
+                        _, qid, min_c, max_c, lazy, reset, none_pad, body_pc, exit_pc = inst
+                        _, count, _ = loop_stack[-1]
+                        can_enter = max_c is None or count < max_c
+                        can_exit = count >= min_c
+                        if can_enter and can_exit:
+                            enter_stack = loop_stack[:-1] + ((qid, count, pos),)
+                            if reset is not None:
+                                gs, ge = reset
+                                enter_caps = caps[:gs] + none_pad + caps[ge:]
+                            else:
+                                enter_caps = caps
+                            exit_stack = loop_stack[:-1]
+                            if lazy:
+                                stack.append((body_pc, pos, enter_caps, cap_starts, enter_stack))
+                                loop_stack = exit_stack
+                                pc = exit_pc
+                            else:
+                                stack.append((exit_pc, pos, caps, cap_starts, exit_stack))
+                                caps = enter_caps
+                                loop_stack = enter_stack
+                                pc = body_pc
+                        elif can_enter:
+                            loop_stack = loop_stack[:-1] + ((qid, count, -1),)
+                            if reset is not None:
+                                gs, ge = reset
+                                caps = caps[:gs] + none_pad + caps[ge:]
+                            pc = body_pc
+                        else:
+                            loop_stack = loop_stack[:-1]
+                            pc = exit_pc
+                        continue
+                elif op == _OP_LOOP_END:
+                    _, qid, min_c, max_c, head_pc = inst
+                    _, count, iter_start = loop_stack[-1]
+                    if iter_start != pos:
+                        new_count = count + 1
+                        if max_c is None and new_count > min_c:
+                            new_count = min_c
+                        loop_stack = loop_stack[:-1] + ((qid, new_count, -1),)
+                        pc = head_pc
+                        continue
+                elif op == _OP_MATCH:
+                    return ((start_pos, pos),) + caps[1:]
+
+                if not stack:
+                    break
+                pc, pos, caps, cap_starts, loop_stack = stack.pop()
+
+        return None
+    except Exception:
+        return "ERROR"
+```

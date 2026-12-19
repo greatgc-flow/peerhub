@@ -1,0 +1,199 @@
+```python
+def evaluate(src: str):
+    if not isinstance(src, str):
+        return "SYNTAX"
+
+    LIMIT = 10**18
+    n = len(src)
+    tokens = []
+    i = 0
+
+    while i < n:
+        ch = src[i]
+        if ch in (" ", "\t", "\n"):
+            i += 1
+        elif "0" <= ch <= "9":
+            start = i
+            i += 1
+            while i < n and "0" <= src[i] <= "9":
+                i += 1
+            length = i - start
+            if length >= 2 and ch == "0":
+                return "SYNTAX"
+            if length > 19:
+                tokens.append(("NUM", None))
+            else:
+                tokens.append(("NUM", int(src[start:i])))
+        elif ("a" <= ch <= "z") or ch == "_":
+            start = i
+            i += 1
+            while i < n:
+                c = src[i]
+                if ("a" <= c <= "z") or ("0" <= c <= "9") or c == "_":
+                    i += 1
+                else:
+                    break
+            tokens.append(("NAME", src[start:i]))
+        elif ch in ("+", "-", "*", "/", "%", "^", "(", ")", "=", ";"):
+            tokens.append((ch, ch))
+            i += 1
+        else:
+            return "SYNTAX"
+
+    num_tokens = len(tokens)
+    if num_tokens == 0:
+        return "SYNTAX"
+
+    PREC = {"+": 1, "-": 1, "*": 2, "/": 2, "%": 2, "u+": 2.5, "u-": 2.5, "^": 3}
+
+    stmts = []
+    pos = 0
+
+    while pos < num_tokens:
+        target = None
+        if (
+            tokens[pos][0] == "NAME"
+            and pos + 1 < num_tokens
+            and tokens[pos + 1][0] == "="
+        ):
+            target = tokens[pos][1]
+            pos += 2
+
+        rpn = []
+        ops = []
+        expect_operand = True
+
+        while pos < num_tokens:
+            kind, val = tokens[pos]
+            if expect_operand:
+                if kind == "NUM":
+                    rpn.append(("NUM", val))
+                    expect_operand = False
+                    pos += 1
+                elif kind == "NAME":
+                    rpn.append(("NAME", val))
+                    expect_operand = False
+                    pos += 1
+                elif kind == "(":
+                    ops.append("(")
+                    pos += 1
+                elif kind == "+":
+                    ops.append("u+")
+                    pos += 1
+                elif kind == "-":
+                    ops.append("u-")
+                    pos += 1
+                else:
+                    return "SYNTAX"
+            else:
+                if kind == ";":
+                    break
+                if kind == ")":
+                    while ops and ops[-1] != "(":
+                        rpn.append(("OP", ops.pop()))
+                    if not ops:
+                        return "SYNTAX"
+                    ops.pop()
+                    pos += 1
+                elif kind in ("+", "-", "*", "/", "%"):
+                    p = PREC[kind]
+                    while ops and ops[-1] != "(" and PREC[ops[-1]] >= p:
+                        rpn.append(("OP", ops.pop()))
+                    ops.append(kind)
+                    expect_operand = True
+                    pos += 1
+                elif kind == "^":
+                    ops.append("^")
+                    expect_operand = True
+                    pos += 1
+                else:
+                    return "SYNTAX"
+
+        if expect_operand:
+            return "SYNTAX"
+
+        while ops:
+            op = ops.pop()
+            if op == "(":
+                return "SYNTAX"
+            rpn.append(("OP", op))
+
+        stmts.append((target, rpn))
+
+        if pos < num_tokens:
+            pos += 1
+            if pos == num_tokens:
+                break
+
+    env = {}
+    last_val = 0
+
+    for target, rpn in stmts:
+        stack = []
+        for kind, val in rpn:
+            if kind == "NUM":
+                if val is None or val > LIMIT:
+                    return "OVERFLOW"
+                stack.append(val)
+            elif kind == "NAME":
+                if val not in env:
+                    return "UNDEFINED"
+                stack.append(env[val])
+            elif val == "u+":
+                continue
+            elif val == "u-":
+                stack[-1] = -stack[-1]
+            else:
+                b = stack.pop()
+                a = stack.pop()
+                if val == "+":
+                    r = a + b
+                    if r > LIMIT or r < -LIMIT:
+                        return "OVERFLOW"
+                elif val == "-":
+                    r = a - b
+                    if r > LIMIT or r < -LIMIT:
+                        return "OVERFLOW"
+                elif val == "*":
+                    r = a * b
+                    if r > LIMIT or r < -LIMIT:
+                        return "OVERFLOW"
+                elif val == "/":
+                    if b == 0:
+                        return "DIV_ZERO"
+                    q = abs(a) // abs(b)
+                    r = -q if (a < 0) ^ (b < 0) else q
+                elif val == "%":
+                    if b == 0:
+                        return "DIV_ZERO"
+                    q = abs(a) // abs(b)
+                    if (a < 0) ^ (b < 0):
+                        q = -q
+                    r = a - b * q
+                else:
+                    if b < 0:
+                        return "NEG_EXP"
+                    if b == 0:
+                        r = 1
+                    elif a == 0:
+                        r = 0
+                    elif a == 1:
+                        r = 1
+                    elif a == -1:
+                        r = 1 if (b & 1) == 0 else -1
+                    elif b >= 60:
+                        return "OVERFLOW"
+                    else:
+                        r = 1
+                        for _ in range(b):
+                            r *= a
+                            if r > LIMIT or r < -LIMIT:
+                                return "OVERFLOW"
+                stack.append(r)
+
+        last_val = stack[0]
+        if target is not None:
+            env[target] = last_val
+
+    return last_val
+```

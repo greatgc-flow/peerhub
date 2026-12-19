@@ -1,0 +1,6 @@
+FINDING 69 EDGE For input "page..width" (or ".page.width"), _spelling drops empty components and resolves it as "page.width" instead of raising SettingsError.
+FINDING 79 EDGE For input page.width=160 or page.margin=12, _check_bounds rejects the upper endpoint with SettingsError instead of accepting both inclusive bounds.
+FINDING 90 SAFETY For input page.margin=True, _validate accepts a bool because isinstance(True, int) is True instead of rejecting it with SettingsError for violating exact integer typing.
+FINDING 115 EDGE For input settings.setting("  Page.Color  "), the unknown-setting error quotes the normalized 'page.color' instead of the originally submitted '  Page.Color  '.
+FINDING 136 SAFETY For Layer("job", {"page.width": 90, "width": 100}), _apply_layer checks spelling instead of rule.name and silently overwrites the setting instead of raising SettingsError for a duplicate.
+FINDING 141 SAFETY For Layer("site", {"page.width": 100}) followed by Layer("job", {"page.width": None}), _apply_layer keeps the prior value 100 instead of restoring the built-in default 80 with source "job".

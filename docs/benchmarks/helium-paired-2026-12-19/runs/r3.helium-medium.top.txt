@@ -1,0 +1,551 @@
+```python
+_SPECIAL = frozenset(r"\.|*+?()[]{}^$")
+_ESC_LITERAL = {
+    "\\": "\\",
+    ".": ".",
+    "|": "|",
+    "*": "*",
+    "+": "+",
+    "?": "?",
+    "(": "(",
+    ")": ")",
+    "[": "[",
+    "]": "]",
+    "{": "{",
+    "}": "}",
+    "^": "^",
+    "$": "$",
+    "-": "-",
+    "n": "\n",
+    "t": "\t",
+}
+_ESC_PREDS = frozenset("dwsDWS")
+_DIGITS = frozenset("0123456789")
+_WORD = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+)
+_SPACE = frozenset(" \t\n")
+
+
+def _match_pred(kind: str, ch: str) -> bool:
+    if kind == "d":
+        return ch in _DIGITS
+    if kind == "w":
+        return ch in _WORD
+    if kind == "s":
+        return ch in _SPACE
+    if kind == "D":
+        return ch not in _DIGITS
+    if kind == "W":
+        return ch not in _WORD
+    return ch not in _SPACE
+
+
+class _ParseError(Exception):
+    pass
+
+
+class _Parser:
+    def __init__(self, pattern: str):
+        self.p = pattern
+        self.n = len(pattern)
+        self.i = 0
+        self.num_groups = 0
+        self.brefs = []
+
+    def parse(self):
+        node = self.parse_alt()
+        if self.i != self.n:
+            raise _ParseError()
+        for ref in self.brefs:
+            if ref < 1 or ref > self.num_groups:
+                raise _ParseError()
+        return node, self.num_groups, self.brefs
+
+    def parse_alt(self):
+        branches = [self.parse_seq()]
+        while self.i < self.n and self.p[self.i] == "|":
+            self.i += 1
+            branches.append(self.parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return ("alt", branches)
+
+    def parse_seq(self):
+        items = []
+        while self.i < self.n and self.p[self.i] not in "|)":
+            items.append(self.parse_item())
+        return ("seq", items)
+
+    def parse_item(self):
+        ch = self.p[self.i]
+        if ch == "^":
+            self.i += 1
+            return ("bol",)
+        if ch == "$":
+            self.i += 1
+            return ("eol",)
+        atom, g_lo, g_hi = self.parse_atom()
+        if self.i < self.n and self.p[self.i] in "*+?{":
+            min_c, max_c, lazy = self.parse_quant()
+            return ("quant", atom, min_c, max_c, lazy, g_lo, g_hi)
+        return atom
+
+    def parse_atom(self):
+        if self.i >= self.n:
+            raise _ParseError()
+        ch = self.p[self.i]
+        if ch == ".":
+            self.i += 1
+            return ("dot",), 0, 0
+        if ch == "[":
+            return self.parse_class(), 0, 0
+        if ch == "\\":
+            return self.parse_escape(), 0, 0
+        if ch == "(":
+            self.i += 1
+            if self.i + 1 < self.n and self.p[self.i] == "?" and self.p[self.i + 1] == ":":
+                self.i += 2
+                g_lo = self.num_groups
+                sub = self.parse_alt()
+                g_hi = self.num_groups
+                if self.i >= self.n or self.p[self.i] != ")":
+                    raise _ParseError()
+                self.i += 1
+                return sub, g_lo, g_hi
+            if self.i < self.n and self.p[self.i] == "?":
+                raise _ParseError()
+            gid = self.num_groups
+            self.num_groups += 1
+            sub = self.parse_alt()
+            g_hi = self.num_groups
+            if self.i >= self.n or self.p[self.i] != ")":
+                raise _ParseError()
+            self.i += 1
+            return ("group", gid, sub), gid, g_hi
+        if ch in _SPECIAL:
+            raise _ParseError()
+        self.i += 1
+        return ("char", ch), 0, 0
+
+    def parse_escape(self):
+        self.i += 1
+        if self.i >= self.n:
+            raise _ParseError()
+        ch = self.p[self.i]
+        self.i += 1
+        if ch in _ESC_LITERAL:
+            return ("char", _ESC_LITERAL[ch])
+        if ch in _ESC_PREDS:
+            return ("pred", ch)
+        if "1" <= ch <= "9":
+            ref = ord(ch) - 48
+            self.brefs.append(ref)
+            return ("bref", ref - 1)
+        raise _ParseError()
+
+    def _parse_class_item(self):
+        if self.i >= self.n:
+            raise _ParseError()
+        ch = self.p[self.i]
+        if ch == "\\":
+            self.i += 1
+            if self.i >= self.n:
+                raise _ParseError()
+            ech = self.p[self.i]
+            self.i += 1
+            if ech in _ESC_LITERAL:
+                return ("char", _ESC_LITERAL[ech])
+            if ech in _ESC_PREDS:
+                return ("pred", ech)
+            raise _ParseError()
+        self.i += 1
+        return ("char", ch)
+
+    def parse_class(self):
+        self.i += 1  # consume '['
+        negated = False
+        if self.i < self.n and self.p[self.i] == "^":
+            negated = True
+            self.i += 1
+        ranges = []
+        preds = []
+        while True:
+            if self.i >= self.n:
+                raise _ParseError()
+            if self.p[self.i] == "]":
+                self.i += 1
+                break
+            item = self._parse_class_item()
+            if self.i < self.n and self.p[self.i] == "-" and self.i + 1 < self.n and self.p[self.i + 1] != "]":
+                if item[0] != "char":
+                    raise _ParseError()
+                self.i += 1  # consume '-'
+                item2 = self._parse_class_item()
+                if item2[0] != "char":
+                    raise _ParseError()
+                lo = ord(item[1])
+                hi = ord(item2[1])
+                if lo > hi:
+                    raise _ParseError()
+                ranges.append((lo, hi))
+            elif item[0] == "char":
+                o = ord(item[1])
+                ranges.append((o, o))
+            else:
+                preds.append(item[1])
+        return ("class", negated, tuple(ranges), tuple(preds))
+
+    def _parse_uint(self):
+        start = self.i
+        val = 0
+        while self.i < self.n and self.p[self.i] in _DIGITS:
+            val = val * 10 + (ord(self.p[self.i]) - 48)
+            if val > 1000:
+                raise _ParseError()
+            self.i += 1
+        if self.i == start:
+            raise _ParseError()
+        return val
+
+    def parse_quant(self):
+        ch = self.p[self.i]
+        self.i += 1
+        if ch == "*":
+            min_c, max_c = 0, None
+        elif ch == "+":
+            min_c, max_c = 1, None
+        elif ch == "?":
+            min_c, max_c = 0, 1
+        else:  # '{'
+            min_c = self._parse_uint()
+            if self.i >= self.n:
+                raise _ParseError()
+            sep = self.p[self.i]
+            if sep == "}":
+                self.i += 1
+                max_c = min_c
+            elif sep == ",":
+                self.i += 1
+                if self.i >= self.n:
+                    raise _ParseError()
+                if self.p[self.i] == "}":
+                    self.i += 1
+                    max_c = None
+                else:
+                    max_c = self._parse_uint()
+                    if min_c > max_c:
+                        raise _ParseError()
+                    if self.i >= self.n or self.p[self.i] != "}":
+                        raise _ParseError()
+                    self.i += 1
+            else:
+                raise _ParseError()
+        lazy = False
+        if self.i < self.n and self.p[self.i] == "?":
+            lazy = True
+            self.i += 1
+        return min_c, max_c, lazy
+
+
+def _compile(ast):
+    code = []
+    q_min = []
+    q_max = []
+
+    def emit(node):
+        kind = node[0]
+        if kind == "seq":
+            for item in node[1]:
+                emit(item)
+        elif kind == "alt":
+            branches = node[1]
+            end_jumps = []
+            for idx, br in enumerate(branches):
+                if idx < len(branches) - 1:
+                    split_pos = len(code)
+                    code.append(None)
+                    br_start = len(code)
+                    emit(br)
+                    jmp_pos = len(code)
+                    code.append(None)
+                    end_jumps.append(jmp_pos)
+                    next_start = len(code)
+                    code[split_pos] = ("SPLIT", br_start, next_start)
+                else:
+                    emit(br)
+            end_pc = len(code)
+            for jp in end_jumps:
+                code[jp] = ("JMP", end_pc)
+        elif kind == "char":
+            code.append(("CHAR", node[1]))
+        elif kind == "dot":
+            code.append(("DOT",))
+        elif kind == "bol":
+            code.append(("BOL",))
+        elif kind == "eol":
+            code.append(("EOL",))
+        elif kind == "pred":
+            code.append(("PRED", node[1]))
+        elif kind == "class":
+            code.append(("CLASS", node[1], node[2], node[3]))
+        elif kind == "bref":
+            code.append(("BREF", node[1]))
+        elif kind == "group":
+            gid = node[1]
+            code.append(("SAVE_START", gid))
+            emit(node[2])
+            code.append(("SAVE_END", gid))
+        elif kind == "quant":
+            _, atom, min_c, max_c, lazy, g_lo, g_hi = node
+            qid = len(q_min)
+            q_min.append(min_c)
+            q_max.append(max_c)
+            code.append(("Q_ENTER",))
+            step_pc = len(code)
+            code.append(None)
+            body_pc = len(code)
+            if g_lo < g_hi:
+                code.append(("UNSET", g_lo, g_hi))
+            emit(atom)
+            code.append(("Q_NEXT", qid, min_c, step_pc))
+            exit_pc = len(code)
+            code[step_pc] = ("Q_STEP", qid, min_c, max_c, lazy, body_pc, exit_pc)
+
+    emit(ast)
+    code.append(("MATCH",))
+    return code, q_min, q_max
+
+
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+    try:
+        ast, num_groups, brefs = _Parser(pattern).parse()
+    except Exception:
+        return "ERROR"
+
+    code, q_min, q_max = _compile(ast)
+    ref_groups = tuple(sorted({r - 1 for r in brefs}))
+    has_brefs = bool(ref_groups)
+    tlen = len(text)
+    failed = set()
+
+    def make_key(pc, pos, groups, frames):
+        refs = (
+            tuple(
+                None if groups[g] is None else text[groups[g][0] : groups[g][1]]
+                for g in ref_groups
+            )
+            if has_brefs
+            else None
+        )
+        if frames:
+            fkey = tuple(
+                (
+                    qid,
+                    c if q_max[qid] is not None else (c if c < q_min[qid] else q_min[qid]),
+                    -1 if c < q_min[qid] else s,
+                )
+                for qid, c, s in frames
+            )
+        else:
+            fkey = ()
+        return (pc, pos, refs, fkey)
+
+    try:
+        for start in range(tlen + 1):
+            groups = [None] * num_groups
+            g_start = [0] * num_groups
+            frames = []
+            stack = []
+            pc = 0
+            pos = start
+            backtracking = False
+
+            while True:
+                if backtracking:
+                    while stack:
+                        entry = stack.pop()
+                        tag = entry[0]
+                        if tag == 0:
+                            groups[entry[1]] = entry[2]
+                        elif tag == 1:
+                            g_start[entry[1]] = entry[2]
+                        elif tag == 2:
+                            frames[-1] = entry[1]
+                        elif tag == 3:
+                            frames.append(entry[1])
+                        elif tag == 4:
+                            frames.pop()
+                        elif tag == 5:
+                            failed.add(entry[1])
+                        elif tag == 10:
+                            pc = entry[1]
+                            pos = entry[2]
+                            backtracking = False
+                            break
+                        elif tag == 11:
+                            _, qid, count, pos, body_pc = entry
+                            stack.append((2, frames[-1]))
+                            frames[-1] = (qid, count, pos)
+                            pc = body_pc
+                            backtracking = False
+                            break
+                        elif tag == 12:
+                            _, exit_pc, pos = entry
+                            stack.append((3, frames.pop()))
+                            pc = exit_pc
+                            backtracking = False
+                            break
+                    if backtracking:
+                        break
+                    continue
+
+                ins = code[pc]
+                op = ins[0]
+
+                if op == "CHAR":
+                    if pos < tlen and text[pos] == ins[1]:
+                        pos += 1
+                        pc += 1
+                    else:
+                        backtracking = True
+                elif op == "DOT":
+                    if pos < tlen and text[pos] != "\n":
+                        pos += 1
+                        pc += 1
+                    else:
+                        backtracking = True
+                elif op == "BOL":
+                    if pos == 0:
+                        pc += 1
+                    else:
+                        backtracking = True
+                elif op == "EOL":
+                    if pos == tlen:
+                        pc += 1
+                    else:
+                        backtracking = True
+                elif op == "PRED":
+                    if pos < tlen and _match_pred(ins[1], text[pos]):
+                        pos += 1
+                        pc += 1
+                    else:
+                        backtracking = True
+                elif op == "CLASS":
+                    if pos < tlen:
+                        ch = text[pos]
+                        oc = ord(ch)
+                        matched = False
+                        for lo, hi in ins[2]:
+                            if lo <= oc <= hi:
+                                matched = True
+                                break
+                        if not matched:
+                            for pk in ins[3]:
+                                if _match_pred(pk, ch):
+                                    matched = True
+                                    break
+                        if matched != ins[1]:
+                            pos += 1
+                            pc += 1
+                        else:
+                            backtracking = True
+                    else:
+                        backtracking = True
+                elif op == "BREF":
+                    span = groups[ins[1]]
+                    if span is None:
+                        pc += 1
+                    else:
+                        gs, ge = span
+                        ln = ge - gs
+                        if pos + ln <= tlen and text[pos : pos + ln] == text[gs:ge]:
+                            pos += ln
+                            pc += 1
+                        else:
+                            backtracking = True
+                elif op == "JMP":
+                    pc = ins[1]
+                elif op == "SPLIT":
+                    key = make_key(pc, pos, groups, frames)
+                    if key in failed:
+                        backtracking = True
+                    else:
+                        stack.append((5, key))
+                        stack.append((10, ins[2], pos))
+                        pc = ins[1]
+                elif op == "SAVE_START":
+                    gid = ins[1]
+                    stack.append((1, gid, g_start[gid]))
+                    g_start[gid] = pos
+                    pc += 1
+                elif op == "SAVE_END":
+                    gid = ins[1]
+                    stack.append((0, gid, groups[gid]))
+                    groups[gid] = (g_start[gid], pos)
+                    pc += 1
+                elif op == "UNSET":
+                    for gid in range(ins[1], ins[2]):
+                        old = groups[gid]
+                        if old is not None:
+                            stack.append((0, gid, old))
+                            groups[gid] = None
+                    pc += 1
+                elif op == "Q_ENTER":
+                    stack.append((4,))
+                    frames.append(None)
+                    pc += 1
+                elif op == "Q_STEP":
+                    _, qid, min_c, max_c, lazy, body_pc, exit_pc = ins
+                    cur = frames[-1]
+                    count = 0 if cur is None else cur[1]
+                    if cur is None:
+                        stack.append((2, None))
+                        frames[-1] = (qid, 0, -1)
+                    key = make_key(pc, pos, groups, frames)
+                    if key in failed:
+                        backtracking = True
+                        continue
+                    can_iter = max_c is None or count < max_c
+                    can_exit = count >= min_c
+                    if not can_iter and not can_exit:
+                        failed.add(key)
+                        backtracking = True
+                    elif can_iter and can_exit:
+                        stack.append((5, key))
+                        if lazy:
+                            stack.append((11, qid, count, pos, body_pc))
+                            stack.append((3, frames.pop()))
+                            pc = exit_pc
+                        else:
+                            stack.append((12, exit_pc, pos))
+                            stack.append((2, frames[-1]))
+                            frames[-1] = (qid, count, pos)
+                            pc = body_pc
+                    elif can_iter:
+                        stack.append((5, key))
+                        stack.append((2, frames[-1]))
+                        frames[-1] = (qid, count, pos)
+                        pc = body_pc
+                    else:
+                        stack.append((5, key))
+                        stack.append((3, frames.pop()))
+                        pc = exit_pc
+                elif op == "Q_NEXT":
+                    _, qid, min_c, step_pc = ins
+                    _, count, iter_start = frames[-1]
+                    if count >= min_c and pos == iter_start:
+                        backtracking = True
+                    else:
+                        stack.append((2, frames[-1]))
+                        frames[-1] = (qid, count + 1, -1)
+                        pc = step_pc
+                elif op == "MATCH":
+                    return ((start, pos),) + tuple(groups)
+    except Exception:
+        return "ERROR"
+
+    return None
+```

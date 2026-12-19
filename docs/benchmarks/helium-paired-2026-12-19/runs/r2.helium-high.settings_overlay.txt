@@ -1,0 +1,6 @@
+FINDING 69 EDGE Calling resolve((Layer("site", {"page..width": 90}),)) drops the empty component and resolves page.width to 90 instead of raising SettingsError for an invalid setting name.
+FINDING 79 EDGE Calling resolve((Layer("site", {"page.width": 160}),)) raises SettingsError because the upper bound check is exclusive (>=), whereas 160 is inclusive and should resolve page.width to 160.
+FINDING 90 SAFETY Calling resolve((Layer("site", {"page.margin": True}),)) accepts True and resolves page.margin to True because isinstance(True, int) is true, whereas it should raise SettingsError requiring an exact int.
+FINDING 115 EDGE Calling settings.setting("  Page.Color  ") raises SettingsError quoting 'page.color' instead of the original submitted key '  Page.Color  '.
+FINDING 136 SAFETY Calling resolve((Layer("site", {"page.width": 90, "width": 100}),)) allows the duplicate alias because seen tracks spelling rather than rule.name (lines 136 and 138) and resolves page.width to 100 instead of raising SettingsError.
+FINDING 141 SAFETY Calling resolve((Layer("site", {"page.width": 100}), Layer("job", {"page.width": None}))) preserves the prior value 100 with source 'job' instead of restoring the built-in value 80 with source 'job'.

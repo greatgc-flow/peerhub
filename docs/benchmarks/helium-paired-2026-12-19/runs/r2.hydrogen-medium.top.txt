@@ -1,0 +1,619 @@
+```python
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+
+    n_pat = len(pattern)
+    SPECIAL = frozenset(r"\.|*+?()[]{}^$")
+    ESC_LITERALS = frozenset(r"\.|*+?()[]{}^$-")
+    SHORTHANDS = frozenset("dwsDWS")
+
+    pos = 0
+    num_groups = 0
+    backref_groups_set = set()
+
+    class ParseError(Exception):
+        pass
+
+    def parse_escape(in_class: bool):
+        nonlocal pos
+        pos += 1
+        if pos >= n_pat:
+            raise ParseError()
+        c = pattern[pos]
+        pos += 1
+        if c in ESC_LITERALS:
+            return ("char", c)
+        if c == "n":
+            return ("char", "\n")
+        if c == "t":
+            return ("char", "\t")
+        if c in SHORTHANDS:
+            return ("shorthand", c)
+        if "1" <= c <= "9":
+            if in_class:
+                raise ParseError()
+            gid = int(c)
+            backref_groups_set.add(gid)
+            return ("BACKREF", gid)
+        raise ParseError()
+
+    def parse_class():
+        nonlocal pos
+        pos += 1
+        negated = False
+        if pos < n_pat and pattern[pos] == "^":
+            negated = True
+            pos += 1
+
+        chars = set()
+        ranges = []
+        shorthands = []
+
+        while True:
+            if pos >= n_pat:
+                raise ParseError()
+            if pattern[pos] == "]":
+                pos += 1
+                break
+
+            if pattern[pos] == "\\":
+                item_x = parse_escape(True)
+            else:
+                item_x = ("char", pattern[pos])
+                pos += 1
+
+            if pos < n_pat and pattern[pos] == "-":
+                if pos + 1 >= n_pat:
+                    raise ParseError()
+                if pattern[pos + 1] != "]":
+                    pos += 1
+                    if item_x[0] != "char":
+                        raise ParseError()
+                    if pattern[pos] == "\\":
+                        item_y = parse_escape(True)
+                    else:
+                        item_y = ("char", pattern[pos])
+                        pos += 1
+                    if item_y[0] != "char":
+                        raise ParseError()
+                    lo = ord(item_x[1])
+                    hi = ord(item_y[1])
+                    if lo > hi:
+                        raise ParseError()
+                    ranges.append((lo, hi))
+                    continue
+
+            if item_x[0] == "char":
+                chars.add(item_x[1])
+            else:
+                shorthands.append(item_x[1])
+
+        return ("CLASS", negated, frozenset(chars), tuple(ranges), tuple(shorthands))
+
+    def parse_uint():
+        nonlocal pos
+        start = pos
+        while pos < n_pat and "0" <= pattern[pos] <= "9":
+            pos += 1
+        if pos == start:
+            raise ParseError()
+        val = int(pattern[start:pos])
+        if val > 1000:
+            raise ParseError()
+        return val
+
+    def parse_quant():
+        nonlocal pos
+        if pos >= n_pat:
+            return None
+        c = pattern[pos]
+        if c == "*":
+            pos += 1
+            min_r, max_r = 0, None
+        elif c == "+":
+            pos += 1
+            min_r, max_r = 1, None
+        elif c == "?":
+            pos += 1
+            min_r, max_r = 0, 1
+        elif c == "{":
+            pos += 1
+            min_r = parse_uint()
+            if pos >= n_pat:
+                raise ParseError()
+            if pattern[pos] == "}":
+                pos += 1
+                max_r = min_r
+            elif pattern[pos] == ",":
+                pos += 1
+                if pos < n_pat and pattern[pos] == "}":
+                    pos += 1
+                    max_r = None
+                else:
+                    max_r = parse_uint()
+                    if pos >= n_pat or pattern[pos] != "}":
+                        raise ParseError()
+                    pos += 1
+                    if min_r > max_r:
+                        raise ParseError()
+            else:
+                raise ParseError()
+        else:
+            return None
+
+        lazy = False
+        if pos < n_pat and pattern[pos] == "?":
+            lazy = True
+            pos += 1
+        return (min_r, max_r, lazy)
+
+    def parse_atom():
+        nonlocal pos, num_groups
+        c = pattern[pos]
+        if c == ".":
+            pos += 1
+            return ("DOT",)
+        if c == "[":
+            return parse_class()
+        if c == "\\":
+            esc = parse_escape(False)
+            if esc[0] == "char":
+                return ("CHAR", esc[1])
+            if esc[0] == "shorthand":
+                return ("SHORTHAND", esc[1])
+            return esc
+        if c == "(":
+            if pattern[pos : pos + 3] == "(?:":
+                pos += 3
+                inner = parse_alt()
+                if pos >= n_pat or pattern[pos] != ")":
+                    raise ParseError()
+                pos += 1
+                return inner
+            if pos + 1 < n_pat and pattern[pos + 1] == "?":
+                raise ParseError()
+            pos += 1
+            num_groups += 1
+            gid = num_groups
+            inner = parse_alt()
+            if pos >= n_pat or pattern[pos] != ")":
+                raise ParseError()
+            pos += 1
+            return ("GROUP", gid, inner)
+        if c in SPECIAL:
+            raise ParseError()
+        pos += 1
+        return ("CHAR", c)
+
+    def parse_seq():
+        items = []
+        while pos < n_pat and pattern[pos] not in ("|", ")"):
+            c = pattern[pos]
+            if c == "^":
+                pos += 1
+                items.append(("ANCHOR_START",))
+            elif c == "$":
+                pos += 1
+                items.append(("ANCHOR_END",))
+            elif c in ("*", "+", "?", "{", "]", "}"):
+                raise ParseError()
+            else:
+                g_before = num_groups
+                atom = parse_atom()
+                g_after = num_groups
+                q = parse_quant()
+                if q is not None:
+                    min_r, max_r, lazy = q
+                    inner_groups = tuple(range(g_before + 1, g_after + 1))
+                    items.append(("QUANT", atom, min_r, max_r, lazy, inner_groups))
+                else:
+                    items.append(atom)
+        if not items:
+            return ("EMPTY",)
+        if len(items) == 1:
+            return items[0]
+        return ("SEQ", items)
+
+    def parse_alt():
+        nonlocal pos
+        seqs = [parse_seq()]
+        while pos < n_pat and pattern[pos] == "|":
+            pos += 1
+            seqs.append(parse_seq())
+        if len(seqs) == 1:
+            return seqs[0]
+        return ("ALT", seqs)
+
+    try:
+        ast = parse_alt()
+        if pos != n_pat:
+            return "ERROR"
+        for gid in backref_groups_set:
+            if gid > num_groups:
+                return "ERROR"
+    except ParseError:
+        return "ERROR"
+
+    OP_MATCH = 0
+    OP_CHAR = 1
+    OP_DOT = 2
+    OP_CLASS = 3
+    OP_SHORTHAND = 4
+    OP_ANCHOR_START = 5
+    OP_ANCHOR_END = 6
+    OP_BACKREF = 7
+    OP_GSTART = 8
+    OP_GEND = 9
+    OP_SPLIT = 10
+    OP_JUMP = 11
+    OP_QENTER = 12
+    OP_QLOOP = 13
+
+    code = []
+    q_counter = 0
+
+    def compile_ast(node):
+        nonlocal q_counter
+        kind = node[0]
+        if kind == "EMPTY":
+            return
+        if kind == "CHAR":
+            code.append((OP_CHAR, node[1]))
+        elif kind == "DOT":
+            code.append((OP_DOT,))
+        elif kind == "CLASS":
+            code.append((OP_CLASS, node[1], node[2], node[3], node[4]))
+        elif kind == "SHORTHAND":
+            code.append((OP_SHORTHAND, node[1]))
+        elif kind == "ANCHOR_START":
+            code.append((OP_ANCHOR_START,))
+        elif kind == "ANCHOR_END":
+            code.append((OP_ANCHOR_END,))
+        elif kind == "BACKREF":
+            code.append((OP_BACKREF, node[1]))
+        elif kind == "GROUP":
+            gid = node[1]
+            code.append((OP_GSTART, gid))
+            compile_ast(node[2])
+            code.append((OP_GEND, gid))
+        elif kind == "SEQ":
+            for item in node[1]:
+                compile_ast(item)
+        elif kind == "ALT":
+            seqs = node[1]
+            jump_indices = []
+            for i in range(len(seqs) - 1):
+                split_idx = len(code)
+                code.append(None)
+                pc1 = len(code)
+                compile_ast(seqs[i])
+                jump_idx = len(code)
+                code.append(None)
+                jump_indices.append(jump_idx)
+                pc2 = len(code)
+                code[split_idx] = (OP_SPLIT, pc1, pc2)
+            compile_ast(seqs[-1])
+            end_pc = len(code)
+            for j in jump_indices:
+                code[j] = (OP_JUMP, end_pc)
+        elif kind == "QUANT":
+            _, atom, min_r, max_r, lazy, inner_groups = node
+            q_id = q_counter
+            q_counter += 1
+            qenter_idx = len(code)
+            code.append(None)
+            body_pc = len(code)
+            compile_ast(atom)
+            qloop_idx = len(code)
+            code.append(None)
+            exit_pc = len(code)
+            code[qenter_idx] = (OP_QENTER, q_id, min_r, max_r, lazy, inner_groups, body_pc, exit_pc)
+            code[qloop_idx] = (OP_QLOOP, q_id, min_r, max_r, lazy, inner_groups, body_pc, exit_pc)
+
+    compile_ast(ast)
+    code.append((OP_MATCH,))
+
+    def match_shorthand(sh, ch):
+        if sh == "d":
+            return "0" <= ch <= "9"
+        if sh == "D":
+            return not ("0" <= ch <= "9")
+        if sh == "w":
+            return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_"
+        if sh == "W":
+            return not (("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_")
+        if sh == "s":
+            return ch in (" ", "\t", "\n")
+        return ch not in (" ", "\t", "\n")
+
+    def match_class(ch, negated, chars, ranges, shorthands):
+        matched = ch in chars
+        if not matched and ranges:
+            oc = ord(ch)
+            for lo, hi in ranges:
+                if lo <= oc <= hi:
+                    matched = True
+                    break
+        if not matched and shorthands:
+            for sh in shorthands:
+                if match_shorthand(sh, ch):
+                    matched = True
+                    break
+        return (not matched) if negated else matched
+
+    n_text = len(text)
+    has_backrefs = bool(backref_groups_set)
+    backref_groups = tuple(sorted(backref_groups_set))
+    failed_states = set()
+
+    UNDO_GVAL = 0
+    UNDO_GSTART = 1
+    UNDO_LPUSH = 2
+    UNDO_LPOP = 3
+    UNDO_LSET = 4
+
+    BT_GOTO = 0
+    BT_QSTART = 1
+    BT_QNEXT = 2
+    BT_QSTOP_ENTER = 3
+    BT_QSTOP_LOOP = 4
+    BT_MARK_FAIL = 5
+
+    for start in range(n_text + 1):
+        pc = 0
+        pos = start
+        groups = [None] * (num_groups + 1)
+        group_starts = [0] * (num_groups + 1)
+        loop_stack = []
+        undo_log = []
+        bt_stack = []
+
+        while True:
+            inst = code[pc]
+            op = inst[0]
+
+            if op == OP_MATCH:
+                return ((start, pos),) + tuple(groups[1:])
+
+            if op == OP_CHAR:
+                if pos < n_text and text[pos] == inst[1]:
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == OP_DOT:
+                if pos < n_text and text[pos] != "\n":
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == OP_CLASS:
+                if pos < n_text and match_class(text[pos], inst[1], inst[2], inst[3], inst[4]):
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == OP_SHORTHAND:
+                if pos < n_text and match_shorthand(inst[1], text[pos]):
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == OP_ANCHOR_START:
+                if pos == 0:
+                    pc += 1
+                    continue
+            elif op == OP_ANCHOR_END:
+                if pos == n_text:
+                    pc += 1
+                    continue
+            elif op == OP_BACKREF:
+                span = groups[inst[1]]
+                if span is None:
+                    pc += 1
+                    continue
+                s, e = span
+                ln = e - s
+                if pos + ln <= n_text and text[pos : pos + ln] == text[s:e]:
+                    pos += ln
+                    pc += 1
+                    continue
+            elif op == OP_GSTART:
+                gid = inst[1]
+                undo_log.append((UNDO_GSTART, gid, group_starts[gid]))
+                group_starts[gid] = pos
+                pc += 1
+                continue
+            elif op == OP_GEND:
+                gid = inst[1]
+                undo_log.append((UNDO_GVAL, gid, groups[gid]))
+                groups[gid] = (group_starts[gid], pos)
+                pc += 1
+                continue
+            elif op == OP_JUMP:
+                pc = inst[1]
+                continue
+            elif op == OP_SPLIT:
+                lkey = tuple(
+                    (f[0], f[1] if f[4] is not None else (f[1] if f[1] < f[3] else f[3]), pos == f[2])
+                    for f in loop_stack
+                )
+                if has_backrefs:
+                    skey = (
+                        pc,
+                        pos,
+                        lkey,
+                        tuple(groups[g] for g in backref_groups),
+                        tuple(group_starts[g] for g in backref_groups),
+                    )
+                else:
+                    skey = (pc, pos, lkey)
+
+                if skey not in failed_states:
+                    ulen = len(undo_log)
+                    bt_stack.append((BT_MARK_FAIL, skey, ulen))
+                    bt_stack.append((BT_GOTO, inst[2], pos, ulen))
+                    pc = inst[1]
+                    continue
+            elif op == OP_QENTER:
+                _, q_id, min_r, max_r, lazy, inner_groups, body_pc, exit_pc = inst
+                if max_r == 0:
+                    pc = exit_pc
+                    continue
+                lkey = tuple(
+                    (f[0], f[1] if f[4] is not None else (f[1] if f[1] < f[3] else f[3]), pos == f[2])
+                    for f in loop_stack
+                )
+                if has_backrefs:
+                    skey = (
+                        pc,
+                        pos,
+                        lkey,
+                        tuple(groups[g] for g in backref_groups),
+                        tuple(group_starts[g] for g in backref_groups),
+                    )
+                else:
+                    skey = (pc, pos, lkey)
+
+                if skey not in failed_states:
+                    ulen = len(undo_log)
+                    bt_stack.append((BT_MARK_FAIL, skey, ulen))
+                    if min_r > 0:
+                        loop_stack.append((q_id, 0, pos, min_r, max_r))
+                        undo_log.append((UNDO_LPUSH,))
+                        for g in inner_groups:
+                            undo_log.append((UNDO_GVAL, g, groups[g]))
+                            groups[g] = None
+                        pc = body_pc
+                        continue
+                    if lazy:
+                        bt_stack.append((BT_QSTART, q_id, min_r, max_r, inner_groups, body_pc, pos, ulen))
+                        pc = exit_pc
+                        continue
+                    bt_stack.append((BT_QSTOP_ENTER, exit_pc, pos, ulen))
+                    loop_stack.append((q_id, 0, pos, min_r, max_r))
+                    undo_log.append((UNDO_LPUSH,))
+                    for g in inner_groups:
+                        undo_log.append((UNDO_GVAL, g, groups[g]))
+                        groups[g] = None
+                    pc = body_pc
+                    continue
+            elif op == OP_QLOOP:
+                _, q_id, min_r, max_r, lazy, inner_groups, body_pc, exit_pc = inst
+                top = loop_stack[-1]
+                count = top[1]
+                iter_start = top[2]
+                if not (count >= min_r and pos == iter_start):
+                    lkey = tuple(
+                        (f[0], f[1] if f[4] is not None else (f[1] if f[1] < f[3] else f[3]), pos == f[2])
+                        for f in loop_stack
+                    )
+                    if has_backrefs:
+                        skey = (
+                            pc,
+                            pos,
+                            lkey,
+                            tuple(groups[g] for g in backref_groups),
+                            tuple(group_starts[g] for g in backref_groups),
+                        )
+                    else:
+                        skey = (pc, pos, lkey)
+
+                    if skey not in failed_states:
+                        ulen = len(undo_log)
+                        bt_stack.append((BT_MARK_FAIL, skey, ulen))
+                        new_count = count + 1
+                        if new_count < min_r:
+                            loop_stack[-1] = (q_id, new_count, pos, min_r, max_r)
+                            undo_log.append((UNDO_LSET, top))
+                            for g in inner_groups:
+                                undo_log.append((UNDO_GVAL, g, groups[g]))
+                                groups[g] = None
+                            pc = body_pc
+                            continue
+                        if max_r is not None and new_count == max_r:
+                            popped = loop_stack.pop()
+                            undo_log.append((UNDO_LPOP, popped))
+                            pc = exit_pc
+                            continue
+                        if lazy:
+                            bt_stack.append((BT_QNEXT, q_id, min_r, max_r, inner_groups, body_pc, new_count, pos, ulen))
+                            popped = loop_stack.pop()
+                            undo_log.append((UNDO_LPOP, popped))
+                            pc = exit_pc
+                            continue
+                        bt_stack.append((BT_QSTOP_LOOP, exit_pc, pos, ulen))
+                        loop_stack[-1] = (q_id, new_count, pos, min_r, max_r)
+                        undo_log.append((UNDO_LSET, top))
+                        for g in inner_groups:
+                            undo_log.append((UNDO_GVAL, g, groups[g]))
+                            groups[g] = None
+                        pc = body_pc
+                        continue
+
+            # Backtrack
+            matched_here = False
+            while bt_stack:
+                bt = bt_stack.pop()
+                bkind = bt[0]
+                target_ulen = bt[-1]
+                while len(undo_log) > target_ulen:
+                    u = undo_log.pop()
+                    uk = u[0]
+                    if uk == UNDO_GVAL:
+                        groups[u[1]] = u[2]
+                    elif uk == UNDO_GSTART:
+                        group_starts[u[1]] = u[2]
+                    elif uk == UNDO_LPUSH:
+                        loop_stack.pop()
+                    elif uk == UNDO_LPOP:
+                        loop_stack.append(u[1])
+                    else:
+                        loop_stack[-1] = u[1]
+
+                if bkind == BT_MARK_FAIL:
+                    failed_states.add(bt[1])
+                    continue
+                if bkind == BT_GOTO:
+                    pc = bt[1]
+                    pos = bt[2]
+                    matched_here = True
+                    break
+                if bkind == BT_QSTOP_ENTER:
+                    pc = bt[1]
+                    pos = bt[2]
+                    matched_here = True
+                    break
+                if bkind == BT_QSTOP_LOOP:
+                    pc = bt[1]
+                    pos = bt[2]
+                    popped = loop_stack.pop()
+                    undo_log.append((UNDO_LPOP, popped))
+                    matched_here = True
+                    break
+                if bkind == BT_QSTART:
+                    _, q_id, min_r, max_r, inner_groups, body_pc, saved_pos, _ = bt
+                    pos = saved_pos
+                    loop_stack.append((q_id, 0, pos, min_r, max_r))
+                    undo_log.append((UNDO_LPUSH,))
+                    for g in inner_groups:
+                        undo_log.append((UNDO_GVAL, g, groups[g]))
+                        groups[g] = None
+                    pc = body_pc
+                    matched_here = True
+                    break
+                if bkind == BT_QNEXT:
+                    _, q_id, min_r, max_r, inner_groups, body_pc, new_count, saved_pos, _ = bt
+                    pos = saved_pos
+                    old_frame = loop_stack[-1]
+                    loop_stack[-1] = (q_id, new_count, pos, min_r, max_r)
+                    undo_log.append((UNDO_LSET, old_frame))
+                    for g in inner_groups:
+                        undo_log.append((UNDO_GVAL, g, groups[g]))
+                        groups[g] = None
+                    pc = body_pc
+                    matched_here = True
+                    break
+
+            if not matched_here:
+                break
+
+    return None
+```

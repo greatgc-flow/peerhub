@@ -31,8 +31,9 @@ available via `peerhub explain ag.<profile>`.
 
 Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
 `ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review; `ag.hydrogen` is a regular Hydrogen High seat.
-`ag.helium` (Gemini Helium Medium, new in agy 1.6.1) is an opt-in seat for read-only analysis and review; it is not a
-default and not a top tier ([2026-12-19 check](../model-profiles/live-check-2026-12-19.md#gemini-helium)).
+`ag.effort` uses Gemini Helium Medium (new in agy 1.6.1) since defaults `2026-12-19.3`, after three paired rounds
+against Hydrogen Medium ([benchmark](../benchmarks/helium-paired-2026-12-19.md)). `ag.helium` (Helium High) is an
+opt-in seat for read-only analysis and review; it is not a default and not a top tier.
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
 and [quota pools](#quota-pools) for accounting.
 

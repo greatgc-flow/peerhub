@@ -31,7 +31,8 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert profiles["ag.neon"]["top_tier"] is True and "one seat" in profiles["ag.neon"]["use_for"]
     assert "routine work" in hydrogen["avoid_for"] and "18/115" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
-    assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
+    assert "top regex 115 x3, 18/115 crash x2" in hydrogen["traits"]  # the card names its adverse evidence too
+    assert "docs/benchmarks/helium-paired-2026-12-19.md" in hydrogen["evidence"]
     assert main(["profile", "show", "ag.hydrogen"]) == 0
     assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
     benchmark_note = "docs/model-profiles/live-check-2026-12-02.md"

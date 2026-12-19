@@ -1,0 +1,6 @@
+FINDING 69 EDGE Passing "page..width" to _spelling() drops the empty component and resolves to "page.width" instead of raising SettingsError.
+FINDING 79 SAFETY Passing page.width=160 in a layer raises SettingsError because value >= high rejects the upper endpoint instead of accepting the inclusive bound 160.
+FINDING 90 SAFETY Passing page.margin=True in a layer passes isinstance(value, int) and stores True as an integer setting instead of raising SettingsError for a non-integer value.
+FINDING 115 EDGE Calling Settings.setting("Page.Unknown") raises SettingsError quoting 'page.unknown' instead of the original submitted key 'Page.Unknown'.
+FINDING 136 SAFETY Applying a layer with {"page.width": 100, "width": 120} checks the un-canonicalized spelling in seen and silently overwrites the setting instead of raising SettingsError for a duplicate.
+FINDING 141 SAFETY Applying Layer("site", {"page.width": 100}) followed by Layer("job", {"page.width": None}) keeps value 100 with source "job" instead of restoring the built-in default 80 with source "job".

@@ -113,3 +113,6 @@ Hydrogen Medium's top answer raised `UnboundLocalError` on every case, the same 
 Packaged change: `ag.helium` pins `gemini-helium-medium`, opt-in and not a top tier. Medium matched High on every
 task in half the time and output tokens. No default changed: one run each does not meet the paired-round rule of the
 effort review benchmark. A switch of `ag.effort` or `ag.deepthink` to Helium Medium needs at least three paired rounds.
+
+Follow-up: the [paired rounds](../benchmarks/helium-paired-2026-12-19.md) moved `ag.effort` to Helium Medium and
+`ag.helium` to Helium High in defaults `2026-12-19.3`. `ag.deepthink` stays Neon Medium.
