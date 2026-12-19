@@ -143,6 +143,9 @@ def test_git_program_skips_every_path_entry_inside_the_current_folder(tmp_path, 
     monkeypatch.setenv("PATH", str(workspace / ".venv" / "Scripts"))
     with pytest.raises(GitUnavailable):
         git_program()
+    sibling = _plant(tmp_path / "workspace2" / "bin")  # a name that only starts like the current folder is outside it
+    monkeypatch.setenv("PATH", os.pathsep.join([str(workspace / ".venv" / "Scripts"), str(sibling.parent)]))
+    assert git_program() == str(sibling)
     # A current folder that is a drive or filesystem root excludes only itself, not every entry below it.
     _plant(trusted)
     monkeypatch.chdir(Path(tmp_path.anchor))

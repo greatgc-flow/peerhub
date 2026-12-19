@@ -1603,11 +1603,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     token: ClaimToken = acquired
     started_at = time.monotonic()
     recovery_result: dict[str, Any] | None = None
-    # #1233: while the ask runs, every PeerHub Git read skips a git inside any of its roots, not only the one it reads.
-    release_git_roots = hold_excluded_roots(
-        str(root) for root in (getattr(target, "workspace", None), workspace, *getattr(target, "add_dirs", ()))
-        if root is not None)
+    release_git_roots: Callable[[], None] = lambda: None
     try:
+        # #1233: while the ask runs, every Git read in this process skips a git inside any of its roots, not only the
+        # one it reads. Inside the try, so a failed hold still releases the claim.
+        release_git_roots = hold_excluded_roots(
+            str(root) for root in (getattr(target, "workspace", None), workspace, *getattr(target, "add_dirs", ()))
+            if root is not None)
         if account_binding is not None:
             from peerhub.extensions import accounts
             try:
