@@ -1,1 +1,0 @@
-- `peerhub diag --plan --json --monitor summary` now carries the `helper_python` key (`class` and `path`, as in `--brief`) when PeerHub runs on an embedded Python whose `._pth` imports `site`, like the other diag JSON views.
