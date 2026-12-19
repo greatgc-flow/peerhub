@@ -42,8 +42,11 @@ _MISSING = "conversation database missing"
 _SUBAGENT = "subagent commands not read"
 # Tools that run another agent in its own conversation (the agy 1.5.32, 1.6.0 and 1.6.1 tool lists). A subagent's run_command
 # calls are recorded only in its own conversation database, not in this one and not in this ask's stream (agy 1.6.0,
-# live 2026-12-18, #1206), so a turn that delegates is never `verified`.
-DELEGATING_TOOLS = frozenset({"invoke_subagent", "browser_subagent", "manage_subagents", "run_workflow", "send_message"})
+# live 2026-12-18, #1206), so a turn that delegates is never `verified`. `swarm` (`action: "add"` spawns workers in
+# their own conversations) is offered to the model but missing from the stream's `init` tool list (agy 1.6.1, live
+# 2026-12-19; its text is in the 1.5.32 and 1.6.0 binaries too).
+DELEGATING_TOOLS = frozenset({"invoke_subagent", "browser_subagent", "manage_subagents", "run_workflow", "send_message",
+                              "swarm"})
 _DELEGATING_NAMES = frozenset(name.encode() for name in DELEGATING_TOOLS)
 # The names a check may report in `subagents`: a delegating tool, or `subagent` for a stream step of that type.
 SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent"}

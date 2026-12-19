@@ -53,8 +53,11 @@ executable, with an isolated `PEERHUB_CONFIG_HOME`, so no saved PASS of the host
   `steps.metadata`, finished status 3). With 1.6.1 measured, seven sandboxed asks gave `verified` with the stream and
   database counts equal (fresh 1, resumed 2, none 0, denied 1, writable 2), and a `BypassSandbox` run was reported
   and withheld on a fresh and on a resumed turn. `tests/communication/live/test_ag_bypass_live.py` passed. An
-  `invoke_subagent` turn was `unverified` with `subagents` named and withheld (#1206). The delegating tool names are
-  all still in the 1.6.1 tool list.
+  `invoke_subagent` turn was `unverified` with `subagents` named and withheld (#1206). The model is also offered
+  `swarm`, whose `add` action spawns workers in their own conversations. It is missing from the stream's `init` tool
+  list and was not in PeerHub's delegating tools before (its text is in the 1.5.32 and 1.6.0 binaries too), so a `swarm` turn
+  read no delegation. It now counts as one: a live `swarm` turn was `unverified` with `subagents` `["swarm"]` and was
+  withheld.
 - `agy models` on 1.6.1 still lists every packaged ag model, so each ag `source` now names that catalog
   (`cli:agy.exe models@1.6.1 2026-12-19`).
 - The eight agy profiles were pinged with `tools.model_ping` (03:32:17Z to 03:33:31Z) and each returned exact

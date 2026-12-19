@@ -743,6 +743,9 @@ def test_stream_facts_parse_once_and_keep_signals_from_a_cut_stream():
     base = [{"event": "init", "conversation_id": CID, "init": {}}]
     by_info = step(step_type="tool", tool_info={"name": "browser_subagent"})
     assert ag.stream_facts(_nd([*base, by_info]).encode()) == ag.StreamFacts(0, frozenset({"browser_subagent"}))
+    # agy 1.6.1 offers `swarm` to the model but leaves it out of the init tool list (live 2026-12-19).
+    by_swarm = step(step_type="tool", tool_name="swarm", tool_info={"name": "swarm"})
+    assert ag.stream_facts(_nd([*base, by_swarm]).encode()) == ag.StreamFacts(0, frozenset({"swarm"}))
     by_field = step(step_type="agent_response", subagent_info={})
     assert ag.stream_facts(_nd([*base, by_field]).encode()) == ag.StreamFacts(0, frozenset({"subagent"}))
     for malformed in (step(step_type="tool", tool_name=["run_command"]), step(step_type=7, tool_name="run_command"),
