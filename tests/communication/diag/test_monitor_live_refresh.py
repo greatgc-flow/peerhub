@@ -2498,8 +2498,10 @@ def test_repeated_partial_refresh_backs_off_until_a_complete_refresh():
         assert schedule.outcomes(now)["ag"]["reason"] == "missing_windows"
         waits.append(wait)
         now += wait
-    assert waits == [60, 120, 240, 300, 300]
-    assert monitor_refresh.PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS == 300
+    assert waits == [60, 120, 210, 210, 210]
+    # The windows a partial refresh did report are refreshed before they expire.
+    assert max(waits) == monitor_refresh.PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS == monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    assert all(monitor_refresh.partial_refresh_cooldown(n) <= monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS for n in range(40))
 
     # A probe failure keeps the fixed cooldown and ends the run of partial refreshes.
     schedule.completed(("ag",), {"status": "PARTIAL", "observations": [{"subject_ref": "ag", "kind": "quota", "state": "ERROR"}]}, now)
@@ -2515,3 +2517,11 @@ def test_repeated_partial_refresh_backs_off_until_a_complete_refresh():
     assert schedule.retry_in(now) is None and schedule.outcomes(now)["ag"]["state"] == "measured"
     schedule.completed(("ag",), partial, now)
     assert schedule.retry_in(now) == 60
+
+    # Only a missing window backs off: a commit that is already due again keeps the 60-second retry.
+    schedule = RefreshSchedule({"ag": {"quota:ag:G-5H"}})
+    for _ in range(2):
+        schedule.update([_reading("ag", "G-5H", monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS)], now)
+        schedule.completed(("ag",), {"status": "OK", "observations": [_result("ag", "G-5H")]}, now)
+        assert schedule.outcomes(now)["ag"]["reason"] == "stale_commit" and schedule.retry_in(now) == 60
+        now += 60

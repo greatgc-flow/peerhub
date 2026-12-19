@@ -11,7 +11,7 @@ This page is the target of the `Guide` link at the top right of `peerhub monitor
 
 Continuous terminal watch checks each selected peer every second and refreshes it in the background when its oldest
 required quota reading reaches 210 seconds (90 seconds before expiry) or is missing. Failed peers retry after 60 seconds.
-A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 300 seconds, and a complete refresh resets it.
+A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 210 seconds, so the windows it did report are refreshed before they expire. Any other refresh outcome resets it.
 If agy reports model-token use, watch stops with exit code 1 unless `--allow-agy-token-use` was passed.
 Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh. Redirected watch and snapshots read committed evidence. Use `peerhub observation refresh` for explicit collection.
 When the oldest quota reading is more than 60 minutes old, the monitor shows a refresh notice below the header.

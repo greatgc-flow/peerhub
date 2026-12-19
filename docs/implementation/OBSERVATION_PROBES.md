@@ -20,7 +20,7 @@ See [monitor watch behavior](../monitor.md#watch-and-refresh) for the response t
 
 ## agy windows without a running window
 
-A bucket with no running window reads as a full window that starts at the capture: agy reports `reset_time` 1970-01-01 for an unused pool, and agy 1.6.1 omits `reset_time` (or sends null) with `remaining_fraction: 1` once a used window has lapsed (#1201). Any other bucket without a usable reset, including a lapsed-looking one whose fraction is not exactly 1, gives no reading and leaves the capture incomplete, so no pool is inferred ABSENT.
+In the `/usage` JSON, a bucket with no running window reads as a full window that starts at the capture: agy reports `reset_time` 1970-01-01 for an unused pool, and agy 1.6.1 omits `reset_time` (or sends null) with `remaining_fraction: 1` once a used window has lapsed (#1201). The statusline fallback keeps requiring a reset. Any other bucket without a usable reset, including a lapsed-looking one whose fraction is not exactly 1, gives no reading and leaves the capture incomplete, so no pool is inferred ABSENT.
 
 ## Codex reset credits (kind `reset_credit`)
 

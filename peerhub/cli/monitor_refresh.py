@@ -24,13 +24,14 @@ assert 0 < MONITOR_PROBE_MAX_TIMEOUT_SECONDS < MONITOR_REFRESH_LEAD_SECONDS < QU
 QUOTA_REFRESH_COOLDOWN_SECONDS = 60
 DISPATCH_QUOTA_WAIT_SECONDS = QUOTA_HEAD_START_SECONDS
 # A peer whose refreshes keep answering without every required window (an agy pool it does not report, #1201) waits
-# twice as long after each further partial refresh, up to the reading TTL, instead of reprobing every 60 seconds.
-PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS = QUOTA_TTL_SECONDS
+# twice as long after each further such refresh instead of reprobing every 60 seconds. The cap is the normal refresh
+# age, so the windows the partial refresh did report are refreshed before they expire.
+PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS = MONITOR_QUOTA_MAX_AGE_SECONDS
 assert QUOTA_REFRESH_COOLDOWN_SECONDS <= PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
 
 
 def partial_refresh_cooldown(streak: int) -> int:
-    """Cooldown after the `streak`-th partial refresh in a row: 60, 120, 240, then 300 seconds."""
+    """Cooldown after the `streak`-th refresh in a row that missed a required window: 60, 120, then 210 seconds."""
     return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS)
 
 
@@ -252,7 +253,7 @@ class RefreshSchedule:
                 state, reason = "measured", None
             self._outcomes[peer] = state, reason, now
             streak = self._partial_streak.pop(peer, 0) + 1
-            if state == "incomplete":
+            if reason == "missing_windows":
                 self._partial_streak[peer] = streak
             else:
                 streak = 0

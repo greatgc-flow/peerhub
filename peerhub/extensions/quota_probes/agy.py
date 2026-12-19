@@ -506,7 +506,8 @@ def poll_agy_usage(
             except Exception:
                 pass
 
-        if (reset_at_ts is not None and reset_at_ts <= 0 and remaining_frac == 1.0) or _idle_without_reset(q):
+        if ((reset_at_ts is not None and reset_at_ts <= 0 and remaining_frac == 1.0)
+                or (source_tag == "agy_cli_usage" and _idle_without_reset(q))):
             # An unused pool has no running window: agy reports reset_time 1970-01-01, or (1.6.1, a lapsed window)
             # no reset_time at all, with a full fraction. Its window starts with the first use, so read it as a full
             # window starting now. A non-full fraction without a usable reset stays malformed.

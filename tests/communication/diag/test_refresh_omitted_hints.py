@@ -20,7 +20,8 @@ OLD_AGE = 8 * HOUR
 OMITTED = "quota:ag:3P-5H"
 
 
-def _snapshot(scope: str | None, *, partial_age: float = PARTIAL_AGE, complete: bool = False, failed_after: bool = False):
+def _snapshot(scope: str | None, *, partial_age: float = PARTIAL_AGE, complete: bool = False, failed_after: bool = False,
+              source: str = "agy_cli_usage"):
     """3P-5H was last read 8 h ago; the newest capture (G-5H, 3P-7D) answered without it."""
     def open_snapshot(_path: object) -> sqlite3.Connection:
         conn = sqlite3.connect(":memory:", isolation_level=None)
@@ -37,8 +38,9 @@ def _snapshot(scope: str | None, *, partial_age: float = PARTIAL_AGE, complete: 
             payload = {"account_scope": scope, "quota_capture_id": capture, "capture_complete": done,
                        "evidence_ref": "probe:ag:usage", "remaining_fraction": left, "resets_at": reset,
                        "window_started_at": reset - window}
-            conn.execute("INSERT INTO observations VALUES (?, ?, 'ag', ?, 'quota', 'agy_cli_usage', 'MEASURED', ?, ?, ?, ?)",
-                         (seq, str(seq), ref, json.dumps(payload), stamp, stamp, instant_us(stamp)))
+            conn.execute("INSERT INTO observations VALUES (?, ?, 'ag', ?, 'quota', ?, 'MEASURED', ?, ?, ?, ?)",
+                         (seq, str(seq), ref, "agy_cli_usage" if capture == "old" else source, json.dumps(payload),
+                          stamp, stamp, instant_us(stamp)))
         if failed_after:
             stamp = epoch_to_iso(NOW - 5)
             payload = {"account_scope": scope, "quota_capture_id": "err", "capture_complete": False, "condition": "probe_failed"}
@@ -66,8 +68,9 @@ def test_only_a_fresh_partial_capture_marks_the_pools_it_left_out(scope):
     assert items[OMITTED][REFRESH_OMITTED_KEY] == PARTIAL_AGE
     assert all(REFRESH_OMITTED_KEY not in items[ref] for ref in ("quota:ag:G-5H", "quota:ag:3P-7D"))
     # A complete capture, an aged one, or a failed refresh after it says nothing about the missing pool.
+    # Nor does an unscoped capture: the statusline fallback is always partial and exists because /usage failed.
     for snapshot in (_snapshot(scope, complete=True), _snapshot(scope, partial_age=QUOTA_TTL_SECONDS + 1),
-                     _snapshot(scope, failed_after=True)):
+                     _snapshot(scope, failed_after=True), _snapshot(None), _snapshot(scope, source="agy_statusline")):
         assert all(REFRESH_OMITTED_KEY not in item for item in _items(snapshot).values())
 
 

@@ -97,7 +97,9 @@ def mark_refresh_omissions(items: list[dict[str, Any]]) -> None:
             newest[key] = item
     for key, latest in newest.items():
         newest_id = latest["payload"].get("quota_capture_id")
-        if (not newest_id or latest["payload"].get("capture_complete") is not False
+        # An unscoped capture (statusline fallback, legacy rows) proves nothing about the account's own probe.
+        if (key[1] is None or latest.get("source") == "agy_statusline" or not newest_id
+                or latest["payload"].get("capture_complete") is not False
                 or latest.get("stored_state") != "MEASURED" or latest.get("state") != "MEASURED"):
             continue
         for item in items:

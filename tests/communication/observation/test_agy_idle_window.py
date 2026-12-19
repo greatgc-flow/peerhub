@@ -77,3 +77,19 @@ def test_a_bucket_without_a_usable_reset_is_not_read_as_idle(monkeypatch, tmp_pa
     pools = by_pool(rows)
     assert "3P-5H" not in pools  # no reading, and no ABSENT inference
     assert all(r.extra["capture_complete"] is False for r in rows if r.evidence.state == EvidenceState.MEASURED)
+
+
+def test_statusline_fallback_still_needs_a_reset(tmp_path):
+    """The idle-without-reset reading is /usage evidence only: a statusline bucket without a reset gives no reading."""
+    import os
+
+    from peerhub.extensions.quota_probes import poll_agy_usage
+    from tests.communication.observation.test_quota_probes import DummyIdSource
+
+    log = tmp_path / "statusline.json"
+    log.write_text(json.dumps({"quota": {"3p-5h": {"remaining_fraction": 1},
+                                         "3p-weekly": {"remaining_fraction": .5, "reset_time": "2026-10-05T04:24:42Z"}}}),
+                   encoding="utf-8")
+    os.utime(log, (OBSERVED, OBSERVED))
+    pools = by_pool(poll_agy_usage(DummyIdSource(), "ag", "standard", clock=lambda: OBSERVED, log_path=log))
+    assert "3P-5H" not in pools and pools["3P-7D"].evidence.state == EvidenceState.MEASURED
