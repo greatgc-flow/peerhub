@@ -23,6 +23,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 import psutil
 
 from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
+from peerhub.core.git_program import git_program
 from peerhub.core.text import clean_text
 
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
@@ -151,7 +152,8 @@ def _git_path(raw: bytes) -> Path:
 def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S,
          ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
     try:
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
+        git = git_program((workspace,))  # #1233: by absolute path, never a git inside the workspace
+        done = subprocess.run([git, "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
                               timeout=timeout_s, check=False,
                               env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
     except (OSError, subprocess.SubprocessError):

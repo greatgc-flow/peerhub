@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protocol, cast
 
+from peerhub.core.git_program import git_program
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
@@ -64,15 +65,16 @@ def git_display_env(parent: Mapping[str, str]) -> dict[str, str]:
 _FILTER_KEYS = re.compile(r"^filter\.(.+)\.(clean|smudge|process)$", re.IGNORECASE)
 
 
-def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
-    """#1025: names of the Git filter drivers configured for `workspace` (none when Git is absent); None on failure."""
+def git_filter_drivers(workspace: str, env: Mapping[str, str],
+                       exclude: tuple[str, ...] = ()) -> tuple[str, ...] | None:
+    """#1025: names of the Git filter drivers configured for `workspace`; None on failure. #1233: Git is started by
+    absolute path from outside `workspace` and the `exclude` roots, and a missing trusted Git is a failure."""
     # GIT_CONFIG redirects `git config` without changing the config Git display commands use.
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     try:
-        done = subprocess.run(["git", "config", "-z", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
+        git = git_program((workspace, *exclude))
+        done = subprocess.run([git, "config", "-z", "--name-only", "--get-regexp", _FILTER_KEYS.pattern], cwd=workspace,
                               env=probe_env, capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
-    except FileNotFoundError:
-        return ()
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode == 1 and not done.stdout:  # no key matched
@@ -91,15 +93,15 @@ def git_filter_drivers(workspace: str, env: Mapping[str, str]) -> tuple[str, ...
 _SUBMODULE_KEYS = re.compile(r"^submodule\.(.+)\.(path|url|ignore)$", re.IGNORECASE)
 
 
-def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
+def git_submodule_names(workspace: str, env: Mapping[str, str],
+                        exclude: tuple[str, ...] = ()) -> tuple[str, ...] | None:
     """#1038/#1084: submodule names from the repository config and `.gitmodules`, whose per-submodule `ignore` setting
-    would override the global suppression; None on failure."""
+    would override the global suppression; None on failure. #1233: Git as in `git_filter_drivers`."""
     probe_env = {key: value for key, value in env.items() if key.upper() != "GIT_CONFIG"}
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workspace, env=probe_env,
+        git = git_program((workspace, *exclude))
+        top = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=workspace, env=probe_env,
                              capture_output=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
-    except FileNotFoundError:
-        return ()
     except (OSError, subprocess.SubprocessError):
         return None
     sources: list[list[str]] = [[]]
@@ -132,21 +134,17 @@ def git_submodule_names(workspace: str, env: Mapping[str, str]) -> tuple[str, ..
     for source in sources:
         if source[:1] == ["--blob"]:  # tracked copies Git reads when the working-tree file is absent
             try:
-                present = subprocess.run(["git", "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,
+                present = subprocess.run([git, "cat-file", "-e", source[1]], cwd=workspace, env=probe_env,
                                          capture_output=True, timeout=30, check=False,
                                          stdin=subprocess.DEVNULL).returncode == 0
-            except FileNotFoundError:
-                return ()
             except (OSError, subprocess.SubprocessError):
                 return None
             if not present:
                 continue
         try:
-            done = subprocess.run(["git", "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
+            done = subprocess.run([git, "config", *source, "-z", "--name-only", "--get-regexp", r"^submodule\."],
                                   cwd=workspace, env=probe_env, capture_output=True, timeout=30, check=False,
                                   stdin=subprocess.DEVNULL)
-        except FileNotFoundError:
-            return ()
         except (OSError, subprocess.SubprocessError):
             return None
         if done.returncode == 1 and not done.stdout:

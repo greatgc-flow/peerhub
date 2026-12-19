@@ -497,7 +497,7 @@ def test_read_only_ask_contains_pytest_and_git_filter_writes(tmp_path, monkeypat
 
     from peerhub.extensions.adapters import common
 
-    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ("lfs", "My.Crypt"))
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env, exclude=(): ("lfs", "My.Crypt"))
     monkeypatch.setenv("PYTEST_ADDOPTS", "--basetemp=inside")
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     # S2 review: inherited temp settings into the checkout that PeerHub's own temp choice ignores (Windows reads TMP,
@@ -550,8 +550,8 @@ def test_read_only_python_temp_files_land_outside_the_checkout(kind, tmp_path, m
     for relative in ("probe.py", "pkg/__init__.py", "pkg/__main__.py"):
         (workspace / relative).write_text(code if relative != "pkg/__init__.py" else "")
     before = sorted(workspace.rglob("*"))
-    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ())
-    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env: ())
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env, exclude=(): ())
+    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env, exclude=(): ())
     inherited = {name: value for name, value in os.environ.items()
                  if name.upper() not in ("TMPDIR", "TEMP", "TMP") and not name.upper().startswith("PYTHON")}
     inherited.update(TMPDIR=str(workspace), TEMP=str(workspace), TMP=str(workspace))
@@ -569,7 +569,7 @@ def test_read_only_ask_refuses_when_git_filters_cannot_be_listed(monkeypatch):
     from peerhub.extensions.adapters import common
     from peerhub.extensions.runtime_contract import PrespawnError
 
-    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: None)
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env, exclude=(): None)
     with pytest.raises(PrespawnError, match="Git filter drivers"):
         _deliver_env(monkeypatch, Path(__file__).parent, writable=False)
 
@@ -579,8 +579,8 @@ def test_read_only_ask_refuses_when_git_submodules_cannot_be_listed(monkeypatch)
     from peerhub.extensions.adapters import common
     from peerhub.extensions.runtime_contract import PrespawnError
 
-    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env: ())
-    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env: None)
+    monkeypatch.setattr(common, "git_filter_drivers", lambda workspace, env, exclude=(): ())
+    monkeypatch.setattr(common, "git_submodule_names", lambda workspace, env, exclude=(): None)
     with pytest.raises(PrespawnError, match="Git submodules"):
         _deliver_env(monkeypatch, Path(__file__).parent, writable=False)
 

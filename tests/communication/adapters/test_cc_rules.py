@@ -114,7 +114,7 @@ def lane(tmp_path, monkeypatch, capsys):
     run, lstat, open_file = subprocess.run, Path.lstat, Path.open
 
     def git(argv, *args, **kwargs):
-        if isinstance(argv, list) and argv[:3] == ["git", "-C", str(workspace)]:
+        if isinstance(argv, list) and Path(argv[0]).stem == "git" and argv[1:3] == ["-C", str(workspace)]:
             if argv[3:] == ["rev-parse", "--show-toplevel"]:
                 state.git_calls.append("root")
                 if state.mode == "unresolved":

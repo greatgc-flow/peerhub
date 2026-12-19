@@ -288,4 +288,6 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from peerhub.cli import main as cli_main  # the start-up guards (#1233) live in the entry point
+
+    sys.exit(cli_main())
