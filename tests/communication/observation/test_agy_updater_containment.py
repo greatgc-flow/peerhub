@@ -22,7 +22,7 @@ import json, os, subprocess, sys, time
 pid_file = sys.argv[1]
 if sys.argv[2] == "updater":
     with open(pid_file + ".tmp", "w") as handle:
-        handle.write(str(os.getpid()))
+        handle.write(str(os.getpid()))  # the fixture kills only a process whose command line names this script
     os.replace(pid_file + ".tmp", pid_file)
     time.sleep({sleep})
     sys.exit(0)
@@ -52,12 +52,13 @@ def fake_agy(monkeypatch, tmp_path):
     monkeypatch.setattr(common, "launch_env", lambda peer: dict(os.environ))
     workspace = tmp_path / "workspace"
     (workspace / "_sys").mkdir(parents=True)
-    yield workspace / "_sys", pid_file
+    yield workspace / "_sys", pid_file, script
     if pid_file.is_file():  # never leave the updater this test started running, whatever the assertion said
         try:
             updater = psutil.Process(int(pid_file.read_text()))
-            updater.kill()
-            updater.wait(WAIT_SECONDS)
+            if str(script) in updater.cmdline():  # a reused PID belongs to someone else: leave it alone
+                updater.kill()
+                updater.wait(WAIT_SECONDS)
         except (psutil.Error, ValueError):
             pass
 
@@ -75,7 +76,7 @@ def _assert_updater_dead(pid_file: Path) -> None:
 
 
 def test_credits_probe_without_cancellation_kills_the_updater(fake_agy):
-    sys_dir, pid_file = fake_agy
+    sys_dir, pid_file, _ = fake_agy
     result = agy.poll_agy_account(sys_dir=sys_dir, deadline_sec=WAIT_SECONDS)  # no options: the agy.py:595 path
 
     assert result is not None and result.state.name == "MEASURED", result
@@ -84,7 +85,9 @@ def test_credits_probe_without_cancellation_kills_the_updater(fake_agy):
 
 def test_usage_probe_without_cancellation_kills_the_updater(fake_agy):
     """The single-peer `observation refresh --peers ag` and pre-ask dispatch refresh reach /usage with no cancellation."""
-    sys_dir, pid_file = fake_agy
-    agy.poll_agy_usage(_Ids(), "ag", "default", sys_dir=sys_dir, deadline_sec=WAIT_SECONDS, cancellation=None)
+    sys_dir, pid_file, _ = fake_agy
+    observed = agy.poll_agy_usage(_Ids(), "ag", "default", sys_dir=sys_dir, deadline_sec=WAIT_SECONDS, cancellation=None)
 
+    assert not any(obs.extra.get("reason") == "agy_usage_spawn_failed" for obs in observed), observed
     _assert_updater_dead(pid_file)
+

@@ -287,6 +287,10 @@ def _run_owned_text_probe(cancellation: ProbeCancellation, command: Sequence[str
         return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
     finally:
         cancellation.finish(proc)
+        for pipe in (proc.stdout, proc.stderr):  # a timed-out probe leaves them open
+            if pipe is not None:
+                with suppress(Exception):
+                    pipe.close()
 
 
 def finish_probe(proc: subprocess.Popen[str], cancellation: ProbeCancellation | None) -> None:
