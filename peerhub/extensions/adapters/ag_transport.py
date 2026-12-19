@@ -63,15 +63,15 @@ def _probe_help(base: list[str], env: Mapping[str, str], cwd: str, factor: float
 def _cached_help(base: list[str], env: Mapping[str, str], probe: Callable[[], str],
                  renew: Callable[[], None] | None) -> str:
     # Explicit command arguments may affect the help independently of the installed version.
-    identity = common.command_identity(base, env, require_launcher_target=True) if len(base) == 1 else None
+    identity = common.cache_identity(base, env, require_launcher_target=True) if len(base) == 1 else None
     if identity is None:
         return probe()
     try:
-        path = common.probe_cache_path("ag-transport-v3", identity, env)
+        path = common.probe_cache_path("ag-transport-v4", identity, env)
     except (OSError, RuntimeError, ValueError):
         return probe()
     with common.probe_cache_lock(path, 2 * _AG_PROBE_TIMEOUT_S * BUSY_PROBE_TIMEOUT_FACTOR, renew=renew) as lock:
-        if lock == "acquired" and identity == common.command_identity(base, env, require_launcher_target=True):
+        if lock == "acquired" and identity == common.cache_identity(base, env, require_launcher_target=True):
             cached = common.read_probe_cache(path)
             if cached is not None:
                 age, data = cached
@@ -79,7 +79,7 @@ def _cached_help(base: list[str], env: Mapping[str, str], probe: Callable[[], st
                 if age < common.VERSION_CACHE_MAX_AGE_SECONDS and isinstance(transport, str) and transport in ("stream", "argv"):
                     return transport
         transport = probe()
-        if lock == "acquired" and identity == common.command_identity(base, env, require_launcher_target=True):
+        if lock == "acquired" and identity == common.cache_identity(base, env, require_launcher_target=True):
             common.write_probe_cache(path, {"transport": transport})
         return transport
 

@@ -61,7 +61,7 @@ def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backo
 
     identity = adapter_common.command_identity(cmd, os.environ)
     assert identity is not None
-    cache_file = adapter_common.probe_cache_path("cli-version-v1", identity, os.environ)
+    cache_file = adapter_common.probe_cache_path("cli-version-v2", identity, os.environ)
     expired = time.time() - adapter_common.VERSION_CACHE_MAX_AGE_SECONDS - 1
     os.utime(cache_file, (expired, expired))
     output = None

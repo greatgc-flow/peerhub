@@ -155,7 +155,7 @@ def test_monitor_and_profile_check_share_current_version_evidence(quota_age_conn
 
     for module in (monitor_read_model, profile_stats):
         monkeypatch.setattr(module, "real_command", lambda peer, _sys_dir: [peer])
-    monkeypatch.setattr(common, "command_identity", lambda argv, _env: ((argv[0], "", 0, 0),))
+    monkeypatch.setattr(common, "command_identity", lambda argv, _env: ((argv[0], "", 0, 0, 1, 1),))
     monkeypatch.setattr(common, "probe_cache_path", lambda _namespace, identity, _env: Path(identity[0][0]))
     monkeypatch.setattr(common, "probe_cache_lock", unexpected)
     monkeypatch.setattr(common, "read_probe_cache", lambda path: (1.0, cached[path.name]))

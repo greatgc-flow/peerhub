@@ -125,7 +125,8 @@ measured.
   launcher is a batch file, agy is started through a link (the link's own folder is not inspected), or `.new` cannot be
   read.
 - `ag_version_unmeasured`: an executable's own cached version is not a measured one. The row names the executable.
-  The version cache identifies an executable by its path (case-folded on Windows), size and mtime.
+  The version cache identifies an executable by its path (case-folded on Windows), size, mtime, device and file ID,
+  so two executables whose paths differ only in case keep separate versions. A file without a file ID is not cached.
 
 The rows are display only and leave the exit code unchanged. Collecting them launches no process. The plain `diag`
 instruction section can still run `agy --version` when its version cache is empty. The version row needs a cached
