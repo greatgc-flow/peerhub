@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Sequence, cast
 
@@ -660,6 +660,15 @@ def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[s
     return failure
 
 
+def _host_check_lock_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[str, Any]:
+    """#1213 T6: a writable cx ask that could not register with the host-wide lock, or waited too long for a running
+    host check, is not started (no prompt was sent)."""
+    failure = asdict(CycleResult("failed_not_started", certainty="NOT_STARTED"))
+    failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, env_scrubbed=[],
+                   error=dict(code="host_check", reason=getattr(exc, "reason", "lock_unavailable"), message=str(exc)))
+    return failure
+
+
 def _record_workspace_head(db: Path, sid: str, peer_id: str, delivery_id: object, workspace: str | Path) -> None:
     """#522: the workspace HEAD after the turn, as evidence of its delivery; diag health compares it with the HEAD now.
     Taken after the turn, so a lane that commits is not drifted by its own commit. Advisory: a failure is ignored."""
@@ -768,6 +777,21 @@ def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | 
         options["account"] = account
     return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only,
                             on_timeout_checkpoint=on_timeout_checkpoint, web=web, **options)
+
+
+def _run_host_check(plan: Any, result: dict[str, Any], target: RuntimeTarget, record_id: str, lease: str | None,
+                    deadline: float, *, fresh_run: bool) -> dict[str, Any]:
+    """#1213: run the planned host check after this ask's own delivered turn; never fails the peer's reply."""
+    from peerhub.extensions.adapters import host_check as host_checks
+    if not fresh_run:
+        return {"id": plan.entry.id, "status": "skipped", "reason": "replay"}
+    delivered = result.get("status") == "delivered" and result.get("record_id") == record_id
+    try:
+        return host_checks.run(plan, peer_delivered=delivered, own_lease=lease, deadline=deadline,
+                               peer_tree_exited=getattr(target, "workspace_tree_exited", None))
+    except Exception as exc:  # evidence only: the committed reply stays authoritative
+        return {"id": plan.entry.id, "status": "uncertain", "reason": "internal_error", "error": type(exc).__name__,
+                "inspect": True}
 
 
 def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
@@ -1178,6 +1202,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         add_dirs: Sequence[str | Path] = (), web: bool = False,
         task_class: str | None = None, usage_phase: str | None = None,
         expect_paths: Sequence[str] = (), allow_heavy: bool = False,
+        host_check: str | None = None, host_check_args: Sequence[str] = (), _host_check_base: str | None = None,
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -1199,6 +1224,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     (see ``InvocationReservation``); ``on_settled(conn, turn, predecessor)`` runs in the fenced settlement transaction
     of this ask's own verified clean terminal turn, after its expected predecessor was recorded as turn lineage;
     ``before_append(conn)`` runs in the prompt-append transaction under the claim and may raise to store nothing.
+    ``host_check`` (#1213) names an owner-approved entry of the user's host-checks.toml, planned before the claim and
+    run after the peer's turn; ``_host_check_base`` keeps a retry's trusted base at the first attempt's launch HEAD.
     """
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
@@ -1317,6 +1344,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 raise PrespawnError("chain binding changed since preflight")
             target.require_chain_workspace(binding[1])
             chain_attempt = attempt
+        host_plan = None
+        if host_check is not None:
+            from peerhub.extensions.adapters import host_check as host_checks
+            if _chain_binding is not None or _batch_timeouts is not None or runtime is not None:
+                raise host_checks.HostCheckRefusal("single_ask_only", "chains, batches and injected runtimes refuse --host-check")
+            host_plan = host_checks.plan(host_check, host_check_args, workspace=execution_workspace or Path.cwd(),
+                                         writable=writable, kind=kind, expect_paths=expect_paths,
+                                         add_dirs=cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
+            if _host_check_base is not None:
+                host_plan = replace(host_plan, base=_host_check_base)
+        elif host_check_args or _host_check_base is not None:
+            raise ValueError("--host-check-arg needs --host-check")
         if isinstance(target, adapters.CliRuntimeTarget) and not target.workspace_writable:
             _refuse_store_in_read_only_workspace(db, target, dry_run=dry_run)  # before replays and callbacks
         applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
@@ -1362,6 +1401,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
             _add_scope_breach(replay, expect_paths)
+            if host_check is not None:
+                replay["host_check"] = {"id": host_check, "status": "skipped", "reason": "replay"}
             return replay
 
         settled: sqlite3.Row | None = None
@@ -1604,12 +1645,23 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     started_at = time.monotonic()
     recovery_result: dict[str, Any] | None = None
     release_git_roots: Callable[[], None] = lambda: None
+    leases = ExitStack()
+    cx_lease: str | None = None
     try:
         # #1233: while the ask runs, every Git read in this process skips a git inside any of its roots, not only the
         # one it reads. Inside the try, so a failed hold still releases the claim.
         release_git_roots = hold_excluded_roots(
             str(root) for root in (getattr(target, "workspace", None), workspace, *getattr(target, "add_dirs", ()))
             if root is not None)
+        host_spec = adapters.SPECS.get(kind) if kind is not None else None
+        if writable and host_spec is not None and host_spec.supports_host_check and isinstance(target, adapters.CliRuntimeTarget):
+            from peerhub.extensions.adapters import host_check as host_checks
+            # T6 (#1213): every writable cx ask is visible to a host check, and waits while one runs.
+            try:
+                cx_lease = leases.enter_context(host_checks.writable_cx_lease(wait_until=started_at + policy.total_seconds))
+            except host_checks.HostCheckRefusal as exc:
+                return {**_host_check_lock_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
+                        "timeout_event": None, "web": web}
         if account_binding is not None:
             from peerhub.extensions import accounts
             try:
@@ -1787,6 +1839,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result["status"] in ("blocked_uncertain", "uncertain"):
             recovery_result = result
         _add_scope_breach(result, expect_paths)
+        if host_plan is not None:
+            result["host_check"] = _run_host_check(host_plan, result, target, rec.record_id, cx_lease,
+                                                   started_at + policy.total_seconds, fresh_run=not terminal and not refused)
         result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
                        if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
@@ -1844,6 +1899,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     finally:
         release_git_roots()
         finish_storage_admission()
+        leases.close()
         try:
             claims.release(token)
         except StaleClaimError:

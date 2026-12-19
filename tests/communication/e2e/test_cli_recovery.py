@@ -499,6 +499,7 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     ):
         check(["--db", db, *argv], expected)
     check(["--db", missing, "peer", "list"], "store_missing")
+    check(["--db", db, "host-check", "show", "absent"], "host_check")  # no allowlist in the test config home
     assert not Path(missing).exists()
 
     with pytest.MonkeyPatch.context() as monkeypatch:

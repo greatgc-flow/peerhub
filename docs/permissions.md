@@ -287,6 +287,11 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   on an interpreter directory using `peerhub sandbox grant-read DIR`. The command prints a receipt for that ACL change.
   For pytest scratch in the unelevated Windows sandbox, follow the
   [cx scratch workflow](adapters/cx.md#windows-sandbox-workflow).
+- **Host checks (#1213, off by default):** for a test suite that cannot pass in the sandbox, the owner may approve
+  exact argv entries in `~/.peerhub/config/host-checks.toml`; `peerhub ask cx --writable --expect-paths GLOB
+  --host-check ID` then runs one after the turn, on the host, as the user at Low integrity in a contained job. That
+  check runs peer-written test code outside the Codex sandbox, with the user's read access and network. See
+  [host checks](adapters/cx.md#host-checks) for the gates and evidence.
 - **Execpolicy rules:** cx asks (`exec` and `exec resume`), `model_ping` and `cli_option_probe` pass `--ignore-rules`, so user and
   project `.rules` files (such as `~/.codex/rules/default.rules`) never load. A Codex `allow` rule would otherwise
   run the matching command outside the sandbox without asking (#978). A cx lane cannot rely on a rule to permit

@@ -181,3 +181,83 @@ Run process and scheduled-task checks in the lead's shell when the sandbox canno
 Start a query file with the actual task. Tell an implementer to do the work directly, without forwarding the prompt, running PeerHub or checking quota. Tell cx these constraints in the task prompt: cx edits files and runs focused
 tests using an existing development venv; the moderator creates branches,
 commits, pushes, and runs the full suite. Keep the sandbox restrictions in place.
+
+## Host checks
+
+Some test suites cannot pass inside the Codex Windows sandbox: a test that checks that its storage folder is private
+fails because the sandbox adds its own entries to every folder it can write (#1213). A host check lets PeerHub run
+one owner-approved command on the host after the cx turn and record the result on the ask. It is off until the owner
+writes and approves an entry, Windows only, and for single writable cx asks (chains and batches refuse it). The
+design record (PR #1227) lists the threats and the owner decisions.
+
+```text
+peerhub ask cx --writable --expect-paths "src/pub/**" --expect-paths "tests/test_pub.py" \
+  --host-check pytest-node --host-check-arg node=tests/test_pub.py::test_private_dir --query-file brief.md
+```
+
+The owner writes the allowlist only in the user config folder, `~/.peerhub/config/host-checks.toml` (or
+`PEERHUB_CONFIG_HOME`), never in a workspace:
+
+```toml
+version = 1
+[[repo]]
+root = 'D:\Cognia\workspace'                  # the main checkout; checks run in its registered linked worktrees
+[[repo.check]]
+id = 'pytest-node'
+argv = ['D:\Cognia\_sys\venv\Scripts\python.exe', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+        '--confcutdir={workspace}', '--rootdir={workspace}', '{node...}']
+slots = { node = 'workspace_test_path' }      # {node...}: one or more caller values; {node}: exactly one
+env = ['COGNIA_TEST_PROFILE']                 # extra names copied from the caller's environment
+timeout_seconds = 600
+appdata_in_scratch = true                     # point LOCALAPPDATA and APPDATA into the check scratch
+```
+
+Then `peerhub host-check approve` records the digests of the file and of each program, its venv base interpreter
+and the `*.pth`, `sitecustomize.py` and `usercustomize.py` files of its site-packages. Every later edit refuses the
+check with `allowlist_changed` until the owner approves again. `peerhub host-check list`, `show ID` and
+`verify ID -w WORKSPACE --host-check-arg NAME=VALUE` print the entries and run every static check without running
+anything.
+
+The rules, each refused or skipped with a reason that `peerhub explain host_check` lists:
+
+- The peer never names the command. `{workspace}` is the resolved `-w`; a slot takes only caller values of its type,
+  and `workspace_test_path` accepts a workspace-relative `/` path or pytest node ID of plain names, with no link,
+  junction, `..`, drive, `:` stream, device name, leading `-` or `@`, dot folder or virtualenv folder.
+- The program is an absolute `.exe` path outside every writable root of the ask; `.cmd`, `.bat`, `.ps1` and similar
+  programs are refused. The allowlist and approval files are refused when they or a folder above them is a link, lies
+  under a writable root, or can be written by anyone but the user, SYSTEM and Administrators.
+- The workspace must be a linked worktree registered in the entry's `root` Git folder, and that Git folder must lie
+  outside every writable root (`git_dir_writable`): a main checkout's `.git` is writable by the peer, so it could
+  move the `HEAD` that becomes the trusted base. The workspace's own `.git` file is never trusted. Git runs by its
+  absolute path from `PATH` entries outside every writable root, from its own folder.
+- A pytest entry must pass `--confcutdir={workspace}` and `--rootdir={workspace}`, so pytest reads no configuration
+  above the workspace. An `--add-dir` that contains the workspace is refused (`add_dir_contains_workspace`), and so is
+  a site-packages `*.pth` line or `__editable__` finder of the program that points under an `--add-dir` root.
+- Before the peer starts, PeerHub records the commit `HEAD` names. After the turn, and only when the peer's process
+  tree exited, it re-hashes that commit's trees itself and compares the whole workspace with them: the check is
+  skipped when a tracked file outside `--expect-paths` differs, an untracked importable or runnable file (`.py`,
+  `.pyd`, `.dll`, `.exe`, `.cmd`, `.bat`, `.ps1` and similar) lies outside them, an
+  execution-config file (`conftest.py`, `pytest.ini`, `pytest.toml`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `*.pth`,
+  `sitecustomize.py`, a `pytest` namesake, a `python*.exe`) is untracked, ignored or changed anywhere, or an
+  untracked link or junction exists.
+- A host-wide lock skips the check (`cx_ask_live`) while another writable cx ask of this user is live, and new
+  writable cx asks wait until the check ends (at most 15 minutes, then they end `failed_not_started` with
+  `host_check_running`). Codex runs started outside PeerHub are not seen.
+- The check runs from a duplicate of the user's token lowered to Low integrity, suspended, in a kill-on-close job,
+  with only its standard handles. Its environment is built from a fixed list plus the entry's `env` names; `PATH`
+  drops entries under writable roots and `NoDefaultCurrentDirectoryInExePath` keeps the workspace out of program
+  lookup; `TEMP` and `TMP` (and with `appdata_in_scratch`, `LOCALAPPDATA` and
+  `APPDATA`) point into a per-check folder outside every writable root with a private ACL and a Low label, removed
+  afterwards. `PYTHONSAFEPATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX`, `-p no:cacheprovider` and
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD` are set, so pytest loads only the plugins the entry names with `-p`.
+  At Low integrity the check cannot write the workspace, the venv, the profile, the store or the allowlist, and is
+  refused most process launches outside the job; it can still read the user's files and use the network
+  (`network: not_restricted`).
+
+The ask's `host_check` field records the entry ID, the allowlist and program digests, the base commit, the tree
+digest, the argv with the workspace shown as `{workspace}`, the integrity read from the child's own token and, per
+attempt, the exit code, timeouts, whether the job emptied, 4 KiB output tails and whether HKCU Run keys or scheduled
+tasks changed. `status` is `pass`, `fail`, `skipped`, `refused` or `uncertain`; a delivered reply keeps exit 0 and
+anything but `pass` sets `inspect`. `--host-check-retries N` (0 to 3, default 0) resumes the same cx session with a
+failed check's sanitized output tail and checks again, within the first ask's total limit and quota gate, gated
+against the first launch `HEAD`.
