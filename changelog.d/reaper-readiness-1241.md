@@ -1,1 +1,0 @@
-- An ask no longer refuses as uncertain ("orphan deadline reaper did not become ready") on a busy host: the reaper helper now has 30 s instead of 5 s to start, and still fails closed past that (#1241).
