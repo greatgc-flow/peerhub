@@ -36,6 +36,14 @@ AGY_QUOTA_FAMILIES = (
 AGY_USAGE_EXIT_GRACE_SECONDS = 2.0
 
 
+def _idle_without_reset(bucket: dict[str, Any]) -> bool:
+    """A full bucket with no reset_time member (or null) has no running window: agy 1.6.1 reports a 5h window whose
+    last window lapsed unused since as `remaining_fraction: 1` and no reset (#1201). Older agy sent 1970-01-01 instead."""
+    remaining = bucket.get("remaining_fraction")
+    return (bucket.get("reset_time") is None and common.valid_fraction(remaining) and float(remaining) == 1.0
+            and bucket.get("reset_in_seconds") is None)
+
+
 _AGY_GROUP_PREFIX_MAP: dict[str, str] = {
     "gemini models": "G",
     "gemini": "G",
@@ -210,7 +218,7 @@ def _parse_agy_usage_output(text: str) -> dict[str, dict[str, Any]]:
             if (
                 not isinstance(bucket_id, str)
                 or not common.valid_fraction(remaining)
-                or not isinstance(reset_time, str)
+                or not (isinstance(reset_time, str) or _idle_without_reset(bucket))
             ):
                 continue
             entry: dict[str, Any] = {
@@ -253,7 +261,8 @@ def _agy_report_is_clean(text: str) -> bool:
             seen.add(bucket_id)
             if b.get("disabled") is True and bucket_id in dict(AGY_QUOTA_FAMILIES):
                 continue  # a well-formed "switched off" bucket carries no fraction or reset
-            if not common.valid_fraction(b.get("remaining_fraction")) or not isinstance(b.get("reset_time"), str):
+            if not common.valid_fraction(b.get("remaining_fraction")) or not (
+                    isinstance(b.get("reset_time"), str) or _idle_without_reset(b)):
                 return False
     return True
 
@@ -497,9 +506,10 @@ def poll_agy_usage(
             except Exception:
                 pass
 
-        if reset_at_ts is not None and reset_at_ts <= 0 and remaining_frac == 1.0:
-            # An unused pool has no running window: agy reports reset_time 1970-01-01. Its window starts with the
-            # first use, so read it as a full window starting now.
+        if (reset_at_ts is not None and reset_at_ts <= 0 and remaining_frac == 1.0) or _idle_without_reset(q):
+            # An unused pool has no running window: agy reports reset_time 1970-01-01, or (1.6.1, a lapsed window)
+            # no reset_time at all, with a full fraction. Its window starts with the first use, so read it as a full
+            # window starting now. A non-full fraction without a usable reset stays malformed.
             reset_at_ts = evidence_observed_at + window_sec
 
         if reset_at_ts is None:
