@@ -24,6 +24,7 @@ from peerhub.cli.quota_format import (
 )
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.text import strip_controls
+from peerhub.extensions.diag import REFRESH_OMITTED_KEY
 from peerhub.extensions.diag_quota import RESET_CREDIT_WARN_SECONDS
 from peerhub.extensions.diag_read_model import (
     Obj,
@@ -192,7 +193,9 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             if group in ("unknown", "stale", "blocked", "rest"):
                 for name in names:
                     caveats.setdefault(name, []).append(f"{pool} {group}")
-            if group in ("unknown", "stale"):
+            if group in ("unknown", "stale") and row.get(REFRESH_OMITTED_KEY) is not None:
+                label += " (not reported by the last refresh)"  # #1201: another refresh would omit it again
+            elif group in ("unknown", "stale"):
                 refresh.setdefault(group, set()).add(plan_pool_kind(row))
             parent = strip_controls(row["limited_by"]).rsplit(":", 1)[-1] if row["limited_by"] else None
             if group == "blocked":
@@ -434,11 +437,18 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     lines.extend(_wrap(alert, width))
     lines.extend(_quota_table(rows, width, now=report.read_at, tz=tz))
     stale_by_peer: dict[str, list[str]] = {}
+    retry_peers: set[str] = set()
     for row in rows:
         if row.state == "STALE" and not row.na:
-            stale_by_peer.setdefault(row.peer, []).append(f"{row.pool} last observed {human_duration(row.age)} ago")
+            # #1201: a pool the newest, still fresh refresh left out gets no refresh hint; another would omit it again.
+            omitted = row.item.get(REFRESH_OMITTED_KEY) is not None
+            stale_by_peer.setdefault(row.peer, []).append(f"{row.pool} last observed {human_duration(row.age)} ago"
+                                                          + (" (not reported by the last refresh)" if omitted else ""))
+            if not omitted:
+                retry_peers.add(row.peer)
     for peer, stale_pools in stale_by_peer.items():
-        lines.extend(_wrap(f"{peer} {', '.join(stale_pools)}; refresh: peerhub observation refresh --peers {peer}", width))
+        hint = f"; refresh: peerhub observation refresh --peers {peer}" if peer in retry_peers else ""
+        lines.extend(_wrap(f"{peer} {', '.join(stale_pools)}{hint}", width))
     for line in [*credits, *_ask_lines(report, items)]:
         lines.extend(_wrap(line, width))
     lines.extend(part for event in early_restart_lines(diagnostic_early_restarts(report), report.read_at, tz)

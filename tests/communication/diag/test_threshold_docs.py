@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from peerhub.cli.monitor_refresh import MONITOR_QUOTA_MAX_AGE_SECONDS, MONITOR_REFRESH_LEAD_SECONDS, QUOTA_REFRESH_COOLDOWN_SECONDS
+from peerhub.cli.monitor_refresh import (MONITOR_QUOTA_MAX_AGE_SECONDS, MONITOR_REFRESH_LEAD_SECONDS,
+                                         PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS, QUOTA_REFRESH_COOLDOWN_SECONDS)
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_NOTICE_AGE_SECONDS
 
@@ -20,7 +21,9 @@ LOW_PERCENT = f"{LOW_QUOTA_FRACTION * 100:g}%"
     ("docs/commands.md", "refresh quota when evidence is missing or older than ", f"{QUOTA_MINUTES} minutes"),
     (MONITOR_DOC, "keep a measured value less than ", f"{QUOTA_MINUTES} minutes old"),
     (MONITOR_DOC, "required quota reading reaches ", f"{WATCH_SECONDS} seconds ({MONITOR_REFRESH_LEAD_SECONDS} seconds before expiry)"),
-    (MONITOR_DOC, "Failed or partial peers retry after ", f"{QUOTA_REFRESH_COOLDOWN_SECONDS} seconds"),
+    (MONITOR_DOC, "Failed peers retry after ", f"{QUOTA_REFRESH_COOLDOWN_SECONDS} seconds"),
+    (MONITOR_DOC, "every required window, also retries after ", f"{QUOTA_REFRESH_COOLDOWN_SECONDS} seconds"),
+    (MONITOR_DOC, "doubles that wait up to ", f"{PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS} seconds"),
     (MONITOR_DOC, "oldest quota reading is more than ", f"{NOTICE_MINUTES} minutes old"),
     (MONITOR_DOC, "more than 0% and at most ", f"{LOW_PERCENT} left."),
     (MONITOR_DOC, "| `fast` | `▲` | more than ", f"{LOW_PERCENT} left, but the projection"),

@@ -133,7 +133,8 @@ registered peer ID using the excluded adapter kind. An invalid value produces `p
 
 `dispatch_excluded` (exit 2) names the source files before a prompt is stored. Batch checks all tasks before its
 first launch and names the offending task. A stale pool reading for a selected profile produces one advisory
-warning on stderr with the affected pools and a scoped refresh command.
+warning on stderr with the affected pools and a scoped refresh command. A pool that the newest refresh left out
+while that refresh is still fresh is named as not reported by the last refresh, without a refresh command (#1201).
 
 ### Profile cards
 

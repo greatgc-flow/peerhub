@@ -23,6 +23,15 @@ assert 0 < MONITOR_PROBE_MAX_TIMEOUT_SECONDS < MONITOR_REFRESH_LEAD_SECONDS < QU
 
 QUOTA_REFRESH_COOLDOWN_SECONDS = 60
 DISPATCH_QUOTA_WAIT_SECONDS = QUOTA_HEAD_START_SECONDS
+# A peer whose refreshes keep answering without every required window (an agy pool it does not report, #1201) waits
+# twice as long after each further partial refresh, up to the reading TTL, instead of reprobing every 60 seconds.
+PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS = QUOTA_TTL_SECONDS
+assert QUOTA_REFRESH_COOLDOWN_SECONDS <= PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
+
+
+def partial_refresh_cooldown(streak: int) -> int:
+    """Cooldown after the `streak`-th partial refresh in a row: 60, 120, 240, then 300 seconds."""
+    return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS)
 
 
 def quota_workspace(db_path: str | Path) -> Path:
@@ -152,6 +161,7 @@ class RefreshSchedule:
         self._retry_at: dict[str, float] = {}
         self._failed_at: dict[str, float] = {}
         self._outcomes: dict[str, tuple[str, str | None, float]] = {}
+        self._partial_streak: dict[str, int] = {}
 
     def update(self, readings: Sequence[Mapping[str, Any]], now: float) -> None:
         from peerhub.extensions.observation_model import ABSENT_FACT_REASONS
@@ -198,8 +208,9 @@ class RefreshSchedule:
     def retry_in(self, now: float) -> float | None:
         return max(0, min(map(self._due_at, self._failed_at)) - now) if self._failed_at else None
 
-    def deferred(self, peers: Sequence[str], now: float, *, lock: bool = True) -> None:
-        self._retry_at.update(dict.fromkeys(peers, now + QUOTA_REFRESH_COOLDOWN_SECONDS))
+    def deferred(self, peers: Sequence[str], now: float, *, lock: bool = True,
+                 cooldown: float = QUOTA_REFRESH_COOLDOWN_SECONDS) -> None:
+        self._retry_at.update(dict.fromkeys(peers, now + cooldown))
         if lock:
             self._outcomes.update(dict.fromkeys(peers, ("lock_deferred", "refresh_lock", now)))
 
@@ -240,9 +251,14 @@ class RefreshSchedule:
             else:
                 state, reason = "measured", None
             self._outcomes[peer] = state, reason, now
+            streak = self._partial_streak.pop(peer, 0) + 1
+            if state == "incomplete":
+                self._partial_streak[peer] = streak
+            else:
+                streak = 0
             if state != "measured":
                 self._failed_at[peer] = now
-                self.deferred((peer,), now, lock=False)
+                self.deferred((peer,), now, lock=False, cooldown=partial_refresh_cooldown(streak))
             else:
                 self._failed_at.pop(peer, None)
                 self._retry_at.pop(peer, None)

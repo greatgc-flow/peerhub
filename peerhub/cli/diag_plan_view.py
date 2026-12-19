@@ -11,6 +11,7 @@ from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
 from peerhub.core.quota_policy import format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
+from peerhub.extensions.diag import REFRESH_OMITTED_KEY
 from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
 from peerhub.extensions.monitor_alerts import FACT_ALERT_FIELDS
@@ -24,6 +25,7 @@ SUMMARY_POOL_COLS = ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets
 SUMMARY_MORE = ["--monitor capacity", "--monitor activity", "--monitor sessions", "--monitor system", "--monitor all"]
 _GIB_PER_MIB = 1 / 1024
 DECISION_GROUPS = ("activity", "capacity", "system")  # the monitor groups behind the alerts, leads and HOST
+REFRESH_OMITTED_TEXT = " | not reported by the last refresh"  # #1201: no refresh hint, another would omit it again
 
 
 def _peer_rank(peer: str) -> int:
@@ -158,7 +160,8 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
             "own_blocked": own_action in {"blocked", "rest"},
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
                if plan.get("quota_reason") else {}),
-            **({"probe_reason": plan["probe_reason"]} if plan.get("probe_reason") else {})}
+            **({"probe_reason": plan["probe_reason"]} if plan.get("probe_reason") else {}),
+            **({REFRESH_OMITTED_KEY: plan[REFRESH_OMITTED_KEY]} if plan.get(REFRESH_OMITTED_KEY) is not None else {})}
 
 
 def _alert_action(alert: Mapping[str, Any]) -> str:
@@ -407,8 +410,8 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
         action = pool["action"]
         if pool["group"] == "stale" and action == "ok":
             action = "hold"
-        refresh = (f" | peerhub observation refresh --peers {clean_text(pool['peer'])}"
-                   if pool["group"] == "stale" else "")
+        refresh = ("" if pool["group"] != "stale" else REFRESH_OMITTED_TEXT if pool.get(REFRESH_OMITTED_KEY) is not None
+                   else f" | peerhub observation refresh --peers {clean_text(pool['peer'])}")
         lines.append(f"{label:<{width}}  {state:<{state_width}}  "
                      f"{'?' if left is None else format_left_percent(left / 100):>7}  "
                      f"{pace:>8}  {reset:<22}  {action}"
@@ -480,7 +483,8 @@ def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pic
     by_ref = {pool["ref"]: pool for pool in pools}
     timed = [pool for refs in reset_profiles if (pool := _profile_reset(refs, by_ref)) is not None]
     applicable = {ref for refs in reset_profiles for ref in refs}
-    elapsed = [pool for pool in pools if pool["state"] == "reset" or pool.get("quota_reason") == "reset_elapsed"]
+    elapsed = [pool for pool in pools if (pool["state"] == "reset" or pool.get("quota_reason") == "reset_elapsed")
+               and pool.get(REFRESH_OMITTED_KEY) is None]  # #1201: a refresh just left it out
     if elapsed:
         best = min(elapsed, key=lambda pool: (pool["ref"] not in applicable, pool["ref"]))
         if best["ref"] in applicable or not timed:

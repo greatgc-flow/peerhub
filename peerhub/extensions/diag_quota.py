@@ -26,7 +26,7 @@ from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
-from peerhub.extensions.diag import DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
+from peerhub.extensions.diag import REFRESH_OMITTED_KEY, DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
 from peerhub.extensions.observation_model import (
     QUOTA_MAX_AGE_SECONDS,
     FreshnessPolicy,
@@ -396,7 +396,8 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             **({"historical_only": True} if provenance.get("quota_reason") == "legacy_scope"
                or (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
             **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
-               or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {})})
+               or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {}),
+            **({REFRESH_OMITTED_KEY: it[REFRESH_OMITTED_KEY]} if it.get(REFRESH_OMITTED_KEY) is not None else {})})
     if peer is None:  # a registered pool with no quota/rate_limit evidence is explicit UNKNOWN (never unlimited)
         for p in rep.sections["resource_pools"].data.get("pools", []):
             pid = p["resource_pool_id"]
@@ -540,7 +541,9 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
                 meas = "last observed " + meas
             elif i.get("reason") and state == "ABSENT":
                 meas = clean_text(i["reason"])
-            if state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
+            if state == "STALE" and i.get(REFRESH_OMITTED_KEY) is not None:
+                refresh = " | not reported by the last refresh"  # #1201: another refresh would omit it again
+            elif state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
                 refresh = f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
             else:
                 refresh = ""

@@ -2480,3 +2480,38 @@ def test_g11_a4_equivalent_paths_and_geometry_controls(tmp_path: Path, monkeypat
     monkeypatch.setattr(monitor, "sleep", two_ticks)
     assert main(["--db", str(db), "monitor", "--cycles", "0", "--no-probe", "--group", "capacity", "--view", "plain"]) == 0
     assert terminal.stdout.getvalue().count("\x1b[2J") >= 2
+
+
+def test_repeated_partial_refresh_backs_off_until_a_complete_refresh():
+    """#1201: a provider that keeps omitting a required window is not reprobed every 60 seconds."""
+    from peerhub.cli.monitor_refresh import RefreshSchedule
+
+    schedule = RefreshSchedule({"ag": {"quota:ag:G-5H", "quota:ag:3P-5H"}})
+    partial = {"status": "OK", "observations": [_result("ag", "G-5H")]}
+    now = 100.0
+    waits = []
+    for _ in range(5):
+        schedule.update([_reading("ag", "G-5H", 0)], now)
+        schedule.completed(("ag",), partial, now)
+        wait = schedule.retry_in(now)
+        assert schedule.due(now + wait - 1) == () and schedule.due(now + wait) == ("ag",)
+        assert schedule.outcomes(now)["ag"]["reason"] == "missing_windows"
+        waits.append(wait)
+        now += wait
+    assert waits == [60, 120, 240, 300, 300]
+    assert monitor_refresh.PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS == 300
+
+    # A probe failure keeps the fixed cooldown and ends the run of partial refreshes.
+    schedule.completed(("ag",), {"status": "PARTIAL", "observations": [{"subject_ref": "ag", "kind": "quota", "state": "ERROR"}]}, now)
+    assert schedule.retry_in(now) == monitor_refresh.QUOTA_REFRESH_COOLDOWN_SECONDS
+    now += 60
+    schedule.completed(("ag",), partial, now)
+    assert schedule.retry_in(now) == 60
+
+    # A complete refresh clears the backoff: the next partial one waits 60 seconds again.
+    now += 60
+    schedule.update([_reading("ag", "G-5H", 0), _reading("ag", "3P-5H", 0)], now)
+    schedule.completed(("ag",), {"status": "OK", "observations": [_result("ag", "G-5H"), _result("ag", "3P-5H")]}, now)
+    assert schedule.retry_in(now) is None and schedule.outcomes(now)["ag"]["state"] == "measured"
+    schedule.completed(("ag",), partial, now)
+    assert schedule.retry_in(now) == 60
