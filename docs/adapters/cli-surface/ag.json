@@ -351,7 +351,7 @@
     "remote-control": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "191c729ab45c0028d7ec34df6bda997dd5244e7261c0a4a7bbe6d574c00c6ded"
+      "help_sha256": "cac53e90293e000b8c4b6d12ed4b440626578723a511dcebf76fc6087d413f20"
     },
     "remote-control pair": {
       "env_vars": [],
@@ -387,6 +387,14 @@
         "-h": null
       },
       "help_sha256": "7a8e0a0d163d2b3909209e543399d4a685b4989e0732229dcee829d0d6f113ac"
+    },
+    "remote-control unpair": {
+      "env_vars": [],
+      "flags": {
+        "--help": null,
+        "-h": null
+      },
+      "help_sha256": "755d7ac447e844d32b1c8aadfbe7fdb61ba6cacaec3858bcfbfd88b89571a750"
     },
     "server": {
       "env_vars": [],
@@ -451,5 +459,5 @@
       "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
     }
   },
-  "version": "1.6.0"
+  "version": "1.6.1"
 }

@@ -378,10 +378,10 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   of it is `unverified` too, and a read-only ask resuming it withholds its reply.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
-- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32 and 1.6.0
+- **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32, 1.6.0 and 1.6.1
   (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`; 1.6.0 adds the `step_payload` and
-  `step_format` columns and keeps `run_command` calls in `steps.metadata`). Any other or unknown version reports
-  `ag_bypass_check.status` `unverified` without reading the file.
+  `step_format` columns and keeps `run_command` calls in `steps.metadata`, and 1.6.1 keeps that layout). Any other or
+  unknown version reports `ag_bypass_check.status` `unverified` without reading the file.
 - **Unverified states** never withhold or fail an ask by themselves (a found bypass and a subagent do, above) and are
   never reported as clean. Only a full read of the measured schema is `verified`. The reason is a fixed phrase with the
   agy version: subagent commands not read, version not measured,
@@ -399,7 +399,7 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   direction (`run_command count drift`, a schema change). The database is still read when the stream is not.
 - **Fragility guard.** `peerhub diag permissions` (from the cached `--version` only) and `peerhub profile check` print
   `ag bypass check: measured version (agy 1.5.32), conversations directory present`, or an `unverified` line such as
-  `ag bypass check: unverified (agy X not measured; measured 1.5.32, 1.6.0)` or `ag bypass check: unverified (agy 1.5.32;
+  `ag bypass check: unverified (agy X not measured; measured 1.5.32, 1.6.0, 1.6.1)` or `ag bypass check: unverified (agy 1.5.32;
   conversations directory missing)`, so an agy update cannot silently disable detection. The line reads no
   conversation, so it never says the schema is verified; only each ask's check does. It is a fact and does not change
   either command's status.

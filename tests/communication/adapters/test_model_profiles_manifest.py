@@ -52,6 +52,7 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
         "ag.deepthink": ("gemini-4-neon-medium", None),
         "ag.neon": ("gemini-4-neon-high", None),
         "ag.hydrogen": ("gemini-4-hydrogen-high", None),
+        "ag.helium": ("gemini-helium-medium", None),
         "ag.sonnet": ("claude-sonnet-5-5-medium", None),
         "ag.opus": ("claude-opus-5-5-medium", None),
         "cc.standard": ("claude-haiku-5-5", "low"),
@@ -68,7 +69,9 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
     assert {name: (row["fields"]["model"]["value"], row["fields"]["effort"]["value"])
             for name, row in profiles.items()} == expected
     assert all(row["card"]["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
-               for row in profiles.values())
+               for name, row in profiles.items() if name != "ag.helium")
+    # ag.helium (agy 1.6.1) is an opt-in seat added on measured evidence, not a 2026-12-02 owner effort decision.
+    assert profiles["ag.helium"]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-19 ")
     assert "ag.neon" not in TOML["retired_profiles"]
     assert resolve_model_pools("gemini-4-hydrogen-low", workspace) == ["G-5H", "G-7D"]
     assert resolve_model_pools("claude-opus-5-5-medium", workspace) == ["3P-5H", "3P-7D"]

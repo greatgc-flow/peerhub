@@ -1,0 +1,8 @@
+Profile: ag.helium (gemini-helium-medium / provider default)
+use_for:         opt-in read-only analysis and review with Helium Medium (not a top tier)  [packaged]
+avoid_for:       short lookups and votes, two Helium seats in one batch, ops outside the grant  [packaged]
+traits:          top regex 115/115 in 90 s (1 run); hard 98/100, review 18/18 (1 run each); pool mapping unverified  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md; ag-recipe  [packaged]
+card_checked:    <DATE>  [packaged]
+effort_evidence: measured <DATE> (1 run each): medium matched high at half the time  [packaged]
+context_window:  unknown  [packaged]
