@@ -1316,6 +1316,7 @@ class StreamFacts(NamedTuple):
     """What one captured stream says for the bypass check (#1147, #1206), parsed once."""
     run_commands: int | None  # distinct run_command tool steps; None when the stream is cut, unreadable or malformed
     subagents: frozenset[str]  # delegation signals seen, from ag_bypass.SUBAGENT_SIGNALS
+    links: frozenset[str] = frozenset()  # the other conversation ids a step payload named, lower case (#1209 item 5)
 
 
 class _Repeated(list[Any]):
@@ -1421,9 +1422,10 @@ def stream_facts(stdout: bytes, *, truncated: bool = False) -> StreamFacts:
                     continue
                 steps.add(index)
     own = own or set(tops[:1])
-    if (ids | set(tops)) - own:
+    links = frozenset((ids | set(tops)) - own)
+    if links:
         subagents.add(ag_bypass.LINKED_CONVERSATION)  # a member naming another conversation (#1209 item 3)
-    return StreamFacts(len(steps) if complete else None, frozenset(subagents))
+    return StreamFacts(len(steps) if complete else None, frozenset(subagents), links)
 
 
 def _nested_values(value: dict[str, Any]) -> list[Any]:
