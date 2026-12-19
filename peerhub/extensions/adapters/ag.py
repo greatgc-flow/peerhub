@@ -1,6 +1,7 @@
 """Antigravity CLI arguments and output parsing."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -319,9 +320,35 @@ AGY_PERMISSION_ACTIONS = frozenset({"command", "read_file", "write_file", "read_
 _WEB_RULES = ("read_url(*)",)
 _READ_ONLY_TOOLS = ("read_file(*)",)
 READ_ONLY_PROBE = "read_only_tools"
+# 12 (#1209, #1162): read-only turns run a per-ask custom agent offered only the READ_ONLY_AGENT_TOOLS, selected with
+# --agent from --add-dir; the probe saves the PASS under the version 2 executable fingerprint (#1212).
 # 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
 # glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
-READ_ONLY_POLICY_VERSION = 11
+READ_ONLY_POLICY_VERSION = 12
+# #1209 item 1 (folds #1162): agy has no permission action for its delegating tools (invoke_subagent, browser_subagent,
+# manage_subagents, run_workflow, send_message, define_subagent) or search_web, so a read-only turn runs a custom main
+# agent whose frontmatter lists its tools: with excludeDefaultComponents agy offers only those (live, agy 1.6.0 and
+# 1.6.1, 2026-12-19). agy 1.6.1 offers command_status as manage_task. The agent file sits in the ask's private settings
+# directory, which the turn adds with --add-dir: agy reads `.agents/agents/` under an added root. The name is per
+# settings directory, so no workspace or user agent of the same name can stand in for it, and the read-only stdin gate
+# sends the prompt only after init names it. agy fixes a conversation's tools when it starts: a resumed conversation
+# that began without this agent keeps the default tools, so the bypass check still fails closed on delegation (#1206).
+READ_ONLY_AGENT_PREFIX = "peerhub-read-only-"
+READ_ONLY_AGENT_TOOLS = ("read_file", "run_command", "command_status")
+# With --web the agent also gets agy's web search and page reader, so search runs only under the web grant (#1162).
+READ_ONLY_AGENT_WEB_TOOLS = ("search_web", "read_url_content")
+_READ_ONLY_AGENT = """---
+name: {name}
+description: PeerHub read-only ask. Reads files and runs granted commands only.
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+inheritCustomizations: false
+tools: [{tools}]
+---
+# {name}
+Answer the request with the tools you have. Read files with read_file and run one granted command per run_command call.
+"""
 # agy 1.5.29 ignores `permissions.default`; request-review with no headless approver refuses out-of-grant commands,
 # and a user `toolPermission: always-proceed` would run them. The per-ask settings pin this value (#1043, #1048).
 READ_ONLY_TOOL_PERMISSION = "request-review"
@@ -430,6 +457,27 @@ def stream_tool_permission(stdout: bytes) -> str | None:
     return None if reason is not None else tool_permission(events)
 
 
+def init_agent(events: list[dict[str, Any]]) -> str | None:
+    """The agent agy resolved for this turn, from the single leading `init` event (agy 1.6.x names it in `init.agent`)."""
+    if not events or events[0].get("event") != "init" or sum(event.get("event") == "init" for event in events) > 1:
+        return None
+    value = (_mapping(events[0].get("init")) or {}).get("agent")
+    return value if isinstance(value, str) else None
+
+
+def stream_init_agent(stdout: bytes) -> str | None:
+    """`init_agent` of a captured stream; a stream that does not split into events names none."""
+    reason, events = _split_events(stdout.decode("utf-8", "replace"))
+    return None if reason is not None else init_agent(events)
+
+
+def agent_error(value: str | None, expected: str | None) -> str | None:
+    """Why a read-only turn's init does not name the per-ask agent, or None when it does (or none is expected)."""
+    if expected is None or value == expected:
+        return None
+    return f"ag read-only agent not verified ({'missing' if value is None else 'other'}, expected {expected}); reply withheld"
+
+
 def stream_init_session(stdout: bytes) -> str | None:
     """The conversation_id of the single leading `init` event in a captured stream, or None."""
     reason, events = _split_events(stdout.decode("utf-8", "replace"))
@@ -453,10 +501,10 @@ def tool_permission_error(value: str | None, *, writable: bool = False) -> str |
 read_only_permission_error = tool_permission_error
 
 
-def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> bool:
+def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expected_agent: str | None = None) -> bool:
     """The stdin gate of an ag stream turn: agy prints `init` before it reads the prompt (agy 1.5.29, fresh
-    and resumed, #1043, #1048, #1049), so the prompt is sent only after that line shows the pinned toolPermission
-    and, for resumed/continued turns, the requested session."""
+    and resumed, #1043, #1048, #1049), so the prompt is sent only after that line shows the pinned toolPermission,
+    for resumed/continued turns the requested session, and for read-only turns the per-ask agent (#1209)."""
     try:
         event: object = json.loads(line.decode("utf-8"), object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -467,6 +515,8 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None) -> b
     if tool_permission([parsed]) != READ_ONLY_TOOL_PERMISSION:
         return False
     if expected_session is not None and _conversation_id(parsed) != expected_session:
+        return False
+    if agent_error(init_agent([parsed]), expected_agent) is not None:
         return False
     return True
 
@@ -537,9 +587,12 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
     """Why no saved PASS covers this agy. The path appears in this text, never in launch-option-probes.json."""
     shown = base[0] if base else "none found on PATH"
     own = entries.get(fingerprint) if fingerprint is not None else None
+    # #1212: a PASS saved under a version 1 fingerprint names no single executable, so it covers none.
+    legacy = any(common.legacy_fingerprint(key) and entry.get("status") == "PASS" for key, entry in entries.items())
+    entries = {key: entry for key, entry in entries.items() if not common.legacy_fingerprint(key)}
     others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
     if fingerprint is None:
-        cause = "PeerHub cannot fingerprint it."
+        cause = "PeerHub cannot fingerprint it (a file has no file ID)."
     elif own is not None and _policy_version(own.get("policy_version")) != READ_ONLY_POLICY_VERSION:
         version = _policy_version(own.get("policy_version"))
         shown_version = "unknown" if version is None else version
@@ -559,6 +612,9 @@ def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
                   f"this PeerHub needs {READ_ONLY_POLICY_VERSION}."] if stale else []
         if READ_ONLY_POLICY_VERSION in versions:
             causes.append("A saved PASS for another agy executable has no evidence.")
+        if legacy:
+            causes.append("A PASS saved by PeerHub 0.47.7 or older does not identify its agy executable, "
+                          "so it is not accepted.")
         cause = " ".join(causes) or "No PASS is saved for any agy executable."
     else:
         cause = ""
@@ -611,9 +667,30 @@ def _cleanup_settings(directory: tempfile.TemporaryDirectory[str], note: Callabl
         note("ag_settings_cleanup_failed", allocation=Path(directory.name).name)
 
 
+def read_only_agent_name(settings_path: Path) -> str:
+    """The per-ask agent of a read-only turn, named after its private settings directory (#1209)."""
+    return READ_ONLY_AGENT_PREFIX + hashlib.sha256(settings_path.parent.name.encode("utf-8")).hexdigest()[:16]
+
+
+def write_read_only_agent(settings_path: Path, *, web: bool) -> str:
+    """(Re)write the read-only agent file beside `settings_path`, where `--add-dir` exposes it; returns its name.
+    Each turn rewrites it, so a continued turn never runs a file the previous turn could have changed."""
+    name = read_only_agent_name(settings_path)
+    folder = settings_path.parent / ".agents" / "agents"
+    tools = (*READ_ONLY_AGENT_TOOLS, *(READ_ONLY_AGENT_WEB_TOOLS if web else ()))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.md").write_text(_READ_ONLY_AGENT.format(name=name, tools=", ".join(tools)),
+                                           encoding="ascii", newline="\n")
+    except OSError as exc:
+        raise PrespawnError("cannot write the agy read-only agent file") from exc
+    return name
+
+
 def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[str, ...], *,
                       writable: bool, web: bool, note: Callable[..., None], scratch: Path | None = None) -> Path:
-    """Write permissions in a private directory owned by the invocation's cleanup stack."""
+    """Write permissions, and for a read-only ask its agent file, in a private directory owned by the invocation's
+    cleanup stack."""
     content = _permission_json(writable=writable, web=web, shadowed=shadowed_checks(workspace), scratch=scratch)
     try:
         roots = [root.resolve() for root in (workspace, *map(Path, add_dirs))]
@@ -631,6 +708,8 @@ def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[st
             invocation.callback(_cleanup_settings, directory, note)
             path = Path(directory.name) / "settings.json"
             path.write_text(content, encoding="ascii")
+            if not writable:
+                write_read_only_agent(path, web=web)
             return path
         except (OSError, RuntimeError):
             continue
@@ -765,6 +844,8 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         for directory in add_dirs:
             a += ["--add-dir", directory]
+        if settings_path is not None and not writable:  # #1209: the per-ask read-only agent beside settings.json
+            a += ["--add-dir", str(settings_path.parent), "--agent", read_only_agent_name(settings_path)]
         a += ["--settings", str(settings_path) if settings_path is not None else _permission_json(writable=writable, web=web)]
         if prompt is None:
             a += ["-p="]
@@ -1517,8 +1598,9 @@ def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str
     return {"reason": "invalid_model", "reset_time": None, "message": "invalid model selection"}
 
 
-def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
-                  writable: bool = False, expected_session: str | None = None) -> tuple[str, dict[str, Any] | None]:
+def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writable: bool = False,
+                  expected_session: str | None = None, expected_agent: str | None = None
+                  ) -> tuple[str, dict[str, Any] | None]:
     """Decide an exited ag stream delivery (design v4 §3.5 rows 4-12, decision D of #369).
 
     Returns the flat stdout of a delivered SUCCESS and the validator's telemetry verdict (None when complete).
@@ -1548,6 +1630,8 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
             elif actual != expected_session:
                 error = f"ag {scope} init session mismatch; prompt not sent"
         if error is None:
+            error = agent_error(stream_init_agent(res.stdout), expected_agent)
+        if error is None:
             error = f"ag {'writable' if writable else 'read-only'} init was not verified"
         raise fail(error.replace("reply withheld", "prompt not sent") + tail)
     term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
@@ -1568,6 +1652,8 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
         raise fail(f"ag stream result {status}{_cause_part(json.dumps(errors) + ' ' + flat)}" + tail)
     if permission_error := tool_permission_error(term["tool_permission"], writable=writable):
         raise fail(permission_error + tail)
+    if mismatch := agent_error(stream_init_agent(res.stdout), expected_agent):
+        raise fail(mismatch + tail)
     if rc != 0:
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":

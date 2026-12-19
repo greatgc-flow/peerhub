@@ -335,9 +335,13 @@ def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(m
     first_identity, second_identity = (common.command_identity([str(binary)], env) for binary in (first, second))
     assert first_identity is not None and second_identity is not None
     assert [file[:4] for file in first_identity] == [file[:4] for file in second_identity]  # the pre-#1204 key
-    # Saved read-only probe PASS evidence stays keyed by the executable fingerprint without the file ID.
+    # #1212: the version 2 fingerprint keys saved read-only probe PASS evidence by the file ID too.
+    fingerprints = [common.executable_fingerprint([str(binary)], env) for binary in (first, second)]
+    assert all(value and value.startswith(common.FINGERPRINT_PREFIX) for value in fingerprints)
+    assert fingerprints[0] != fingerprints[1]
+    assert not any(common.legacy_fingerprint(value) for value in fingerprints)
     legacy = [[os.path.normcase(str(first)), os.path.normcase(str(first.resolve())), 3, mtime]]
-    assert common.executable_fingerprint([str(first)], env) == hashlib.sha256(json.dumps(legacy).encode()).hexdigest()
+    assert common.legacy_fingerprint(hashlib.sha256(json.dumps(legacy).encode()).hexdigest())
 
     probed: list[str] = []
 
@@ -361,6 +365,7 @@ def test_06_cache_keeps_executables_apart_when_case_folding_merges_their_paths(m
     monkeypatch.setattr(common, "command_identity", lambda *args, **kwargs: tuple(
         (*file[:5], 0) for file in real_identity(*args, **kwargs) or ()) or None)
     probed.clear()
+    assert common.executable_fingerprint([str(first)], env) is None  # no file ID, no evidence key
     for binary, version, transport in ((first, "1.5.9", "stream"), (second, "1.6.0", "argv")) * 2:
         assert ag_transport._detect_ag_transport([str(binary)], env, str(tmp_path)) == ag_transport.AgTransport(
             transport, "help", version)

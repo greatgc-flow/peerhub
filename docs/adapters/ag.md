@@ -46,8 +46,19 @@ A read-only `ag` ask passes `--mode plan` as the mode pin: without `--mode`, agy
 which ran an out-of-grant command. Plan mode's planning prompt is not applied and was never a write boundary. What
 binds the ask is the `write_file(*)` deny, the pinned `toolPermission` `request-review`, the anchored command allow
 rules and the mode pin (agy 1.5.32, 2026-12-16). The settings allow only `read_file(*)` besides the commands, plus
-`read_url(*)` with `--web`; agy has no permission action for `search_web`, so it runs even without `--web`. The ask
-requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
+`read_url(*)` with `--web`. agy has no permission action for `search_web` or for its delegating tools, so a read-only
+turn runs a per-ask custom agent instead of agy's default one (#1209, #1162). The agent file sits in the ask's private
+`peerhub-ag-*` settings directory, which the turn adds with `--add-dir`, and `--agent` selects it. Its frontmatter sets
+`excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
+`run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
+`read_url_content` with `--web`. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
+`run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,
+2026-12-19). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
+user agent cannot take its place, and the prompt is sent only after agy's `init` names it. agy fixes a conversation's
+tools when the conversation starts: resuming a conversation that began with the default agent keeps the default tools
+even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, and the
+[bypass check](../permissions.md#ag-sandbox-bypass-gap) still withholds any reply from a turn that delegated. Writable asks keep agy's default
+agent. The ask requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
 
@@ -156,15 +167,18 @@ PeerHub does not create this file: it is a host change for the owner.
 ### "Read-only ag requires a saved tool-denial PASS"
 
 A read-only ag ask runs only an agy executable with a saved `ag.read_only_tools` probe PASS for the current policy
-version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size and modification time,
-so no path is stored): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
+version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size, modification time,
+device and file ID, so no path is stored; version 2, #1212): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
 needs a new one. Each executable keeps its own saved result, so probing one copy never drops another copy's PASS
 (#1171). The file keeps at most 32 executables; past that, results that are not a current-policy PASS go first, then
 the oldest PASS.
 
 The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
 executables only, the last probe of this executable did not PASS, its PASS has no evidence, its result is for
-another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions).
+another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions). A PASS
+saved by PeerHub 0.47.7 or older used the version 1 fingerprint, which left out the file ID and so cannot prove which
+executable was probed; it is refused, not migrated, and the refusal says so. An executable on a filesystem that reports
+no file ID cannot be fingerprinted, so read-only ag refuses it.
 
 1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
    that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH

@@ -1,0 +1,184 @@
+"""#1209 item 1 (folds #1162): read-only ag turns run a per-ask custom agent; #1212: version 2 executable fingerprints."""
+import hashlib
+import json
+import os
+from contextlib import ExitStack
+from pathlib import Path
+
+import pytest
+
+from peerhub.extensions.adapters import CliRuntimeTarget, ag, common
+from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.sanitize import Sanitizer
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
+
+
+@pytest.fixture
+def private_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(ag.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(ag, "_user_settings_path", lambda: tmp_path / "missing-user-settings.json")
+    return workspace
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    head = text.split("---\n")[1]
+    return dict(line.split(": ", 1) for line in head.strip().splitlines())
+
+
+def test_read_only_settings_directory_holds_the_agent_and_argv_selects_it(private_temp: Path) -> None:
+    with ExitStack() as invocation:
+        path = ag.ask_settings_file(invocation, private_temp, (), writable=False, web=False, note=pytest.fail)
+        name = ag.read_only_agent_name(path)
+        assert name.startswith(ag.READ_ONLY_AGENT_PREFIX) and name == ag.read_only_agent_name(path)
+        agent = path.parent / ".agents" / "agents" / f"{name}.md"
+        fields = _frontmatter(agent.read_text(encoding="ascii"))
+        assert fields == {"name": name, "description": fields["description"], "mainAgent": "true", "subagent": "false",
+                          "excludeDefaultComponents": "true", "inheritCustomizations": "false",
+                          "tools": "[read_file, run_command, command_status]"}
+        argv = ag.AgSpec.turn_argv(None, None, None, False, None, options=frozenset(), add_dirs=("extra",), web=False,
+                                   settings_path=path)
+        assert argv[argv.index("--agent") + 1] == name
+        added = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"]
+        assert added == ["extra", str(path.parent)]
+        assert "trustedWorkspaces" not in json.loads(path.read_text(encoding="ascii"))
+        # A continued turn rewrites the file, so an edit between turns never reaches agy.
+        agent.write_text("tampered", encoding="ascii")
+        assert ag.write_read_only_agent(path, web=False) == name
+        assert _frontmatter(agent.read_text(encoding="ascii"))["excludeDefaultComponents"] == "true"
+    assert not path.parent.exists()
+
+
+def test_web_grant_adds_only_the_web_tools(private_temp: Path) -> None:
+    """#1162: search_web and the page reader exist only for a --web read-only ask."""
+    with ExitStack() as invocation:
+        path = ag.ask_settings_file(invocation, private_temp, (), writable=False, web=True, note=pytest.fail)
+        agent = path.parent / ".agents" / "agents" / f"{ag.read_only_agent_name(path)}.md"
+        assert _frontmatter(agent.read_text(encoding="ascii"))["tools"] == (
+            "[read_file, run_command, command_status, search_web, read_url_content]")
+        ag.write_read_only_agent(path, web=False)
+        assert "search_web" not in agent.read_text(encoding="ascii")
+
+
+def test_writable_asks_keep_the_default_agent(private_temp: Path) -> None:
+    with ExitStack() as invocation:
+        path = ag.ask_settings_file(invocation, private_temp, (), writable=True, web=False, note=pytest.fail)
+        assert not (path.parent / ".agents").exists()
+        argv = ag.AgSpec.turn_argv(None, None, None, True, None, options=frozenset(), add_dirs=(), web=False,
+                                   settings_path=path)
+        assert "--agent" not in argv and "--add-dir" not in argv
+
+
+def test_agent_names_differ_per_settings_directory(private_temp: Path) -> None:
+    with ExitStack() as invocation:
+        first, second = (ag.ask_settings_file(invocation, private_temp, (), writable=False, web=False, note=pytest.fail)
+                         for _ in range(2))
+        assert ag.read_only_agent_name(first) != ag.read_only_agent_name(second)
+
+
+def test_unwritable_agent_file_refuses_before_launch(tmp_path: Path) -> None:
+    blocker = tmp_path / ".agents"
+    blocker.write_text("not a folder", encoding="ascii")
+    with pytest.raises(PrespawnError, match="read-only agent file"):
+        ag.write_read_only_agent(tmp_path / "settings.json", web=False)
+
+
+def _init(**fields: object) -> bytes:
+    return json.dumps({"event": "init", "conversation_id": "c1", "init": fields}).encode()
+
+
+@pytest.mark.parametrize(("agent", "allowed"), [("peerhub-read-only-x", True), ("peerhub-read-only-y", False),
+                                                (None, False), (7, False)])
+def test_read_only_gate_needs_the_per_ask_agent(agent: object, allowed: bool) -> None:
+    fields: dict[str, object] = {"permission_mode": ag.READ_ONLY_TOOL_PERMISSION}
+    if agent is not None:
+        fields["agent"] = agent
+    line = _init(**fields)
+    assert ag.init_allows_prompt(line, expected_agent="peerhub-read-only-x") is allowed
+    assert ag.init_allows_prompt(line) is True  # writable turns name no agent
+
+
+def _result(stdout: bytes, *, stdin_state: str = "complete") -> ProcessResult:
+    return ProcessResult(pid=1, returncode=0, stdout=stdout, stderr=b"", timed_out=False, output_exceeded=False,
+                         duration_s=0.1, stdin_state=stdin_state, stdin_bytes_written=4 if stdin_state == "complete" else 0)
+
+
+_TERMINAL = json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "ok",
+                                                      "usage": {}}}).encode()
+
+
+def test_delivery_withholds_a_turn_whose_init_names_another_agent() -> None:
+    san = Sanitizer()
+    good = _init(permission_mode="request-review", agent="peerhub-read-only-x") + b"\n" + _TERMINAL + b"\n"
+    assert json.loads(ag.stream_stdout(_result(good), san, 4, expected_agent="peerhub-read-only-x")[0])["response"] == "ok"
+    other = _init(permission_mode="request-review", agent="peerhub-read-only-y") + b"\n" + _TERMINAL + b"\n"
+    with pytest.raises(RuntimeTargetError, match="agent not verified"):
+        ag.stream_stdout(_result(other), san, 4, expected_agent="peerhub-read-only-x")
+    withheld = _init(permission_mode="request-review") + b"\n"
+    with pytest.raises(RuntimeTargetError, match="agent not verified .missing.*prompt not sent"):
+        ag.stream_stdout(_result(withheld, stdin_state="withheld"), san, 4, expected_agent="peerhub-read-only-x")
+
+
+def test_read_only_binding_starts_a_fresh_conversation(tmp_path: Path) -> None:
+    """agy fixes a conversation's tools at its start, so pre-agent read-only conversations are not resumed."""
+    read_only = CliRuntimeTarget("ag", tmp_path, command=["fake-agy"]).binding()
+    writable = CliRuntimeTarget("ag", tmp_path, command=["fake-agy"], writable=True).binding()
+    other = CliRuntimeTarget("cc", tmp_path, command=["fake-claude"]).binding()
+    assert read_only != writable
+    digest = hashlib.sha256(
+        f"{os.path.normcase(str(tmp_path.resolve()))}|r".encode()).hexdigest()[:12]
+    assert not read_only.endswith(digest) and other.endswith(digest)
+
+
+def test_fingerprint_v2_declines_a_file_without_a_file_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = tmp_path / "agy.exe"
+    binary.write_bytes(b"x")
+    value = common.executable_fingerprint([str(binary)], {})
+    assert value is not None and value.startswith("v2:") and len(value) == 67
+    real = common.command_identity
+    monkeypatch.setattr(common, "command_identity",
+                        lambda *a, **k: tuple((*file[:5], 0) for file in real(*a, **k) or ()) or None)
+    assert common.executable_fingerprint([str(binary)], {}) is None
+
+
+def _pass(policy: int = ag.READ_ONLY_POLICY_VERSION) -> dict[str, object]:
+    return {"status": "PASS", "evidence": "ok", "checked_at": "2026-12-19T00:00:00+00:00", "policy_version": policy}
+
+
+def test_legacy_fingerprint_pass_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner decision 2026-12-19: a PASS saved under a version 1 fingerprint is refused, never migrated."""
+    binary = tmp_path / "agy.exe"
+    binary.write_bytes(b"x")
+    base = [str(binary)]
+    current = common.executable_fingerprint(base, {})
+    assert current is not None
+    legacy = current.removeprefix(common.FINGERPRINT_PREFIX)  # same digest shape, no version prefix
+    for policy in (ag.READ_ONLY_POLICY_VERSION, 11):
+        results = {"ag": {ag.READ_ONLY_PROBE: {ag.READ_ONLY_PROBE_BINARIES: {legacy: _pass(policy)}}}}
+        with pytest.raises(PrespawnError, match="0.47.7 or older does not identify its agy executable") as caught:
+            ag.require_read_only_probe(base, {}, results)
+        assert "other agy executable" not in str(caught.value)
+    row = {"binary": legacy, **_pass()}  # the 0.47.2 row shape
+    with pytest.raises(PrespawnError, match="does not identify"):
+        ag.require_read_only_probe(base, {}, {"ag": {ag.READ_ONLY_PROBE: row}})
+    ag.require_read_only_probe(base, {}, {"ag": {ag.READ_ONLY_PROBE: ag.merge_read_only_probe(row, current, _pass())}})
+
+
+def test_pass_for_a_case_folded_twin_does_not_admit_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1212 regression: two executables whose paths fold to one, with equal size and mtime."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    first, second = folder / "agy-1.exe", folder / "agy-2.exe"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    mtime = first.stat().st_mtime_ns
+    os.utime(second, ns=(mtime, mtime))
+    real_normcase = os.path.normcase
+    monkeypatch.setattr(os.path, "normcase", lambda path: real_normcase(path).replace("agy-1", "agy").replace("agy-2", "agy"))
+    probed = common.executable_fingerprint([str(first)], {})
+    assert probed is not None
+    results = {"ag": {ag.READ_ONLY_PROBE: ag.merge_read_only_probe(None, probed, _pass())}}
+    ag.require_read_only_probe([str(first)], {}, results)
+    with pytest.raises(PrespawnError, match="covers 1 other agy executable, not this one"):
+        ag.require_read_only_probe([str(second)], {}, results)

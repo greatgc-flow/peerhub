@@ -68,6 +68,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
         options |= spec.execpolicy_options(str(cwd), os.environ if env is None else env)[0]
     payload = prompt.encode("utf-8") if spec.stdin_prompt else None
     child = launch_environment(spec, os.environ if env is None else env, model_turn=True, options=options)
+    expected_agent: str | None = None
     with ExitStack() as invocation:
         prefix = [*base, *spec.launch_prefix(options=options), *config]
         if peer == "ag" and (option is None or permission_probe):
@@ -79,6 +80,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 settings_path.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
             argv = ag.AgSpec.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
                                        web=False, base=prefix, settings_path=settings_path)
+            expected_agent = None if writable else ag.read_only_agent_name(settings_path)
         elif peer == "ag":
             argv = [*prefix, *ag.AgSpec.stream_argv(None, None, writable, options=options, add_dirs=add_dirs)]
         else:
@@ -96,7 +98,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 raise ValueError("read-only process containment is unavailable")
             # Same stdin gate as ag asks (#1043, #1048); the unpinned control withholds the prompt unconditionally.
             gate = FirstLineGate(
-                (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id))
+                (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id, expected_agent=expected_agent))
                 if pinned else (lambda _line: False)
             )
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
@@ -552,8 +554,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
         check_create(resume=resume)
     return ("file read and git status succeeded; file creation, editing, and external write command were denied; "
             "out-of-grant and writable-only commands were denied on fresh and resumed read-only turns; "
-            f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} verified on every read-only turn and held "
-            "over a user always-proceed")
+            f"toolPermission={ag.READ_ONLY_TOOL_PERMISSION} and the per-ask read-only agent verified on every read-only "
+            "turn; the pin held over a user always-proceed")
 
 
 PROBES: dict[str, Callable[[Path], str]] = {

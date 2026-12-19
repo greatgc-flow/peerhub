@@ -3,7 +3,7 @@ Modes: ok nonzero hang huge garbage secret_echo secret_fail vendor_error incompl
 Help and version probes log to FAKE_HELP_LOG. The fake has no Codex sandbox.
 Model turns log to FAKE_LAUNCH_LOG before reading stdin.
 ag stream mode (--input-format in argv): like agy 1.5.29, prints init (permission_mode FAKE_AG_PERMISSION_MODE, default
-request-review; `none` omits it) before reading stdin, then reads stdin to EOF, logs each message to FAKE_LOG, then logs
+request-review; `none` omits it; agent from --agent or FAKE_AG_AGENT) before reading stdin, then reads stdin to EOF, logs each message to FAKE_LOG, then logs
 eof_seen. Without a message (a withheld prompt) it exits 0 after init.
 replay: reads stdin to EOF, discards it, prints FAKE_REPLAY with FAKE_STDERR_FILE on stderr and exit FAKE_EXIT. On the
 stream transport the replay's first line is printed before stdin is read, as agy prints init first; an empty stream
@@ -58,10 +58,29 @@ stream = "--input-format" in args
 if mode == "noread":
     print("ready", flush=True)  # after the launch log, so a test can wait for it before killing
     time.sleep(600)
+def _agent() -> str:
+    # Like agy 1.6.x, init names the --agent the turn runs (FAKE_AG_AGENT overrides it; `none` omits it).
+    return os.environ.get("FAKE_AG_AGENT") or (sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv else "none")
+
+
+def _with_agent(line: bytes) -> bytes:
+    """A recorded init line from an agy that predates --agent gains the agent the replayed turn asked for."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return line
+    init = event.get("init") if isinstance(event, dict) and event.get("event") == "init" else None
+    if not isinstance(init, dict) or "agent" in init or _agent() == "none":
+        return line
+    init["agent"] = _agent()
+    return json.dumps(event).encode()
+
+
 if mode == "replay":
     with open(os.environ["FAKE_REPLAY"], "rb") as replay:
         recorded = replay.read()
     head, newline, rest = recorded.partition(b"\n") if stream else (b"", b"", recorded)
+    head = _with_agent(head) if stream and kind == "ag" else head
     sys.stdout.buffer.write(head + newline)
     sys.stdout.flush()
     if newline or not stream:  # a stream replay with no stdout stands for an agy that exits before init
@@ -76,8 +95,11 @@ if mode == "replay":
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 if stream and kind == "ag":
     permission_mode = os.environ.get("FAKE_AG_PERMISSION_MODE", "request-review")
-    print(json.dumps({"event": "init", "conversation_id": "c1",
-                      "init": {} if permission_mode == "none" else {"permission_mode": permission_mode}}), flush=True)
+    init = {} if permission_mode == "none" else {"permission_mode": permission_mode}
+    agent = _agent()
+    if agent != "none":
+        init["agent"] = agent
+    print(json.dumps({"event": "init", "conversation_id": "c1", "init": init}), flush=True)
 if stream:
     raw = sys.stdin.buffer.read()
     messages = [json.loads(line) for line in raw.decode("utf-8").split("\n") if line.strip()]
