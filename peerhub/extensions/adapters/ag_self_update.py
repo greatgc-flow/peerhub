@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,31 @@ from peerhub.extensions.adapters.ag_bypass import MEASURED_AGY_VERSIONS
 STAGING_NAME = ".new"  # agy's download target beside the executable before the swap
 SELF_UPDATE_DOC = "docs/adapters/ag.md#self-update"
 _SHIM_SUFFIXES = (".cmd", ".bat")
+
+
+CHECK_STAMP = Path(".gemini") / "antigravity-cli" / "last_check.timestamp"  # agy's own update-check throttle stamp
+
+
+def hold_update_check(env: Mapping[str, str]) -> bool:
+    """Mark agy's update check as just done so its launch takes the 15-minute fast path and spawns no updater.
+
+    Measured 2026-12-19 on a scratch copy of agy 1.6.1 with an isolated USERPROFILE: a `-p /usage` launch with no stamp
+    logged `auto_updater.go:372 Spawned background update process` although AGY_CLI_DISABLE_AUTO_UPDATE=1 was set; the
+    same launch with a fresh stamp logged `auto_updater.go:319 ... skipping update (fast path)` and spawned nothing.
+    Only an existing agy profile folder is touched (none is created), and only the stamp's modification time changes.
+    Returns whether the stamp was refreshed; a missing folder or an OS error leaves the launch unchanged."""
+    lowered = {name.casefold(): value for name, value in env.items()}
+    home = lowered.get("userprofile" if os.name == "nt" else "home")
+    if not home or not os.path.isabs(home):
+        return False
+    stamp = Path(home) / CHECK_STAMP
+    try:
+        if not stamp.parent.is_dir():
+            return False
+        stamp.touch()
+    except OSError:
+        return False
+    return True
 
 
 def _shown(value: Path | str) -> str:

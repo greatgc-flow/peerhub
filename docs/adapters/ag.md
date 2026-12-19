@@ -197,6 +197,15 @@ instruction section can still run `agy --version` when its version cache is empt
 version for the current executable, so a freshly swapped agy shows no version row until something has read its version.
 The staging row does not depend on that cache. `diag --plan --pick`, text `diag --plan --brief` and `diag --plan --all` do not show the rows.
 
+Every agy launch environment PeerHub builds (ask, probes, version and catalog reads, quota reads) first sets the
+modification time of `~/.gemini/antigravity-cli/last_check.timestamp` (the profile of the launch's `USERPROFILE`, or
+`HOME` on POSIX) to now. Measured on 2026-12-19 on a scratch copy of agy 1.6.1 with an isolated profile: with no stamp
+a `-p /usage` launch logged `auto_updater.go:372 Spawned background update process`; with a fresh stamp it logged
+`auto_updater.go:319 Last check was less than 15 minutes ago, skipping update (fast path)` and spawned nothing.
+PeerHub touches only an existing agy profile folder and only the stamp's modification time. A host whose launches are
+more than 15 minutes apart is covered because each launch refreshes the stamp first. This also holds back the owner's
+own `agy` self-updates while PeerHub launches agy at least every 15 minutes; update by hand with `agy update`.
+
 To block the updater for one Windows user, replace the `~/.gemini/antigravity-cli/updater` directory with an empty file
 of the same name. Measured on scratch copies of agy 1.5.32 and 1.6.0, the updater then logs
 `auto_updater.go:325 Failed to create updater directory`, spawns nothing, and the launch continues. A manual

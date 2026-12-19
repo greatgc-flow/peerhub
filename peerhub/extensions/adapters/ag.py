@@ -18,7 +18,7 @@ from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
 from peerhub._model_config import config_home
-from peerhub.extensions.adapters import ag_bypass, common
+from peerhub.extensions.adapters import ag_bypass, ag_self_update, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.python_grant import shadowed_checks
@@ -800,6 +800,9 @@ class AgSpec(common.ProviderSpec):
     def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
         static = {name: value for name, value in self.launch_env.items() if not name.startswith("GIT_")}
         return {**static, **common.git_display_env(env)}
+
+    def hold_self_update(self, env: Mapping[str, str]) -> None:
+        ag_self_update.hold_update_check(env)  # agy ignores AGY_CLI_DISABLE_AUTO_UPDATE on `-p` launches (#1201)
 
     def brief_tools_for(self, *, writable: bool) -> str:
         commands = (*_WRITABLE_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
