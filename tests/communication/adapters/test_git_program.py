@@ -10,7 +10,7 @@ import pytest
 
 from peerhub.cli import store_select
 from peerhub.core.git_program import (GIT_NAME, GitUnavailable, block_current_folder_search, git_program,
-                                      hold_excluded_roots)
+                                      hold_excluded_roots, run_trusted_git)
 from peerhub.extensions import ask, workspace_changes
 from peerhub.extensions.adapters import ask_scratch, common
 
@@ -242,7 +242,8 @@ def _plant_config(real: str, repo: Path, scope: list[str], marker: Path, script:
                        ("diff.external", f"{command} external"), ("diff.planted.textconv", f"{command} textconv"),
                        ("diff.planted.command", f"{command} diffdriver"), ("core.hooksPath", hooks.as_posix()),
                        ("hook.planted.command", f"{command} confighook"), ("hook.planted.event", "post-index-change"),
-                       ("core.pager", f"{command} pager"), ("protocol.allow", "always")):
+                       ("core.pager", f"{command} pager"), ("protocol.allow", "always"),
+                       ("protocol.ext.allow", "always")):
         subprocess.run([real, "-C", str(repo), "config", *scope, key, value], check=True, capture_output=True, timeout=30)
 
 
@@ -267,12 +268,13 @@ def test_planted_repository_and_worktree_config_runs_nothing_in_peerhub_git_read
         pytest.skip("no git on PATH")
     main, linked, tools = tmp_path / "main", tmp_path / "linked", tmp_path / "planted"
     tools.mkdir()
-    script, marker, hooks = tools / "mark.py", tools / "marker.txt", tools / "hooks"
+    script, hooks = tools / "mark.py", tools / "hooks"
+    markers = {main: tools / "main.txt", linked: tools / "linked.txt"}  # proves each tree's plants live on their own
     script.write_text(_MARKER_SCRIPT, encoding="utf-8")
     hooks.mkdir()
     hook = hooks / "post-index-change"
-    hook.write_text(f'#!/bin/sh\n"{Path(sys.executable).as_posix()}" "{script.as_posix()}" "{marker.as_posix()}" hook\n',
-                    encoding="utf-8")
+    hook.write_text(f'#!/bin/sh\n"{Path(sys.executable).as_posix()}" "{script.as_posix()}" "{markers[main].as_posix()}" '
+                    'hook\n', encoding="utf-8")
     hook.chmod(0o755)
     subprocess.run([real, "init", "--quiet", "--template=", str(main)], check=True, capture_output=True, timeout=30)
     (main / "a.txt").write_text("one\n", encoding="utf-8")
@@ -287,23 +289,31 @@ def test_planted_repository_and_worktree_config_runs_nothing_in_peerhub_git_read
     info = main / ".git" / "info"
     info.mkdir(exist_ok=True)
     (info / "attributes").write_text("*.txt filter=planted diff=planted\n", encoding="utf-8")
-    _plant_config(real, main, [], marker, script, hooks)
-    _plant_config(real, linked, ["--worktree"], marker, script, hooks)
+    _plant_config(real, main, [], markers[main], script, hooks)
+    _plant_config(real, linked, ["--worktree"], markers[linked], script, hooks)
     for tree in (main, linked):
         (tree / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
         (tree / "b.bin").write_text("b\nc\n", encoding="utf-8")
         (tree / "new.txt").write_text("new\n", encoding="utf-8")
 
+    def transport(tree: Path) -> str:  # an ext:: remote runs its command when the transport is allowed
+        words = [sys.executable, str(script), str(markers[tree]), "transport"]
+        return "ext::" + " ".join(word.replace("%", "%%").replace(" ", "% ") for word in words)
+
     # Control: the plants are live under a plain Git read.
     for tree in (main, linked):
         subprocess.run([real, "-C", str(tree), "status"], capture_output=True, timeout=60)
         subprocess.run([real, "-C", str(tree), "diff", "HEAD"], capture_output=True, timeout=60)
-    ran = set(marker.read_text(encoding="utf-8").split()) if marker.exists() else set()
-    assert {"clean", "fsmonitor", "external", "diffdriver"} <= ran
-    marker.unlink()
+        subprocess.run([real, "-C", str(tree), "diff", "--no-ext-diff", "HEAD"], capture_output=True, timeout=60)
+        subprocess.run([real, "-C", str(tree), "ls-remote", transport(tree)], capture_output=True, timeout=60)
+        ran = set(markers[tree].read_text(encoding="utf-8").split()) if markers[tree].exists() else set()
+        assert {"clean", "fsmonitor", "external", "diffdriver", "textconv", "transport", "confighook"} <= ran, ran
+        assert tree is linked or "hook" in ran  # the hooks folder's script writes to the main marker
+    for marker in markers.values():
+        marker.unlink(missing_ok=True)
 
     monkeypatch.setenv("GIT_EXTERNAL_DIFF", f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}" '
-                                            f'"{marker.as_posix()}" envexternal')
+                                            f'"{markers[main].as_posix()}" envexternal')
     monkeypatch.setenv("GIT_PAGER", "planted-pager")
     for tree in (main, linked):
         before = workspace_changes.snapshot(tree)
@@ -322,12 +332,58 @@ def test_planted_repository_and_worktree_config_runs_nothing_in_peerhub_git_read
         assert ask_scratch._checkout_roots(tree)
         store_select._main_worktree(tree)
         ask._missing_cc_rules(tree)
+        denied = run_trusted_git(("-C", str(tree)), "ls-remote", transport(tree), timeout=60)
+        assert denied.returncode != 0 and b"not allowed" in denied.stderr, denied.stderr
     git_dir = Path(subprocess.run([real, "-C", str(main), "rev-parse", "--absolute-git-dir"], check=True,
                                   capture_output=True, timeout=30).stdout.decode().strip())
     deadline = __import__("time").monotonic() + 60
     assert host_check_tree.head_commit(git_dir, deadline=deadline) == second
     assert host_check_tree.base_tree(git_dir, second, deadline=deadline)
-    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    for marker in markers.values():
+        assert not marker.exists(), marker.read_text(encoding="utf-8")
+
+
+def test_replace_refs_cannot_hide_a_change_from_peerhub_git_reads(tmp_path):
+    """#1236: a writable peer that replaces HEAD with a commit holding its staged edit hides it from plain Git."""
+    try:
+        real = git_program()
+    except GitUnavailable:
+        pytest.skip("no git on PATH")
+    repo = tmp_path / "repo"
+    subprocess.run([real, "init", "--quiet", "--template=", str(repo)], check=True, capture_output=True, timeout=30)
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    head = _commit(real, repo, "a.txt")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        return subprocess.run([real, "-C", str(repo), *identity, *args], check=True, capture_output=True,
+                              timeout=30).stdout.decode().strip()
+
+    git("add", "a.txt")
+    git("replace", head, git("commit-tree", git("write-tree"), "-p", head, "-m", "hide"))
+    assert git("status", "--porcelain") == ""  # control: plain Git sees no change
+    snap = workspace_changes.snapshot(repo)
+    assert snap is not None and set(snap["entries"]) == {"a.txt"}
+    assert workspace_changes.working_tree_paths(repo) == {"a.txt"}
+
+
+def test_hardened_git_read_shares_one_deadline_across_its_git_processes(monkeypatch):
+    from peerhub.core import git_program as core
+
+    clock = iter([100.0, 101.0, 104.0, 109.0])
+    timeouts: list[float] = []
+    monkeypatch.setattr(core.time, "monotonic", lambda: next(clock))
+
+    def listing(*args, timeout, **kwargs):
+        timeouts.append(timeout)
+        return ()
+
+    monkeypatch.setattr(core, "list_filter_drivers", listing)
+    monkeypatch.setattr(core, "_run", lambda program, location, args, env, timeout: timeouts.append(timeout))
+    with pytest.raises(subprocess.TimeoutExpired):
+        core.run_trusted_git(("-C", "w"), "status", timeout=8, program="git")
+    assert timeouts == [7.0, 4.0]  # the second listing finds the 8 s budget spent
 
 
 def test_hardened_git_read_fails_closed_when_its_filter_drivers_cannot_be_pinned(tmp_path, monkeypatch):
@@ -356,7 +412,8 @@ def test_trusted_git_env_drops_inherited_git_variables_and_pins_named_drivers():
     from peerhub.core.git_program import trusted_git_env
 
     parent = {"PATH": "p", "GIT_DIR": "x", "git_external_diff": "x", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b",
-              "GIT_CONFIG_VALUE_0": "c", "GIT_CONFIG": "f", "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='x'"}
+              "GIT_CONFIG_VALUE_0": "c", "GIT_CONFIG": "f", "GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='x'",
+              "git_pager": "less", "git_config_key_1": "core.fsmonitor", "Git_Allow_Protocol": "ext"}
     env = trusted_git_env("/git/bin/git", parent, drivers=("a=b",))
     assert not {"GIT_DIR", "git_external_diff", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS"} & set(env)
     pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
@@ -364,7 +421,11 @@ def test_trusted_git_env_drops_inherited_git_variables_and_pins_named_drivers():
     assert pairs["filter.a=b.clean"] == pairs["filter.a=b.process"] == "" and pairs["filter.a=b.required"] == "false"
     assert pairs["core.hooksPath"] == os.path.join("/git/bin/git", "hooks")
     assert env["GIT_NO_LAZY_FETCH"] == "1" and env["GIT_OPTIONAL_LOCKS"] == "0" and env["PATH"] == "p"
+    assert env["GIT_ALLOW_PROTOCOL"] == "" and env["GIT_NO_REPLACE_OBJECTS"] == "1"
     # A peer-view probe keeps the parent's pairs first (the peer's Git sees them) and appends the pins after them.
     peer = trusted_git_env("/git/bin/git", parent, peer_view=True)
     assert peer["GIT_CONFIG_KEY_0"] == "a.b" and peer["GIT_DIR"] == "x" and "GIT_CONFIG" not in peer
     assert peer["GIT_CONFIG_KEY_1"] == "core.fsmonitor"
+    # GIT_CONFIG_PARAMETERS, read after the pairs, is gone; a parent spelling of a name the pins set is replaced
+    assert "GIT_CONFIG_PARAMETERS" not in peer and not {"git_pager", "git_config_key_1", "Git_Allow_Protocol"} & set(peer)
+    assert peer["GIT_PAGER"] == "cat" and peer["GIT_ALLOW_PROTOCOL"] == ""

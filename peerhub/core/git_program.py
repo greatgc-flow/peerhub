@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from typing import Callable, Iterable, Mapping, Sequence
 
@@ -111,13 +112,16 @@ class GitUnhardened(OSError):
 # their includes. No fsmonitor hook or daemon; no hook, traditional (the hooks folder is a path under the Git program
 # file, so it never exists) or configured (`hook.<event>.enabled`), on the index or ref writes a read must not make
 # anyway; no index refresh write; no submodule recursion, which would start Git under the submodule's own config; no
-# signature program; no transport, so no lazy fetch can start an ssh command or a remote helper.
+# signature program; no transport, so no lazy fetch can start an ssh command or a remote helper (`protocol.allow` is
+# backed by an empty GIT_ALLOW_PROTOCOL, which outranks every `protocol.<scheme>.allow`); no replace objects, which
+# could make HEAD read as a commit that hides a change.
 _PINNED_CONFIG = (("core.fsmonitor", "false"), ("core.untrackedCache", "false"), ("diff.autoRefreshIndex", "false"),
                   ("diff.ignoreSubmodules", "dirty"), ("status.submoduleSummary", "false"),
                   ("submodule.recurse", "false"), ("log.showSignature", "false"), ("protocol.allow", "never"),
                   ("hook.post-index-change.enabled", "false"), ("hook.reference-transaction.enabled", "false"),
                   ("gc.auto", "0"), ("maintenance.auto", "false"))
-_TRUSTED_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_PAGER": "cat"}
+_TRUSTED_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_PAGER": "cat",
+                "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1"}
 _MAX_PARENT_PAIRS = 64
 # Reads that pass work-tree content through the clean filter. A filter runs for a path whose attributes (the work
 # tree's, the index's or `.git/info/attributes`, all writable by the peer) name a driver, so drivers are pinned off
@@ -137,29 +141,29 @@ def trusted_git_env(program: str, parent: Mapping[str, str] | None = None, *, dr
     plus the pinned settings and `drivers` pinned off as `GIT_CONFIG_*` pairs (a driver name may hold `=`, which `-c`
     would misread). `peer_view` is for a probe that must see the config a peer launched with `parent` sees (its
     filter drivers and submodules): it keeps `parent`'s `GIT_*` variables but `GIT_CONFIG`, which redirects only
-    `git config`, and appends the pins after the parent's valid pairs."""
+    `git config`, and `GIT_CONFIG_PARAMETERS`, which Git reads after the pairs and the peer's own launch clears
+    (`common.git_display_env`), and appends the pins after the parent's valid pairs."""
     parent = os.environ if parent is None else parent
     start = 0
     if peer_view:
-        env = {name: value for name, value in parent.items() if name.upper() != "GIT_CONFIG"}
+        env = {name: value for name, value in parent.items()
+               if name.upper() not in {"GIT_CONFIG", "GIT_CONFIG_PARAMETERS"}}
         count = {name.upper(): value for name, value in parent.items()}.get("GIT_CONFIG_COUNT", "0").strip()
         start = int(count) if re.fullmatch("[0-9]+", count) and int(count) <= _MAX_PARENT_PAIRS else 0
     else:
         env = {name: value for name, value in parent.items() if not name.upper().startswith("GIT_")}
-    for name in [name for name in env if name.upper() == "GIT_CONFIG_COUNT"]:
-        del env[name]  # one spelling on Windows, where names ignore case
     pins = [*_PINNED_CONFIG, ("core.hooksPath", os.path.join(program, "hooks"))]
     for driver in drivers:
         pins.extend((f"filter.{driver}.{key}", "") for key in ("clean", "smudge", "process"))
         pins.append((f"filter.{driver}.required", "false"))
-    env.update(_TRUSTED_ENV)
-    env["GIT_CONFIG_COUNT"] = str(start + len(pins))
+    written = {**_TRUSTED_ENV, "GIT_CONFIG_COUNT": str(start + len(pins))}
     for offset, (key, value) in enumerate(pins, start):
-        env[f"GIT_CONFIG_KEY_{offset}"] = key
-        env[f"GIT_CONFIG_VALUE_{offset}"] = value
+        written[f"GIT_CONFIG_KEY_{offset}"] = key
+        written[f"GIT_CONFIG_VALUE_{offset}"] = value
     if sys.platform == "win32":
-        env[_NO_CWD_SEARCH] = "1"
-    return env
+        written[_NO_CWD_SEARCH] = "1"
+    replaced = {name.upper() for name in written}  # one spelling on Windows, where names ignore case
+    return {**{name: value for name, value in env.items() if name.upper() not in replaced}, **written}
 
 
 def trusted_git_argv(program: str, location: Sequence[str], args: Sequence[str]) -> list[str]:
@@ -205,20 +209,29 @@ def run_trusted_git(location: Sequence[str], *args: str, exclude: Iterable[str |
     """Run one Git read (`args`) on the repository `location` names with the config a writable peer controls
     neutralised (#1236). Git is `program` or `git_program(exclude)`, started from its own folder. A `status` or
     `diff` first lists the filter drivers and pins each off, then lists them again; a failed listing or a changed set
-    raises GitUnhardened. Residual: a concurrent config writer can add a driver after the first listing and remove it
-    before the second, and that driver then runs once undetected (docs/permissions.md). Raises GitUnavailable,
-    GitUnhardened, OSError or subprocess.SubprocessError; the caller reads the return code."""
+    raises GitUnhardened. Residual: a driver a concurrent config writer adds after the first listing runs during the
+    read; the second listing fails the read closed only when the driver is still there (docs/permissions.md). The
+    Git processes share one `timeout`. Raises GitUnavailable, GitUnhardened, OSError or subprocess.SubprocessError;
+    the caller reads the return code."""
     program = program or git_program(exclude)
+    deadline = time.monotonic() + timeout
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(trusted_git_argv(program, location, args), timeout)
+        return left
+
     drivers: tuple[str, ...] = ()
     filtering = bool(args) and args[0] in _FILTERING
     if filtering:
-        listed = list_filter_drivers(program, location, parent, timeout=timeout, peer_view=peer_view)
+        listed = list_filter_drivers(program, location, parent, timeout=remaining(), peer_view=peer_view)
         if listed is None:
             raise GitUnhardened("cannot list the repository's Git filter drivers to pin them off")
         drivers = listed
     done = _run(program, location, args, trusted_git_env(program, parent, drivers=drivers,
-                                                         peer_view=peer_view), timeout)
-    if filtering and list_filter_drivers(program, location, parent, timeout=timeout,
+                                                         peer_view=peer_view), remaining())
+    if filtering and list_filter_drivers(program, location, parent, timeout=remaining(),
                                          peer_view=peer_view) != drivers:
         raise GitUnhardened("the repository's Git filter drivers changed during the read")
     return done

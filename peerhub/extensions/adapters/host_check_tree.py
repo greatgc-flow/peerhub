@@ -39,8 +39,8 @@ IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyd", ".pyw", ".so", ".pth", ".dll", ".e
 # (PYTHONPYCACHEPREFIX makes `__pycache__` folders unused; a node path may not name a folder that starts with `.`).
 SKIPPED_UNTRACKED_DIRS = frozenset({"__pycache__", ".venv", "venv", "node_modules", ".tox", ".nox", ".mypy_cache",
                                     ".pytest_cache", ".ruff_cache", ".git"})
-# #1236: on top of the shared hardened read, no replace objects and no system config.
-_GIT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_NOSYSTEM": "1"}
+# #1236: on top of the shared hardened read (which already drops replace objects), no system config.
+_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
 
 class TreeUnverified(RuntimeError):
@@ -76,7 +76,7 @@ class TreeReport:
 
 def git_env(program: str) -> dict[str, str]:
     """The shared hardened Git environment (#1236: no inherited `GIT_*`, every program-starting setting pinned) for
-    `program`, without replace objects or system config."""
+    `program`, without system config."""
     return {**trusted_git_env(program), **_GIT_ENV, "NoDefaultCurrentDirectoryInExePath": "1"}
 
 
