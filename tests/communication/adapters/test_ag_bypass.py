@@ -772,7 +772,7 @@ def test_read_only_subagent_precedence():
         "ag_subagent_unverified", "agy ran a subagent in this read-only ask's conversation under --sandbox (in this "
         "ask or an earlier one), or PeerHub has no record of an earlier ask's subagents (earlier_turns_unknown). A "
         "subagent's commands are not in the conversation record PeerHub checks, so a sandbox bypass cannot be ruled "
-        "out. Subagent signals: invoke_subagent, subagent.")
+        "out. Continue on a new stream. Subagent signals: invoke_subagent, subagent.")
     assert code({"ag_bypass_check": subagent}, {"status": "unavailable", "reason": "x"})[0] == "ag_subagent_unverified"
     bypass = {"ag_bypass_check": {**subagent, "bypassed": [{"command": "rg", "step_status": 3}]},
               "ag_sandbox_bypass": ["rg"]}
@@ -1279,3 +1279,18 @@ def test_a_turn_records_memory_only_for_streams_it_parsed(monkeypatch):
     assert cli_runtime._turn_memory(second, None, True, None) is None
     monkeypatch.setattr(ag, "stream_facts", lambda *a, **k: 1 / 0)
     assert cli_runtime._parse_turn(b"{}", False) is None
+
+
+def test_a_failed_check_still_reports_the_delegations_it_already_knew(tmp_path, monkeypatch):
+    """#1225 review: the exception paths keep remembered and stream signals, so a read-only reply is still withheld."""
+    monkeypatch.setattr(ag_bypass, "_scan", lambda *a, **k: 1 / 0)
+    earlier = ag_bypass.EarlierTurns(frozenset({"invoke_subagent"}), True)
+    result = _check(tmp_path, 0, earlier=earlier, stream_subagents=frozenset({"subagent"}),
+                    baseline=ag_bypass.Baseline(delegations=frozenset({"send_message"})))
+    assert result == {"status": "unverified", "reason": f"check failed (agy {VERSION})", "agy_version": VERSION,
+                      "subagents": ["invoke_subagent", "send_message", "subagent"]}
+    assert "subagents" not in _check(tmp_path, 0)
+    monkeypatch.setattr(ag_bypass, "check", lambda *a, **k: 1 / 0)
+    evidence = cli_runtime._ag_bypass_evidence(b"", CID, VERSION, ag_bypass.Baseline(), Sanitizer(),
+                                               facts=ag.StreamFacts(0, frozenset({"swarm"})), earlier=earlier)
+    assert evidence["ag_bypass_check"]["subagents"] == ["invoke_subagent", "swarm"]

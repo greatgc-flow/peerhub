@@ -783,7 +783,7 @@ _READ_ONLY_WORKSPACE_ERRORS = {
     "ag_subagent_unverified": ("agy ran a subagent in this read-only ask's conversation under --sandbox (in this ask "
                                "or an earlier one), or PeerHub has no record of an earlier ask's subagents "
                                "(earlier_turns_unknown). A subagent's commands are not in the conversation record "
-                               "PeerHub checks, so a sandbox bypass cannot be ruled out."),
+                               "PeerHub checks, so a sandbox bypass cannot be ruled out. Continue on a new stream."),
 }
 
 

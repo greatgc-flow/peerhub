@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -449,8 +449,15 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
         if bypassed:
             result["bypassed"] = bypassed
         return result
-    except Exception:  # detection must never fail the ask
-        return _unverified("check failed", agy_version)
+    except Exception:  # detection must never fail the ask; a delegation already known still counts
+        failed = _unverified("check failed", agy_version)
+        with suppress(Exception):
+            known: set[object] = {*earlier.signals, *(baseline.delegations if baseline is not None else ())}
+            if isinstance(stream_subagents, set | frozenset | list | tuple):
+                known.update(cast(Iterable[object], stream_subagents))
+            if names := sorted(name for name in known if isinstance(name, str) and name in SUBAGENT_SIGNALS):
+                failed["subagents"] = names
+        return failed
 
 
 def merge(first: dict[str, Any] | None, second: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -117,9 +117,13 @@ def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str
                                 stream_subagents=facts.subagents, baseline=baseline, earlier=earlier)
         bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
                     for item in check.get("bypassed", [])]
-    except Exception:  # evidence must never fail the ask
-        check, bypassed = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
-                           "agy_version": version}, []
+    except Exception:  # evidence must never fail the ask; a delegation already known still counts
+        check: dict[str, Any] = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
+                                 "agy_version": version}
+        bypassed = []
+        known = set(earlier.signals).union(*(item.subagents for item in (facts, prior) if isinstance(item, ag.StreamFacts)))
+        if names := sorted(name for name in known if name in ag_bypass.SUBAGENT_SIGNALS):
+            check["subagents"] = names
     evidence: dict[str, Any] = {"ag_bypass_check": dict(check, bypassed=bypassed) if bypassed else check}
     if bypassed:
         evidence["ag_sandbox_bypass"] = list(dict.fromkeys(item["command"] or "command text unavailable"
