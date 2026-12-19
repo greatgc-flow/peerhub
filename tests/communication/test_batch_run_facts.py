@@ -136,6 +136,29 @@ def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypat
     assert lines[-2:] == [batch.REPLAY_LINE.format(**report["replay"]), load_limits.format_load(report["load"])]
 
 
+@pytest.mark.parametrize(("max_parallel", "opus_tasks", "warned"), [(3, 3, True), (1, 3, False), (3, 1, False)])
+def test_dry_run_warns_when_third_party_ag_tasks_can_run_together(dry_run, monkeypatch, capsys, max_parallel,
+                                                                    opus_tasks, warned):
+    # #1226: three parallel ag.opus reviews emptied 3P-5H in about four minutes on 2026-12-19
+    pools = {"ag.opus": ["quota:ag:3P-7D", "quota:ag:3P-5H"], "ag.effort": ["quota:ag:G-7D", "quota:ag:G-5H"]}
+
+    def target(kind, workspace, *, profile, writable, web):
+        return SimpleNamespace(session_binding=lambda: dict(profile=profile, model=None, effort=None),
+                               quota_pools=lambda: pools[profile])
+
+    monkeypatch.setattr(ask, "build_ask_target", target)
+    monkeypatch.setattr(ask, "read_replay_counts", lambda *_: dict(settled=0, uncertain=0, pending=0, new=4))
+    tasks = [_task(f"o{i}", "ag", profile="ag.opus") for i in range(opus_tasks)]
+    argv = dry_run([*tasks, _task("g", "ag", profile="ag.effort")], max_parallel=max_parallel)
+    assert main([*argv, "--dry-run", "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    expected = batch.third_party_parallel_warning({t["task_id"]: pools["ag.opus"] for t in tasks}, max_parallel)
+    assert warnings == ([expected] if warned else [])
+    assert (expected is not None) == warned
+    if warned:
+        assert expected.startswith("tasks o0, o1, o2 can run in parallel on the ag third-party pool 3P-5H")
+
+
 @pytest.mark.parametrize(("second_kind", "models", "workspace_override"), [
     ("ca", (None, ""), False),
     ("ca", ("sonnet", "sonnet"), False),

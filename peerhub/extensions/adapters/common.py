@@ -543,7 +543,7 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "Individual quota reached / resource exhausted",
         }
     # 2. Usage limit / rate limit (handles both ASCII and curly apostrophes)
-    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
+    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|\d+-day|weekly|session)\s+(?:third-party\s+)?(?:usage\s+)?limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
         return {
             "reason": "usage_limit",

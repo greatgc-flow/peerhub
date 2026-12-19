@@ -276,7 +276,6 @@ def test_an_ag_stream_that_never_opened_a_conversation_and_exits_on_a_quota_is_n
     ("argv_empty_stdout_proves_nothing", "", QUOTA_EXIT3, 3, False),  # #512: agy prints JSON only at the end
     ("stream_exit_zero", "", QUOTA_EXIT3, 0, True),
     ("limit_not_on_the_first_line", "", "warning: retrying\n" + QUOTA_EXIT3, 3, True),
-    ("a_tool_step_ran", QUOTA_AFTER_TOOL, QUOTA3, 0, True),
     ("a_conversation_began", _nd([_events()[0]]), QUOTA_EXIT3, 3, True),
 ])
 def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path, name, stdout, stderr, exit_code, stream):
@@ -284,6 +283,19 @@ def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path
     assert (result.status, result.certainty) == ("uncertain", "STARTED")
     assert detail.get("reason") == (None if stream else "worker_exit_error")
     assert detail["worker_exit"]["exit_code"] == exit_code
+
+
+def test_an_ag_limit_after_a_tool_step_settles_a_read_only_ask_as_incomplete(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from peerhub.extensions.adapters import process
+    wait = process.BoundedProcess.wait  # the harness has no containment job; a real read-only ask's job proves the exit
+    monkeypatch.setattr(process.BoundedProcess, "wait", lambda self, **kw: replace(wait(self, **kw), tree_exited=True))
+    # #1226: the turn ended at the limit after work began; read-only, the workspace check found nothing, reply withheld
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay(QUOTA_AFTER_TOOL, exit_code=0, stderr=QUOTA3, stream=True,
+                                                           writable=False))
+    assert (result.status, result.certainty) == ("incomplete", "STARTED")
+    assert (detail["reason"], detail["refusal_reason"], detail["reset_time"]) == ("incomplete", "quota_exhausted", "20h9m47s")
+    assert detail["partial_response"] is None
 
 
 # ---- the shared classifier ----------------------------------------------------------------------------------------
@@ -295,6 +307,10 @@ def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path
     (CX_UNSUPPORTED, "invalid_model"),
     ("Selected model is at capacity. Please try a different model.", "model_capacity"),
     ("error: Third-party quota reached. Please switch to Gemini models. Resets in 1h4m55s.", "quota_exhausted"),
+    # #1226: agy 2026-12-19, the 3P five-hour window; the weekly form is assumed to follow the same wording
+    ("error: 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. "
+     "Resets in 2h53m9s.", "usage_limit"),
+    ("error: 7-day third-party usage limit reached. Resets in 3d4h.", "usage_limit"),
 ])
 def test_the_recorded_refusal_texts_classify(text, reason):
     found = classify_refusal_text(text)

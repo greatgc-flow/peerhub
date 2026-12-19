@@ -214,10 +214,10 @@ model = "gemini-helium-medium"
 source = "cli:agy.exe models@1.6.1 2026-12-19"
 checked = "2026-12-19"
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 use_for = "read-only review and analysis with the file reader and grant-qualified commands"
 avoid_for = "short votes or writes in plan mode"
-traits = ["top regex 115/115 in 3 of 3, mean 76 s", "hard 98-100, review 18/18 (3 rounds)", "pool mapping unverified"]
+traits = ["top regex 115/115 in 3 of 3, mean 76 s", "hard 98-100, review 18/18 (3 rounds)", "bills to G (pool data 2026-12-19)"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe"]
 card_checked = "2026-12-19"
 effort_evidence = "measured 2026-12-19 (3 paired rounds): kept every Hydrogen Medium find"
@@ -309,10 +309,10 @@ model = "gemini-helium-high"
 source = "cli:agy.exe models@1.6.1 2026-12-19"
 checked = "2026-12-19"
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 use_for = "opt-in read-only analysis and review with Helium High (not a top tier)"
 avoid_for = "short lookups and votes, a seat beside ag.effort, ops outside the grant"
-traits = ["hard 100, review 18/18 (3 rounds)", "top regex 115, 113, 115; 3x medium time", "pool mapping unverified"]
+traits = ["hard 100, review 18/18 (3 rounds)", "top regex 115, 113, 115; 3x medium time", "bills to G (pool data 2026-12-19)"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md", "ag-recipe"]
 card_checked = "2026-12-19"
 effort_evidence = "measured 2026-12-19 (3 paired rounds): high passed 2 hard cases medium missed"
@@ -484,27 +484,27 @@ note = "inferred from the -high run; gemini-4-hydrogen-high 2026-11-13, one run 
 
 [exact_model_pools."gemini-helium-low"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 checked = "2026-12-19"
-note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools inferred: the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch (one small Hydrogen Low ask in the same window); agy /usage names only the Gemini Models group; 2026-12-19 hard 98/100 in 24 s (1 run)"
+note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools confirmed by pool data 2026-12-19: the 3P pools stayed flat over 17 Helium runs while G-5H fell (#1201); earlier the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch; 2026-12-19 hard 98/100 in 24 s (1 run)"
 
 [exact_model_pools."gemini-helium-medium"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 checked = "2026-12-19"
-note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools inferred: the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch (one small Hydrogen Low ask in the same window); agy /usage names only the Gemini Models group; 2026-12-19 one run each: top (regex matcher) 115/115 in 90 s, hard 98/100, review 18/18"
+note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools confirmed by pool data 2026-12-19: the 3P pools stayed flat over 17 Helium runs while G-5H fell (#1201); earlier the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch; 2026-12-19 one run each: top (regex matcher) 115/115 in 90 s, hard 98/100, review 18/18"
 
 [exact_model_pools."gemini-helium-high"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 checked = "2026-12-19"
-note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools inferred: the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch (one small Hydrogen Low ask in the same window); agy /usage names only the Gemini Models group; 2026-12-19 one run each: top 115/115 in 176 s, review 18/18"
+note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools confirmed by pool data 2026-12-19: the 3P pools stayed flat over 17 Helium runs while G-5H fell (#1201); earlier the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch; 2026-12-19 one run each: top 115/115 in 176 s, review 18/18"
 
 [exact_model_pools."gemini-helium-xhigh"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "pool data 2026-12-19 (#1201): 3P-5H/3P-7D stayed flat over 17 gemini-helium runs in two hours while G-5H fell"
 checked = "2026-12-19"
-note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools inferred: the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch (one small Hydrogen Low ask in the same window); agy /usage names only the Gemini Models group"
+note = "Gemini Helium: new in agy 1.6.1 (slug without the 4), PONG 2026-12-19. Pools confirmed by pool data 2026-12-19: the 3P pools stayed flat over 17 Helium runs while G-5H fell (#1201); earlier the Gemini five-hour balance fell from 97% to 94% over a ten-ask Helium batch"
 
 [exact_model_pools."gemini-4-neon-low"]
 pools = ["G-5H", "G-7D"]

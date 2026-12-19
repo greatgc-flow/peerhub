@@ -1589,6 +1589,45 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     return None if match is None else _quota_refusal(match, san)
 
 
+def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool = False,
+                          expected_agent: str | None = None,
+                          expected_session: str | None = None) -> dict[str, Any] | None:
+    """A quota or usage-limit terminal that ended a validated stream after work began, else None (#1226).
+
+    `quota_refusal_before_work` settles a limit that proves nothing ran. When tool steps ran first, the same limit
+    still ends the turn, but only with full proof: the whole process tree has exited, every step is known and finished
+    and the streamed steps are contiguous (a gap could hide an unfinished step), one non-success terminal comes last,
+    the FIRST nonblank line of its direct error string or of stderr states the limit (a later line could carry tool
+    text), the prompt was written whole, and the init event matches the ask's mode, agent and session. agy gives no
+    response on a non-success terminal, so the reply is withheld. The delivery settles as `incomplete` with the limit
+    class in `refusal_reason`; anything less stays uncertain. `conversation_id` is for the read-only bypass check only
+    and is never stored.
+    """
+    if res.stdout_truncated or res.stdin_state != "complete" or res.tree_exited is not True:
+        return None
+    term = terminal_result(res.stdout)
+    if term["observation"] != "complete" or term["status"] == "SUCCESS" or term["validation"] is not None:
+        return None
+    if (tool_permission_error(term["tool_permission"], writable=writable) is not None
+            or agent_error(stream_init_agent(res.stdout), expected_agent) is not None):
+        return None
+    session = stream_init_session(res.stdout)
+    if session is None or term["conversation_id"] != session or expected_session not in (None, session):
+        return None
+    indices = [step["step_index"] for step in parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]]
+    if any(b != a + 1 for a, b in zip(indices, indices[1:])):
+        return None
+    error = json.loads(term["terminal_line"])["result"].get("error")
+    # the first-nonblank-line rule of `stderr_quota`, applied to the terminal's error string and then to stderr
+    match = (stderr_quota(error.encode("utf-8")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
+    if match is None:
+        return None
+    limit = _quota_refusal(match, san)
+    return {"code": "incomplete", "refusal_reason": match.reason, "reset_time": limit["reset_time"],
+            "message": _ag_quota_error(match, term["status"], res.returncode, san),
+            "conversation_id": term["conversation_id"]}
+
+
 def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None

@@ -23,7 +23,9 @@ When exclusions are active, `storage_busy` means a lock prevented the policy che
 `--batch-id` and `--max-parallel` are required. PeerHub does not cap the count.
 
 Dry-run warnings cover equal or nested workspaces for writable pairs
-(`workspace_overlap`), low free RAM (`free_ram`), and high CPU load (`cpu_busy`).
+(`workspace_overlap`), low free RAM (`free_ram`), high CPU load (`cpu_busy`), and two or
+more tasks that can run at once on the ag third-party pool `3P-5H` (`third_party_parallel`;
+see [ag quota pools](adapters/ag.md#quota-pools)).
 Dry runs show the same `load` object as `diag --plan`. The text line includes the
 ownership split when other or unknown asks are active. JSON provides
 `load.active_by_relation` with null counts for an unavailable sample. Pool

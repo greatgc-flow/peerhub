@@ -153,7 +153,8 @@ class BridgeDelivery(BridgeSessions):
             if stored:
                 # API peers (#378): the incomplete reply is committed; finish its settlement, never invoke the provider again.
                 detail: dict[str, Any] = {key: stored[key] for key in
-                                          ("reason", "message", "partial_response", "usage", "workspace_changes") if key in stored}
+                                          ("reason", "message", "partial_response", "usage", "workspace_changes",
+                                           "refusal_reason", "reset_time", "resets_at") if key in stored}
                 self._settle_without_response(token, rec, infl["delivery_id"], detail, str(detail["reason"]))
                 return self._incomplete_result(rec, infl["delivery_id"], infl["session_generation"], detail)
             if infl["certainty"] in (STARTED, MAY_HAVE_STARTED):
@@ -548,6 +549,15 @@ class BridgeDelivery(BridgeSessions):
                       "partial_response": incomplete.get("response")}
             if isinstance(incomplete.get("usage"), dict):
                 detail["usage"] = incomplete["usage"]
+            # #1226: an ag turn a provider limit ended after tool steps keeps the limit class, its reset and the
+            # read-only bypass evidence, which the read-only workspace check reads.
+            if incomplete.get("refusal_reason") in ("quota_exhausted", "usage_limit"):
+                detail["refusal_reason"] = incomplete["refusal_reason"]
+                if incomplete.get("reset_time") is not None:
+                    detail["reset_time"] = detail["resets_at"] = incomplete["reset_time"]
+            for key in ("termination_confirmed", "worker_exit", "ag_bypass_check", "ag_sandbox_bypass"):
+                if key in incomplete:
+                    detail[key] = incomplete[key]
             self._check_workspace_outcome(did, detail)
             self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
             return self._incomplete_result(rec, did, gen, detail)
