@@ -21,6 +21,10 @@ from collections.abc import Callable, Generator
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 SQLITE_BUSY_TIMEOUT_SECONDS = SQLITE_BUSY_TIMEOUT_MS / 1000
 
+# A shared admission budget never leaves a connect or claim step less than this wait: a spent budget used to give 0 s,
+# so the next step failed at once with "database is locked" (#1246). Admission stays bounded: each step waits at most this.
+STORAGE_STEP_FLOOR_SECONDS = 5.0
+
 _storage_seconds: ContextVar[float | None] = ContextVar("storage_seconds", default=None)
 _storage_started: ContextVar[float | None] = ContextVar("storage_started", default=None)
 
@@ -62,7 +66,7 @@ def storage_timeout(seconds: float) -> float:
     if budget is None:
         return seconds
     elapsed = time.monotonic() - started if started is not None else 0.0
-    return max(0.0, min(seconds, budget - elapsed))
+    return min(seconds, max(STORAGE_STEP_FLOOR_SECONDS, budget - elapsed))
 
 
 def cap_busy_timeout(conn: sqlite3.Connection, seconds: float) -> None:

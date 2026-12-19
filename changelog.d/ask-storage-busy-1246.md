@@ -1,0 +1,1 @@
+- ask: a spent shared storage admission budget no longer makes later claim and connect steps fail at once with "database is locked", and a locked store now reports `storage_busy` (exit 4) with retry guidance instead of `ask_unexpected_failure` (#1246).
