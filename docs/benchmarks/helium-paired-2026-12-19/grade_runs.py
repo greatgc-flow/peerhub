@@ -1,46 +1,66 @@
-"""Grade the paired-round runs. Usage: python grade_runs.py RUNS_DIR  -> writes grades.jsonl and prints a table."""
+"""Grade a run_round.py output folder. Usage: python grade_runs.py RUNS_DIR
+
+Writes RUNS_DIR/grades.jsonl: score, failed case numbers (top, hard) or matched defect IDs (review)."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 WT = Path(__file__).resolve().parents[3]
 BENCH = WT / "docs" / "benchmarks"
-RUNS = Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(BENCH / "effort-review-2026-12-02"))
-from grade import grade_reply, load_key  # noqa: E402
+CASES = {"top": ("profiles-top-2026-11-10", 115), "hard": ("profiles-hard-2026-11-10", 100)}
 
-KEY = load_key()
-out = []
-seen = set()
-for line in (RUNS / "timings.jsonl").read_text(encoding="utf-8").splitlines():
-    t = json.loads(line)
-    if t["tag"] in seen:
-        continue
-    seen.add(t["tag"])
-    reply = RUNS / f"{t['tag']}.reply.txt"
+
+def _review_grader() -> Any:
+    spec = importlib.util.spec_from_file_location("review_grade", BENCH / "effort-review-2026-12-02" / "grade.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def grade(run: dict[str, Any], reply: Path, review: Any, key: dict[str, Any]) -> dict[str, Any]:
     text = reply.read_text(encoding="utf-8") if reply.exists() else ""
-    g: dict = {}
-    if t["task"] in ("top", "hard"):
-        d = "profiles-top-2026-11-10" if t["task"] == "top" else "profiles-hard-2026-11-10"
-        if text.strip():
-            p = subprocess.run([sys.executable, str(BENCH / d / "grade.py"), str(reply), "-v"], capture_output=True,
-                               text=True, encoding="utf-8", errors="replace", timeout=900)
-            m = re.search(r"SCORE (\d+)/(\d+)", p.stdout)
-            g = {"score": int(m.group(1)) if m else 0, "of": int(m.group(2)) if m else (115 if t["task"] == "top" else 100),
-                 "failed": [int(x) for x in re.findall(r"^FAIL #(\d+)", p.stdout, re.M)]}
-        else:
-            g = {"score": 0, "of": 115 if t["task"] == "top" else 100, "empty": True}
-    else:
-        r = grade_reply(KEY[t["task"]], text)
-        g = {"matched": sorted(r.matched), "found": len(r.matched), "false": r.false, "score": r.score}
-    usage = t.get("usage") or {}
-    rec = {**{k: t[k] for k in ("round", "setting", "task", "model", "start", "elapsed_s", "status")},
-           "answering_model": t.get("answering_model"), "cli": t.get("ag_cli_version"),
-           "out_tokens": usage.get("output_tokens"), **g}
-    out.append(rec)
-    print(json.dumps(rec))
-(RUNS / "grades.jsonl").write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8", newline="\n")
+    task = str(run["task"])
+    if task in CASES:
+        folder, total = CASES[task]
+        if not text.strip():
+            return {"score": 0, "of": total, "empty": True}
+        proc = subprocess.run([sys.executable, str(BENCH / folder / "grade.py"), str(reply), "-v"], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=900, check=False)
+        match = re.search(r"SCORE (\d+)/(\d+)", proc.stdout)
+        return {"score": int(match.group(1)) if match else 0, "of": total,
+                "failed": [int(n) for n in re.findall(r"^FAIL #(\d+)", proc.stdout, re.M)]}
+    result = review.grade_reply(key[task], text)
+    return {"matched": sorted(result.matched), "found": len(result.matched), "false": result.false,
+            "score": result.score}
+
+
+def main() -> None:
+    runs = Path(sys.argv[1]).resolve()
+    review = _review_grader()
+    key: dict[str, Any] = review.load_key()
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in (runs / "timings.jsonl").read_text(encoding="utf-8").splitlines():
+        run: dict[str, Any] = json.loads(line)
+        tag = str(run["tag"])
+        if tag in seen:
+            continue
+        seen.add(tag)
+        usage: dict[str, Any] = run.get("usage") or {}
+        record = {**{k: run[k] for k in ("round", "setting", "task", "model", "start", "elapsed_s", "status")},
+                  "cli": run.get("ag_cli_version"), "out_tokens": usage.get("output_tokens"),
+                  **grade(run, runs / f"{tag}.reply.txt", review, key)}
+        out.append(record)
+        print(json.dumps(record))
+    (runs / "grades.jsonl").write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()
