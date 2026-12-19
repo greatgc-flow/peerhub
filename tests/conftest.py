@@ -170,6 +170,14 @@ def _quiet_machine_resources(request: pytest.FixtureRequest, monkeypatch: pytest
 
 
 @pytest.fixture(autouse=True)
+def _patient_reaper_readiness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loaded host can be slow to start the reaper helper; only tests of the wait itself should see its real bound (#1241)."""
+    from peerhub.extensions import bridge_ledger
+
+    monkeypatch.setattr(bridge_ledger, "_REAPER_READY_SECONDS", 120.0)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_probe_cache(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test its own cache directory on first access."""
     from peerhub.extensions.adapters import common

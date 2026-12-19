@@ -66,6 +66,9 @@ def test_ca_publishes_before_launch(monkeypatch):
     assert [entry[0] for entry in calls.mock_calls[:4]] == ["runner.start", "publish", "runner.release_launch", "runner.wait"]
 
 
+_PRODUCTION_READY_SECONDS = bridge_ledger._REAPER_READY_SECONDS  # pyright: ignore[reportPrivateUsage]  # read at import, before any fixture
+
+
 @pytest.mark.parametrize("staged", [False, True] if sys.platform == "win32" else [False])
 def test_launch_gate_blocks_provider_until_approval(staged):
     output = Event()
@@ -88,6 +91,15 @@ def test_launch_gate_blocks_provider_until_approval(staged):
     finally:
         runner.cancel_launch()
         runner.abort()
+
+
+def test_ask_fails_closed_when_the_reaper_is_not_ready_in_time(monkeypatch):
+    # #1241: a helper that cannot say "ready" within the bound refuses the launch; the bound is long, not removed.
+    assert 5.0 <= _PRODUCTION_READY_SECONDS < 120.0  # the conftest fixture hides the real bound inside the test
+    monkeypatch.setattr(bridge_ledger, "_REAPER_READY_SECONDS", 0.001)  # no interpreter starts this fast
+    token = bridge_claims.ClaimToken("workspace", 1, "owner", "cx", "lane")
+    with pytest.raises(OSError, match="did not become ready"):
+        bridge_ledger.arm_ask_reaper("unused.db", token, "delivery", 1, {}, caller.detect_caller())
 
 
 def test_ask_reaper_ignores_peerhub_package_in_caller_cwd(tmp_path, monkeypatch):

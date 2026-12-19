@@ -1220,9 +1220,6 @@ SCENARIOS = {
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_20_no_relaunch_after_one_launch(kit, bridge_h, monkeypatch, tmp_path, name):
-    # The fixed 5 s "reaper ready" wait refuses the launch (fail closed) when a loaded host is slow to start the helper
-    # interpreter, which is not what this test checks (#1237).
-    monkeypatch.setattr(bridge_ledger, "_REAPER_READY_SECONDS", 60.0)
     target = SCENARIOS[name](kit, monkeypatch)
     first = _cycle(bridge_h, target)
     assert first.status in ("uncertain", "delivered", "incomplete")  # incomplete: a limit after a tool step (#1226)

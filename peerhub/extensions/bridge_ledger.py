@@ -82,7 +82,10 @@ class CycleResult:
 
 
 _REAPER_POLL_SECONDS = 0.25
-_REAPER_READY_SECONDS = 5.0
+# Helper start-up is ~1-2 s idle and measured up to ~7 s with two dozen parallel starts on a busy host (#1241). Past this bound the
+# ask still fails closed.
+_REAPER_READY_SECONDS = 30.0
+_REAPER_KILL_SECONDS = 10.0  # reaping the killed helper is independent of how long start-up was allowed
 _REAPER_RECOVERY_SECONDS = 60.0
 _ZERO_POLL_SECONDS = 5.0
 
@@ -217,7 +220,7 @@ def arm_ask_reaper(db_path: str, token: ClaimToken, delivery: str, invocation: i
             raise OSError("orphan deadline reaper did not become ready") from exc
     except BaseException:
         worker.kill()
-        worker.wait(timeout=_REAPER_READY_SECONDS)
+        worker.wait(timeout=_REAPER_KILL_SECONDS)
         if reader.ident is None:
             pipe.close()
         raise
