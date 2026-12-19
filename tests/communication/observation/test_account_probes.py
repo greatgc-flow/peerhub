@@ -333,7 +333,7 @@ def patch_agy(monkeypatch, stdout, returncode=0, raises=None):
         return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
 
     monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.run_text_probe", run)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda peer, _s=None: ["agy.exe"] if peer == "ag" else None)
     return seen
 

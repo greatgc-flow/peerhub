@@ -188,7 +188,7 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
         out = '{"models": [{"slug": "m1"}]}' if command[0] == "cx-bin" else "m1\tModel One\n"
         return subprocess.CompletedProcess(command, 0, out, "")
 
-    monkeypatch.setattr(profile_stats.subprocess, "run", catalog)
+    monkeypatch.setattr(profile_stats, "run_text_probe", catalog)
     assert profile_stats.installed_models("cx", cwd) == {"m1"} and profile_stats.installed_models("ag", cwd) == {"m1"}
     version_commands = [
         ["cc-bin", "--version"], ["cx-bin", *CX_PREFIX, "--version"], ["ag-bin", "--version"],

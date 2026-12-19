@@ -116,6 +116,12 @@ agy 1.5.32 starts its background updater on `-p` launches even with `AGY_CLI_DIS
 leaving `agy.EXE.<n>.old`. A swap moves agy to a version the [read-only bypass check](../permissions.md) may not have
 measured.
 
+On Windows every short agy launch PeerHub makes for quota, account, version or catalog reads runs in a private
+kill-on-close Job Object, so the updater it spawns ends with the probe: the `/usage` and `/credits` probes from any
+caller (a single-peer `observation refresh`, the pre-ask dispatch refresh, the monitor), `agy --version` and
+`agy models`. An updater killed mid-download can leave a partial `.new` file, which the `ag_self_update_staged` row
+below reports. Asks run in their own job, which also ends with the ask. On other platforms the probes are unchanged.
+
 `peerhub diag` and `peerhub diag --plan` (text and JSON) show `ALERT ag:` rows:
 
 - `ag_self_update_staged`: a `.new` file sits beside an agy executable that an ask or a quota probe would launch. Diag
