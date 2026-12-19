@@ -66,6 +66,14 @@ agent. The ask requires a saved live probe PASS for the installed executable. It
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
 
+Reads outside the roots: on agy 1.6.1 a read-only ask cannot read an absolute path outside the workspace and its
+`--add-dir` roots (observed 2026-12-19; agy 1.5.32 reportedly could). PeerHub warns on stderr before dispatch when the
+prompt names such a path. Add the folder with `--add-dir DIR` or inline
+the content instead. For a read-only ask an `--add-dir` root is read-only like the workspace (plan mode and the
+per-ask deny settings). PeerHub also watches every `--add-dir` root, as it watches the workspace, for the
+read-only `workspace_changed` check: a change in any root during the ask withholds the reply. Add only roots that do
+not change while the ask runs, not a folder another process writes to.
+
 ### Effort selection
 
 The effort is part of the agy model slug: `agy models` lists `gemini-4-hydrogen-low` as `Gemini 4 Hydrogen (Low)`,
@@ -285,7 +293,10 @@ state; a bypass a readable record still proves is reported and withholds a read-
 run_command calls are recorded only in the subagent's own conversation, so a turn that delegates (`invoke_subagent`
 and the other delegating tools, or a `subagent` stream step) is `unverified` with `subagents` named; a read-only ask
 then withholds its reply with status `ag_subagent_unverified` (#1206). A delegation anywhere in the conversation,
-earlier turns included, keeps every later turn of it `unverified`. A timed-out or failed ask gets no check.
+earlier turns included, keeps every later turn of it `unverified`. That includes a delegation an earlier ask saw only
+in its stream: each ag ask stores its delegation signals in its result, and a resumed ask's check reads those of every
+earlier turn. An earlier turn with no such record counts as a subagent (`earlier_turns_unknown`, #1209). A timed-out
+or failed ask gets no check.
 `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:
 [ag sandbox bypass](../permissions.md#ag-sandbox-bypass-gap).

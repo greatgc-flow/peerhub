@@ -781,8 +781,9 @@ _READ_ONLY_WORKSPACE_ERRORS = {
     "ag_sandbox_bypass": "agy ran a command outside its sandbox (BypassSandbox) during a read-only ask.",
     # #1206: a subagent's commands are recorded in its own conversation, which the bypass check does not read.
     "ag_subagent_unverified": ("agy ran a subagent in this read-only ask's conversation under --sandbox (in this ask "
-                               "or an earlier one). Its commands are not in the conversation record PeerHub checks, "
-                               "so a sandbox bypass cannot be ruled out."),
+                               "or an earlier one), or PeerHub has no record of an earlier ask's subagents "
+                               "(earlier_turns_unknown). A subagent's commands are not in the conversation record "
+                               "PeerHub checks, so a sandbox bypass cannot be ruled out."),
 }
 
 

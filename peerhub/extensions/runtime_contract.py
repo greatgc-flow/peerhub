@@ -80,5 +80,14 @@ class RuntimeTarget(Protocol):
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any]) -> Iterable[RuntimeEvent]: ...
 
 
+class SessionMemoryTarget(Protocol):
+    """Optional: a runtime that needs fields of a resumed native session's earlier terminal results (#1209). After a
+    native resume the Bridge calls `remember_session` with the `session_memory_keys` fields of each earlier terminal
+    turn of that session, oldest first, or None when it could not read them all."""
+    session_memory_keys: tuple[str, ...]
+
+    def remember_session(self, external_session_id: str, prior_turns: list[dict[str, Any]] | None) -> None: ...
+
+
 class SteerableTarget(Protocol):
     def steer(self, external_session_id: str, record: Any) -> None: ...

@@ -23,10 +23,59 @@ from peerhub.extensions.bridge_errors import (
 )
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, PersistedRecord
 from peerhub.extensions.catchup import CatchUpBudget, CatchUpProjection, ProjectedRecords, project_catch_up
-from peerhub.extensions.runtime_contract import RuntimeTarget
+from peerhub.extensions.runtime_contract import RuntimeTarget, SessionMemoryTarget
 
 DEFAULT_CATCH_UP_BYTES = 24_000
 _RecordReader = Callable[[str, int, int], list[Record]]
+_MEMORY_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_MAX_MEMORY_TURNS = 4096
+
+
+def session_memory_keys(runtime: RuntimeTarget) -> tuple[str, ...]:
+    """The terminal result fields a runtime wants back on a native resume (`SessionMemoryTarget`), else ()."""
+    keys: object = getattr(runtime, "session_memory_keys", ())
+    if not isinstance(keys, tuple) or not callable(getattr(runtime, "remember_session", None)):
+        return ()
+    names = cast("tuple[object, ...]", keys)
+    if not all(isinstance(key, str) and _MEMORY_KEY.fullmatch(key) for key in names):
+        return ()
+    return cast("tuple[str, ...]", names)
+
+
+def read_session_memory(conn: sqlite3.Connection, mapping: Mapping[str, Any],
+                        keys: tuple[str, ...]) -> list[dict[str, Any]] | None:
+    """The `keys` fields of every terminal turn of a session, oldest first (absent and null fields left out), or None
+    when any terminal result is missing or not a JSON object, the session has too many turns, or the read fails (#1209).
+    Deliveries are never deleted and a turn that never reached a terminal taints the session, so the terminal turns
+    are every turn a resumed native session ran."""
+    if not keys:
+        return None
+    fields = ",".join("?,json_extract(result_json,?)" for _ in keys)
+    params: list[Any] = [value for key in keys for value in (key, f"$.{key}")]
+    try:
+        rows = conn.execute(
+            "SELECT CASE WHEN json_valid(result_json) THEN CASE WHEN json_type(result_json)='object' "
+            f"THEN json_object({fields}) END END "
+            "FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND session_generation=? AND certainty='TERMINAL' "
+            "ORDER BY seq LIMIT ?",
+            (*params, mapping["stream_id"], mapping["peer_id"], mapping["session_generation"],
+             _MAX_MEMORY_TURNS + 1)).fetchall()
+    except sqlite3.Error:
+        return None
+    if len(rows) > _MAX_MEMORY_TURNS:
+        return None
+    turns: list[dict[str, Any]] = []
+    for (text,) in rows:
+        if not isinstance(text, str):
+            return None
+        try:
+            turn: object = json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(turn, dict):
+            return None
+        turns.append({key: value for key, value in cast("dict[str, Any]", turn).items() if value is not None})
+    return turns
 
 
 def normalize_session_selector(*, fresh: bool = False, session: str | None = None) -> str:
@@ -272,6 +321,8 @@ class BridgeSessions(BridgeLedger):
                 except SessionError:
                     outcome = "rejected"
                 if outcome == "ok":
+                    memory_keys = session_memory_keys(runtime) if native else ()
+                    memory: list[dict[str, Any]] | None = None
                     with self.claims.fenced(token) as conn:
                         same_mapping = "session_handle=? AND state=? AND vendor_session_id IS ? AND context_watermark IS ?"
                         params = (m["session_handle"], m["state"], m["vendor_session_id"], m["context_watermark"])
@@ -280,11 +331,15 @@ class BridgeSessions(BridgeLedger):
                         else:
                             won = conn.execute(f"UPDATE bridge_session_history SET state='ACTIVE' WHERE {same_mapping}", params).rowcount == 1
                         if won:
+                            if memory_keys:  # #1209: read in the same transaction that confirms the mapping
+                                memory = read_session_memory(conn, m, memory_keys)
                             self._session_event(conn, token, "resume_ok", m["state"], m["state"] if native else "ACTIVE", m["session_generation"])
                             if not native:
                                 bridge_registry.point(conn, m, now)
                             self._bind_delivery(conn, did, m, "resumed", None, prior)
                     if won:
+                        if memory_keys:
+                            cast("SessionMemoryTarget", runtime).remember_session(m["external_session_id"], memory)
                         return m["external_session_id"], m["session_generation"]
                     reason = "tainted"
                 else:
