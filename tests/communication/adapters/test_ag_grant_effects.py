@@ -145,9 +145,9 @@ def test_git_submodule_names_fails_closed_on_link_and_access_error(monkeypatch, 
     gitmodules = repo / ".gitmodules"
 
     def fake_run(argv, **kwargs):
-        if argv[3:4] == ["rev-parse"]:
+        if argv[5:6] == ["rev-parse"]:
             return subprocess.CompletedProcess(argv, 0, f"{repo}\n".encode("utf-8"), b"")
-        if argv[3:4] == ["cat-file"]:
+        if argv[5:6] == ["cat-file"]:
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         return subprocess.CompletedProcess(argv, 1, b"", b"")
 
@@ -188,11 +188,11 @@ def test_git_submodule_names_trims_only_lf_on_posix(monkeypatch, tmp_path):
     seen_args: list[list[str]] = []
 
     def fake_run(argv, **kwargs):
-        if argv[3:4] == ["rev-parse"]:
+        if argv[5:6] == ["rev-parse"]:
             return subprocess.CompletedProcess(argv, 0, f"{repo}\r\n".encode("utf-8"), b"")
-        if argv[3:4] == ["cat-file"]:
+        if argv[5:6] == ["cat-file"]:
             return subprocess.CompletedProcess(argv, 1, b"", b"")
-        if argv[3:4] == ["config"]:
+        if argv[5:6] == ["config"]:
             seen_args.append(argv)
             if "-f" in argv:
                 return subprocess.CompletedProcess(argv, 0, b"submodule.cr_mod.path\0", b"")
@@ -428,7 +428,9 @@ def test_git_filter_discovery_ignores_inherited_git_config(fsmonitor_repo, tmp_p
 
 def test_git_filter_probe_omits_git_config(monkeypatch):
     def run(argv, *, env, **kwargs):
-        assert env == {"GIT_CONFIG_COUNT": "0"}
+        # GIT_CONFIG is dropped; the launch env's 0 pairs are followed by the #1236 pins from index 0
+        assert "GIT_CONFIG" not in {name.upper() for name in env}
+        assert int(env["GIT_CONFIG_COUNT"]) > 0 and env["GIT_CONFIG_KEY_0"] == "core.fsmonitor"
         return subprocess.CompletedProcess(argv, 1, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", run)

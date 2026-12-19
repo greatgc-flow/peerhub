@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Mapping
 
 from peerhub._worktree import main_worktree_from_files
-from peerhub.core.git_program import git_program
+from peerhub.core.git_program import git_program, run_trusted_git
 
 DEFAULT_DB_PATH = ".peerhub/core.db"
 
@@ -87,20 +87,18 @@ class StoreSelection:
 
 def _main_worktree(base: Path) -> Path | None:
     """Ask the innermost Git repository for a verifiable main worktree."""
-    git_env = {key: value for key, value in os.environ.items()
-               if key.upper() not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    def git(location: tuple[str, ...], *args: str) -> str:
+        done = run_trusted_git(location, *args, timeout=2, program=program)  # #1236: repository config runs nothing
+        if done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, args[0])
+        return done.stdout.decode("utf-8")
+
     try:
-        git = git_program((base,))  # #1233: by absolute path, never a git inside the folder being read
-        common = subprocess.run(
-            [git, "-C", str(base), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            check=True, capture_output=True, timeout=2, env=git_env, cwd=os.path.dirname(git),
-        ).stdout.decode("utf-8").rstrip("\r\n")
+        program = git_program((base,))  # #1233: by absolute path, never a git inside the folder being read
+        common = git(("-C", str(base)), "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\r\n")
         if not common or not Path(common).is_absolute() or not Path(common).is_dir():
             return None
-        listing = subprocess.run(
-            [git, "--git-dir", common, "worktree", "list", "--porcelain", "-z"],
-            check=True, capture_output=True, timeout=2, env=git_env, cwd=os.path.dirname(git),
-        ).stdout.decode("utf-8")
+        listing = git(("--git-dir", common), "worktree", "list", "--porcelain", "-z")
         # Git lists the main worktree first. NUL framing preserves spaces and Unicode.
         fields = listing.split("\0\0", 1)[0].split("\0")
         if not fields[0].startswith("worktree ") or "bare" in fields:
