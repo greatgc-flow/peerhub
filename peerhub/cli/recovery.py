@@ -188,7 +188,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         status="incomplete",
         exit_code=1,
         guidance_code="incomplete",
-        meaning="An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal); the ask is not delivered, and any text is in partial_response.",
+        meaning="An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal), or a provider usage limit ended an ag turn after tool steps (refusal_reason names the limit); the ask is not delivered, and any text is in partial_response.",
         safe_action="Read the reason in the error message; rephrase, or use another profile or peer, on a new stream. Do not count the partial text as a reply.",
     ),
     "uncertain": ResultStatusEntry(
@@ -594,8 +594,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
     ),
     "incomplete": GuidanceEntry(
         code="incomplete",
-        meaning="The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit; the ask is not delivered.",
-        why="The provider ended the reply without completing it (for example ca stop_reason refusal, an oa status other than completed, or a ga finishReason other than STOP or a blocked prompt). The call may have incurred a charge. The error names the reason, and any text is kept in partial_response (--json).",
+        meaning="The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit, or a provider usage limit ended an ag turn after tool steps; the ask is not delivered.",
+        why="The provider ended the reply without completing it (for example ca stop_reason refusal, an oa status other than completed, or a ga finishReason other than STOP or a blocked prompt). The call may have incurred a charge. The error names the reason, and any text is kept in partial_response (--json). For ag, refusal_reason and reset_time name the limit: its tools may have run, so check workspace_changes, and later asks on that quota pool are refused until the reset (#1226).",
         recover=[{
             "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--profile", "PROFILE"],
             "purpose": "Read the reason, then rephrase or use another profile or peer on a new stream",

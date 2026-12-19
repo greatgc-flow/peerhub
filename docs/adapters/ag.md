@@ -34,6 +34,10 @@ Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis
 `ag.effort` uses Gemini Helium Medium (new in agy 1.6.1) since defaults `2026-12-19.3`, after three paired rounds
 against Hydrogen Medium ([benchmark](../benchmarks/helium-paired-2026-12-19.md)). `ag.helium` (Helium High) is an
 opt-in seat for read-only analysis and review; it is not a default and not a top tier.
+`ag.opus` (Claude Opus 5.5 Medium) and `ag.sonnet` (Claude Sonnet 5.5 Medium) spend the third-party pools `3P-5H`
+and `3P-7D`, which run out much sooner than the Gemini pools. One `ag.opus` review with about 300–450k input tokens
+(cache reads included) used about 30 pp of `3P-5H` and 15 pp of `3P-7D`. Run 3P asks one at a time and check
+`peerhub diag --plan` before each one ([third-party cost](#third-party-cost)).
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
 and [quota pools](#quota-pools) for accounting.
 
@@ -113,6 +117,29 @@ The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark
 runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low and
 Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
 pool evidence.
+
+Gemini Helium (`gemini-helium-*`, `ag.helium`) bills to the Gemini pools. On 2026-12-19, 17 Helium runs over two hours
+left `3P-5H` and `3P-7D` flat while `G-5H` fell (#1201).
+
+<a id="third-party-cost"></a>
+
+**Third-party cost (2026-12-19, #1201).** The 3P pools are small next to an Opus review:
+
+- One `ag.opus` review with about 300–450k input tokens, cache reads included, used about 30 pp of `3P-5H` and about
+  15 pp of `3P-7D`. Two measured NW reviews took 98k + 338k cached and 88k + 223k cached input tokens.
+- Three `ag.opus` asks run in parallel emptied `3P-5H` from 95% in about four minutes. agy then ended the third turn
+  with `5-hour third-party usage limit reached ... Resets in 2h53m9s`.
+- In that window, 1 pp of `3P-5H` matched about 0.5 pp of `3P-7D`.
+
+Run 3P asks one at a time. Read `peerhub diag --plan` before each one, and move short or bulk work to a G profile.
+`peerhub batch run --dry-run` warns with `third_party_parallel` when two or more tasks can run at once on `3P-5H`.
+
+A limit that ends a turn after tool steps settles the ask as `incomplete` (#1226) when the stream is fully validated
+and the process tree is proven gone; otherwise the ask stays uncertain. The reply is withheld,
+`refusal_reason` and `reset_time` name the limit. A read-only ask still gets its workspace and sandbox-bypass checks,
+and a failed check (`workspace_changed`, `ag_sandbox_bypass`, ...) replaces `incomplete` as the ask's error.
+PeerHub also records a `provider_refusal` reading for the profile's pool (`3P-5H` for `ag.opus`), so later asks on
+that pool are refused until the reset. A limit before any tool step stays a `not_executed` refusal.
 
 ## Verify and troubleshoot
 

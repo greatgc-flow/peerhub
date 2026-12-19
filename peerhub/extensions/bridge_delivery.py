@@ -153,7 +153,8 @@ class BridgeDelivery(BridgeSessions):
             if stored:
                 # API peers (#378): the incomplete reply is committed; finish its settlement, never invoke the provider again.
                 detail: dict[str, Any] = {key: stored[key] for key in
-                                          ("reason", "message", "partial_response", "usage", "workspace_changes") if key in stored}
+                                          ("reason", "message", "partial_response", "usage", "workspace_changes",
+                                           "refusal_reason", "reset_time", "resets_at") if key in stored}
                 self._settle_without_response(token, rec, infl["delivery_id"], detail, str(detail["reason"]))
                 return self._incomplete_result(rec, infl["delivery_id"], infl["session_generation"], detail)
             if infl["certainty"] in (STARTED, MAY_HAVE_STARTED):
@@ -307,6 +308,7 @@ class BridgeDelivery(BridgeSessions):
         terminal: Any = None
         have_terminal = False
         have_refusal = False
+        workspace_checked = False  # #1226: the incomplete path already ran the read-only check
         refusal_payload: dict[str, Any] | None = None
         incomplete: dict[str, Any] | None = None
         last_termination_confirmed: bool | None = None
@@ -548,11 +550,26 @@ class BridgeDelivery(BridgeSessions):
                       "partial_response": incomplete.get("response")}
             if isinstance(incomplete.get("usage"), dict):
                 detail["usage"] = incomplete["usage"]
-            self._check_workspace_outcome(did, detail)
-            self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
-            return self._incomplete_result(rec, did, gen, detail)
+            # #1226: an ag turn a provider limit ended after tool steps keeps the limit class, its reset and the
+            # read-only bypass evidence, which the read-only workspace check reads.
+            if incomplete.get("refusal_reason") in ("quota_exhausted", "usage_limit"):
+                detail["refusal_reason"] = incomplete["refusal_reason"]
+                if incomplete.get("reset_time") is not None:
+                    detail["reset_time"] = detail["resets_at"] = incomplete["reset_time"]
+            for key in ("termination_confirmed", "worker_exit", "ag_bypass_check", "ag_sandbox_bypass"):
+                if key in incomplete:
+                    detail[key] = incomplete[key]
+            checked = self._check_workspace_outcome(did, detail)
+            if checked is None or checked.get("reason") == detail["reason"]:
+                self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
+                return self._incomplete_result(rec, did, gen, detail)
+            # #1226: tools ran, and the read-only check found a change, a sandbox bypass, a subagent or no proof. Like a
+            # refusal the check overrules, the check's verdict becomes the terminal error, never a settled `incomplete`.
+            self._mark_lost(token, "tainted")
+            have_terminal, terminal, workspace_checked = True, checked, True
         if have_terminal:
-            if not have_refusal and self.check_workspace_terminal is not None and isinstance(terminal, dict):
+            if (not have_refusal and not workspace_checked and self.check_workspace_terminal is not None
+                    and isinstance(terminal, dict)):
                 terminal = self.check_workspace_terminal(did, cast(dict[str, Any], terminal))
             mode = getattr(catch_up, "boundary", {}).get("mode")
             provenance = dict(effective_mode="resumed" if mode == "resumed" else "fresh",

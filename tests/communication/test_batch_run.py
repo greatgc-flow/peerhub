@@ -476,6 +476,11 @@ OK = j(status="delivered", certainty="TERMINAL", response="pong", error=None)
     (1, j(status="failed_not_started", certainty="NOT_STARTED", response=None, error={"code": "delivery_failed"}), {}, ("FAILED", "not_started")),
     (1, j(status="not_executed", certainty="STARTED", task_outcome="NOT_EXECUTED", reason="quota_exhausted", error={"code": "x"}), {}, ("FAILED", "not_executed:quota_exhausted")),
     (1, j(status="uncertain", certainty="STARTED", response=None, error={"code": "delivery_failed"}), {}, ("UNCERTAIN", "uncertain")),
+    # #1226: an ag turn a provider limit ended after tool steps spent quota: its own reason, not quota_refused
+    (1, j(status="incomplete", certainty="STARTED", response=None, reason="incomplete", refusal_reason="usage_limit",
+          error={"code": "incomplete"}), {}, ("FAILED", "incomplete:usage_limit")),
+    (1, j(status="incomplete", certainty="STARTED", response=None, reason="incomplete", error={"code": "incomplete"}), {},
+     ("FAILED", "incomplete")),
     (1, j(status="error", response=None, error={"code": "delivery_failed"}, guidance={"code": "ask_claim_held"}), {}, ("BLOCKED", "ask_claim_held")),
     (1, j(status="pending_earlier_record", certainty="STARTED", response=None, error={"code": "x"}), {}, ("BLOCKED", "pending_earlier_record")),
     # NOT evidence of NOT_STARTED: whole-command ValueError / conflict / schema codes (spec B5''')

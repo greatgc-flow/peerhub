@@ -166,8 +166,8 @@ Defaults revision `2026-12-19.3`.
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D | - | - | - |
-| ag.effort | gemini-helium-medium | medium | G-5H, G-7D (unverified) | - | - | - |
-| ag.helium | gemini-helium-high | high | G-5H, G-7D (unverified) | - | - | - |
+| ag.effort | gemini-helium-medium | medium | G-5H, G-7D | - | - | - |
+| ag.helium | gemini-helium-high | high | G-5H, G-7D | - | - | - |
 | ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | - |
 | ag.neon | gemini-4-neon-high | high | G-5H, G-7D | - | - | Yes |
 | ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.deepthink | - |
