@@ -269,8 +269,12 @@ class CxSpec(ProviderSpec):
         """
         if not add_dirs:
             return add_dirs
-        value = next((v for k, v in env.items() if k.upper() == "CODEX_HOME" and v), None)
-        home = Path(value) if value else Path.home() / ".codex"
+        def lookup(name: str) -> str | None:  # the child's own environment; names are case-insensitive on Windows only
+            return next((v for k, v in env.items() if v and (k.upper() == name if sys.platform == "win32" else k == name)), None)
+
+        value = lookup("CODEX_HOME")
+        user = lookup("USERPROFILE" if sys.platform == "win32" else "HOME")
+        home = Path(value) if value else (Path(user) if user else Path.home()) / ".codex"
         path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
         try:
             config = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -280,7 +284,10 @@ class CxSpec(ProviderSpec):
             note("config_roots_unread", error=type(e).__name__)
             return add_dirs
         section: object = config.get("sandbox_workspace_write", {})
-        found: object = cast(dict[str, Any], section).get("writable_roots", []) if isinstance(section, dict) else []
+        if not isinstance(section, dict):
+            note("config_roots_unread", error="invalid_section")
+            return add_dirs
+        found: object = cast(dict[str, Any], section).get("writable_roots", [])
         if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
             note("config_roots_unread", error="invalid_writable_roots")
             return add_dirs

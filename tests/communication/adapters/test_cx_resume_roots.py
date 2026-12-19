@@ -41,11 +41,25 @@ def test_missing_config_or_no_roots_keeps_the_ask_roots(tmp_path: Path) -> None:
     note = lambda *a, **k: None  # noqa: E731
     assert cx.resume_roots(("/ask",), {"CODEX_HOME": str(tmp_path / "none")}, str(tmp_path), note) == ("/ask",)
     home = _home(tmp_path, "model = 'x'\n")
-    assert cx.resume_roots(("/ask",), {"codex_home": str(home)}, str(tmp_path), note) == ("/ask",)
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": str(home)}, str(tmp_path), note) == ("/ask",)
+
+
+def test_home_comes_from_the_child_environment_and_names_are_exact_off_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    cx = SPECS["cx"]
+    note = lambda *a, **k: None  # noqa: E731
+    (tmp_path / "h" / ".codex").mkdir(parents=True)
+    (tmp_path / "h" / ".codex" / "config.toml").write_text("[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n", encoding="utf-8")
+    var = "USERPROFILE" if sys.platform == "win32" else "HOME"
+    assert cx.resume_roots(("/ask",), {var: str(tmp_path / "h")}, str(tmp_path), note) == ("/cfg", "/ask")
+    monkeypatch.setattr("peerhub.extensions.adapters.cx.sys", type("S", (), {"platform": "linux"}))
+    home = _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n")
+    assert cx.resume_roots(("/ask",), {"codex_home": str(home)}, str(tmp_path), note) != ("/cfg", "/ask")
 
 
 @pytest.mark.parametrize("text", ["not = [toml", "[sandbox_workspace_write]\nwritable_roots = [1]\n",
-                                  "[sandbox_workspace_write]\nwritable_roots = 'x'\n"])
+                                  "[sandbox_workspace_write]\nwritable_roots = 'x'\n",
+                                  "sandbox_workspace_write = 'bad'\n"])
 def test_unreadable_config_fails_safe_with_a_note(tmp_path: Path, text: str) -> None:
     home = _home(tmp_path, text)
     notes: list[str] = []
