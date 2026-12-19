@@ -4,7 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import secrets
+import stat
 import string
 import sys
 import tempfile
@@ -328,8 +331,9 @@ READ_ONLY_POLICY_VERSION = 12
 # #1209 item 1 (folds #1162): agy has no permission action for its delegating tools (invoke_subagent, browser_subagent,
 # manage_subagents, run_workflow, send_message, define_subagent) or search_web, so a read-only turn runs a custom main
 # agent whose frontmatter lists its tools: with excludeDefaultComponents agy offers only those (live, agy 1.6.0 and
-# 1.6.1, 2026-12-19). agy 1.6.1 offers command_status as manage_task. The agent file sits in the ask's private settings
-# directory, which the turn adds with --add-dir: agy reads `.agents/agents/` under an added root. The name is per
+# 1.6.1, 2026-12-19). agy 1.6.1 offers command_status as manage_task. The agent file sits in its own `agent-root` folder
+# inside the ask's private settings directory, and the turn adds only that folder with --add-dir (agy reads
+# `.agents/agents/` under an added root), so settings.json is not under any root agy is given. The name is per
 # settings directory, so no workspace or user agent of the same name can stand in for it, and the read-only stdin gate
 # sends the prompt only after init names it. agy fixes a conversation's tools when it starts: a resumed conversation
 # that began without this agent keeps the default tools, so the bypass check still fails closed on delegation (#1206).
@@ -676,19 +680,41 @@ def read_only_agent_name(settings_path: Path) -> str:
     return READ_ONLY_AGENT_PREFIX + hashlib.sha256(settings_path.parent.name.encode("utf-8")).hexdigest()[:16]
 
 
+def read_only_agent_root(settings_path: Path) -> Path:
+    """The folder a read-only turn adds with `--add-dir`: it holds only the agent file, never settings.json."""
+    return settings_path.parent / "agent-root"
+
+
+def _plain_directory(path: Path) -> None:
+    """Create `path`, or accept it only as a real directory: never a symlink, junction or other reparse point."""
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        raise OSError(f"not a plain directory: {path.name}")
+
+
 def write_read_only_agent(settings_path: Path, *, web: bool, workspace: Path) -> str:
-    """(Re)write the read-only agent file beside `settings_path`, where `--add-dir` exposes it; returns its name.
-    Each turn rewrites it, so a continued turn never runs a file the previous turn could have changed."""
+    """(Re)write the read-only agent file under `read_only_agent_root`; returns its name. Each turn of a denial
+    continuation rewrites it, so a continued turn never runs a file the previous turn could have changed: the folders
+    must be plain directories, and the file is replaced by a new one rather than written through an existing link."""
     name = read_only_agent_name(settings_path)
-    folder = settings_path.parent / ".agents" / "agents"
+    root = read_only_agent_root(settings_path)
     tools = (*READ_ONLY_AGENT_TOOLS, *(READ_ONLY_AGENT_WEB_TOOLS if web else ()))
     shown = str(workspace)
     # A path with a control character or backtick could break out of its line; the prompt then names no folder.
     folders = "" if any(ord(char) < 32 or char == "`" for char in shown) else _AGENT_FOLDERS.format(workspace=shown)
+    text = _READ_ONLY_AGENT.format(name=name, tools=", ".join(tools), folders=folders).encode("utf-8")
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{name}.md").write_text(_READ_ONLY_AGENT.format(name=name, tools=", ".join(tools), folders=folders),
-                                           encoding="utf-8", newline="\n")
+        for folder in (root, root / ".agents", root / ".agents" / "agents"):
+            _plain_directory(folder)
+        staged = folder / f"{name}.{secrets.token_hex(8)}.tmp"
+        descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(text)
+        os.replace(staged, folder / f"{name}.md")
     except OSError as exc:
         raise PrespawnError("cannot write the agy read-only agent file") from exc
     return name
@@ -864,7 +890,7 @@ class AgSpec(common.ProviderSpec):
         for directory in add_dirs:
             a += ["--add-dir", directory]
         if settings_path is not None and not writable:  # #1209: the per-ask read-only agent beside settings.json
-            a += ["--add-dir", str(settings_path.parent), "--agent", read_only_agent_name(settings_path)]
+            a += ["--add-dir", str(read_only_agent_root(settings_path)), "--agent", read_only_agent_name(settings_path)]
         a += ["--settings", str(settings_path) if settings_path is not None else _permission_json(writable=writable, web=web)]
         if prompt is None:
             a += ["-p="]

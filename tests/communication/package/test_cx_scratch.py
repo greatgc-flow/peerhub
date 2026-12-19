@@ -151,7 +151,7 @@ def test_per_ask_scratch_permission(kind, writable, windows_scratch_launch, monk
         mkdir.assert_not_called()
         assert "ask_scratch" not in launch and "Writable scratch directory" not in prompt
         added = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"]
-        assert added == ([str(parent)] if kind == "ag" else []) and not write_rules  # ag: its agent folder (#1209)
+        assert added == ([str(parent / "agent-root")] if kind == "ag" else []) and not write_rules  # ag: its agent root (#1209)
         return
     child = mkdir.call_args.args[0]
     assert child.is_absolute() and child.parent == parent and launch["ask_scratch"] == child.name

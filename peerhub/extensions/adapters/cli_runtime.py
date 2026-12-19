@@ -369,7 +369,9 @@ class CliRuntimeTarget:
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
         if not self._writable and self._spec.read_only_binding_revision is not None:
-            scope += f"|{self._spec.read_only_binding_revision}"
+            # #1209: the read-only tool set, web tools included, is fixed when a conversation starts, so a conversation
+            # begun with --web must not be resumed by an ask without it.
+            scope += f"|{self._spec.read_only_binding_revision}" + ("|web" if self._web else "")
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
 
     def session_binding(self) -> dict[str, Any]:

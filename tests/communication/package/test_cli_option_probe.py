@@ -125,7 +125,7 @@ def test_ag_permission_probe_launches_resume_with_read_only_settings(monkeypatch
                 if not writable:
                     assert argv[argv.index("--mode") + 1] == "plan"
                     assert argv[argv.index("--agent") + 1] == agent  # #1209
-                    assert argv[argv.index("--agent") - 1] == str(settings.parent)
+                    assert argv[argv.index("--agent") - 1] == str(settings.parent / "agent-root")
                 else:
                     assert "--agent" not in argv
                 self.gate = kwargs["stdin_gate"]

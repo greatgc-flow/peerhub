@@ -47,8 +47,10 @@ which ran an out-of-grant command. Plan mode's planning prompt is not applied an
 binds the ask is the `write_file(*)` deny, the pinned `toolPermission` `request-review`, the anchored command allow
 rules and the mode pin (agy 1.5.32, 2026-12-16). The settings allow only `read_file(*)` besides the commands, plus
 `read_url(*)` with `--web`. agy has no permission action for `search_web` or for its delegating tools, so a read-only
-turn runs a per-ask custom agent instead of agy's default one (#1209, #1162). The agent file sits in the ask's private
-`peerhub-ag-*` settings directory, which the turn adds with `--add-dir`, and `--agent` selects it. Its frontmatter sets
+turn runs a per-ask custom agent instead of agy's default one (#1209, #1162). The agent file sits in an `agent-root` folder
+inside the ask's private `peerhub-ag-*` settings directory. The turn adds only that folder with `--add-dir`, so
+`settings.json` is under no root agy is given, and `--agent` selects the agent. A denial continuation rewrites the file
+by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
 `run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
 `read_url_content` with `--web`. Its prompt names the workspace folder: `excludeDefaultComponents` also drops
@@ -57,7 +59,8 @@ agy's own prompt, which does, and `read_file` refuses a relative path. agy then 
 2026-12-19). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
 user agent cannot take its place, and the prompt is sent only after agy's `init` names it. agy fixes a conversation's
 tools when the conversation starts: resuming a conversation that began with the default agent keeps the default tools
-even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, and the
+even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, a read-only ask without `--web`
+never resumes a conversation begun with `--web` (the session binding includes it), and the
 [bypass check](../permissions.md#ag-sandbox-bypass-gap) still withholds any reply from a turn that delegated. Writable asks keep agy's default
 agent. The ask requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
