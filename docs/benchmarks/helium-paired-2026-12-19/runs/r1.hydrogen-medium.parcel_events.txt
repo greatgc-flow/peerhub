@@ -1,0 +1,6 @@
+FINDING 83 SAFETY Calling `reconcile(Checkpoint(), [Event(1, "p1", "register"), Event(1, "p2", "register")])` silently keeps the first event and ignores the conflicting duplicate at sequence 1 instead of raising `LogError`.
+FINDING 93 EDGE Calling `reconcile(Checkpoint(), [Event(1, "p1", "register", route="")])` accepts the empty-string route on a non-dispatch event instead of raising `LogError`.
+FINDING 104 EDGE Calling `reconcile(Checkpoint(), [Event(1, "p1", "register"), Event(2, "p1", "dispatch", route="   ")])` stores the whitespace-only route `"   "` instead of raising `LogError`.
+FINDING 127 SAFETY Calling `reconcile(Checkpoint(), [Event(1, "p1", "register"), Event(2, "p1", "deliver")])` transitions `"p1"` from `"registered"` to `"delivered"` instead of raising `LogError`.
+FINDING 148 SAFETY Calling `reconcile(cp, [Event(1, "p1", "register")])` on `cp = Checkpoint()` mutates `cp.parcels` in place (and retains partial updates if a later event fails) instead of leaving `cp` unchanged.
+FINDING 154 EDGE Calling `reconcile(Checkpoint(), [Event(2, "p1", "register")])` raises `LogError` with `"expected sequence 2, received 1"` instead of identifying expected sequence 1 and received sequence 2.

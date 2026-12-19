@@ -1,0 +1,6 @@
+FINDING 48 SAFETY With Policy(2, 3) at 0 units and acquire("q", 1, 0), refill_delay_ms(1000) uses floor division to return retry_ms=333 (at which only 999 units have refilled) instead of ceiling division returning 334.
+FINDING 92 SAFETY Calling acquire("q", 1, 100) followed by an out-of-order inspect("q", 50) overwrites bucket.updated_ms to 50 instead of keeping 100, causing negative idle_ms and double-refilling 50 ms on a subsequent call at 100.
+FINDING 115 SAFETY On a full queue with Policy(5, 1), acquire("q", 5, 0) fails the <= check with 5000 <= 5000 and returns Decision(False, 5, 0) instead of allowing the request and returning Decision(True, 0, None).
+FINDING 141 SAFETY Calling configure("q", Policy(10, 5), 1000) after draining Policy(10, 1) at 0 ms overwrites self._overrides["q"] before _refill runs, settling 5 credits at the new rate instead of 1 credit at the previous rate.
+FINDING 155 SAFETY Calling forget_idle(1000, 1000) on a full queue last used at 0 ms skips it because 1000 <= 1000 is true, returning () instead of forgetting the queue and returning ("q",).
+FINDING 162 SAFETY After configure("q", Policy(5, 2), 0) and forget_idle(1000, 1000), popping "q" from self._overrides causes a subsequent acquire("q", 5, 1000) to use the default policy instead of Policy(5, 2).

@@ -1,0 +1,527 @@
+```python
+_SPECIAL = frozenset(r"\.|*+?()[]{}^$")
+_ESC_LITERAL = frozenset(r"\.|*+?()[]{}^$-")
+_ESC_CLASSES = frozenset("dwsDWS")
+
+
+class _ParseError(Exception):
+    pass
+
+
+def _in_esc_class(code: str, ch: str) -> bool:
+    if code == "d":
+        return "0" <= ch <= "9"
+    if code == "D":
+        return not ("0" <= ch <= "9")
+    if code == "w":
+        return (
+            ("0" <= ch <= "9")
+            or ("A" <= ch <= "Z")
+            or ("a" <= ch <= "z")
+            or ch == "_"
+        )
+    if code == "W":
+        return not (
+            ("0" <= ch <= "9")
+            or ("A" <= ch <= "Z")
+            or ("a" <= ch <= "z")
+            or ch == "_"
+        )
+    if code == "s":
+        return ch == " " or ch == "\t" or ch == "\n"
+    if code == "S":
+        return not (ch == " " or ch == "\t" or ch == "\n")
+    return False
+
+
+def _match_class(negated: bool, items: tuple, ch: str) -> bool:
+    matched = False
+    for it in items:
+        kind = it[0]
+        if kind == 0:  # single char
+            if ch == it[1]:
+                matched = True
+                break
+        elif kind == 1:  # range (lo, hi) ordinals
+            o = ord(ch)
+            if it[1] <= o <= it[2]:
+                matched = True
+                break
+        else:  # escape class code
+            if _in_esc_class(it[1], ch):
+                matched = True
+                break
+    return (not matched) if negated else matched
+
+
+def _compile_pattern(pattern: str):
+    plen = len(pattern)
+    i = 0
+    num_groups = 0
+    backrefs = []
+
+    def read_ascii_uint() -> int:
+        nonlocal i
+        start = i
+        while i < plen and "0" <= pattern[i] <= "9":
+            i += 1
+        if i == start:
+            raise _ParseError
+        val = int(pattern[start:i])
+        if val > 1000:
+            raise _ParseError
+        return val
+
+    def parse_escape(in_class: bool):
+        nonlocal i
+        if i >= plen:
+            raise _ParseError
+        c = pattern[i]
+        i += 1
+        if c in _ESC_LITERAL:
+            return ("char", c)
+        if c == "n":
+            return ("char", "\n")
+        if c == "t":
+            return ("char", "\t")
+        if c in _ESC_CLASSES:
+            return ("esc", c)
+        if "1" <= c <= "9":
+            if in_class:
+                raise _ParseError
+            g = int(c)
+            backrefs.append(g)
+            return ("backref", g - 1)
+        raise _ParseError
+
+    def parse_class():
+        nonlocal i
+        # '[' already consumed
+        negated = False
+        if i < plen and pattern[i] == "^":
+            negated = True
+            i += 1
+        items = []
+        while i < plen and pattern[i] != "]":
+            if pattern[i] == "\\":
+                i += 1
+                item1 = parse_escape(True)
+            else:
+                item1 = ("char", pattern[i])
+                i += 1
+            if i < plen and pattern[i] == "-" and i + 1 < plen and pattern[i + 1] != "]":
+                i += 1  # consume '-'
+                if pattern[i] == "\\":
+                    i += 1
+                    item2 = parse_escape(True)
+                else:
+                    item2 = ("char", pattern[i])
+                    i += 1
+                if item1[0] != "char" or item2[0] != "char":
+                    raise _ParseError
+                lo = ord(item1[1])
+                hi = ord(item2[1])
+                if lo > hi:
+                    raise _ParseError
+                items.append((1, lo, hi))
+            else:
+                if item1[0] == "char":
+                    items.append((0, item1[1]))
+                else:
+                    items.append((2, item1[1]))
+        if i >= plen or pattern[i] != "]":
+            raise _ParseError
+        i += 1  # consume ']'
+        return ("class", negated, tuple(items))
+
+    def parse_quant():
+        nonlocal i
+        if i >= plen:
+            return None
+        c = pattern[i]
+        if c == "*":
+            mn, mx = 0, None
+            i += 1
+        elif c == "+":
+            mn, mx = 1, None
+            i += 1
+        elif c == "?":
+            mn, mx = 0, 1
+            i += 1
+        elif c == "{":
+            i += 1
+            m_val = read_ascii_uint()
+            if i >= plen:
+                raise _ParseError
+            if pattern[i] == "}":
+                mn, mx = m_val, m_val
+                i += 1
+            elif pattern[i] == ",":
+                i += 1
+                if i < plen and pattern[i] == "}":
+                    mn, mx = m_val, None
+                    i += 1
+                else:
+                    n_val = read_ascii_uint()
+                    if i >= plen or pattern[i] != "}" or m_val > n_val:
+                        raise _ParseError
+                    mn, mx = m_val, n_val
+                    i += 1
+            else:
+                raise _ParseError
+        else:
+            return None
+        lazy = False
+        if i < plen and pattern[i] == "?":
+            lazy = True
+            i += 1
+        return (mn, mx, lazy)
+
+    def collect_groups(node, out):
+        kind = node[0]
+        if kind == "group":
+            if node[1] is not None:
+                out.append(node[1])
+            collect_groups(node[2], out)
+        elif kind == "seq":
+            for child in node[1]:
+                collect_groups(child, out)
+        elif kind == "alt":
+            for child in node[1]:
+                collect_groups(child, out)
+        elif kind == "quant":
+            collect_groups(node[1], out)
+
+    def parse_atom():
+        nonlocal i, num_groups
+        if i >= plen:
+            raise _ParseError
+        c = pattern[i]
+        if c == ".":
+            i += 1
+            return ("dot",)
+        if c == "\\":
+            i += 1
+            return parse_escape(False)
+        if c == "[":
+            i += 1
+            return parse_class()
+        if c == "(":
+            i += 1
+            if i + 1 < plen and pattern[i] == "?" and pattern[i + 1] == ":":
+                i += 2
+                g_idx = None
+            else:
+                g_idx = num_groups
+                num_groups += 1
+            sub = parse_alt()
+            if i >= plen or pattern[i] != ")":
+                raise _ParseError
+            i += 1
+            return ("group", g_idx, sub)
+        if c in _SPECIAL:
+            raise _ParseError
+        i += 1
+        return ("char", c)
+
+    def parse_seq():
+        nonlocal i
+        items = []
+        while i < plen and pattern[i] != "|" and pattern[i] != ")":
+            c = pattern[i]
+            if c == "^" or c == "$":
+                i += 1
+                items.append(("anchor", c))
+            else:
+                atom = parse_atom()
+                q = parse_quant()
+                if q is not None:
+                    mn, mx, lazy = q
+                    inner_groups = []
+                    collect_groups(atom, inner_groups)
+                    items.append(("quant", atom, mn, mx, lazy, tuple(inner_groups)))
+                else:
+                    items.append(atom)
+        return ("seq", items)
+
+    def parse_alt():
+        nonlocal i
+        seqs = [parse_seq()]
+        while i < plen and pattern[i] == "|":
+            i += 1
+            seqs.append(parse_seq())
+        if len(seqs) == 1:
+            return seqs[0]
+        return ("alt", seqs)
+
+    ast = parse_alt()
+    if i != plen:
+        raise _ParseError
+    for g in backrefs:
+        if g > num_groups:
+            raise _ParseError
+
+    # Compile AST to bytecode
+    code = []
+    loop_mins = []
+
+    def emit(node):
+        kind = node[0]
+        if kind == "char":
+            code.append((1, node[1]))  # CHAR
+        elif kind == "dot":
+            code.append((2,))  # DOT
+        elif kind == "esc":
+            code.append((3, node[1]))  # ESC
+        elif kind == "class":
+            code.append((4, node[1], node[2]))  # CLASS
+        elif kind == "anchor":
+            code.append((5, node[1]))  # ANCHOR
+        elif kind == "backref":
+            code.append((6, node[1]))  # BACKREF
+        elif kind == "seq":
+            for child in node[1]:
+                emit(child)
+        elif kind == "alt":
+            seqs = node[1]
+            jumps_to_end = []
+            for idx, s in enumerate(seqs):
+                if idx < len(seqs) - 1:
+                    split_pos = len(code)
+                    code.append(None)
+                    target1 = len(code)
+                    emit(s)
+                    jumps_to_end.append(len(code))
+                    code.append(None)
+                    target2 = len(code)
+                    code[split_pos] = (9, target1, target2)  # SPLIT
+                else:
+                    emit(s)
+            end_pc = len(code)
+            for jp in jumps_to_end:
+                code[jp] = (10, end_pc)  # JMP
+        elif kind == "group":
+            g_idx = node[1]
+            if g_idx is not None:
+                code.append((7, g_idx))  # START_G
+            emit(node[2])
+            if g_idx is not None:
+                code.append((8, g_idx))  # END_G
+        elif kind == "quant":
+            _, atom, mn, mx, lazy, reset_groups = node
+            if mx == 0:
+                return
+            lid = len(loop_mins)
+            loop_mins.append(mn)
+            enter_pos = len(code)
+            code.append(None)
+            body_pc = len(code)
+            emit(atom)
+            qend_pos = len(code)
+            code.append(None)
+            end_pc = len(code)
+            code[enter_pos] = (11, lid, mn, mx, lazy, body_pc, end_pc, reset_groups)  # Q_ENTER
+            code[qend_pos] = (12, lid, mn, mx, lazy, body_pc, end_pc, reset_groups)  # Q_END
+
+    emit(ast)
+    code.append((0,))  # MATCH
+    backref_groups = tuple(sorted(set(g - 1 for g in backrefs)))
+    return code, num_groups, tuple(loop_mins), backref_groups
+
+
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+    try:
+        code, num_groups, loop_mins, backref_groups = _compile_pattern(pattern)
+    except _ParseError:
+        return "ERROR"
+
+    tlen = len(text)
+    init_groups = (None,) * num_groups
+    init_gstarts = (-1,) * num_groups
+    failed = set()
+
+    def reset_group_tuple(groups, indices):
+        if not indices:
+            return groups
+        lst = list(groups)
+        for idx in indices:
+            lst[idx] = None
+        return tuple(lst)
+
+    def make_key(pc, pos, groups, gstarts, loop_stack):
+        if backref_groups:
+            gkey = tuple(
+                (
+                    None if groups[g] is None else text[groups[g][0] : groups[g][1]],
+                    gstarts[g],
+                )
+                for g in backref_groups
+            )
+        else:
+            gkey = ()
+        if loop_stack:
+            lkey = tuple(
+                (
+                    lid,
+                    cnt,
+                    start if (cnt >= loop_mins[lid] and pos == start) else -1,
+                )
+                for lid, cnt, start in loop_stack
+            )
+        else:
+            lkey = ()
+        return (pc, pos, gkey, lkey)
+
+    for start_pos in range(tlen + 1):
+        pc = 0
+        pos = start_pos
+        groups = init_groups
+        gstarts = init_gstarts
+        loop_stack = ()
+        stack = []
+
+        while True:
+            ins = code[pc]
+            op = ins[0]
+            backtrack = False
+
+            if op == 0:  # MATCH
+                return ((start_pos, pos),) + groups
+            elif op == 1:  # CHAR
+                if pos < tlen and text[pos] == ins[1]:
+                    pos += 1
+                    pc += 1
+                else:
+                    backtrack = True
+            elif op == 2:  # DOT
+                if pos < tlen and text[pos] != "\n":
+                    pos += 1
+                    pc += 1
+                else:
+                    backtrack = True
+            elif op == 3:  # ESC
+                if pos < tlen and _in_esc_class(ins[1], text[pos]):
+                    pos += 1
+                    pc += 1
+                else:
+                    backtrack = True
+            elif op == 4:  # CLASS
+                if pos < tlen and _match_class(ins[1], ins[2], text[pos]):
+                    pos += 1
+                    pc += 1
+                else:
+                    backtrack = True
+            elif op == 5:  # ANCHOR
+                if ins[1] == "^":
+                    if pos == 0:
+                        pc += 1
+                    else:
+                        backtrack = True
+                else:
+                    if pos == tlen:
+                        pc += 1
+                    else:
+                        backtrack = True
+            elif op == 6:  # BACKREF
+                span = groups[ins[1]]
+                if span is None:
+                    pc += 1
+                else:
+                    s, e = span
+                    ln = e - s
+                    if pos + ln <= tlen and text[pos : pos + ln] == text[s:e]:
+                        pos += ln
+                        pc += 1
+                    else:
+                        backtrack = True
+            elif op == 7:  # START_G
+                g = ins[1]
+                gstarts = gstarts[:g] + (pos,) + gstarts[g + 1 :]
+                pc += 1
+            elif op == 8:  # END_G
+                g = ins[1]
+                groups = groups[:g] + ((gstarts[g], pos),) + groups[g + 1 :]
+                pc += 1
+            elif op == 9:  # SPLIT
+                key = make_key(pc, pos, groups, gstarts, loop_stack)
+                if key in failed:
+                    backtrack = True
+                else:
+                    stack.append((0, key))
+                    stack.append((1, ins[2], pos, groups, gstarts, loop_stack))
+                    pc = ins[1]
+            elif op == 10:  # JMP
+                pc = ins[1]
+            elif op == 11:  # Q_ENTER
+                _, lid, mn, mx, lazy, body_pc, end_pc, r_groups = ins
+                if mn > 0:
+                    loop_stack = loop_stack + ((lid, 0, pos),)
+                    groups = reset_group_tuple(groups, r_groups)
+                    pc = body_pc
+                else:
+                    key = make_key(pc, pos, groups, gstarts, loop_stack)
+                    if key in failed:
+                        backtrack = True
+                    else:
+                        stack.append((0, key))
+                        new_ls = loop_stack + ((lid, 0, pos),)
+                        new_groups = reset_group_tuple(groups, r_groups)
+                        if lazy:
+                            stack.append((1, body_pc, pos, new_groups, gstarts, new_ls))
+                            pc = end_pc
+                        else:
+                            stack.append((1, end_pc, pos, groups, gstarts, loop_stack))
+                            groups = new_groups
+                            loop_stack = new_ls
+                            pc = body_pc
+            elif op == 12:  # Q_END
+                _, lid, mn, mx, lazy, body_pc, end_pc, r_groups = ins
+                _, cnt, s_pos = loop_stack[-1]
+                if cnt >= mn and pos == s_pos:
+                    backtrack = True
+                else:
+                    rest_ls = loop_stack[:-1]
+                    new_cnt = cnt + 1
+                    if new_cnt < mn:
+                        loop_stack = rest_ls + ((lid, new_cnt, pos),)
+                        groups = reset_group_tuple(groups, r_groups)
+                        pc = body_pc
+                    elif mx is not None and new_cnt == mx:
+                        loop_stack = rest_ls
+                        pc = end_pc
+                    else:
+                        key = make_key(pc, pos, groups, gstarts, loop_stack)
+                        if key in failed:
+                            backtrack = True
+                        else:
+                            stack.append((0, key))
+                            clamped = mn if mx is None else new_cnt
+                            new_ls = rest_ls + ((lid, clamped, pos),)
+                            new_groups = reset_group_tuple(groups, r_groups)
+                            if lazy:
+                                stack.append((1, body_pc, pos, new_groups, gstarts, new_ls))
+                                loop_stack = rest_ls
+                                pc = end_pc
+                            else:
+                                stack.append((1, end_pc, pos, groups, gstarts, rest_ls))
+                                groups = new_groups
+                                loop_stack = new_ls
+                                pc = body_pc
+
+            if backtrack:
+                found = False
+                while stack:
+                    frame = stack.pop()
+                    if frame[0] == 0:
+                        failed.add(frame[1])
+                    else:
+                        _, pc, pos, groups, gstarts, loop_stack = frame
+                        found = True
+                        break
+                if not found:
+                    break
+
+    return None
+```

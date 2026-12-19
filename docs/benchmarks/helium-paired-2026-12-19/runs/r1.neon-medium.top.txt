@@ -1,0 +1,607 @@
+```python
+class _ParseError(Exception):
+    pass
+
+
+class _Lit:
+    __slots__ = ("ch",)
+
+    def __init__(self, ch):
+        self.ch = ch
+
+
+class _Dot:
+    __slots__ = ()
+
+
+class _Shorthand:
+    __slots__ = ("code",)
+
+    def __init__(self, code):
+        self.code = code
+
+
+class _CharClass:
+    __slots__ = ("negated", "chars", "ranges", "shorthands")
+
+    def __init__(self, negated, chars, ranges, shorthands):
+        self.negated = negated
+        self.chars = chars
+        self.ranges = ranges
+        self.shorthands = shorthands
+
+
+class _AnchorStart:
+    __slots__ = ()
+
+
+class _AnchorEnd:
+    __slots__ = ()
+
+
+class _Backref:
+    __slots__ = ("gid",)
+
+    def __init__(self, gid):
+        self.gid = gid
+
+
+class _Group:
+    __slots__ = ("gid", "body")
+
+    def __init__(self, gid, body):
+        self.gid = gid
+        self.body = body
+
+
+class _Seq:
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = items
+
+
+class _Alt:
+    __slots__ = ("branches",)
+
+    def __init__(self, branches):
+        self.branches = branches
+
+
+class _Quant:
+    __slots__ = ("atom", "min_r", "max_r", "greedy", "inner_groups")
+
+    def __init__(self, atom, min_r, max_r, greedy, inner_groups):
+        self.atom = atom
+        self.min_r = min_r
+        self.max_r = max_r
+        self.greedy = greedy
+        self.inner_groups = inner_groups
+
+
+_META_CHARS = frozenset(r"\.|*+?()[]{}^$")
+_ESCAPABLE_LITERALS = frozenset(r"\.|*+?()[]{}^$-")
+_SHORTHANDS = frozenset("dwsDWS")
+_BACKREF_DIGITS = frozenset("123456789")
+
+_OP_LIT = 0
+_OP_DOT = 1
+_OP_SHORT = 2
+_OP_CLASS = 3
+_OP_ANCHOR_START = 4
+_OP_ANCHOR_END = 5
+_OP_BACKREF = 6
+_OP_GROUP_OPEN = 7
+_OP_GROUP_CLOSE = 8
+_OP_JUMP = 9
+_OP_SPLIT = 10
+_OP_LOOP_ENTER = 11
+_OP_LOOP_STEP = 12
+_OP_LOOP_ITER = 13
+_OP_LOOP_END = 14
+_OP_MATCH = 15
+
+
+def _collect_groups(node):
+    if isinstance(node, _Group):
+        res = [node.gid]
+        res.extend(_collect_groups(node.body))
+        return tuple(res)
+    if isinstance(node, _Seq):
+        res = []
+        for it in node.items:
+            res.extend(_collect_groups(it))
+        return tuple(res)
+    if isinstance(node, _Alt):
+        res = []
+        for br in node.branches:
+            res.extend(_collect_groups(br))
+        return tuple(res)
+    if isinstance(node, _Quant):
+        return node.inner_groups
+    return ()
+
+
+def _parse(pattern):
+    n = len(pattern)
+    i = 0
+    group_count = 0
+    backrefs = []
+
+    def parse_ascii_int():
+        nonlocal i
+        start = i
+        while i < n and "0" <= pattern[i] <= "9":
+            i += 1
+        if i == start:
+            raise _ParseError()
+        val = int(pattern[start:i])
+        if val > 1000:
+            raise _ParseError()
+        return val
+
+    def parse_escape(in_class):
+        nonlocal i
+        i += 1
+        if i >= n:
+            raise _ParseError()
+        ch = pattern[i]
+        i += 1
+        if ch in _ESCAPABLE_LITERALS:
+            return ("char", ch) if in_class else _Lit(ch)
+        if ch == "n":
+            return ("char", "\n") if in_class else _Lit("\n")
+        if ch == "t":
+            return ("char", "\t") if in_class else _Lit("\t")
+        if ch in _SHORTHANDS:
+            return ("short", ch) if in_class else _Shorthand(ch)
+        if not in_class and ch in _BACKREF_DIGITS:
+            ref = int(ch)
+            backrefs.append(ref)
+            return _Backref(ref)
+        raise _ParseError()
+
+    def parse_class():
+        nonlocal i
+        i += 1
+        negated = False
+        if i < n and pattern[i] == "^":
+            negated = True
+            i += 1
+        chars = set()
+        ranges = []
+        shorthands = set()
+        while True:
+            if i >= n:
+                raise _ParseError()
+            if pattern[i] == "]":
+                i += 1
+                break
+            if pattern[i] == "\\":
+                x = parse_escape(True)
+            else:
+                x = ("char", pattern[i])
+                i += 1
+            if i < n and pattern[i] == "-" and not (i + 1 < n and pattern[i + 1] == "]"):
+                i += 1
+                if i >= n:
+                    raise _ParseError()
+                if pattern[i] == "\\":
+                    y = parse_escape(True)
+                else:
+                    y = ("char", pattern[i])
+                    i += 1
+                if x[0] != "char" or y[0] != "char" or ord(x[1]) > ord(y[1]):
+                    raise _ParseError()
+                ranges.append((ord(x[1]), ord(y[1])))
+            else:
+                if x[0] == "char":
+                    chars.add(x[1])
+                else:
+                    shorthands.add(x[1])
+        return _CharClass(negated, frozenset(chars), tuple(ranges), frozenset(shorthands))
+
+    def parse_quant():
+        nonlocal i
+        ch = pattern[i]
+        if ch == "*":
+            i += 1
+            min_r, max_r = 0, None
+        elif ch == "+":
+            i += 1
+            min_r, max_r = 1, None
+        elif ch == "?":
+            i += 1
+            min_r, max_r = 0, 1
+        elif ch == "{":
+            i += 1
+            m = parse_ascii_int()
+            if i >= n:
+                raise _ParseError()
+            if pattern[i] == "}":
+                i += 1
+                min_r, max_r = m, m
+            elif pattern[i] == ",":
+                i += 1
+                if i < n and pattern[i] == "}":
+                    i += 1
+                    min_r, max_r = m, None
+                else:
+                    m2 = parse_ascii_int()
+                    if i >= n or pattern[i] != "}":
+                        raise _ParseError()
+                    i += 1
+                    if m > m2:
+                        raise _ParseError()
+                    min_r, max_r = m, m2
+            else:
+                raise _ParseError()
+        else:
+            raise _ParseError()
+        greedy = True
+        if i < n and pattern[i] == "?":
+            i += 1
+            greedy = False
+        return min_r, max_r, greedy
+
+    def parse_atom():
+        nonlocal i, group_count
+        if i >= n:
+            raise _ParseError()
+        ch = pattern[i]
+        if ch == ".":
+            i += 1
+            return _Dot()
+        if ch == "[":
+            return parse_class()
+        if ch == "\\":
+            return parse_escape(False)
+        if ch == "(":
+            i += 1
+            if i < n and pattern[i] == "?":
+                if i + 1 < n and pattern[i + 1] == ":":
+                    i += 2
+                    body = parse_alt()
+                    if i >= n or pattern[i] != ")":
+                        raise _ParseError()
+                    i += 1
+                    return body
+                raise _ParseError()
+            group_count += 1
+            gid = group_count
+            body = parse_alt()
+            if i >= n or pattern[i] != ")":
+                raise _ParseError()
+            i += 1
+            return _Group(gid, body)
+        if ch in _META_CHARS:
+            raise _ParseError()
+        i += 1
+        return _Lit(ch)
+
+    def parse_item():
+        nonlocal i
+        ch = pattern[i]
+        if ch == "^":
+            i += 1
+            return _AnchorStart()
+        if ch == "$":
+            i += 1
+            return _AnchorEnd()
+        atom = parse_atom()
+        if i < n and pattern[i] in "*+?{":
+            min_r, max_r, greedy = parse_quant()
+            return _Quant(atom, min_r, max_r, greedy, _collect_groups(atom))
+        return atom
+
+    def parse_seq():
+        items = []
+        while i < n and pattern[i] not in "|)":
+            items.append(parse_item())
+        if len(items) == 1:
+            return items[0]
+        return _Seq(items)
+
+    def parse_alt():
+        nonlocal i
+        branches = [parse_seq()]
+        while i < n and pattern[i] == "|":
+            i += 1
+            branches.append(parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return _Alt(branches)
+
+    ast = parse_alt()
+    if i != n:
+        raise _ParseError()
+    for ref in backrefs:
+        if ref > group_count:
+            raise _ParseError()
+    return ast, group_count, tuple(sorted(set(backrefs)))
+
+
+def _compile(ast):
+    code = []
+
+    def emit(instr):
+        idx = len(code)
+        code.append(instr)
+        return idx
+
+    def comp(node):
+        if isinstance(node, _Lit):
+            emit((_OP_LIT, node.ch))
+        elif isinstance(node, _Dot):
+            emit((_OP_DOT,))
+        elif isinstance(node, _Shorthand):
+            emit((_OP_SHORT, node.code))
+        elif isinstance(node, _CharClass):
+            emit((_OP_CLASS, node.negated, node.chars, node.ranges, node.shorthands))
+        elif isinstance(node, _AnchorStart):
+            emit((_OP_ANCHOR_START,))
+        elif isinstance(node, _AnchorEnd):
+            emit((_OP_ANCHOR_END,))
+        elif isinstance(node, _Backref):
+            emit((_OP_BACKREF, node.gid))
+        elif isinstance(node, _Group):
+            emit((_OP_GROUP_OPEN, node.gid))
+            comp(node.body)
+            emit((_OP_GROUP_CLOSE, node.gid))
+        elif isinstance(node, _Seq):
+            for it in node.items:
+                comp(it)
+        elif isinstance(node, _Alt):
+            end_jumps = []
+            branches = node.branches
+            for idx in range(len(branches) - 1):
+                split_pc = emit(None)
+                b_start = len(code)
+                comp(branches[idx])
+                jmp_pc = emit(None)
+                code[split_pc] = (_OP_SPLIT, b_start, len(code))
+                end_jumps.append(jmp_pc)
+            comp(branches[-1])
+            end_pc = len(code)
+            for jmp_pc in end_jumps:
+                code[jmp_pc] = (_OP_JUMP, end_pc)
+        elif isinstance(node, _Quant):
+            if node.max_r == 0:
+                return
+            enter_pc = emit(None)
+            step_pc = emit((_OP_LOOP_STEP,))
+            iter_pc = emit((_OP_LOOP_ITER,))
+            body_pc = len(code)
+            comp(node.atom)
+            emit((_OP_LOOP_END, step_pc))
+            exit_pc = len(code)
+            loop_info = (
+                node.min_r,
+                node.max_r,
+                node.greedy,
+                node.inner_groups,
+                iter_pc,
+                body_pc,
+                exit_pc,
+            )
+            code[enter_pc] = (_OP_LOOP_ENTER, loop_info)
+
+    comp(ast)
+    emit((_OP_MATCH,))
+    return code
+
+
+def _match_shorthand(code, ch):
+    o = ord(ch)
+    if code == "d":
+        return 48 <= o <= 57
+    if code == "D":
+        return not (48 <= o <= 57)
+    if code == "w":
+        return (48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122) or o == 95
+    if code == "W":
+        return not ((48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122) or o == 95)
+    if code == "s":
+        return ch == " " or ch == "\t" or ch == "\n"
+    if code == "S":
+        return not (ch == " " or ch == "\t" or ch == "\n")
+    return False
+
+
+def _match_class(negated, chars, ranges, shorthands, ch):
+    hit = ch in chars
+    if not hit and ranges:
+        o = ord(ch)
+        for lo, hi in ranges:
+            if lo <= o <= hi:
+                hit = True
+                break
+    if not hit and shorthands:
+        for sh in shorthands:
+            if _match_shorthand(sh, ch):
+                hit = True
+                break
+    return (not hit) if negated else hit
+
+
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+    try:
+        ast, group_count, ref_groups = _parse(pattern)
+    except _ParseError:
+        return "ERROR"
+
+    code = _compile(ast)
+    text_len = len(text)
+    failed = set()
+
+    for start in range(text_len + 1):
+        pc = 0
+        pos = start
+        groups = [None] * (group_count + 1)
+        group_starts = [-1] * (group_count + 1)
+        trail = []
+        loop_stack = []
+        choices = []
+
+        while True:
+            instr = code[pc]
+            op = instr[0]
+
+            if op == _OP_LIT:
+                if pos < text_len and text[pos] == instr[1]:
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_DOT:
+                if pos < text_len and text[pos] != "\n":
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_SHORT:
+                if pos < text_len and _match_shorthand(instr[1], text[pos]):
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_CLASS:
+                if pos < text_len and _match_class(instr[1], instr[2], instr[3], instr[4], text[pos]):
+                    pos += 1
+                    pc += 1
+                    continue
+            elif op == _OP_ANCHOR_START:
+                if pos == 0:
+                    pc += 1
+                    continue
+            elif op == _OP_ANCHOR_END:
+                if pos == text_len:
+                    pc += 1
+                    continue
+            elif op == _OP_BACKREF:
+                span = groups[instr[1]]
+                if span is None:
+                    pc += 1
+                    continue
+                gs, ge = span
+                sub_len = ge - gs
+                if sub_len == 0:
+                    pc += 1
+                    continue
+                if pos + sub_len <= text_len and text[pos:pos + sub_len] == text[gs:ge]:
+                    pos += sub_len
+                    pc += 1
+                    continue
+            elif op == _OP_GROUP_OPEN:
+                gid = instr[1]
+                trail.append((-gid, group_starts[gid]))
+                group_starts[gid] = pos
+                pc += 1
+                continue
+            elif op == _OP_GROUP_CLOSE:
+                gid = instr[1]
+                old_span = groups[gid]
+                new_span = (group_starts[gid], pos)
+                if old_span != new_span:
+                    trail.append((gid, old_span))
+                    groups[gid] = new_span
+                trail.append((-gid, group_starts[gid]))
+                group_starts[gid] = -1
+                pc += 1
+                continue
+            elif op == _OP_JUMP:
+                pc = instr[1]
+                continue
+            elif op == _OP_SPLIT:
+                if ref_groups:
+                    loop_key = tuple((f[1], f[2] == pos) for f in loop_stack)
+                    ref_key = tuple(
+                        (
+                            "" if groups[g] is None else text[groups[g][0]:groups[g][1]],
+                            None if group_starts[g] == -1 else text[group_starts[g]:pos],
+                        )
+                        for g in ref_groups
+                    )
+                    key = (pc, pos, loop_key, ref_key)
+                elif loop_stack:
+                    key = (pc, pos, tuple((f[1], f[2] == pos) for f in loop_stack))
+                else:
+                    key = (pc, pos)
+                if key not in failed:
+                    failed.add(key)
+                    choices.append((instr[2], pos, len(trail), list(loop_stack)))
+                    pc = instr[1]
+                    continue
+            elif op == _OP_LOOP_ENTER:
+                loop_stack.append((instr[1], 0, -1))
+                pc += 1
+                continue
+            elif op == _OP_LOOP_STEP:
+                if ref_groups:
+                    loop_key = tuple((f[1], f[2] == pos) for f in loop_stack)
+                    ref_key = tuple(
+                        (
+                            "" if groups[g] is None else text[groups[g][0]:groups[g][1]],
+                            None if group_starts[g] == -1 else text[group_starts[g]:pos],
+                        )
+                        for g in ref_groups
+                    )
+                    key = (pc, pos, loop_key, ref_key)
+                else:
+                    key = (pc, pos, tuple((f[1], f[2] == pos) for f in loop_stack))
+                if key not in failed:
+                    failed.add(key)
+                    loop_info, count, _ = loop_stack[-1]
+                    min_r, max_r, greedy, _, iter_pc, _, exit_pc = loop_info
+                    if count < min_r:
+                        pc = iter_pc
+                        continue
+                    if max_r is not None and count == max_r:
+                        loop_stack.pop()
+                        pc = exit_pc
+                        continue
+                    if greedy:
+                        choices.append((exit_pc, pos, len(trail), loop_stack[:-1]))
+                        pc = iter_pc
+                        continue
+                    choices.append((iter_pc, pos, len(trail), list(loop_stack)))
+                    loop_stack.pop()
+                    pc = exit_pc
+                    continue
+            elif op == _OP_LOOP_ITER:
+                loop_info, count, _ = loop_stack[-1]
+                min_r = loop_info[0]
+                for gid in loop_info[3]:
+                    old_span = groups[gid]
+                    if old_span is not None:
+                        trail.append((gid, old_span))
+                        groups[gid] = None
+                loop_stack[-1] = (loop_info, count, pos if count >= min_r else -1)
+                pc += 1
+                continue
+            elif op == _OP_LOOP_END:
+                loop_info, count, iter_start = loop_stack[-1]
+                min_r = loop_info[0]
+                max_r = loop_info[1]
+                if not (count >= min_r and pos == iter_start):
+                    if max_r is None:
+                        new_count = count + 1 if count < min_r else min_r
+                    else:
+                        new_count = count + 1
+                    loop_stack[-1] = (loop_info, new_count, -1)
+                    pc = instr[1]
+                    continue
+            elif op == _OP_MATCH:
+                return ((start, pos),) + tuple(groups[1:])
+
+            if not choices:
+                break
+            pc, pos, saved_trail_len, loop_stack = choices.pop()
+            while len(trail) > saved_trail_len:
+                gid, old_val = trail.pop()
+                if gid > 0:
+                    groups[gid] = old_val
+                else:
+                    group_starts[-gid] = old_val
+
+    return None
+```

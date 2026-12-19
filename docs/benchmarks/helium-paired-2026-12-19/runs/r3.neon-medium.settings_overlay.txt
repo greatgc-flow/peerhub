@@ -1,0 +1,6 @@
+FINDING 69 EDGE Passing a setting name with empty components such as "page..width" or ".page.width" silently drops the empty segments and resolves to "page.width", whereas it should raise SettingsError.
+FINDING 79 EDGE Setting "page.width" to its upper bound 160 (or "page.margin" to 12) raises SettingsError because of the `>=` comparison, whereas both numeric endpoints should be accepted.
+FINDING 90 SAFETY Setting an integer option such as "page.margin" to the boolean True passes `isinstance(True, int)` and stores True as the value, whereas exact type checking should raise SettingsError.
+FINDING 115 EDGE Calling `Settings.setting("  Page.Color  ")` raises SettingsError quoting the normalized key `'page.color'`, whereas it should quote the original key `'  Page.Color  '` as submitted.
+FINDING 136 SAFETY Providing a layer with both a canonical name and its alias such as `{"page.width": 80, "width": 100}` tracks normalized spellings instead of canonical names and silently overwrites the value, whereas it should raise SettingsError for a duplicate setting.
+FINDING 141 SAFETY Resetting a previously overridden setting with `None`, such as `Layer("site", {"page.width": 100})` followed by `Layer("job", {"page.width": None})`, keeps the prior layer's value 100 instead of restoring the built-in default 80.

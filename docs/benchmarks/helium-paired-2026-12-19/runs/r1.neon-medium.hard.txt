@@ -1,0 +1,221 @@
+```python
+def evaluate(src: str):
+    if not isinstance(src, str):
+        return "SYNTAX"
+
+    LIMIT = 10**18
+    n = len(src)
+    tokens = []
+    i = 0
+
+    while i < n:
+        ch = src[i]
+        if ch == " " or ch == "\t" or ch == "\n":
+            i += 1
+        elif "0" <= ch <= "9":
+            start = i
+            i += 1
+            while i < n and "0" <= src[i] <= "9":
+                i += 1
+            if i - start > 1 and ch == "0":
+                return "SYNTAX"
+            if i - start > 19:
+                val = None
+            else:
+                v = int(src[start:i])
+                val = v if v <= LIMIT else None
+            tokens.append(("NUM", val))
+        elif ("a" <= ch <= "z") or ch == "_":
+            start = i
+            i += 1
+            while i < n and (
+                ("a" <= src[i] <= "z")
+                or ("0" <= src[i] <= "9")
+                or src[i] == "_"
+            ):
+                i += 1
+            tokens.append(("NAME", src[start:i]))
+        elif ch in "+-*/%^()=;":
+            tokens.append((ch, None))
+            i += 1
+        else:
+            return "SYNTAX"
+
+    num_tokens = len(tokens)
+    if num_tokens == 0:
+        return "SYNTAX"
+
+    class _ParseError(Exception):
+        pass
+
+    pos = 0
+    code = []
+
+    def parse_primary():
+        nonlocal pos
+        if pos >= num_tokens:
+            raise _ParseError()
+        kind, val = tokens[pos]
+        if kind == "NUM":
+            pos += 1
+            code.append(("NUM", val))
+        elif kind == "NAME":
+            pos += 1
+            code.append(("LOAD", val))
+        elif kind == "(":
+            pos += 1
+            parse_expr()
+            if pos >= num_tokens or tokens[pos][0] != ")":
+                raise _ParseError()
+            pos += 1
+        else:
+            raise _ParseError()
+
+    def parse_unary():
+        nonlocal pos
+        outer_neg = False
+        while pos < num_tokens and (tokens[pos][0] == "+" or tokens[pos][0] == "-"):
+            if tokens[pos][0] == "-":
+                outer_neg = not outer_neg
+            pos += 1
+        parse_primary()
+        negs = []
+        while pos < num_tokens and tokens[pos][0] == "^":
+            pos += 1
+            neg = False
+            while pos < num_tokens and (tokens[pos][0] == "+" or tokens[pos][0] == "-"):
+                if tokens[pos][0] == "-":
+                    neg = not neg
+                pos += 1
+            negs.append(neg)
+            parse_primary()
+        for neg in reversed(negs):
+            if neg:
+                code.append(("NEG", None))
+            code.append(("POW", None))
+        if outer_neg:
+            code.append(("NEG", None))
+
+    def parse_term():
+        nonlocal pos
+        parse_unary()
+        while pos < num_tokens and tokens[pos][0] in ("*", "/", "%"):
+            op = tokens[pos][0]
+            pos += 1
+            parse_unary()
+            code.append((op, None))
+
+    def parse_expr():
+        nonlocal pos
+        parse_term()
+        while pos < num_tokens and (tokens[pos][0] == "+" or tokens[pos][0] == "-"):
+            op = tokens[pos][0]
+            pos += 1
+            parse_term()
+            code.append((op, None))
+
+    def parse_stmt():
+        nonlocal pos
+        if (
+            pos + 1 < num_tokens
+            and tokens[pos][0] == "NAME"
+            and tokens[pos + 1][0] == "="
+        ):
+            name = tokens[pos][1]
+            pos += 2
+            parse_expr()
+            code.append(("STORE", name))
+        else:
+            parse_expr()
+        code.append(("END_STMT", None))
+
+    try:
+        parse_stmt()
+        while pos < num_tokens and tokens[pos][0] == ";":
+            pos += 1
+            if pos == num_tokens:
+                break
+            parse_stmt()
+        if pos != num_tokens:
+            return "SYNTAX"
+    except _ParseError:
+        return "SYNTAX"
+
+    env = {}
+    stack = []
+    last_val = 0
+
+    for op, arg in code:
+        if op == "NUM":
+            if arg is None:
+                return "OVERFLOW"
+            stack.append(arg)
+        elif op == "LOAD":
+            if arg not in env:
+                return "UNDEFINED"
+            stack.append(env[arg])
+        elif op == "STORE":
+            env[arg] = stack[-1]
+        elif op == "END_STMT":
+            last_val = stack.pop()
+        elif op == "NEG":
+            stack[-1] = -stack[-1]
+        elif op == "+":
+            b = stack.pop()
+            res = stack[-1] + b
+            if res > LIMIT or res < -LIMIT:
+                return "OVERFLOW"
+            stack[-1] = res
+        elif op == "-":
+            b = stack.pop()
+            res = stack[-1] - b
+            if res > LIMIT or res < -LIMIT:
+                return "OVERFLOW"
+            stack[-1] = res
+        elif op == "*":
+            b = stack.pop()
+            res = stack[-1] * b
+            if res > LIMIT or res < -LIMIT:
+                return "OVERFLOW"
+            stack[-1] = res
+        elif op == "/":
+            b = stack.pop()
+            a = stack[-1]
+            if b == 0:
+                return "DIV_ZERO"
+            q = abs(a) // abs(b)
+            if (a < 0) != (b < 0):
+                q = -q
+            stack[-1] = q
+        elif op == "%":
+            b = stack.pop()
+            a = stack[-1]
+            if b == 0:
+                return "DIV_ZERO"
+            q = abs(a) // abs(b)
+            if (a < 0) != (b < 0):
+                q = -q
+            stack[-1] = a - b * q
+        elif op == "POW":
+            b = stack.pop()
+            a = stack[-1]
+            if b < 0:
+                return "NEG_EXP"
+            if b == 0:
+                res = 1
+            elif a == 0:
+                res = 0
+            elif a == 1:
+                res = 1
+            elif a == -1:
+                res = -1 if (b & 1) else 1
+            elif b >= 60:
+                return "OVERFLOW"
+            else:
+                res = a**b
+                if res > LIMIT or res < -LIMIT:
+                    return "OVERFLOW"
+            stack[-1] = res
+
+    return last_val
+```

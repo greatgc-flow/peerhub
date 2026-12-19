@@ -1,0 +1,623 @@
+```python
+_SIMPLE_ESCAPES = {
+    '\\': '\\', '.': '.', '|': '|', '*': '*', '+': '+', '?': '?',
+    '(': '(', ')': ')', '[': '[', ']': ']', '{': '{', '}': '}',
+    '^': '^', '$': '$', '-': '-', 'n': '\n', 't': '\t',
+}
+_SHORTHANDS = {'d', 'w', 's', 'D', 'W', 'S'}
+_META_CHARS = set('\\.|*?+()[]{}^$')
+
+_OP_MATCH = 0
+_OP_CHAR = 1
+_OP_DOT = 2
+_OP_CLASS = 3
+_OP_ANCHOR_START = 4
+_OP_ANCHOR_END = 5
+_OP_BACKREF = 6
+_OP_SAVE_START = 7
+_OP_SAVE_END = 8
+_OP_SPLIT = 9
+_OP_JUMP = 10
+_OP_Q_ENTER = 11
+_OP_Q_STEP = 12
+_OP_Q_DO_ITER = 13
+_OP_Q_DO_STOP = 14
+_OP_Q_END = 15
+
+
+def _match_shorthand_ascii(o, s):
+    if s == 'd':
+        return 48 <= o <= 57
+    if s == 'w':
+        return (65 <= o <= 90) or (97 <= o <= 122) or (48 <= o <= 57) or o == 95
+    if s == 's':
+        return o == 32 or o == 9 or o == 10
+    if s == 'D':
+        return not (48 <= o <= 57)
+    if s == 'W':
+        return not ((65 <= o <= 90) or (97 <= o <= 122) or (48 <= o <= 57) or o == 95)
+    return not (o == 32 or o == 9 or o == 10)
+
+
+def _build_class_matcher(negated, items):
+    ascii_table = [False] * 128
+    for o in range(128):
+        hit = False
+        for it in items:
+            kind = it[0]
+            if kind == 'char':
+                if o == ord(it[1]):
+                    hit = True
+                    break
+            elif kind == 'range':
+                if ord(it[1]) <= o <= ord(it[2]):
+                    hit = True
+                    break
+            else:
+                if _match_shorthand_ascii(o, it[1]):
+                    hit = True
+                    break
+        ascii_table[o] = (not hit) if negated else hit
+
+    non_ascii_chars = frozenset(
+        it[1] for it in items if it[0] == 'char' and ord(it[1]) >= 128
+    )
+    non_ascii_ranges = tuple(
+        (ord(it[1]), ord(it[2]))
+        for it in items
+        if it[0] == 'range' and ord(it[2]) >= 128
+    )
+    non_ascii_all = any(
+        it[0] == 'shorthand' and it[1] in ('D', 'W', 'S') for it in items
+    )
+    return (
+        tuple(ascii_table),
+        non_ascii_chars,
+        non_ascii_ranges,
+        non_ascii_all,
+        negated,
+    )
+
+
+class _Parser:
+    def __init__(self, pat):
+        self.pat = pat
+        self.n = len(pat)
+        self.pos = 0
+        self.group_count = 0
+        self.max_backref = 0
+        self.used_backrefs = set()
+
+    def parse(self):
+        node = self.parse_alt()
+        if self.pos != self.n:
+            raise ValueError("unexpected trailing character")
+        if self.max_backref > self.group_count:
+            raise ValueError("invalid backreference")
+        return node
+
+    def parse_alt(self):
+        branches = [self.parse_seq()]
+        while self.pos < self.n and self.pat[self.pos] == '|':
+            self.pos += 1
+            branches.append(self.parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return ('alt', branches)
+
+    def parse_seq(self):
+        items = []
+        while self.pos < self.n:
+            ch = self.pat[self.pos]
+            if ch == '|' or ch == ')':
+                break
+            items.append(self.parse_item())
+        if not items:
+            return ('empty',)
+        if len(items) == 1:
+            return items[0]
+        return ('seq', items)
+
+    def parse_item(self):
+        ch = self.pat[self.pos]
+        if ch == '^':
+            self.pos += 1
+            return ('anchor_start',)
+        if ch == '$':
+            self.pos += 1
+            return ('anchor_end',)
+        g_start = self.group_count + 1
+        atom = self.parse_atom()
+        g_end = self.group_count + 1
+        if self.pos < self.n and self.pat[self.pos] in '*+?{':
+            min_rep, max_rep, lazy = self.parse_quant()
+            return ('quant', atom, min_rep, max_rep, lazy, g_start, g_end)
+        return atom
+
+    def parse_atom(self):
+        ch = self.pat[self.pos]
+        if ch == '.':
+            self.pos += 1
+            return ('dot',)
+        if ch == '\\':
+            return self.parse_escape()
+        if ch == '[':
+            return self.parse_class()
+        if ch == '(':
+            self.pos += 1
+            if self.pos < self.n and self.pat[self.pos] == '?':
+                self.pos += 1
+                if self.pos >= self.n or self.pat[self.pos] != ':':
+                    raise ValueError("invalid group syntax")
+                self.pos += 1
+                inner = self.parse_alt()
+                if self.pos >= self.n or self.pat[self.pos] != ')':
+                    raise ValueError("unclosed group")
+                self.pos += 1
+                return inner
+            self.group_count += 1
+            gid = self.group_count
+            inner = self.parse_alt()
+            if self.pos >= self.n or self.pat[self.pos] != ')':
+                raise ValueError("unclosed group")
+            self.pos += 1
+            return ('group', gid, inner)
+        if ch in _META_CHARS:
+            raise ValueError("unexpected metacharacter")
+        self.pos += 1
+        return ('char', ch)
+
+    def parse_quant(self):
+        ch = self.pat[self.pos]
+        if ch == '*':
+            self.pos += 1
+            min_rep, max_rep = 0, None
+        elif ch == '+':
+            self.pos += 1
+            min_rep, max_rep = 1, None
+        elif ch == '?':
+            self.pos += 1
+            min_rep, max_rep = 0, 1
+        else:
+            self.pos += 1
+            m = self._parse_uint()
+            if self.pos >= self.n:
+                raise ValueError("unclosed quantifier")
+            if self.pat[self.pos] == '}':
+                self.pos += 1
+                min_rep, max_rep = m, m
+            elif self.pat[self.pos] == ',':
+                self.pos += 1
+                if self.pos < self.n and self.pat[self.pos] == '}':
+                    self.pos += 1
+                    min_rep, max_rep = m, None
+                else:
+                    n_val = self._parse_uint()
+                    if self.pos >= self.n or self.pat[self.pos] != '}':
+                        raise ValueError("expected }")
+                    self.pos += 1
+                    if m > n_val:
+                        raise ValueError("m > n")
+                    min_rep, max_rep = m, n_val
+            else:
+                raise ValueError("invalid quantifier")
+        lazy = False
+        if self.pos < self.n and self.pat[self.pos] == '?':
+            lazy = True
+            self.pos += 1
+        return min_rep, max_rep, lazy
+
+    def _parse_uint(self):
+        start = self.pos
+        val = 0
+        while self.pos < self.n and '0' <= self.pat[self.pos] <= '9':
+            val = val * 10 + (ord(self.pat[self.pos]) - 48)
+            if val > 1000:
+                raise ValueError("quantifier bound > 1000")
+            self.pos += 1
+        if self.pos == start:
+            raise ValueError("missing digit")
+        return val
+
+    def parse_escape(self):
+        self.pos += 1
+        if self.pos >= self.n:
+            raise ValueError("trailing backslash")
+        ch = self.pat[self.pos]
+        self.pos += 1
+        if ch in _SIMPLE_ESCAPES:
+            return ('char', _SIMPLE_ESCAPES[ch])
+        if ch in _SHORTHANDS:
+            return ('class', _build_class_matcher(False, (('shorthand', ch),)))
+        if '1' <= ch <= '9':
+            gid = ord(ch) - 48
+            if gid > self.max_backref:
+                self.max_backref = gid
+            self.used_backrefs.add(gid)
+            return ('backref', gid)
+        raise ValueError("invalid escape")
+
+    def _parse_class_item(self):
+        ch = self.pat[self.pos]
+        if ch == '\\':
+            self.pos += 1
+            if self.pos >= self.n:
+                raise ValueError("trailing backslash in class")
+            esc = self.pat[self.pos]
+            self.pos += 1
+            if esc in _SIMPLE_ESCAPES:
+                return ('char', _SIMPLE_ESCAPES[esc])
+            if esc in _SHORTHANDS:
+                return ('shorthand', esc)
+            raise ValueError("invalid escape in class")
+        self.pos += 1
+        return ('char', ch)
+
+    def parse_class(self):
+        self.pos += 1
+        negated = False
+        if self.pos < self.n and self.pat[self.pos] == '^':
+            negated = True
+            self.pos += 1
+        items = []
+        while self.pos < self.n and self.pat[self.pos] != ']':
+            x = self._parse_class_item()
+            if (
+                self.pos + 1 < self.n
+                and self.pat[self.pos] == '-'
+                and self.pat[self.pos + 1] != ']'
+            ):
+                self.pos += 1
+                y = self._parse_class_item()
+                if x[0] != 'char' or y[0] != 'char' or ord(x[1]) > ord(y[1]):
+                    raise ValueError("invalid range in class")
+                items.append(('range', x[1], y[1]))
+            else:
+                items.append(x)
+        if self.pos >= self.n or self.pat[self.pos] != ']':
+            raise ValueError("unclosed class")
+        self.pos += 1
+        return ('class', _build_class_matcher(negated, items))
+
+
+def _compile_ast(ast):
+    prog = []
+    quants = []
+
+    def emit(node):
+        kind = node[0]
+        if kind == 'empty':
+            return
+        if kind == 'char':
+            prog.append((_OP_CHAR, node[1]))
+        elif kind == 'dot':
+            prog.append((_OP_DOT,))
+        elif kind == 'class':
+            prog.append((_OP_CLASS, node[1]))
+        elif kind == 'anchor_start':
+            prog.append((_OP_ANCHOR_START,))
+        elif kind == 'anchor_end':
+            prog.append((_OP_ANCHOR_END,))
+        elif kind == 'backref':
+            prog.append((_OP_BACKREF, node[1]))
+        elif kind == 'seq':
+            for item in node[1]:
+                emit(item)
+        elif kind == 'group':
+            gid = node[1]
+            prog.append((_OP_SAVE_START, gid))
+            emit(node[2])
+            prog.append((_OP_SAVE_END, gid))
+        elif kind == 'alt':
+            branches = node[1]
+            jmp_pcs = []
+            for i in range(len(branches) - 1):
+                split_pc = len(prog)
+                prog.append(None)
+                b_start = len(prog)
+                emit(branches[i])
+                jmp_pc = len(prog)
+                prog.append(None)
+                jmp_pcs.append(jmp_pc)
+                prog[split_pc] = (_OP_SPLIT, b_start, len(prog))
+            emit(branches[-1])
+            end_pc = len(prog)
+            for jpc in jmp_pcs:
+                prog[jpc] = (_OP_JUMP, end_pc)
+        elif kind == 'quant':
+            _, atom, min_rep, max_rep, lazy, g_start, g_end = node
+            q_id = len(quants)
+            quants.append(None)
+            prog.append((_OP_Q_ENTER, q_id))
+            step_pc = len(prog)
+            prog.append((_OP_Q_STEP, q_id))
+            iter_pc = len(prog)
+            prog.append((_OP_Q_DO_ITER, q_id))
+            body_pc = len(prog)
+            emit(atom)
+            prog.append((_OP_Q_END, q_id))
+            stop_pc = len(prog)
+            prog.append((_OP_Q_DO_STOP, q_id))
+            next_pc = len(prog)
+            quants[q_id] = (
+                min_rep, max_rep, lazy, g_start, g_end,
+                step_pc, iter_pc, body_pc, stop_pc, next_pc,
+            )
+
+    emit(ast)
+    prog.append((_OP_MATCH,))
+    return prog, quants
+
+
+def _make_memo_key(pc, pos, quant_stack, quants, skip_top_at_start, groups, used_backrefs, pos_shift):
+    if not quant_stack and not used_backrefs:
+        return (pc << pos_shift) | pos
+
+    qlen = len(quant_stack)
+    if qlen == 0:
+        qkey = 0
+    elif qlen == 1:
+        fq_id, fcount, fstart = quant_stack[0]
+        fmin, fmax = quants[fq_id][0], quants[fq_id][1]
+        eff_c = fmin if (fmax is None and fcount >= fmin) else fcount
+        at_s = 0 if skip_top_at_start else (1 if (fstart == pos and fcount >= fmin) else 0)
+        qkey = (fq_id << 11) | (eff_c << 1) | at_s
+    else:
+        qparts = []
+        last = qlen - 1
+        for i, (fq_id, fcount, fstart) in enumerate(quant_stack):
+            fmin, fmax = quants[fq_id][0], quants[fq_id][1]
+            eff_c = fmin if (fmax is None and fcount >= fmin) else fcount
+            at_s = 0 if (skip_top_at_start and i == last) else (
+                1 if (fstart == pos and fcount >= fmin) else 0
+            )
+            qparts.append((fq_id << 11) | (eff_c << 1) | at_s)
+        qkey = tuple(qparts)
+
+    if not used_backrefs:
+        if qlen == 1:
+            return (((pc << pos_shift) | pos) << 21) | qkey
+        return (pc, pos, qkey)
+
+    bkey = tuple(
+        "" if groups[k] is None else None for k in used_backrefs
+    )
+    return (pc, pos, qkey, bkey)
+
+
+def search(pattern: str, text: str):
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return "ERROR"
+    try:
+        parser = _Parser(pattern)
+        ast = parser.parse()
+        prog, quants = _compile_ast(ast)
+        group_count = parser.group_count
+        used_backrefs = tuple(sorted(parser.used_backrefs))
+    except Exception:
+        return "ERROR"
+
+    try:
+        n = len(text)
+        pos_shift = max(11, (n + 1).bit_length())
+        failed = set()
+
+        for start in range(n + 1):
+            groups = [None] * (group_count + 1)
+            group_starts = [-1] * (group_count + 1)
+            quant_stack = []
+            trail = []
+            choices = []
+            pc = 0
+            pos = start
+            matched = False
+
+            while True:
+                instr = prog[pc]
+                op = instr[0]
+
+                if op == _OP_MATCH:
+                    matched = True
+                    break
+
+                if op == _OP_CHAR:
+                    if pos < n and text[pos] == instr[1]:
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_DOT:
+                    if pos < n and text[pos] != '\n':
+                        pos += 1
+                        pc += 1
+                        continue
+                elif op == _OP_CLASS:
+                    if pos < n:
+                        c = text[pos]
+                        o = ord(c)
+                        ascii_tbl, na_chars, na_ranges, na_all, negated = instr[1]
+                        if o < 128:
+                            ok = ascii_tbl[o]
+                        else:
+                            hit = na_all or (c in na_chars)
+                            if not hit and na_ranges:
+                                for lo, hi in na_ranges:
+                                    if lo <= o <= hi:
+                                        hit = True
+                                        break
+                            ok = (not hit) if negated else hit
+                        if ok:
+                            pos += 1
+                            pc += 1
+                            continue
+                elif op == _OP_ANCHOR_START:
+                    if pos == 0:
+                        pc += 1
+                        continue
+                elif op == _OP_ANCHOR_END:
+                    if pos == n:
+                        pc += 1
+                        continue
+                elif op == _OP_BACKREF:
+                    g = groups[instr[1]]
+                    if g is None:
+                        pc += 1
+                        continue
+                    s, e = g
+                    ln = e - s
+                    if pos + ln <= n and text[pos:pos + ln] == text[s:e]:
+                        pos += ln
+                        pc += 1
+                        continue
+                elif op == _OP_SAVE_START:
+                    gid = instr[1]
+                    old_s = group_starts[gid]
+                    if old_s != pos:
+                        trail.append((1, gid, old_s))
+                        group_starts[gid] = pos
+                    pc += 1
+                    continue
+                elif op == _OP_SAVE_END:
+                    gid = instr[1]
+                    new_g = (group_starts[gid], pos)
+                    old_g = groups[gid]
+                    if old_g != new_g:
+                        trail.append((0, gid, old_g))
+                        groups[gid] = new_g
+                    pc += 1
+                    continue
+                elif op == _OP_JUMP:
+                    pc = instr[1]
+                    continue
+                elif op == _OP_SPLIT:
+                    if not used_backrefs:
+                        mkey = _make_memo_key(
+                            pc, pos, quant_stack, quants, False, groups, used_backrefs, pos_shift
+                        )
+                    else:
+                        qkey = (
+                            tuple(
+                                (fq_id << 11)
+                                | ((quants[fq_id][0] if (quants[fq_id][1] is None and fcount >= quants[fq_id][0]) else fcount) << 1)
+                                | (1 if (fstart == pos and fcount >= quants[fq_id][0]) else 0)
+                                for fq_id, fcount, fstart in quant_stack
+                            )
+                            if quant_stack else 0
+                        )
+                        bkey = tuple(
+                            "" if groups[k] is None else text[groups[k][0]:groups[k][1]]
+                            for k in used_backrefs
+                        )
+                        mkey = (pc, pos, qkey, bkey)
+                    if mkey not in failed:
+                        tlen = len(trail)
+                        choices.append((True, mkey, tlen))
+                        choices.append((False, instr[2], pos, tlen))
+                        pc = instr[1]
+                        continue
+                elif op == _OP_Q_ENTER:
+                    trail.append((2, 0, None))
+                    quant_stack.append((instr[1], 0, pos))
+                    pc += 1
+                    continue
+                elif op == _OP_Q_STEP:
+                    q_id = instr[1]
+                    min_rep, max_rep, lazy, _, _, _, iter_pc, _, stop_pc, _ = quants[q_id]
+                    count = quant_stack[-1][1]
+                    if not used_backrefs:
+                        mkey = _make_memo_key(
+                            pc, pos, quant_stack, quants, True, groups, used_backrefs, pos_shift
+                        )
+                    else:
+                        qlen = len(quant_stack)
+                        last = qlen - 1
+                        qkey = tuple(
+                            (fq_id << 11)
+                            | ((quants[fq_id][0] if (quants[fq_id][1] is None and fcount >= quants[fq_id][0]) else fcount) << 1)
+                            | (0 if i == last else (1 if (fstart == pos and fcount >= quants[fq_id][0]) else 0))
+                            for i, (fq_id, fcount, fstart) in enumerate(quant_stack)
+                        )
+                        bkey = tuple(
+                            "" if groups[k] is None else text[groups[k][0]:groups[k][1]]
+                            for k in used_backrefs
+                        )
+                        mkey = (pc, pos, qkey, bkey)
+                    if mkey not in failed:
+                        can_stop = count >= min_rep
+                        can_iter = max_rep is None or count < max_rep
+                        if can_stop or can_iter:
+                            tlen = len(trail)
+                            choices.append((True, mkey, tlen))
+                            if can_stop and not can_iter:
+                                pc = stop_pc
+                            elif not can_stop and can_iter:
+                                pc = iter_pc
+                            elif lazy:
+                                choices.append((False, iter_pc, pos, tlen))
+                                pc = stop_pc
+                            else:
+                                choices.append((False, stop_pc, pos, tlen))
+                                pc = iter_pc
+                            continue
+                elif op == _OP_Q_DO_ITER:
+                    q_id = instr[1]
+                    _, _, _, g_start, g_end, _, _, body_pc, _, _ = quants[q_id]
+                    old_f = quant_stack[-1]
+                    trail.append((4, 0, old_f))
+                    quant_stack[-1] = (q_id, old_f[1], pos)
+                    if g_start < g_end:
+                        for gid in range(g_start, g_end):
+                            old_g = groups[gid]
+                            if old_g is not None:
+                                trail.append((0, gid, old_g))
+                                groups[gid] = None
+                    pc = body_pc
+                    continue
+                elif op == _OP_Q_END:
+                    q_id = instr[1]
+                    min_rep, _, _, _, _, step_pc, _, _, _, _ = quants[q_id]
+                    old_f = quant_stack[-1]
+                    _, count, iter_start_pos = old_f
+                    if not (count >= min_rep and pos == iter_start_pos):
+                        trail.append((4, 0, old_f))
+                        quant_stack[-1] = (q_id, count + 1, iter_start_pos)
+                        pc = step_pc
+                        continue
+                elif op == _OP_Q_DO_STOP:
+                    q_id = instr[1]
+                    old_f = quant_stack.pop()
+                    trail.append((3, 0, old_f))
+                    pc = quants[q_id][9]
+                    continue
+
+                while choices:
+                    entry = choices.pop()
+                    tlen = entry[-1]
+                    while len(trail) > tlen:
+                        uop, ugid, uval = trail.pop()
+                        if uop == 0:
+                            groups[ugid] = uval
+                        elif uop == 1:
+                            group_starts[ugid] = uval
+                        elif uop == 2:
+                            quant_stack.pop()
+                        elif uop == 3:
+                            quant_stack.append(uval)
+                        else:
+                            quant_stack[-1] = uval
+                    if entry[0]:
+                        failed.add(entry[1])
+                    else:
+                        pc = entry[1]
+                        pos = entry[2]
+                        break
+                else:
+                    break
+
+            if matched:
+                groups[0] = (start, pos)
+                return tuple(groups)
+
+        return None
+    except Exception:
+        return "ERROR"
+```
