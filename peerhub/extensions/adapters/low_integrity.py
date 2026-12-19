@@ -1,0 +1,256 @@
+"""Windows security helpers for host checks (#1213): private Low-labelled scratch folders and DACL writer checks.
+
+Windows only; every function raises OSError elsewhere. No admin right or privilege is used: a folder is created with its
+security descriptor in one call (no window with an inherited DACL), and a Low label below the caller's own level needs
+none.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import stat
+import sys
+from ctypes import wintypes
+from pathlib import Path
+
+SYSTEM_SID = "S-1-5-18"
+ADMINISTRATORS_SID = "S-1-5-32-544"
+TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+OWNER_RIGHTS_SID = "S-1-3-4"
+_OWNER_SI, _DACL_SI, _LABEL_SI = 0x1, 0x4, 0x10
+_TOKEN_QUERY, _TOKEN_USER = 0x8, 1
+_INHERIT_ONLY_ACE = 0x08
+_ACCESS_ALLOWED, _ACCESS_DENIED = 0, 1
+# Rights that change a file's content, a folder's entries, or who may do so.
+_FILE_WRITE = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# Rights on an ancestor folder that can remove, rename or re-own what lies under it.
+_ANCESTOR_WRITE = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+
+
+class _SidAndAttributes(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wintypes.BOOL)]
+
+
+class _AclSizeInformation(ctypes.Structure):
+    _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD), ("AclBytesFree", wintypes.DWORD)]
+
+
+def _require_windows() -> None:
+    if sys.platform != "win32":
+        raise OSError(0, "Windows security descriptors are unavailable on this platform")
+
+
+def _dlls() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    _require_windows()
+    advapi = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
+    kernel = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
+    return advapi, kernel
+
+
+def _error(api: str) -> OSError:
+    code: int = getattr(ctypes, "get_last_error")()
+    return OSError(0, f"{api} failed (WinError {code})", None, code)
+
+
+def _sid_text(advapi: ctypes.CDLL, kernel: ctypes.CDLL, sid: int | None) -> str:
+    text = ctypes.c_wchar_p()
+    if not sid or not advapi.ConvertSidToStringSidW(ctypes.c_void_p(sid), ctypes.byref(text)):
+        raise _error("ConvertSidToStringSidW")
+    try:
+        return text.value or ""
+    finally:
+        kernel.LocalFree(text)
+
+
+def current_user_sid() -> str:
+    """The token user SID of this process."""
+    advapi, kernel = _dlls()
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        raise _error("OpenProcessToken")
+    try:
+        size = wintypes.DWORD()
+        advapi.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(_SidAndAttributes)))
+        if not advapi.GetTokenInformation(token, _TOKEN_USER, buffer, len(buffer), ctypes.byref(size)):
+            raise _error("GetTokenInformation")
+        return _sid_text(advapi, kernel, _SidAndAttributes.from_buffer(buffer).Sid)
+    finally:
+        kernel.CloseHandle(token)
+
+
+def trusted_sids() -> frozenset[str]:
+    """Who may write host-check inputs: this user, SYSTEM, Administrators and TrustedInstaller."""
+    return frozenset({current_user_sid(), SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID})
+
+
+def private_descriptor_sddl(user_sid: str, *, low: bool) -> str:
+    """A protected DACL for the user, SYSTEM and Administrators; with `low`, a Low no-write-up label children inherit."""
+    dacl = f"D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    return dacl + ("S:(ML;OICI;NW;;;LW)" if low else "")
+
+
+def create_private_dir(path: Path, *, low: bool) -> None:
+    """Create `path` (its parent must exist) with `private_descriptor_sddl` applied by CreateDirectoryW itself."""
+    advapi, kernel = _dlls()
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG)]
+    kernel.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+    kernel.CreateDirectoryW.restype = wintypes.BOOL
+    descriptor = ctypes.c_void_p()
+    sddl = private_descriptor_sddl(current_user_sid(), low=low)
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
+        raise _error("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+    try:
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor.value, False)
+        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
+            raise _error("CreateDirectoryW")
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def descriptor_sddl(path: Path, *, label: bool = True) -> str:
+    """The DACL (and label) of `path` as SDDL, read without following a final link."""
+    advapi, kernel = _dlls()
+    info = _DACL_SI | (_LABEL_SI if label else 0)
+    advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                        ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p]
+    size = wintypes.DWORD()
+    advapi.GetFileSecurityW(str(path), info, None, 0, ctypes.byref(size))
+    buffer = ctypes.create_string_buffer(max(size.value, 1))
+    if not advapi.GetFileSecurityW(str(path), info, buffer, len(buffer), ctypes.byref(size)):
+        raise _error("GetFileSecurityW")
+    text = ctypes.c_wchar_p()
+    if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(buffer, 1, info, ctypes.byref(text), None):
+        raise _error("ConvertSecurityDescriptorToStringSecurityDescriptorW")
+    try:
+        return text.value or ""
+    finally:
+        kernel.LocalFree(text)
+
+
+def is_private_low_dir(path: Path) -> bool:
+    """`path` is a real folder (no link) with exactly the protected private DACL and the inherited Low label."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        text = descriptor_sddl(path)
+    except OSError:
+        return False
+    return _split_sddl(text) == _split_sddl(private_descriptor_sddl(current_user_sid(), low=True))
+
+
+def _split_sddl(text: str) -> tuple[bool, str, str]:
+    """(DACL protected, DACL ACEs, label ACEs) of a `D:...S:...` string; other control flags (AI, AR) are ignored."""
+    dacl, _, label = text.partition("S:")
+    dacl_flags, _, dacl_aces = dacl.removeprefix("D:").partition("(")
+    return "P" in dacl_flags, "(" + dacl_aces if dacl_aces else "", label[label.find("("):] if "(" in label else ""
+
+
+def untrusted_writers(path: Path, *, ancestor: bool = False, trusted: frozenset[str] | None = None) -> list[str]:
+    """SIDs other than `trusted` that own `path` or hold an allow ACE with a write right on it (an ancestor folder: a
+    right that can delete, rename or re-own its entries). An unknown ACE type or a NULL DACL counts as `*`."""
+    advapi, kernel = _dlls()
+    trusted = trusted if trusted is not None else trusted_sids()
+    advapi.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+                                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                             ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
+    advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    code = advapi.GetNamedSecurityInfoW(str(path), 1, _OWNER_SI | _DACL_SI, ctypes.byref(owner), None,
+                                        ctypes.byref(dacl), None, ctypes.byref(descriptor))  # SE_FILE_OBJECT
+    if code:
+        raise OSError(0, f"GetNamedSecurityInfoW failed (WinError {code})", None, code)
+    try:
+        found: list[str] = []
+        owner_sid = _sid_text(advapi, kernel, owner.value)
+        if owner_sid not in trusted:
+            found.append(owner_sid)
+        if not dacl.value:
+            return [*found, "*"]
+        size = _AclSizeInformation()
+        if not advapi.GetAclInformation(dacl, ctypes.byref(size), ctypes.sizeof(size), 2):  # AclSizeInformation
+            raise _error("GetAclInformation")
+        mask = _ANCESTOR_WRITE if ancestor else _FILE_WRITE
+        for index in range(size.AceCount):
+            ace = ctypes.c_void_p()
+            if not advapi.GetAce(dacl, index, ctypes.byref(ace)):
+                raise _error("GetAce")
+            address = ace.value or 0
+            ace_type, flags = ctypes.c_ubyte.from_address(address).value, ctypes.c_ubyte.from_address(address + 1).value
+            if ace_type == _ACCESS_DENIED or flags & _INHERIT_ONLY_ACE:
+                continue
+            if ace_type != _ACCESS_ALLOWED:
+                found.append("*")
+                continue
+            rights = ctypes.c_uint32.from_address(address + 4).value
+            sid = _sid_text(advapi, kernel, address + 8)
+            if sid == OWNER_RIGHTS_SID and owner_sid in trusted:
+                continue
+            if rights & mask and sid not in trusted:
+                found.append(sid)
+        return list(dict.fromkeys(found))
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def writable_by_others(path: Path, *, folder: bool = False, trusted: frozenset[str] | None = None) -> list[str]:
+    """`untrusted_writers` for `path`, the folder holding it (unless `folder`: `path` is the folder), and (with the
+    ancestor mask) every folder above."""
+    trusted = trusted if trusted is not None else trusted_sids()
+    found = untrusted_writers(path, trusted=trusted)
+    holder = path if folder else path.parent
+    if not folder:
+        found += untrusted_writers(holder, trusted=trusted)
+    for folder_above in holder.parents:
+        found += untrusted_writers(folder_above, ancestor=True, trusted=trusted)
+    return list(dict.fromkeys(found))
+
+
+def has_link_component(path: Path) -> bool:
+    """Whether `path` or any folder above it is a symbolic link, junction or other reparse point."""
+    for item in (path, *path.parents):
+        try:
+            info = os.lstat(item)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return True
+    return False
+
+
+def remove_tree(path: Path) -> bool:
+    """Delete a scratch folder made by `create_private_dir`; links inside are removed, never followed. True when gone."""
+    def clear_read_only(function: object, name: str, _exc: object) -> None:
+        try:
+            os.chmod(name, stat.S_IWRITE)
+            if os.path.isdir(name) and not os.path.islink(name):
+                os.rmdir(name)
+            else:
+                os.unlink(name)
+        except OSError:
+            pass
+
+    if not os.path.lexists(path):
+        return True
+    shutil.rmtree(path, onexc=clear_read_only)
+    return not os.path.lexists(path)

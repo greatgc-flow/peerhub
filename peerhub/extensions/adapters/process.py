@@ -274,6 +274,8 @@ class BoundedProcess:
         self._containment_job: win_job.Job | None = None
         self._gated = False
         self._gate_job_handle: int | None = None
+        self._low_integrity = False
+        self.integrity: str | None = None  # "low" once the launch gate confirmed the child token (#1213)
         self.job_name: str | None = None
         self._t0 = 0.0
         self._bufs: dict[str, _HeadTailBuffer] = {"out": _HeadTailBuffer(max_bytes), "err": _HeadTailBuffer(max_bytes)}
@@ -345,10 +347,15 @@ class BoundedProcess:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 cwd=self._cwd, env=self._env, start_new_session=True, pass_fds=(gate, status))
 
-    def start(self, *, suspended: bool = False, contain_tree: bool = False) -> "BoundedProcess":
+    def start(self, *, suspended: bool = False, contain_tree: bool = False, low_integrity: bool = False) -> "BoundedProcess":
+        """`low_integrity` (#1213, Windows): the gate creates the child from a duplicate of this user's token lowered to
+        Low mandatory integrity, inside the contained job; it needs `suspended`, `contain_tree` and an absolute program."""
         check_argv(self._argv)
         if contain_tree and (not suspended or sys.platform != "win32"):
             raise SpawnFailure("read-only process containment is unavailable")
+        if low_integrity and (not contain_tree or not ntpath.isabs(self._argv[0])):
+            raise SpawnFailure("a Low-integrity launch needs a contained job and an absolute program path")
+        self._low_integrity = low_integrity
         self._t0 = time.monotonic()
         self._last_output = self._t0
         try:
@@ -423,10 +430,15 @@ class BoundedProcess:
     def prepare_launch(self) -> None:
         """Create a suspended Windows provider before Bridge records its start."""
         assert self._gate_job_handle is not None and not self._launch_prepared
-        self._approve_launch(b"s" + str(self._gate_job_handle).encode("ascii"), prepare=True)
+        prefix = b"l" if self._low_integrity else b"s"
+        self._approve_launch(prefix + str(self._gate_job_handle).encode("ascii"), prepare=True)
         self._launch_prepared = True
+        if self._low_integrity:
+            self.integrity = "low"
 
     def release_launch(self) -> None:
+        if self._low_integrity and not self._launch_prepared:
+            self.prepare_launch()
         approval = b"1" if self._launch_prepared or self._gate_job_handle is None else str(self._gate_job_handle).encode("ascii")
         try:
             self._approve_launch(approval)
@@ -476,7 +488,7 @@ class BoundedProcess:
                         raise LaunchDeadlineExpired("total deadline expired during launch approval")
                     raise TimeoutError("supervised launch did not confirm exec")
                 error = os.read(status, 1024)
-            if prepare and error == b"ready":
+            if prepare and error == (b"ready low" if self._low_integrity else b"ready"):
                 return
             if error or prepare:
                 raise SpawnFailure(error.decode("utf-8", "replace") or "provider launch gate closed before readiness")
