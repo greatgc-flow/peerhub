@@ -205,7 +205,8 @@ def run_trusted_git(location: Sequence[str], *args: str, exclude: Iterable[str |
     """Run one Git read (`args`) on the repository `location` names with the config a writable peer controls
     neutralised (#1236). Git is `program` or `git_program(exclude)`, started from its own folder. A `status` or
     `diff` first lists the filter drivers and pins each off, then lists them again; a failed listing or a changed set
-    raises GitUnhardened, so a result is never used when a driver could have run unpinned. Raises GitUnavailable,
+    raises GitUnhardened. Residual: a concurrent config writer can add a driver after the first listing and remove it
+    before the second, and that driver then runs once undetected (docs/permissions.md). Raises GitUnavailable,
     GitUnhardened, OSError or subprocess.SubprocessError; the caller reads the return code."""
     program = program or git_program(exclude)
     drivers: tuple[str, ...] = ()

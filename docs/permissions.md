@@ -118,15 +118,20 @@ search the current folder for programs started by bare name; peers inherit that 
 Those reads, and the host check's Git reads, also run with the repository config neutralised, because a writable peer
 can edit `.git/config`, a linked worktree's `config.worktree`, the `.git` file that names its Git folder and the
 attributes files (#1236). No inherited `GIT_*` variable applies, and these settings are pinned in the command scope,
-which outranks every config file and include: no fsmonitor, no traditional or configured hook on an index or ref
-write, no index refresh write, no transport or lazy fetch (so no ssh command or remote helper), no signature program,
-no pager, and no Git started inside a submodule (`--ignore-submodules=dirty`). `diff` runs with `--no-ext-diff
---no-textconv`. Attributes can name a filter driver from `.git/info/attributes`, which no setting turns off, so a
-`status` or `diff` first lists the configured filter drivers, pins each one off by name and lists them again; a failed
-listing or a changed set fails the read closed. Residuals: a driver added and removed by a process that runs
-concurrently with that read can still run once (the read is then discarded); a workspace with `.gitmodules` never
-reports a complete change comparison, because edits inside a submodule's work tree are not inspected. The user's own
-system and global config still apply (so `safe.directory` keeps working); the host check skips system config.
+which outranks every config file and include: no fsmonitor, no traditional or configured hook on an index or ref write,
+no index refresh write, no transport or lazy fetch (so no ssh command or remote helper), no signature program, no pager,
+and no Git started inside a submodule (`--ignore-submodules=dirty`). `diff` runs with `--no-ext-diff --no-textconv`.
+Attributes can name a filter driver from `.git/info/attributes`, which no setting turns off, so a `status` or `diff`
+first lists the configured filter drivers, pins each one off by name and lists them again; a failed listing or a changed
+set fails the read closed. Residuals: a process that writes the repository config while the read runs can add a driver
+after the first listing and remove it before the second, and that driver then runs once undetected (a driver still
+present at the second listing fails the read closed). A writable peer is such a process for the in-flight `diag running`
+progress diff of its own ask; a read before launch or after exit races only another writable ask on the same repository
+or a process a peer left running. A `core.worktree` the peer sets moves these reads to another folder without starting a
+program: a read-only ask's inventory then fails closed or covers more (the workspace must lie inside the reported root),
+and only a writable ask's own change report can be misdirected. A workspace with `.gitmodules` never reports a complete
+change comparison, because edits inside a submodule's work tree are not inspected. The user's own system and global
+config still apply (so `safe.directory` keeps working); the host check skips system config.
 
 ### Read-only reviews of a checkout
 
