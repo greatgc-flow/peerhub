@@ -273,6 +273,7 @@ def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, sec
     _stub_job_refresh(monkeypatch, poll, persist)
     args = argparse.Namespace(db=__file__, sys_dir=None, timeout=monitor_refresh.MONITOR_REFRESH_LEAD_SECONDS)
     peers = ("cc", "cx")
+    backed_off = ()
     required = dict.fromkeys(peers, set())
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
     job = RefreshJob(args, peers, required, retry=())
@@ -295,6 +296,7 @@ def test_job_reports_failed_if_every_peer_fails(monkeypatch):
     _stub_job_refresh(monkeypatch, lambda **kw: [], persist)
     args = argparse.Namespace(db=__file__, sys_dir=None, timeout=15)
     peers = ("cc", "cx")
+    backed_off = ()
     required = dict.fromkeys(peers, set())
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
     job = RefreshJob(args, peers, required, retry=())
@@ -324,6 +326,7 @@ def test_job_cancellation_discards_results_in_flight(monkeypatch):
     _stub_job_refresh(monkeypatch, collect, lambda _: pytest.fail("committed after cancellation"))
     args = argparse.Namespace(db=__file__, sys_dir=None, timeout=15)
     peers = ("cc", "cx")
+    backed_off = ()
     required = dict.fromkeys(peers, set())
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
     job = RefreshJob(args, peers, required, retry=())
@@ -1117,7 +1120,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
         result = {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
         if competing:
             result["observations"] = [{"kind": "account", "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}]
-        return SimpleNamespace(done=lambda: clock.now >= 1, peers=due, result=result, stop=lambda: None)
+        return SimpleNamespace(done=lambda: clock.now >= 1, peers=due, backed_off=(), result=result, stop=lambda: None)
 
     monkeypatch.setattr(_console.FrameOutput, "write", write)
     def open_keys(trace):
@@ -1228,7 +1231,7 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     def launch(args, due, **kwargs):
         launches.append((clock.now, due))
         first = warm and clock.now == 0
-        return SimpleNamespace(done=lambda: first and clock.now == 1, peers=due, result=failed,
+        return SimpleNamespace(done=lambda: first and clock.now == 1, peers=due, backed_off=(), result=failed,
                                stop=lambda: cancelled.append(due))
 
     def tick(seconds):
@@ -2080,6 +2083,7 @@ def test_g11_a4_lightweight_counters(
 
     class FakeJob:
         peers = ("cc",)
+        backed_off = ()
 
         def done(self):
             return False
@@ -2292,6 +2296,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
 
     class PendingJob:
         peers = ("cc",)
+        backed_off = ()
         done = lambda self: False
         cancelled = lambda self: False
         stop = lambda self: None
