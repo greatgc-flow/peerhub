@@ -19,7 +19,7 @@ import pytest
 from peerhub.cli.app import main
 from peerhub.core import load_limits
 from peerhub.cli.ask_cmd import _outcome_facts, _provider_limit
-from peerhub.extensions import ask as ask_module
+from peerhub.extensions import ask as ask_module, bridge_ledger
 from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, Sanitizer, ag, ag_transport, cli_runtime, common, process
 from peerhub.extensions.adapters.ag import AgSpec, encode_user_line, parse_ag_stream_json, terminal_quota, terminal_result
 from peerhub.extensions.adapters.common import EXCERPT_CHARS
@@ -97,7 +97,7 @@ class Kit:
                 "FAKE_HELP_LOG": str(self.probe_log), "FAKE_HELP_STREAM": "1" if stream else "0", **extra}
 
     def target(self, mode: str = "ok", *, stream: bool = True, env: dict[str, str] | None = None, **kw) -> CliRuntimeTarget:
-        kw.setdefault("timeout_s", 20)
+        kw.setdefault("timeout_s", 60)  # exits early; a roomy deadline keeps loaded-host start-up from deciding (#1237)
         kw.setdefault("writable", True)
         command = kw.pop("command", [PY, FAKE])
         return CliRuntimeTarget("ag", self.ws, command=command, env_extra=self.env(mode, stream=stream, **(env or {})), **kw)
@@ -1205,7 +1205,7 @@ SCENARIOS = {
     "11_short_write": _short_write_scenario,
     "12_missing_result": _replayed(_nd(_events()[:1])),
     "13_interrupted": _replayed(_with_status("INTERRUPTED")),
-    "15_deadline": lambda kit, monkeypatch: kit.target("hang", timeout_s=3.0),
+    "15_deadline": lambda kit, monkeypatch: kit.target("hang", timeout_s=15.0),  # hang runs to its deadline; 15 s outlasts loaded start-up (#1237)
     "17b_terminal_quota": _replayed(QUOTA_AFTER_TOOL, 3, Q_STDERR),
     "17c_success_exit_1": _replayed(RECORDED, 1, Q_STDERR),
     "18a_recorded": _replayed(RECORDED, max_bytes=512),
@@ -1220,6 +1220,9 @@ SCENARIOS = {
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_20_no_relaunch_after_one_launch(kit, bridge_h, monkeypatch, tmp_path, name):
+    # The fixed 5 s "reaper ready" wait refuses the launch (fail closed) when a loaded host is slow to start the helper
+    # interpreter, which is not what this test checks (#1237).
+    monkeypatch.setattr(bridge_ledger, "_REAPER_READY_SECONDS", 60.0)
     target = SCENARIOS[name](kit, monkeypatch)
     first = _cycle(bridge_h, target)
     assert first.status in ("uncertain", "delivered", "incomplete")  # incomplete: a limit after a tool step (#1226)
@@ -1228,8 +1231,8 @@ def test_20_no_relaunch_after_one_launch(kit, bridge_h, monkeypatch, tmp_path, n
     assert kit.launches == 1
     db = tmp_path / "askdb" / "peerhub.db"
     once = ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
-    assert once["status"] in ("uncertain", "delivered", "incomplete")
-    assert kit.launches == 2
+    assert once["status"] in ("uncertain", "delivered", "incomplete"), once
+    assert kit.launches == 2, once
     ask(db, "ag", "relaunch probe", stream_id="r", request_id="r1", runtime=target, writable=True)
     assert kit.launches == 2
 

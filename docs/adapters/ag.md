@@ -333,7 +333,10 @@ conversation, `linked_conversation`, #1209) is `unverified` with `subagents` nam
 then withholds its reply with status `ag_subagent_unverified` (#1206). A delegation anywhere in the conversation,
 earlier turns included, keeps every later turn of it `unverified`. That includes a delegation an earlier ask saw only
 in its stream: each ag ask stores its delegation signals in its result, and a resumed ask's check reads those of every
-earlier turn. An earlier turn with no such record counts as a subagent (`earlier_turns_unknown`, #1209). A timed-out
+earlier turn. An earlier turn with no such record counts as a subagent (`earlier_turns_unknown`, #1209). The check
+also reads the databases of the conversations the turn links, a child's own children included, and reports a
+`BypassSandbox` record of a child whose first step names its parent in `bypassed` with the child's `conversation`, so a
+read-only reply is withheld as `ag_sandbox_bypass`; the turn stays `unverified` (#1209). A timed-out
 or failed ask gets no check.
 `peerhub diag permissions` and `peerhub profile check` show whether the installed version is measured
 and the conversations directory is present; they never say the schema is verified. Details:
