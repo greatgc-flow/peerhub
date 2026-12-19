@@ -81,7 +81,8 @@ def _both_turns(facts: ag.StreamFacts, prior: ag.StreamFacts | None) -> ag.Strea
     if prior is None:
         return facts
     return ag.StreamFacts(None if facts.run_commands is None or prior.run_commands is None
-                          else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents)
+                          else facts.run_commands + prior.run_commands, facts.subagents | prior.subagents,
+                          facts.links | prior.links)
 
 
 def _parse_turn(stdout: bytes, truncated: bool) -> ag.StreamFacts | None:
@@ -115,8 +116,10 @@ def _ag_bypass_evidence(stdout: bytes, conversation_id: str | None, version: str
     try:
         facts = _both_turns(ag.stream_facts(stdout, truncated=truncated) if facts is None else facts, prior)
         check = ag_bypass.check(conversation_id or "", version, stream_run_commands=facts.run_commands,
-                                stream_subagents=facts.subagents, baseline=baseline, earlier=earlier)
-        bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"]}
+                                stream_subagents=facts.subagents, baseline=baseline, earlier=earlier,
+                                stream_links=facts.links)
+        bypassed = [{"command": ag.command_excerpt(str(item["command"]), san), "step_status": item["step_status"],
+                     **({"conversation": str(item["conversation"])} if item.get("conversation") else {})}
                     for item in check.get("bypassed", [])]
     except Exception:  # evidence must never fail the ask; a delegation already known still counts
         check: dict[str, Any] = {"status": "unverified", "reason": f"check failed (agy {version or 'unknown'})",
