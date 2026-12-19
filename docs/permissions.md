@@ -379,6 +379,18 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   obeys the ask's per-ask settings (a configured `write_file(*)` deny held, agy 1.6.0). The subagent's own database is
   not read. An earlier turn's subagent may still be running, so once a conversation has delegated, every later turn
   of it is `unverified` too, and a read-only ask resuming it withholds its reply.
+- **Delegation by shape ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The tool names are a
+  second signal. A delegating call links another conversation, whatever the tool is called: the stream's
+  `subagent_info` carries the child's `conversation_id`, and the parent database records the child's id in the call's
+  result (`steps.step_payload`) and in the message the child sends back (`steps.metadata`). Measured over 107 agy
+  1.6.x conversation databases and 266 streams, a conversation id other than the conversation's own appeared only in
+  delegating parents and their children. So the signal `linked_conversation` is reported when a `step_update`
+  payload holds, at any depth, a UUID value other than the stream's own conversation id (the `init` event's, or
+  without one the first step's; free `text_delta` text is not read), or when the bytes of any step row's `metadata`
+  or `step_payload` spell the id of another conversation database in the same directory. The database signal needs
+  the child's database: a child agy has not created when the check runs is caught only by the stream and the names.
+  A step payload over 1 MiB, more than 64 MiB scanned, or a conversations directory that cannot be listed (or holds
+  more than 100,000 entries) makes the check `unverified`.
 - **Delegation memory ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The measured agy versions
   also record a delegating call in the parent database, but PeerHub does not rely on that for earlier asks. Every ag stream ask,
   with or without `--sandbox`, stores its delegation signals (stream and check) and whether its stream was read in
@@ -394,6 +406,11 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   itself.
 - **Writable asks** keep the reply and report the same evidence in `--json`, the ASK-RESULT line, text output and
   receipts (`ag_sandbox_bypass` sets `inspect`).
+- **Rewritten records ([#1209](https://github.com/greatgc-flow/peerhub/issues/1209)).** The resume baseline keys each
+  `run_command` call by its id and a digest of its decoded arguments (key order and JSON spacing aside), and a settled
+  bypass record by row, call id, command, status and that digest. A call the baseline read that the later scan finds
+  with other arguments (for example another working directory) makes the check `unverified` with reason
+  `conversation record changed after the baseline`, and a bypass record whose arguments changed is reported again.
 - **Version gate.** The database layout is agy's private format, measured only for agy 1.5.32, 1.6.0 and 1.6.1
   (`MEASURED_AGY_VERSIONS` in `peerhub/extensions/adapters/ag_bypass.py`; 1.6.0 adds the `step_payload` and
   `step_format` columns and keeps `run_command` calls in `steps.metadata`, and 1.6.1 keeps that layout). Any other or

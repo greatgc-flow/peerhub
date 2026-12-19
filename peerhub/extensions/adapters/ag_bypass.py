@@ -10,7 +10,9 @@ The database schema is agy's private format. Every result that is not a proven r
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -27,6 +29,7 @@ from typing import Any, NamedTuple, cast
 MEASURED_AGY_VERSIONS = frozenset({"1.5.32", "1.6.0", "1.6.1"})
 SANDBOX_OPTIONS = frozenset({"sandbox_read_only", "sandbox_writable"})
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_UUID_BYTES = re.compile(rb"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _RUN_COMMAND = b"run_command"
 _TOOL_NAME = re.compile(rb"[a-z][a-z0-9_]{0,63}")
 _REQUIRED_COLUMNS = frozenset({"idx", "status", "metadata"})
@@ -35,6 +38,8 @@ _MAX_BLOB_BYTES = 1 << 20  # one step's metadata
 _MAX_WALK_BYTES = 32 << 20  # bytes parsed across all rows and nesting levels
 _MAX_DEPTH = 12
 _MAX_ARGS_BYTES = 64 << 10
+_MAX_SCAN_BYTES = 64 << 20  # bytes scanned for conversation ids across all rows (#1209)
+_MAX_DIR_ENTRIES = 100_000  # conversations directory entries listed for a link check
 _TIMEOUT_S = 1.0  # sqlite busy timeout
 _DEADLINE_S = 2.0  # the whole read
 _PARTLY = "conversation database partly unreadable"
@@ -47,6 +52,15 @@ _SUBAGENT = "subagent commands not read"
 # 2026-12-19; its text is in the 1.5.32 and 1.6.0 binaries too).
 DELEGATING_TOOLS = frozenset({"invoke_subagent", "browser_subagent", "manage_subagents", "run_workflow", "send_message",
                               "swarm"})
+# #1209 item 3: a delegation read from its shape, whatever the tool is called. A delegating call links another
+# conversation: the stream's `subagent_info` carries the child's `conversation_id`, and the parent database records the
+# child's id in the call's result (`step_payload`) and in the system message the child sends back (`metadata`). Measured
+# over 107 agy 1.6.x conversation databases and 266 streams of lanes W, AC, AH and AL: a conversation id other than the
+# conversation's own appeared only in the 5 delegating parents and their children. The stream signal is any UUID
+# member of a `step_update` payload other than the stream's own conversation id (free `text_delta` text aside); the
+# database signal is any bytes of a step row that spell the id of another conversation database in the same directory.
+# The tool names above stay a second signal.
+LINKED_CONVERSATION = "linked_conversation"
 _DELEGATING_NAMES = frozenset(name.encode() for name in DELEGATING_TOOLS)
 # #1209: a delegation an earlier ask saw only in its stream is not in the conversation database, so each ag turn's
 # terminal result keeps its own signals in `ag_delegations` and the Bridge hands a resumed turn those fields of every
@@ -55,9 +69,9 @@ _DELEGATING_NAMES = frozenset(name.encode() for name in DELEGATING_TOOLS)
 MEMORY_FIELD = "ag_delegations"
 MEMORY_KEYS = (MEMORY_FIELD, "ag_bypass_check")
 EARLIER_UNKNOWN = "earlier_turns_unknown"
-# The names a check may report in `subagents`: a delegating tool, `subagent` for a stream step of that type, or
-# `earlier_turns_unknown`.
-SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent", EARLIER_UNKNOWN}
+# The names a check may report in `subagents`: a delegating tool, `subagent` for a stream step of that type,
+# `linked_conversation` for a record that names another conversation, or `earlier_turns_unknown`.
+SUBAGENT_SIGNALS = DELEGATING_TOOLS | {"subagent", LINKED_CONVERSATION, EARLIER_UNKNOWN}
 _BOUNDS = "conversation database exceeds the read bounds"
 
 
@@ -200,28 +214,38 @@ def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, An
 _DONE = 3  # the step status of a finished run_command, measured on agy 1.5.32, 1.6.0 and 1.6.1
 
 
+def args_digest(args: Mapping[str, Any]) -> str:
+    """A digest of a call's decoded arguments, key order and JSON spacing aside (#1209 item 4)."""
+    text = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
 class _Bypass(NamedTuple):
     """One record of a run_command call with `BypassSandbox: true`, as read."""
     row: str | None  # the step index; None when it is not an integer
     call_id: str
     command: str | None  # None when CommandLine is missing or not a string
     status: int  # -1 when it is not an integer
+    digest: str  # args_digest of the record's arguments
 
-    def settled(self) -> tuple[str, str, str, int] | None:
+    def settled(self) -> tuple[str, str, str, int, str] | None:
         """The identity a baseline keeps: only a finished record with an integer index and a command. Anything else
-        is never excluded, so a later scan reports it again (#1206)."""
+        is never excluded, so a later scan reports it again (#1206). The identity includes the digest of all the
+        record's arguments, so a row rewritten with other arguments is never excluded (#1209)."""
         if self.row is None or self.command is None or self.status != _DONE:
             return None
-        return self.row, self.call_id, self.command, self.status
+        return self.row, self.call_id, self.command, self.status, self.digest
 
 
 class Baseline(NamedTuple):
-    """What a resumed conversation recorded before this turn: the run_command call ids (for the count), the settled
-    bypass records, excluded later only on an exact match of row, call id, command and status, and the delegating
-    tool names, which are never excluded: a delegation seen before the turn stays evidence for it, also when the
-    later scan no longer shows it or fails (#1206). `complete` is False when that read was partial."""
-    commands: frozenset[str] = frozenset()
-    bypasses: frozenset[tuple[str, str, str, int]] = frozenset()  # (row, call id, command, status)
+    """What a resumed conversation recorded before this turn: each run_command call as its id and the digest of its
+    arguments (for the count), the settled bypass records, excluded later only on an exact match of row, call id,
+    command, status and arguments, and the delegation signals, which are never excluded: a delegation seen before the
+    turn stays evidence for it, also when the later scan no longer shows it or fails (#1206). A call of the baseline
+    found later with other arguments makes the turn unverified (#1209). `complete` is False when that read was
+    partial."""
+    commands: frozenset[tuple[str, str]] = frozenset()  # (call id, args digest)
+    bypasses: frozenset[tuple[str, str, str, int, str]] = frozenset()  # (row, call id, command, status, args digest)
     delegations: frozenset[str] = frozenset()
     complete: bool = True
 
@@ -289,23 +313,48 @@ def earlier_turns(prior: object) -> EarlierTurns:
 
 
 class _Record(NamedTuple):
-    calls: set[str]  # run_command call ids
+    calls: set[tuple[str, str]]  # (run_command call id, args digest)
     bypasses: list[_Bypass]
-    delegations: set[str]  # delegating tool names, anywhere in the conversation
+    delegations: set[str]  # delegation signals, anywhere in the conversation
     reasons: list[str]  # fixed failure phrases, first first; empty only for a full read
 
 
 _UNREADABLE = "conversation database unreadable"
+_REWRITTEN = "conversation record changed after the baseline"
+
+
+def _linked(path: Path, ids: set[bytes]) -> str | None:
+    """Whether any of `ids` names another conversation database beside `path` (#1209 item 3): `linked`, None when
+    none does, or a failure phrase when the directory could not be listed in full."""
+    names = {raw.decode("ascii").lower() for raw in ids} - {path.stem.lower()}
+    if not names:
+        return None
+    try:
+        with os.scandir(path.parent) as entries:
+            for count, entry in enumerate(entries):
+                if count >= _MAX_DIR_ENTRIES:
+                    return _BOUNDS
+                stem, dot, ext = entry.name.rpartition(".")
+                if dot and ext == "db" and stem.lower() in names:
+                    return "linked"
+    except OSError:
+        return _UNREADABLE
+    return None
 
 
 def _read(path: Path) -> _Record:
     """Every validated record and the reasons the read was not full. One short read on a read-only connection; rows
     stream from the cursor under a row limit, a shared walk budget and a deadline. Values are typed in SQL, so no
     TEXT is ever decoded. A row that fails adds a reason and the read goes on, and a cursor that fails part-way keeps
-    the rows read so far, so a bad row never discards what other rows proved (#1206)."""
+    the rows read so far, so a bad row never discards what other rows proved (#1206).
+
+    Each row's `metadata` and `step_payload` bytes are also scanned for UUIDs; one that names another conversation
+    database in the same directory is the delegation signal `linked_conversation` (#1209 item 3)."""
     uri = path.absolute().as_uri() + "?mode=ro"
     deadline = time.monotonic() + _DEADLINE_S
     budget = [_MAX_WALK_BYTES]
+    scan = _MAX_SCAN_BYTES
+    ids: set[bytes] = set()
     record = _Record(set(), [], set(), [])
     reasons = record.reasons
     with closing(sqlite3.connect(uri, uri=True, timeout=_TIMEOUT_S, isolation_level=None)) as conn:
@@ -316,19 +365,31 @@ def _read(path: Path) -> _Record:
                    for row in conn.execute("PRAGMA table_info(steps)")}
         if not _REQUIRED_COLUMNS <= columns:
             return _Record(set(), [], set(), ["steps columns missing"])
+        payload = "step_payload" if "step_payload" in columns else "NULL"  # agy 1.6.0 added the column
         cursor = conn.execute(
             "SELECT CASE WHEN typeof(idx) = 'integer' THEN idx END, "
             "CASE WHEN typeof(status) = 'integer' THEN status END, "
             "CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata END, "
-            "typeof(metadata), length(CAST(metadata AS BLOB)) FROM steps ORDER BY idx", (_MAX_BLOB_BYTES,))
+            "typeof(metadata), length(CAST(metadata AS BLOB)), "
+            f"CASE WHEN length(CAST({payload} AS BLOB)) <= ? THEN CAST({payload} AS BLOB) END, "
+            f"length(CAST({payload} AS BLOB)) FROM steps ORDER BY idx", (_MAX_BLOB_BYTES, _MAX_BLOB_BYTES))
         try:
-            for count, (idx, status, metadata, kind, size) in enumerate(cursor):
+            for count, (idx, status, metadata, kind, size, extra, extra_size) in enumerate(cursor):
                 if count >= _MAX_ROWS or time.monotonic() > deadline:
                     reasons.append(_BOUNDS)
                     break
                 row = str(idx) if type(idx) is int else None
                 if row is None:
                     reasons.append(_PARTLY)  # a non-integer index
+                if isinstance(extra_size, int) and not isinstance(extra, bytes):
+                    reasons.append(_BOUNDS)  # a step payload too large to scan for conversation ids
+                for blob in (metadata, extra):
+                    if isinstance(blob, bytes):
+                        scan -= len(blob)
+                        if scan < 0:
+                            reasons.append(_BOUNDS)
+                        else:
+                            ids.update(match.group().lower() for match in _UUID_BYTES.finditer(blob))
                 if kind != b"blob":
                     reasons.append(_PARTLY)  # a NULL or TEXT record
                     continue
@@ -342,19 +403,25 @@ def _read(path: Path) -> _Record:
                     if type(bypass) is not bool:
                         reasons.append("BypassSandbox value not boolean")
                         continue
-                    record.calls.add(call_id)
+                    digest = args_digest(args)
+                    record.calls.add((call_id, digest))
                     if bypass:
                         command = args.get("CommandLine")
                         record.bypasses.append(_Bypass(row, call_id, command if isinstance(command, str) else None,
-                                                       status if type(status) is int else -1))
+                                                       status if type(status) is int else -1, digest))
                 if failure is not None:
                     reasons.append(failure)
                     if budget[0] < 0:
                         break
         except sqlite3.Error:
             reasons.append(_UNREADABLE)  # the rows read before the failure are kept
-        if time.monotonic() > deadline:
-            reasons.append(_BOUNDS)
+    link = _linked(path, ids)  # after the connection closes; the ids of the rows read so far
+    if link == "linked":
+        record.delegations.add(LINKED_CONVERSATION)
+    elif link is not None:
+        reasons.append(link)
+    if time.monotonic() > deadline:
+        reasons.append(_BOUNDS)
     return record._replace(reasons=list(dict.fromkeys(reasons)))
 
 
@@ -429,7 +496,10 @@ def check(conversation_id: str, agy_version: str | None, *, stream_run_commands:
             reasons.append(failure or "check failed")
         else:
             reasons.extend(record.reasons)
-            turn = record.calls - baseline.commands
+            new = record.calls - baseline.commands
+            turn = {call_id for call_id, _digest in new}
+            if turn & {call_id for call_id, _digest in baseline.commands}:
+                reasons.append(_REWRITTEN)  # a call the baseline read now has other arguments (#1209)
             subagents.update(record.delegations)
             reported: set[tuple[str, str | None, int]] = set()
             for item in record.bypasses:
