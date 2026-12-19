@@ -657,9 +657,15 @@ def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Generator[str
 @contextmanager
 def host_check_gate(own_lease: str | None) -> Generator[str | None]:
     """Hold the writable cx gate for one check. Yields None when held and no other writable cx ask is live, else the
-    skip reason (`host_check_busy`, `cx_ask_live`). New writable cx asks wait until the gate is released."""
-    folder = _lock_folder()
-    with open(folder / "gate.lock", "a+b") as gate:
+    skip reason (`host_check_busy`, `cx_ask_live`, or `lock_unavailable` when the lock folder or gate cannot be read).
+    New writable cx asks wait until the gate is released."""
+    try:
+        folder = _lock_folder()
+        gate = open(folder / "gate.lock", "a+b")
+    except (HostCheckRefusal, OSError):
+        yield "lock_unavailable"
+        return
+    with gate:
         until = time.monotonic() + 1.0  # a writable cx ask holds the gate only while it registers its lease
         while not _try_lock(gate):
             if time.monotonic() >= until:
@@ -668,7 +674,14 @@ def host_check_gate(own_lease: str | None) -> Generator[str | None]:
             time.sleep(0.05)
         try:
             live = False
-            for item in sorted(os.scandir(folder), key=lambda entry: entry.name):
+            try:
+                items = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                items = None
+            if items is None:  # fail closed: without the lease list no check may run
+                yield "lock_unavailable"
+                return
+            for item in items:
                 if not item.name.endswith(".lease") or item.name == own_lease:
                     continue
                 try:

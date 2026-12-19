@@ -498,6 +498,23 @@ def test_a_live_writable_cx_ask_skips_the_check_and_waits_for_it(monkeypatch: py
         with hc.writable_cx_lease(wait_until=time.monotonic() + 1):
             pass
     assert caught.value.reason == "lock_unavailable"
+    with hc.host_check_gate(None) as busy:  # the check side fails closed with a reason, not an OSError
+        assert busy == "lock_unavailable"
+    monkeypatch.setattr(hc, "lock_root", lambda: tmp_path / "unlisted")
+
+    listed: list[Path] = []
+
+    def unreadable(path):
+        listed.append(Path(path))
+        raise PermissionError(13, "denied", str(path))
+    monkeypatch.setattr(hc.os, "scandir", unreadable)
+    with hc.host_check_gate(None) as busy:
+        assert busy == "lock_unavailable"
+    assert listed == [tmp_path / "unlisted"]  # the gate opened and locked, then the listing failed
+    monkeypatch.undo()
+    with open(tmp_path / "unlisted" / "gate.lock", "a+b") as gate:  # released on that path too
+        assert hc._try_lock(gate)
+        hc._unlock(gate)
 
 
 # ---------------------------------------------------------------- the run (Windows)
@@ -515,6 +532,9 @@ def test_run_skips_without_a_delivered_turn_whose_tree_exited(owner) -> None:
 @needs_git
 def test_a_check_runs_at_low_integrity_and_records_red_then_green(owner, lane: Path, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(hc, "lock_root", lambda: tmp_path / "locks")
+    # `schtasks /query` can take most of a minute on a loaded host; the task list is compared, not its source.
+    queries: list[float] = []
+    monkeypatch.setattr(hc, "_scheduled_tasks", lambda deadline: queries.append(deadline) or {"\\Existing"})
     hc.approve()
     plan = owner.plan()
     (lane / "tests" / "test_a.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
@@ -528,6 +548,10 @@ def test_a_check_runs_at_low_integrity_and_records_red_then_green(owner, lane: P
     (lane / "tests" / "test_a.py").write_text("def test_a():\n    assert 2 == 2\n", encoding="utf-8")
     green = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
     assert green["status"] == "pass" and not green["inspect"], green
+    assert len(queries) == 4 and green["attempts"][0]["tasks_added"] == []  # before and after each attempt
+    monkeypatch.setattr(hc, "_scheduled_tasks", lambda deadline: None)  # the task list could not be read
+    unknown = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
+    assert unknown["status"] == "uncertain" and unknown["attempts"][0]["tasks_added"] == "unavailable", unknown
     (lane / "conftest.py").write_text("import os\n", encoding="utf-8")
     planted = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
     assert planted["status"] == "skipped" and planted["reason"] == "exec_config_changed" and planted["attempts"] == []
@@ -540,6 +564,7 @@ def test_an_ask_runs_its_host_check_after_the_turn(owner, lane: Path, monkeypatc
     from tests.communication.adapters.conftest import FAKE
 
     monkeypatch.setattr(hc, "lock_root", lambda: tmp_path / "locks")
+    monkeypatch.setattr(hc, "_scheduled_tasks", lambda deadline: set())  # see the red/green test
     hc.approve()
 
     def target(kind, workspace, **options):
