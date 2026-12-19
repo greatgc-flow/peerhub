@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 import psutil
 
 from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
-from peerhub.core.git_program import git_program
+from peerhub.core.git_program import run_trusted_git
 from peerhub.core.text import clean_text
 
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
@@ -46,8 +46,6 @@ _LIMIT_CAUSES = {
     "read-only workspace snapshot limit": "time_limit",
 }
 SHOWN_FILES = 50  # changed files listed in a result
-_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-_INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
 EVIDENCE_PATHS = 20
 EVIDENCE_PATH_CHARS = 160
 COMPARISON_UNKNOWN = "interrupted_or_unproven"
@@ -152,11 +150,10 @@ def _git_path(raw: bytes) -> Path:
 def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S,
          ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
     try:
-        git = git_program((workspace,))  # #1233: by absolute path, never a git inside the workspace
+        # #1233: by absolute path, never a git inside the workspace. #1236: with the config and attributes the
+        # workspace holds unable to start a program (filters, fsmonitor, external diff, textconv, hooks, transports).
         # -C names the folder (made absolute: the child runs in Git's own folder, outside the workspace).
-        done = subprocess.run([git, "-C", os.path.abspath(workspace), "-c", "core.fsmonitor=false", *args],
-                              cwd=os.path.dirname(git), capture_output=True, timeout=timeout_s, check=False,
-                              env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
+        done = run_trusted_git(("-C", os.path.abspath(workspace)), *args, exclude=(workspace,), timeout=timeout_s)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode in ok_codes else None
@@ -349,7 +346,9 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
     head = git("rev-parse", "--verify", "-q", "HEAD")
     entries: dict[str, Entry] = {}
     hashed = budget = 0
-    partial = False
+    # #1236: status no longer starts Git inside a submodule (its config is not pinned), so edits in a submodule's work
+    # tree do not show; a checkout with submodules never proves a complete comparison.
+    partial = os.path.lexists(root / ".gitmodules")
     for code, path in _status_paths(raw):
         if time.monotonic() >= deadline:
             return None  # an incomplete path inventory cannot support a before/after diff

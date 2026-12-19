@@ -115,6 +115,19 @@ either. Without a usable Git, a read-only ask is refused before launch and the o
 On Windows the `peerhub` command also sets `NoDefaultCurrentDirectoryInExePath=1` at start-up, so its process does not
 search the current folder for programs started by bare name; peers inherit that setting with the environment.
 
+Those reads, and the host check's Git reads, also run with the repository config neutralised, because a writable peer
+can edit `.git/config`, a linked worktree's `config.worktree`, the `.git` file that names its Git folder and the
+attributes files (#1236). No inherited `GIT_*` variable applies, and these settings are pinned in the command scope,
+which outranks every config file and include: no fsmonitor, no traditional or configured hook on an index or ref
+write, no index refresh write, no transport or lazy fetch (so no ssh command or remote helper), no signature program,
+no pager, and no Git started inside a submodule (`--ignore-submodules=dirty`). `diff` runs with `--no-ext-diff
+--no-textconv`. Attributes can name a filter driver from `.git/info/attributes`, which no setting turns off, so a
+`status` or `diff` first lists the configured filter drivers, pins each one off by name and lists them again; a failed
+listing or a changed set fails the read closed. Residuals: a driver added and removed by a process that runs
+concurrently with that read can still run once (the read is then discarded); a workspace with `.gitmodules` never
+reports a complete change comparison, because edits inside a submodule's work tree are not inspected. The user's own
+system and global config still apply (so `safe.directory` keeps working); the host check skips system config.
+
 ### Read-only reviews of a checkout
 
 Point `-w` of a read-only ask at a Git-free export, not at a linked worktree or a live checkout. Examples: create a fresh scratch folder, then `git archive --format=tar -o <scratch>.tar <commit> -- path/a path/b` and `tar -xf <scratch>.tar -C <scratch>` (this exports committed content only and omits `export-ignore` paths; write to a file rather than piping, because Windows PowerShell before 7.4 corrupts a binary pipe), or a plain copy of only the files under review. Use one scratch folder per ask, outside every PeerHub checkout and outside the active store. Put the diff or commit SHA in the brief when the reviewer needs it.

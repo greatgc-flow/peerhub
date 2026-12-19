@@ -14,7 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 from uuid import uuid4
 
-from peerhub.core.git_program import git_program
+from peerhub.core.git_program import git_program, run_trusted_git
 from peerhub.extensions.win_job import Job, open_ask_job
 
 
@@ -76,7 +76,6 @@ def _checkout_roots(workspace: Path, added: tuple[Path, ...] = ()) -> set[Path]:
     workspace = workspace.resolve(strict=True)
     roots = {workspace}
     checked: set[Path] = set()
-    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     git: str | None = None
     for start in (workspace, Path(__file__).resolve().parent):
         for directory in (start, *start.parents):
@@ -88,10 +87,11 @@ def _checkout_roots(workspace: Path, added: tuple[Path, ...] = ()) -> set[Path]:
                 continue
             checked.add(directory)
             git = git or git_program((workspace, *added))  # #1233: never a git the workspace or an added root holds
-            result = subprocess.run(
-                [git, "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
-                cwd=os.path.dirname(git), env=git_env, capture_output=True, check=True, timeout=5,
-            )
+            # #1236: with the repository config unable to start a program
+            result = run_trusted_git(("-C", str(directory)), "worktree", "list", "--porcelain", "-z", timeout=5,
+                                     program=git)
+            if result.returncode != 0:
+                raise subprocess.CalledProcessError(result.returncode, "git worktree list", result.stdout, result.stderr)
             worktrees = [Path(entry.removeprefix("worktree ")) for entry in
                          result.stdout.decode("utf-8").split("\0") if entry.startswith("worktree ")]
             if not worktrees or any(not tree.is_absolute() for tree in worktrees):

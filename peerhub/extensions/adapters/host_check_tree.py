@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
-from peerhub.core.git_program import GitUnavailable
+from peerhub.core.git_program import GitUnavailable, trusted_git_argv, trusted_git_env
 from peerhub.core.git_program import git_program as core_git_program
 from peerhub.extensions.adapters.process import BoundedProcess
 
@@ -39,9 +39,8 @@ IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyd", ".pyw", ".so", ".pth", ".dll", ".e
 # (PYTHONPYCACHEPREFIX makes `__pycache__` folders unused; a node path may not name a folder that starts with `.`).
 SKIPPED_UNTRACKED_DIRS = frozenset({"__pycache__", ".venv", "venv", "node_modules", ".tox", ".nox", ".mypy_cache",
                                     ".pytest_cache", ".ruff_cache", ".git"})
-_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_LAZY_FETCH": "1"}
-_GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=", "-c", "protocol.allow=never")
+# #1236: on top of the shared hardened read, no replace objects and no system config.
+_GIT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 class TreeUnverified(RuntimeError):
@@ -75,12 +74,10 @@ class TreeReport:
                                                          ("links", self.links)) if values}
 
 
-def git_env() -> dict[str, str]:
-    inherited = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-                 "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_ATTR_SOURCE"}
-    return {**{k: v for k, v in os.environ.items() if k.upper() not in inherited and not k.upper().startswith("GIT_CONFIG_")},
-            **_GIT_ENV, "NoDefaultCurrentDirectoryInExePath": "1"}
+def git_env(program: str) -> dict[str, str]:
+    """The shared hardened Git environment (#1236: no inherited `GIT_*`, every program-starting setting pinned) for
+    `program`, without replace objects or system config."""
+    return {**trusted_git_env(program), **_GIT_ENV, "NoDefaultCurrentDirectoryInExePath": "1"}
 
 
 def git_program(exclude: Sequence[Path] = ()) -> str:
@@ -98,8 +95,8 @@ def git(git_dir: Path, *args: str, deadline: float, max_bytes: int = 1_048_576, 
     if remaining <= 0:
         raise TreeUnverified("the ask deadline elapsed during the tree gate")
     program = git_program(exclude)
-    proc = BoundedProcess([program, f"--git-dir={git_dir}", *_GIT_SAFE, *args], stdin=None, cwd=str(Path(program).parent),
-                          env=git_env(), timeout_s=remaining, max_bytes=max_bytes)
+    proc = BoundedProcess(trusted_git_argv(program, (f"--git-dir={git_dir}",), args), stdin=None,
+                          cwd=str(Path(program).parent), env=git_env(program), timeout_s=remaining, max_bytes=max_bytes)
     if sys.platform == "win32":
         proc.start(suspended=True, contain_tree=True)
         try:
