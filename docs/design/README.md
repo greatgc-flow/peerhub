@@ -13,6 +13,7 @@
 - **Active** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync); slices A-C ship in 0.29.0.
 - **Active** — [Failures and monitor priority (0.29.2, second part)](failures-and-priority-0.29.2.md) classifies every non-usable ask by root cause (quota at runtime, denied tool, never delivered, prespawn, lost caller or process, provider error) and plans the fixes and the bar-first column priority; ships with 0.29.2.
 - **Draft** — [Monitor view structure (0.30.0)](monitor-view-structure-0.30.md) proposes a view model, column specs on one layout engine, one formatter and theme registry, and fact and property tests instead of hand-pinned strings, so frequent monitor changes touch one declaration.
+- **Draft** — [Host-brokered checks for writable cx asks (#1213)](host-check-1213.md) proposes an owner allowlist of host-run verification commands for tests the Codex Windows sandbox cannot run, with its threat model and the owner decisions it needs.
 - **Active** — [Retained session contract](../implementation/RETAINED_SESSIONS.md) covers the registry, retention, replay, and the `--session` and `--fresh` selectors.
 
 ## Historical records
