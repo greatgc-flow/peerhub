@@ -25,7 +25,7 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git
 PROGRAM = "C:\\tools\\python.exe"
 
 
-def _doc(argv: str = f"['{PROGRAM}', '-m', 'pytest', '--confcutdir={{workspace}}', '{{node...}}']",
+def _doc(argv: str = f"['{PROGRAM}', '-m', 'pytest', '--confcutdir={{workspace}}', '--rootdir={{workspace}}', '{{node...}}']",
          extra: str = "", slots: str = "{ node = 'workspace_test_path' }", root: str = "C:\\repo") -> bytes:
     return textwrap.dedent(f"""\
         version = 1
@@ -108,7 +108,8 @@ def test_slot_values_expand_to_separate_arguments(project: Path) -> None:
     (repo,) = hc.parse_allowlist(_doc())
     argv = hc.expand_argv(repo.checks["pytest-node"], project,
                           hc.parse_slot_args(["node=tests/test_a.py::test_a", "node=tests/sub"]))
-    assert argv == (PROGRAM, "-m", "pytest", f"--confcutdir={project}", "tests/test_a.py::test_a", "tests/sub")
+    assert argv == (PROGRAM, "-m", "pytest", f"--confcutdir={project}", f"--rootdir={project}", "tests/test_a.py::test_a",
+                    "tests/sub")
 
 
 @pytest.mark.parametrize("value", [
@@ -221,6 +222,8 @@ def test_tree_gate_allows_changes_inside_expected_paths(repo: Path) -> None:
     (lambda r: (r / "python.exe").write_bytes(b"MZ"), "exec_config_changed"),
     (lambda r: (r / "src" / "helper.py").write_text("", encoding="utf-8"), "untracked_outside_expected"),
     (lambda r: (r / "json.pyd").write_bytes(b"MZ"), "untracked_outside_expected"),
+    (lambda r: (r / "git.exe").write_bytes(b"MZ"), "untracked_outside_expected"),
+    (lambda r: (r / "node.cmd").write_text("@echo off", encoding="utf-8"), "untracked_outside_expected"),
 ])
 def test_tree_gate_refuses_changes_that_can_redirect_the_check(repo: Path, edit, reason: str) -> None:
     edit(repo)
@@ -241,6 +244,11 @@ def test_an_ignored_config_file_left_by_an_earlier_ask_still_counts(repo: Path) 
 def test_a_crlf_checkout_of_an_unchanged_file_is_unchanged(repo: Path) -> None:
     (repo / "src" / "core.py").write_bytes(b"X = 1\r\n")
     assert _scan(repo).reason is None
+    (repo / "src" / "data.bin").write_bytes(b"\0a\n")
+    _git(repo, "add", "src/data.bin")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "binary")
+    (repo / "src" / "data.bin").write_bytes(b"\0a\r\n")  # binary content is never line-end normalized
+    assert _scan(repo).reason == "tree_changed_outside_expected"
 
 
 @needs_git
@@ -275,15 +283,24 @@ def test_a_forged_base_object_is_detected(repo: Path, monkeypatch: pytest.Monkey
 
 
 @pytest.fixture
-def owner(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch):
-    """A config home with an allowlist for `repo`, whose program is a copy of this interpreter outside the repo."""
+def lane(repo: Path, tmp_path: Path) -> Path:
+    """A linked worktree of `repo`: its Git folder lies outside the workspace (a main checkout's does not)."""
+    worktree = tmp_path / "lane"
+    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+    return worktree
+
+
+@pytest.fixture
+def owner(tmp_path: Path, repo: Path, lane: Path, monkeypatch: pytest.MonkeyPatch):
+    """A config home with an allowlist for `repo`; plans default to the linked worktree `lane`."""
     if sys.platform != "win32":
         pytest.skip("host checks run only on Windows")
     monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [])
     home = Path(os.environ["PEERHUB_CONFIG_HOME"])
     home.mkdir(parents=True, exist_ok=True)
     program = Path(sys.executable)
-    text = _doc(argv=f"['{program}', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--confcutdir={{workspace}}', '{{node...}}']",
+    text = _doc(argv=f"['{program}', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--confcutdir={{workspace}}', "
+                     f"'--rootdir={{workspace}}', '{{node...}}']",
                 root=str(repo), extra="timeout_seconds = 300").decode("utf-8")
     (home / hc.ALLOWLIST_NAME).write_text(text, encoding="utf-8")
 
@@ -291,7 +308,7 @@ def owner(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch):
         allowlist = home / hc.ALLOWLIST_NAME
 
         @staticmethod
-        def plan(workspace: Path = repo, check: str = "pytest-node", args=("node=tests/test_a.py",), **options):
+        def plan(workspace: Path = lane, check: str = "pytest-node", args=("node=tests/test_a.py",), **options):
             settings = dict(writable=True, kind="cx", expect_paths=["tests/**"])
             settings.update(options)
             return hc.plan(check, list(args), workspace=workspace, **settings)
@@ -307,6 +324,9 @@ def test_plan_refuses_until_approved_and_after_each_edit(owner, repo: Path) -> N
     hc.approve()
     plan = owner.plan()
     assert plan.base == tree.head_commit(repo / ".git", deadline=time.monotonic() + 60)
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        owner.plan(workspace=repo)
+    assert caught.value.reason == "git_dir_writable"  # a main checkout's .git lies inside the writable workspace
     assert plan.argv[-1] == "tests/test_a.py"
     owner.allowlist.write_text(owner.allowlist.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(hc.HostCheckRefusal) as caught:
@@ -371,8 +391,51 @@ def test_a_changed_site_packages_hook_needs_a_new_approval(owner, repo: Path, tm
 
 
 @needs_git
-def test_an_interpreter_inside_a_writable_root_is_refused(owner, repo: Path) -> None:
-    program = repo / "venv" / "python.exe"
+def test_add_dirs_and_site_paths_into_writable_roots_are_refused(owner, tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    hc.approve()
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        owner.plan(add_dirs=[tmp_path])
+    assert caught.value.reason == "add_dir_contains_workspace"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "extra.pth").write_text(f"# comment\nimport os\n{shared}\n", encoding="utf-8")
+    (site / "__editable___demo_finder.py").write_text(f"MAPPING = {{'demo': {str(shared / 'demo')!r}}}\n",
+                                                       encoding="utf-8")
+    original = hc.program_inputs
+    monkeypatch.setattr(hc, "program_inputs", lambda program: [*original(program), site])
+    targets = hc.site_path_targets(Path(sys.executable))
+    assert shared in targets and shared / "demo" in targets
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        owner.plan(add_dirs=[shared])
+    assert caught.value.reason == "program_in_writable_root"
+
+
+def test_pytest_entries_must_pin_confcutdir_and_rootdir() -> None:
+    text = _refusal(_doc(argv=f"['{PROGRAM}', '-m', 'pytest', '--confcutdir={{workspace}}', '{{node...}}']"))
+    assert "--rootdir={workspace}" in text
+
+
+def test_git_is_never_taken_from_a_writable_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    planted = tmp_path / "ws"
+    planted.mkdir()
+    name = "git.exe" if sys.platform == "win32" else "git"
+    (planted / name).write_bytes(b"MZ")
+    real = tmp_path / "bin"
+    real.mkdir()
+    (real / name).write_bytes(b"MZ")
+    monkeypatch.setenv("PATH", os.pathsep.join(["relative", str(planted), str(real)]))
+    monkeypatch.chdir(planted)
+    assert tree.git_program([planted]) == str(real / name)
+    with pytest.raises(tree.TreeUnverified):
+        tree.git_program([planted, real])
+
+
+@needs_git
+def test_an_interpreter_inside_a_writable_root_is_refused(owner, lane: Path) -> None:
+    program = lane / "venv" / "python.exe"
     program.parent.mkdir()
     shutil.copyfile(sys.executable, program)
     owner.allowlist.write_text(owner.allowlist.read_text(encoding="utf-8").replace(sys.executable, str(program)),
@@ -384,11 +447,9 @@ def test_an_interpreter_inside_a_writable_root_is_refused(owner, repo: Path) -> 
 
 
 @needs_git
-def test_only_the_root_or_a_worktree_registered_there_matches(owner, repo: Path, tmp_path: Path) -> None:
+def test_only_a_worktree_registered_in_the_root_matches(owner, repo: Path, tmp_path: Path) -> None:
     hc.approve()
-    worktree = tmp_path / "lane"
-    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
-    assert owner.plan(workspace=worktree).git_dir.parent == repo / ".git" / "worktrees"
+    assert owner.plan().git_dir.parent == repo / ".git" / "worktrees"
     forged = tmp_path / "forged"
     (forged / "tests").mkdir(parents=True)
     (forged / "tests" / "test_a.py").write_text("", encoding="utf-8")
@@ -418,6 +479,12 @@ def test_a_live_writable_cx_ask_skips_the_check_and_waits_for_it(monkeypatch: py
                 with hc.writable_cx_lease(wait_until=time.monotonic() + 0.3, poll=0.05):
                     pass
             assert caught.value.reason == "host_check_running"
+    monkeypatch.setattr(hc, "LEASE_WAIT_SECONDS", 0.2)  # the wait is capped below the ask's own total limit
+    started = time.monotonic()
+    with hc.host_check_gate(None) as busy, pytest.raises(hc.HostCheckRefusal):
+        with hc.writable_cx_lease(wait_until=time.monotonic() + 60, poll=0.05):
+            pass
+    assert time.monotonic() - started < 5
     (tmp_path / "locks" / "ask-stale.lease").write_bytes(b"")  # its process ended: nothing holds it
     with hc.host_check_gate(None) as busy:
         assert busy is None
@@ -437,11 +504,11 @@ def test_run_skips_without_a_delivered_turn_whose_tree_exited(owner) -> None:
 
 
 @needs_git
-def test_a_check_runs_at_low_integrity_and_records_red_then_green(owner, repo: Path, monkeypatch, tmp_path: Path) -> None:
+def test_a_check_runs_at_low_integrity_and_records_red_then_green(owner, lane: Path, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(hc, "lock_root", lambda: tmp_path / "locks")
     hc.approve()
     plan = owner.plan()
-    (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
+    (lane / "tests" / "test_a.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
     red = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
     attempt = red["attempts"][0]
     assert red["status"] == "fail" and red["integrity"] == "low" and red["inspect"] is True, red
@@ -449,16 +516,16 @@ def test_a_check_runs_at_low_integrity_and_records_red_then_green(owner, repo: P
     assert attempt["scratch_removed"] and attempt["workspace_changed_by_check"] is False
     assert red["network"] == "not_restricted" and red["base"] == plan.base and "{workspace}" in " ".join(red["argv"])
     assert list((Path(os.environ["PEERHUB_CONFIG_HOME"]).parent / "host-check-runs").iterdir()) == []
-    (repo / "tests" / "test_a.py").write_text("def test_a():\n    assert 2 == 2\n", encoding="utf-8")
+    (lane / "tests" / "test_a.py").write_text("def test_a():\n    assert 2 == 2\n", encoding="utf-8")
     green = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
     assert green["status"] == "pass" and not green["inspect"], green
-    (repo / "conftest.py").write_text("import os\n", encoding="utf-8")
+    (lane / "conftest.py").write_text("import os\n", encoding="utf-8")
     planted = hc.run(plan, peer_delivered=True, peer_tree_exited=True, own_lease=None, deadline=time.monotonic() + 300)
     assert planted["status"] == "skipped" and planted["reason"] == "exec_config_changed" and planted["attempts"] == []
 
 
 @needs_git
-def test_an_ask_runs_its_host_check_after_the_turn(owner, repo: Path, monkeypatch, tmp_path: Path) -> None:
+def test_an_ask_runs_its_host_check_after_the_turn(owner, lane: Path, monkeypatch, tmp_path: Path) -> None:
     from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.adapters import CliRuntimeTarget
     from tests.communication.adapters.conftest import FAKE
@@ -473,19 +540,25 @@ def test_an_ask_runs_its_host_check_after_the_turn(owner, repo: Path, monkeypatc
 
     monkeypatch.setattr(ask_mod, "build_ask_target", target)
     db = tmp_path / "store" / "core.db"
-    result = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, expect_paths=["tests/**"], request_id="h1",
+    result = ask_mod.ask(db, "cx", "edit", workspace=lane, writable=True, expect_paths=["tests/**"], request_id="h1",
                          host_check="pytest-node", host_check_args=["node=tests/test_a.py"])
     assert result["status"] == "delivered"
     check = result["host_check"]
     # The fake peer overwrote the test file inside the expected paths; the check ran and reports the result.
     assert check["status"] == "fail" and check["integrity"] == "low" and check["attempts"][0]["tree_exited"], check
-    replay = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, expect_paths=["tests/**"], request_id="h1",
+    replay = ask_mod.ask(db, "cx", "edit", workspace=lane, writable=True, expect_paths=["tests/**"], request_id="h1",
                          host_check="pytest-node", host_check_args=["node=tests/test_a.py"])
     assert replay["host_check"] == {"id": "pytest-node", "status": "skipped", "reason": "replay"}
     with pytest.raises(hc.HostCheckRefusal) as caught:
-        ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, expect_paths=["tests/**"], request_id="h2",
+        ask_mod.ask(db, "cx", "edit", workspace=lane, writable=True, expect_paths=["tests/**"], request_id="h2",
                     stream_id="other", host_check="absent")
     assert caught.value.reason == "unknown_check"
+    blocker = tmp_path / "blocked"
+    blocker.write_text("", encoding="utf-8")  # a file where the lock folder should be
+    monkeypatch.setattr(hc, "lock_root", lambda: blocker / "locks")
+    refused = ask_mod.ask(db, "cx", "edit", workspace=lane, writable=True, expect_paths=["tests/**"], request_id="h3",
+                          stream_id="third")
+    assert refused["status"] == "failed_not_started" and refused["error"]["reason"] == "lock_unavailable", refused
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the refusal for other platforms")

@@ -29,8 +29,9 @@ EXEC_CONFIG_NAMES = frozenset({
     "usercustomize.py", "pytest.py", "py.py", "pytest", "_pytest", "py", "pluggy", "pluggy.py",
 })
 EXEC_CONFIG_SUFFIXES = (".pth",)
-# An untracked file with one of these suffixes outside the expected paths can be imported by the check.
-IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyd", ".pyw", ".so", ".pth", ".dll")
+# An untracked file with one of these suffixes outside the expected paths can be imported or started by the check.
+IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyd", ".pyw", ".so", ".pth", ".dll", ".exe", ".com", ".bat", ".cmd", ".ps1",
+                       ".vbs", ".wsf", ".cpl", ".scr", ".msc")
 # Untracked folders not walked when no tracked path lies inside them: they are not on the check's import path
 # (PYTHONPYCACHEPREFIX makes `__pycache__` folders unused; a node path may not name a folder that starts with `.`).
 SKIPPED_UNTRACKED_DIRS = frozenset({"__pycache__", ".venv", "venv", "node_modules", ".tox", ".nox", ".mypy_cache",
@@ -76,15 +77,33 @@ def git_env() -> dict[str, str]:
                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
                  "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_ATTR_SOURCE"}
     return {**{k: v for k, v in os.environ.items() if k.upper() not in inherited and not k.upper().startswith("GIT_CONFIG_")},
-            **_GIT_ENV}
+            **_GIT_ENV, "NoDefaultCurrentDirectoryInExePath": "1"}
 
 
-def git(git_dir: Path, *args: str, deadline: float, max_bytes: int = 1_048_576) -> bytes:
+def git_program(exclude: Sequence[Path] = ()) -> str:
+    """git.exe by absolute path from the absolute `PATH` entries outside `exclude` (never the current folder), so no
+    git.exe a peer left in a workspace or `--add-dir` root runs."""
+    roots = [os.path.normcase(str(root)) for root in exclude]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        folder = os.path.normcase(os.path.abspath(entry))
+        if any(folder == root or folder.startswith(root.rstrip("\\/") + os.sep) for root in roots):
+            continue
+        candidate = os.path.join(entry, "git.exe" if sys.platform == "win32" else "git")
+        if os.path.isfile(candidate):
+            return candidate
+    raise TreeUnverified("git was not found on PATH outside the writable roots")
+
+
+def git(git_dir: Path, *args: str, deadline: float, max_bytes: int = 1_048_576, exclude: Sequence[Path] = ()) -> bytes:
     """Run one Git read in the contained job; raise TreeUnverified unless it exits 0 with its whole output."""
     remaining = min(GIT_SECONDS, deadline - time.monotonic())
     if remaining <= 0:
         raise TreeUnverified("the ask deadline elapsed during the tree gate")
-    proc = BoundedProcess(["git", f"--git-dir={git_dir}", *_GIT_SAFE, *args], stdin=None, cwd=str(git_dir),
+    program = git_program(exclude)
+    proc = BoundedProcess([program, f"--git-dir={git_dir}", *_GIT_SAFE, *args], stdin=None, cwd=str(Path(program).parent),
                           env=git_env(), timeout_s=remaining, max_bytes=max_bytes)
     if sys.platform == "win32":
         proc.start(suspended=True, contain_tree=True)
@@ -107,18 +126,19 @@ def _object_id(kind: bytes, body: bytes, length: int) -> str:
     return algorithm(kind + b" " + str(len(body)).encode("ascii") + b"\0" + body).hexdigest()
 
 
-def head_commit(git_dir: Path, *, deadline: float) -> str:
+def head_commit(git_dir: Path, *, deadline: float, exclude: Sequence[Path] = ()) -> str:
     """The commit `HEAD` names in `git_dir` now (replace objects ignored)."""
-    value = git(git_dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}", deadline=deadline).strip()
+    value = git(git_dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}", deadline=deadline,
+                exclude=exclude).strip()
     text = value.decode("ascii", "replace")
     if len(text) not in (40, 64) or any(c not in "0123456789abcdef" for c in text):
         raise TreeUnverified("HEAD is not a commit ID")
     return text
 
 
-def base_tree(git_dir: Path, commit: str, *, deadline: float) -> dict[str, tuple[str, str]]:
+def base_tree(git_dir: Path, commit: str, *, deadline: float, exclude: Sequence[Path] = ()) -> dict[str, tuple[str, str]]:
     """{path: (mode, object id)} of every non-tree entry of `commit`, with the commit and every tree re-hashed."""
-    raw = git(git_dir, "cat-file", "commit", commit, deadline=deadline)
+    raw = git(git_dir, "cat-file", "commit", commit, deadline=deadline, exclude=exclude)
     if _object_id(b"commit", raw, len(commit)) != commit:
         raise TreeUnverified("the base commit object does not match its ID")
     first = raw.split(b"\n", 1)[0]
@@ -126,7 +146,7 @@ def base_tree(git_dir: Path, commit: str, *, deadline: float) -> dict[str, tuple
         raise TreeUnverified("the base commit names no tree")
     root = first[5:].decode("ascii", "replace")
     listing = git(git_dir, "ls-tree", "-r", "-t", "-z", "--full-tree", root, deadline=deadline,
-                  max_bytes=MAX_LISTING_BYTES)
+                  max_bytes=MAX_LISTING_BYTES, exclude=exclude)
     entries: list[tuple[bytes, bytes, str]] = []  # (path, mode, oid)
     for record in listing.split(b"\0"):
         if not record:
@@ -178,8 +198,9 @@ def _blob_matches(path: Path, oid: str, budget: list[int]) -> bool:
         raise TreeUnverified("the workspace is too large to hash")
     if _object_id(b"blob", data, len(oid)) == oid:
         return True
-    # A checkout with CRLF conversion stores LF; the same conversion is a pure function here.
-    return b"\r\n" in data and _object_id(b"blob", data.replace(b"\r\n", b"\n"), len(oid)) == oid
+    # A checkout with CRLF conversion stores LF; the same conversion is a pure function here, for text only.
+    return (b"\r\n" in data and b"\0" not in data
+            and _object_id(b"blob", data.replace(b"\r\n", b"\n"), len(oid)) == oid)
 
 
 def scan(workspace: Path, tracked: dict[str, tuple[str, str]], base: str, expect_paths: Sequence[str], *,

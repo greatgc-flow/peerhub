@@ -188,7 +188,7 @@ Some test suites cannot pass inside the Codex Windows sandbox: a test that check
 fails because the sandbox adds its own entries to every folder it can write (#1213). A host check lets PeerHub run
 one owner-approved command on the host after the cx turn and record the result on the ask. It is off until the owner
 writes and approves an entry, Windows only, and for single writable cx asks (chains and batches refuse it). The
-design (PR #1227, `docs/design/host-check-1213.md`) lists the threats and the owner decisions.
+design record (PR #1227) lists the threats and the owner decisions.
 
 ```text
 peerhub ask cx --writable --expect-paths "src/pub/**" --expect-paths "tests/test_pub.py" \
@@ -201,11 +201,11 @@ The owner writes the allowlist only in the user config folder, `~/.peerhub/confi
 ```toml
 version = 1
 [[repo]]
-root = 'D:\Cognia\workspace'                  # the main checkout; its registered worktrees match too
+root = 'D:\Cognia\workspace'                  # the main checkout; checks run in its registered linked worktrees
 [[repo.check]]
 id = 'pytest-node'
 argv = ['D:\Cognia\_sys\venv\Scripts\python.exe', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-        '--confcutdir={workspace}', '{node...}']
+        '--confcutdir={workspace}', '--rootdir={workspace}', '{node...}']
 slots = { node = 'workspace_test_path' }      # {node...}: one or more caller values; {node}: exactly one
 env = ['COGNIA_TEST_PROFILE']                 # extra names copied from the caller's environment
 timeout_seconds = 600
@@ -226,19 +226,27 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
 - The program is an absolute `.exe` path outside every writable root of the ask; `.cmd`, `.bat`, `.ps1` and similar
   programs are refused. The allowlist and approval files are refused when they or a folder above them is a link, lies
   under a writable root, or can be written by anyone but the user, SYSTEM and Administrators.
-- The workspace must be the entry's `root` or a worktree registered in that root's Git folder; the workspace's own
-  `.git` file is never trusted.
+- The workspace must be a linked worktree registered in the entry's `root` Git folder, and that Git folder must lie
+  outside every writable root (`git_dir_writable`): a main checkout's `.git` is writable by the peer, so it could
+  move the `HEAD` that becomes the trusted base. The workspace's own `.git` file is never trusted. Git runs by its
+  absolute path from `PATH` entries outside every writable root, from its own folder.
+- A pytest entry must pass `--confcutdir={workspace}` and `--rootdir={workspace}`, so pytest reads no configuration
+  above the workspace. An `--add-dir` that contains the workspace is refused (`add_dir_contains_workspace`), and so is
+  a site-packages `*.pth` line or `__editable__` finder of the program that points under an `--add-dir` root.
 - Before the peer starts, PeerHub records the commit `HEAD` names. After the turn, and only when the peer's process
   tree exited, it re-hashes that commit's trees itself and compares the whole workspace with them: the check is
-  skipped when a tracked file outside `--expect-paths` differs, an untracked importable file lies outside them, an
+  skipped when a tracked file outside `--expect-paths` differs, an untracked importable or runnable file (`.py`,
+  `.pyd`, `.dll`, `.exe`, `.cmd`, `.bat`, `.ps1` and similar) lies outside them, an
   execution-config file (`conftest.py`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `*.pth`,
   `sitecustomize.py`, a `pytest` namesake, a `python*.exe`) is untracked, ignored or changed anywhere, or an
   untracked link or junction exists.
 - A host-wide lock skips the check (`cx_ask_live`) while another writable cx ask of this user is live, and new
-  writable cx asks wait until the check ends. Codex runs started outside PeerHub are not seen.
+  writable cx asks wait until the check ends (at most 15 minutes, then they end `failed_not_started` with
+  `host_check_running`). Codex runs started outside PeerHub are not seen.
 - The check runs from a duplicate of the user's token lowered to Low integrity, suspended, in a kill-on-close job,
   with only its standard handles. Its environment is built from a fixed list plus the entry's `env` names; `PATH`
-  drops entries under writable roots; `TEMP` and `TMP` (and with `appdata_in_scratch`, `LOCALAPPDATA` and
+  drops entries under writable roots and `NoDefaultCurrentDirectoryInExePath` keeps the workspace out of program
+  lookup; `TEMP` and `TMP` (and with `appdata_in_scratch`, `LOCALAPPDATA` and
   `APPDATA`) point into a per-check folder outside every writable root with a private ACL and a Low label, removed
   afterwards. `PYTHONSAFEPATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX` and `-p no:cacheprovider` are set.
   At Low integrity the check cannot write the workspace, the venv, the profile, the store or the allowlist, and is

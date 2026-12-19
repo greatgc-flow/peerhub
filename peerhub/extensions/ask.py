@@ -658,6 +658,15 @@ def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[s
     return failure
 
 
+def _host_check_lock_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[str, Any]:
+    """#1213 T6: a writable cx ask that could not register with the host-wide lock, or waited too long for a running
+    host check, is not started (no prompt was sent)."""
+    failure = asdict(CycleResult("failed_not_started", certainty="NOT_STARTED"))
+    failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, env_scrubbed=[],
+                   error=dict(code="host_check", reason=getattr(exc, "reason", "lock_unavailable"), message=str(exc)))
+    return failure
+
+
 def _record_workspace_head(db: Path, sid: str, peer_id: str, delivery_id: object, workspace: str | Path) -> None:
     """#522: the workspace HEAD after the turn, as evidence of its delivery; diag health compares it with the HEAD now.
     Taken after the turn, so a lane that commits is not drifted by its own commit. Advisory: a failure is ignored."""
@@ -1639,7 +1648,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if writable and kind == "cx" and isinstance(target, adapters.CliRuntimeTarget):
             from peerhub.extensions.adapters import host_check as host_checks
             # T6 (#1213): every writable cx ask is visible to a host check, and waits while one runs.
-            cx_lease = leases.enter_context(host_checks.writable_cx_lease(wait_until=started_at + policy.total_seconds))
+            try:
+                cx_lease = leases.enter_context(host_checks.writable_cx_lease(wait_until=started_at + policy.total_seconds))
+            except host_checks.HostCheckRefusal as exc:
+                return {**_host_check_lock_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
+                        "timeout_event": None, "web": web}
         if account_binding is not None:
             from peerhub.extensions import accounts
             try:

@@ -230,7 +230,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
                 "after the cx turn it was skipped, refused, failed or uncertain (ask JSON host_check). Refusals: "
                 "unsupported_platform, not_cx, not_writable, expect_paths_required, single_ask_only, allowlist_missing, "
                 "allowlist_invalid, allowlist_unsafe, not_approved, allowlist_changed, unknown_check, repo_mismatch, "
-                "program_unsafe, program_in_writable_root, slot_invalid, base_unverified, host_check_running. "
+                "program_unsafe, program_in_writable_root, git_dir_writable, add_dir_contains_workspace, slot_invalid, "
+                "base_unverified, host_check_running, lock_unavailable. "
                 "Skips: peer_not_delivered, peer_tree_not_exited, host_check_busy, cx_ask_live, tree_unverified, "
                 "tree_link, exec_config_changed, tree_changed_outside_expected, untracked_outside_expected, "
                 "scratch_unsafe, spawn_failed, deadline, replay.",

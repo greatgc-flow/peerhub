@@ -1,4 +1,4 @@
-"""Host-brokered checks for writable cx asks (#1213, design docs/design/host-check-1213.md, option A).
+"""Host-brokered checks for writable cx asks (#1213; design record PR #1227, option A).
 
 After a writable cx turn whose process tree exited, PeerHub may run one owner-approved argv on the host, at Low
 integrity, in a kill-on-close job, and record the result on the ask. The peer never names the command: the caller's
@@ -40,6 +40,7 @@ CAPTURE_BYTES = 64 * 1024
 TAIL_BYTES = 4096
 FEEDBACK_BYTES = 4096
 DEFAULT_TIMEOUT_SECONDS = 600
+LEASE_WAIT_SECONDS = 900  # how long a new writable cx ask waits for a running host check
 MAX_TIMEOUT_SECONDS = 3600
 MAX_SLOT_VALUES = 32
 _ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -245,6 +246,9 @@ def _parse_check(raw: object, where: str) -> CheckEntry:
             raise _invalid(f"{where}: braces outside a placeholder in {token!r}")
     if sorted(used) != sorted(slots) or len(set(used)) != len(used):
         raise _invalid(f"{where}: every slot must appear exactly once in argv")
+    if any(token.lower() in ("pytest", "py.test") or "pytest" in Path(token).name.lower() for token in argv) and not {
+            "--confcutdir={workspace}", "--rootdir={workspace}"} <= set(argv[1:]):
+        raise _invalid(f"{where}: a pytest entry must pass --confcutdir={{workspace}} and --rootdir={{workspace}}")
     env = table.get("env", [])
     if not isinstance(env, list) or not all(isinstance(name, str) for name in env):
         raise _invalid(f"{where}: env must be a list of names")
@@ -364,6 +368,32 @@ def program_fingerprint(program: Path) -> str:
                 if lowered.endswith(".pth") or lowered in ("sitecustomize.py", "usercustomize.py"):
                     rows.append([child.path, _sha256_file(Path(child.path))])
     return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
+
+
+_QUOTED_PATH = re.compile(r"""['"]([A-Za-z]:[\\/][^'"]*)['"]""")
+
+
+def site_path_targets(program: Path) -> list[Path]:
+    """Folders the program's site-packages put on `sys.path`: `*.pth` path lines and the absolute paths that
+    `__editable__` finders map packages to."""
+    targets: list[Path] = []
+    for folder in program_inputs(program)[1:]:
+        if not folder.is_dir():
+            continue
+        for child in os.scandir(folder):
+            lowered = child.name.lower()
+            try:
+                if lowered.endswith(".pth"):
+                    for line in Path(child.path).read_text(encoding="utf-8", errors="replace").splitlines():
+                        line = line.strip()
+                        if line and not line.startswith(("#", "import ", "import\t")):
+                            targets.append(Path(line) if Path(line).is_absolute() else folder / line)
+                elif lowered.startswith("__editable__") and lowered.endswith(".py"):
+                    text = Path(child.path).read_text(encoding="utf-8", errors="replace")
+                    targets += [Path(found) for found in _QUOTED_PATH.findall(text)]
+            except OSError:
+                continue
+    return targets
 
 
 def approval_record(allowlist: Allowlist) -> dict[str, Any]:
@@ -499,7 +529,11 @@ def plan(check_id: str, slot_args: Sequence[str], *, workspace: str | Path, writ
     if not expect_paths:
         raise HostCheckRefusal("expect_paths_required", "--host-check needs --expect-paths")
     ws = Path(workspace).resolve(strict=True)
-    roots = tuple(dict.fromkeys([ws, *(Path(d).resolve() for d in add_dirs), *_scratch_parents()]))
+    added = [Path(d).resolve() for d in add_dirs]
+    if any(_inside(ws, [root]) for root in added):
+        raise HostCheckRefusal("add_dir_contains_workspace", "an --add-dir root contains the workspace, so pytest "
+                                                             "could read configuration above it that the peer wrote")
+    roots = tuple(dict.fromkeys([ws, *added, *_scratch_parents()]))
     allowlist = read_allowlist(roots)
     found = allowlist.entry(check_id)
     if found is None:
@@ -508,13 +542,21 @@ def plan(check_id: str, slot_args: Sequence[str], *, workspace: str | Path, writ
     git_dir = worktree_git_dir(Path(repo.root), ws)
     if git_dir is None:
         raise HostCheckRefusal("repo_mismatch", f"the workspace is not {repo.root} or a worktree registered there")
+    if _inside(git_dir, roots) or _inside(Path(repo.root) / ".git", roots):
+        raise HostCheckRefusal("git_dir_writable", "the Git folder that names the launch HEAD lies under a writable root "
+                                                   "of the ask (a main checkout); run host checks from a linked worktree")
     program = Path(entry.argv[0])
     if _inside(program, roots) or any(_inside(item, roots) for item in program_inputs(program)):
         raise HostCheckRefusal("program_in_writable_root", f"{program} or its site-packages lies under a writable root")
+    others = [root for root in roots if root != ws]
+    for target in site_path_targets(program):
+        if _inside(target, others):
+            raise HostCheckRefusal("program_in_writable_root",
+                                   f"a site-packages path entry of {program} points under a writable root: {target}")
     fingerprint = check_approved(allowlist, entry, roots)
     argv = expand_argv(entry, ws, parse_slot_args(slot_args))
     try:
-        base = tree.head_commit(git_dir, deadline=deadline or time.monotonic() + tree.GIT_SECONDS)
+        base = tree.head_commit(git_dir, deadline=deadline or time.monotonic() + tree.GIT_SECONDS, exclude=roots)
     except (tree.TreeUnverified, OSError, SpawnFailure, WorkerStartFailure) as exc:
         raise HostCheckRefusal("base_unverified", f"cannot read the launch HEAD: {exc}") from None
     return HostCheckPlan(allowlist, repo, entry, ws, git_dir, base, argv, fingerprint, roots,
@@ -551,7 +593,10 @@ def _unlock(handle: BinaryIO) -> None:
 
 def _lock_folder() -> Path:
     folder = lock_root()
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise HostCheckRefusal("lock_unavailable", f"cannot create the writable cx lock folder {folder}: {exc}") from None
     if low_integrity.has_link_component(folder):
         raise HostCheckRefusal("lock_unavailable", f"{folder} or a folder above it is a link or junction")
     return folder
@@ -566,6 +611,7 @@ def writable_cx_lease(*, wait_until: float, poll: float = 0.25) -> Iterator[str 
         return
     folder = _lock_folder()
     name = f"ask-{uuid.uuid4().hex}.lease"
+    wait_until = min(wait_until, time.monotonic() + LEASE_WAIT_SECONDS)
     with open(folder / "gate.lock", "a+b") as gate:
         while not _try_lock(gate):
             if time.monotonic() >= wait_until:
@@ -595,9 +641,12 @@ def host_check_gate(own_lease: str | None) -> Iterator[str | None]:
     skip reason (`host_check_busy`, `cx_ask_live`). New writable cx asks wait until the gate is released."""
     folder = _lock_folder()
     with open(folder / "gate.lock", "a+b") as gate:
-        if not _try_lock(gate):
-            yield "host_check_busy"
-            return
+        until = time.monotonic() + 1.0  # a writable cx ask holds the gate only while it registers its lease
+        while not _try_lock(gate):
+            if time.monotonic() >= until:
+                yield "host_check_busy"
+                return
+            time.sleep(0.05)
         try:
             live = False
             for item in sorted(os.scandir(folder), key=lambda entry: entry.name):
@@ -640,6 +689,7 @@ def build_environment(entry: CheckEntry, scratch: Path, writable_roots: Sequence
     env["PATH"] = ";".join(dict.fromkeys(path_entries))
     temp = str(scratch / "tmp")
     env.update(TEMP=temp, TMP=temp, TMPDIR=temp, PYTHONSAFEPATH="1", PYTHONDONTWRITEBYTECODE="1",
+               NoDefaultCurrentDirectoryInExePath="1",
                PYTHONPYCACHEPREFIX=str(scratch / "pycache"), PYTHONNOUSERSITE="1", PYTEST_ADDOPTS="-p no:cacheprovider")
     if entry.appdata_in_scratch:
         env.update(LOCALAPPDATA=str(scratch / "localappdata"), APPDATA=str(scratch / "appdata"))
@@ -810,7 +860,7 @@ def run(plan: HostCheckPlan, *, peer_delivered: bool, peer_tree_exited: bool | N
             return skip(exc.reason, "refused", message=str(exc)[:300])
         expect = plan.expect_paths
         try:
-            tracked = tree.base_tree(plan.git_dir, plan.base, deadline=deadline)
+            tracked = tree.base_tree(plan.git_dir, plan.base, deadline=deadline, exclude=plan.writable_roots)
             report = tree.scan(plan.workspace, tracked, plan.base, expect, deadline=deadline)
         except (tree.TreeUnverified, OSError, SpawnFailure, WorkerStartFailure) as exc:
             return skip("tree_unverified", message=str(exc)[:300])

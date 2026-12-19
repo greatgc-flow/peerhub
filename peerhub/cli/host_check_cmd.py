@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from peerhub.cli.arguments import WORKSPACE_OPTIONS
 from peerhub.cli.output import emit
 
 if TYPE_CHECKING:
@@ -20,12 +21,14 @@ def register_host_check_parser(subparsers: Subparsers) -> None:
     actions = parser.add_subparsers(dest="host_check_action", required=True, metavar="{list,show,verify,approve}")
     actions.add_parser("list", help="List the allowlist entries and whether the file is approved")
     show = actions.add_parser("show", help="Print one entry")
-    show.add_argument("id", metavar="ID")
+    show.add_argument("id", help="Host check id from the allowlist")
     verify = actions.add_parser("verify", help="Run every static check for an entry and workspace without running it")
-    verify.add_argument("id", metavar="ID")
-    verify.add_argument("-w", "--workspace", default=None, help="Workspace the ask would use (default: current directory)")
-    verify.add_argument("--host-check-arg", action="append", default=[], metavar="NAME=VALUE")
-    verify.add_argument("--expect-paths", action="append", default=[], metavar="GLOB")
+    verify.add_argument("id", help="Host check id from the allowlist")
+    verify.add_argument(*WORKSPACE_OPTIONS, help="Workspace the ask would use (the current directory when omitted)")
+    verify.add_argument("--host-check-arg", action="append", default=[], metavar="NAME=VALUE",
+                        help="A slot value, as for peerhub ask --host-check-arg (repeatable)")
+    verify.add_argument("--expect-paths", action="append", default=[], metavar="GLOB",
+                        help="The globs the ask would pass (repeatable; every path when omitted)")
     actions.add_parser("approve", help="Record the digests of the allowlist and its programs as approved")
 
 
