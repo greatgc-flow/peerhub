@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, cast
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.git_program import GitUnavailable, git_program
@@ -315,6 +315,13 @@ class CliRuntimeTarget:
         return self.can_resume
 
     # ---- helpers
+    def _argv_roots(self, roots: tuple[str, ...], session: str | None, env: Mapping[str, str]) -> tuple[str, ...]:
+        """#1250: a resumed writable cx turn passes its roots as config, which replaces the config file's own."""
+        resume_roots = getattr(self._spec, "resume_roots", None)
+        if session is None or not self._writable or resume_roots is None:
+            return roots
+        return cast(tuple[str, ...], resume_roots(roots, env, self._workspace, self._note))
+
     def _note(self, event: str, **kw: Any) -> None:
         self.evidence.append({"ts": _now(), "provider": self.runtime_kind, "event": event, **kw})
 
@@ -747,12 +754,9 @@ class CliRuntimeTarget:
                                           web=web, base=base, settings_path=settings_path)
                 stdin_payload = ag.encode_user_line(prompt) if stream else None
             else:
-                argv_roots = roots
-                resume_roots = getattr(self._spec, "resume_roots", None)
-                if requested_vendor_session is not None and self._writable and resume_roots is not None:
-                    argv_roots = resume_roots(roots, peer_env, self._workspace, self._note)  # #1250
                 argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
-                                                options=turn_options, add_dirs=argv_roots, web=web)]
+                                                options=turn_options,
+                                                add_dirs=self._argv_roots(roots, requested_vendor_session, peer_env), web=web)]
                 stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
                 if structured:
                     argv, structured = self._attach_schema(invocation, base, argv)
