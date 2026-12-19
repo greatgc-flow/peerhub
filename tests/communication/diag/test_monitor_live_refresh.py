@@ -2232,10 +2232,10 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
                 app_git_calls += 1
             if case == "expanded-snapshot-git-fallback":
                 if "--git-common-dir" in cmd:
-                    return SimpleNamespace(stdout=(str(git_common) + "\n").encode("utf-8"))
+                    return SimpleNamespace(returncode=0, stdout=(str(git_common) + "\n").encode("utf-8"))
                 if "worktree" in cmd:
                     payload = f"worktree {git_main}\0HEAD 0000\0branch refs/heads/main\0\0"
-                    return SimpleNamespace(stdout=payload.encode("utf-8"))
+                    return SimpleNamespace(returncode=0, stdout=payload.encode("utf-8"))
             raise OSError("forced git miss")
         return orig_subprocess_run(cmd, *a, **kw)
 

@@ -25,7 +25,7 @@ from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, Reque
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.ask_budgets import read_phase_usage
-from peerhub.core.git_program import git_program, hold_excluded_roots
+from peerhub.core.git_program import git_program, hold_excluded_roots, run_trusted_git
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
@@ -313,12 +313,11 @@ def _mark_empty_denial(result: dict[str, Any], peer_id: str | None, kind: str | 
 
 def _missing_cc_rules(workspace: str | Path) -> tuple[Path, Path] | None:
     """Return the copy paths only when Git identifies distinct checkouts and the worker file is missing."""
-    git_env = {key: value for key, value in os.environ.items()
-               if key.upper() not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}}
-
     def git(*args: str) -> str:
-        return subprocess.run([program, "-C", str(workspace), *args], check=True, capture_output=True,
-                              timeout=2, env=git_env, cwd=os.path.dirname(program)).stdout.decode("utf-8")
+        done = run_trusted_git(("-C", os.path.abspath(workspace)), *args, timeout=2, program=program)  # #1236
+        if done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, args[0])
+        return done.stdout.decode("utf-8")
 
     try:
         program = git_program((workspace,))  # #1233: by absolute path, never a git inside the workspace

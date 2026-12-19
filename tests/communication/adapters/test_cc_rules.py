@@ -18,6 +18,7 @@ from tests.communication.fakes import FakeRuntimeTarget
 
 RULES = Path(".claude/settings.local.json")
 RECIPE_FIELDS = {"next_action", "rules_source", "rules_target"}  # #676: no copy recipe is offered any more
+HARDENED = ["--no-pager", "--no-optional-locks"]  # #1236: global options of every PeerHub Git read
 
 
 def test_brief_command_spelling(monkeypatch):
@@ -72,9 +73,10 @@ def test_rules_preflight_stat_only(monkeypatch, error):
     lstat, open_file = Path.lstat, Path.open
 
     def git(argv, **kwargs):
-        if argv[3:] == ["rev-parse", "--show-toplevel"]:
+        assert argv[1:3] == HARDENED  # #1236: the cc rules check is a hardened Git read
+        if argv[5:] == ["rev-parse", "--show-toplevel"]:
             return subprocess.CompletedProcess(argv, 0, stdout=f"{worker}\n".encode())
-        assert argv[3:] == ["worktree", "list", "--porcelain", "-z"]
+        assert argv[5:] == ["worktree", "list", "--porcelain", "-z"]
         return subprocess.CompletedProcess(argv, 0, stdout=f"worktree {primary}\0HEAD test\0\0".encode())
 
     def rules_lstat(path):
@@ -114,14 +116,14 @@ def lane(tmp_path, monkeypatch, capsys):
     run, lstat, open_file = subprocess.run, Path.lstat, Path.open
 
     def git(argv, *args, **kwargs):
-        if isinstance(argv, list) and Path(argv[0]).stem == "git" and argv[1:3] == ["-C", str(workspace)]:
-            if argv[3:] == ["rev-parse", "--show-toplevel"]:
+        if isinstance(argv, list) and Path(argv[0]).stem == "git" and argv[1:5] == [*HARDENED, "-C", str(workspace)]:
+            if argv[5:] == ["rev-parse", "--show-toplevel"]:
                 state.git_calls.append("root")
                 if state.mode == "unresolved":
                     raise subprocess.CalledProcessError(128, argv)
                 root = primary if state.mode == "same_checkout" else worker
                 return subprocess.CompletedProcess(argv, 0, stdout=f"{root}\n".encode())
-            if argv[3:] == ["worktree", "list", "--porcelain", "-z"]:
+            if argv[5:] == ["worktree", "list", "--porcelain", "-z"]:
                 state.git_calls.append("listing")
                 marker = "\0bare" if state.mode == "bare" else "\0HEAD test"
                 return subprocess.CompletedProcess(argv, 0, stdout=f"worktree {primary}{marker}\0\0".encode())
