@@ -805,6 +805,9 @@ class AgSpec(common.ProviderSpec):
         return frozenset({suffix}) if suffix else None
 
     read_only_launch_probe = True
+    # #1209: agy fixes a conversation's tools when it starts, so a read-only conversation begun before the per-ask
+    # agent keeps the delegating tools; this binding starts a fresh one.
+    read_only_binding_revision = "agent:1"
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:

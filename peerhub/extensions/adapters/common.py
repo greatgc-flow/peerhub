@@ -349,6 +349,9 @@ class ProviderSpec:
 
     # A read-only launch needs a saved live probe of the provider's tool policy (`require_read_only_launch`).
     read_only_launch_probe: bool = False
+    # Part of a read-only session binding: a new value keeps native sessions begun under an older read-only launch
+    # contract from being resumed.
+    read_only_binding_revision: str | None = None
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:

@@ -368,10 +368,8 @@ class CliRuntimeTarget:
             scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
-        if self.runtime_kind == "ag" and not self._writable:
-            # #1209: agy fixes a conversation's tools when it starts, so a read-only conversation begun before the
-            # per-ask agent keeps the delegating tools; a new binding starts a fresh one.
-            scope += "|agent:1"
+        if not self._writable and self._spec.read_only_binding_revision is not None:
+            scope += f"|{self._spec.read_only_binding_revision}"
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
 
     def session_binding(self) -> dict[str, Any]:
