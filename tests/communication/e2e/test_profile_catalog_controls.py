@@ -54,7 +54,7 @@ def test_the_excerpt_never_shows_a_registered_prompt_split_by_a_control_sequence
 def _catalog(monkeypatch, stdout: str, provider: str) -> set[str] | None:
     monkeypatch.setattr(profile_stats, "real_command", lambda provider_, sys_dir: ["catalog"])
     monkeypatch.setattr(profile_stats, "resolve_sys_dir", lambda: Path("."))
-    monkeypatch.setattr(profile_stats.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout, ""))
+    monkeypatch.setattr(profile_stats, "run_text_probe", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout, ""))
     return profile_stats.installed_models(provider, Path("."))
 
 

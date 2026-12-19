@@ -78,7 +78,8 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     pending_path = "docs/model-profiles/live-check-2026-12-06.md"
     last_pong_path = "docs/model-profiles/live-check-2026-12-13.md"
     current_path = "docs/model-profiles/live-check-2026-12-16.md"
-    latest_path = "docs/model-profiles/live-check-2026-12-18.md"
+    previous_path = "docs/model-profiles/live-check-2026-12-18.md"
+    latest_path = "docs/model-profiles/live-check-2026-12-19.md"
     note = Path(catalog_path).read_text(encoding="utf-8")
     probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     pending_rows = Path(pending_path).read_text(encoding="utf-8").splitlines()
@@ -93,16 +94,19 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"]
         assert card["pools_source"] == exact[model]["pools_source"]
         assert card["pools_source"].startswith("agy /usage")
-        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it, and
-        # the 2026-12-18 PONG on agy 1.6.0 (#1199) is the current one.
-        assert card["checked"] == card["card_checked"] == "2026-12-18" and "PONG 2026-12-18 (agy 1.6.0)" in card["traits"]
+        # The 2026-12-16 re-check on agy 1.5.32 waited on the 3P pool; the 2026-12-17 PONG (#1178) closed it, then
+        # came the 2026-12-18 PONG on agy 1.6.0 (#1199), and the 2026-12-19 PONG on agy 1.6.1 is the current one.
+        assert card["checked"] == card["card_checked"] == "2026-12-19" and "PONG 2026-12-19 (agy 1.6.1)" in card["traits"]
         assert not any("pending" in trait for trait in card["traits"])
-        for version, day in (("1.5.32", "2026-12-17"), ("1.6.0", "2026-12-18")):
+        for version, day in (("1.5.32", "2026-12-17"), ("1.6.0", "2026-12-18"), ("1.6.1", "2026-12-19")):
             assert any(row["profile"] == name and row["outcome"] == "pass" and row["cli"]["version"] == version
                        and row["started_at"].startswith(day)
                        and row["observed"]["model"] == row["requested"]["model"] == model for row in ping_attempts)
-        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path, latest_path} <= set(card["evidence"])
+        assert {catalog_path, probe_path, pending_path, last_pong_path, current_path, previous_path,
+                latest_path} <= set(card["evidence"])
         assert any(row.startswith(f"| `{name}` | `agy` 1.6.0 | `{model}` | `{model}` | PONG |")
+                   for row in Path(previous_path).read_text(encoding="utf-8").splitlines())
+        assert any(row.startswith(f"| `{name}` | `agy` 1.6.1 | `{model}` | `{model}` | PONG |")
                    for row in Path(latest_path).read_text(encoding="utf-8").splitlines())
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert any(row.startswith(f"| `{name}` | `agy` 1.5.25 | `{model}` | `{model}` | PONG pending (quota) |")
@@ -148,14 +152,14 @@ def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatc
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: ["agy"] if provider == "ag" else None)
-    real_run = subprocess.run
+    real_run = profile_stats.run_text_probe
 
     def run(argv, **kwargs):
         if argv == ["agy", "models"]:
             return subprocess.CompletedProcess(argv, 0, stdout)
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "run_text_probe", run)
     monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
@@ -186,7 +190,7 @@ def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provide
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
+    monkeypatch.setattr(profile_stats, "run_text_probe", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
     assert profile_stats.installed_models(provider, Path(".")) == expected
 
 
@@ -202,7 +206,7 @@ def test_agy_models_catalog_reads_the_shape_agy_prints(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
+    monkeypatch.setattr(profile_stats, "run_text_probe", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
     assert profile_stats.installed_models("ag", Path(".")) == {"gemini-4-neon-low", "gemini-4-hydrogen-high", "claude-sonnet-5-5-high"}
 
 
@@ -212,7 +216,7 @@ def test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run",
+    monkeypatch.setattr(profile_stats, "run_text_probe",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", AGY_MODELS_OUTPUT))
     assert "gemini-4-neon-low" in profile_stats.installed_models("ag", Path(".")) and not profile_stats.catalog_failures
 
@@ -223,7 +227,7 @@ def test_cx_catalog_failure_before_agy_check(monkeypatch):
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run",
+    monkeypatch.setattr(profile_stats, "run_text_probe",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, '{"models": []}', ""))
     assert profile_stats.installed_models("cx", Path(".")) is None
     assert profile_stats.catalog_failures == {"cx": "no model rows"}
@@ -241,7 +245,7 @@ def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys,
 
     from peerhub.extensions import profile_stats
 
-    real_run = subprocess.run
+    real_run = profile_stats.run_text_probe
 
     def run(argv, **kwargs):
         if argv[0] != "fake":
@@ -254,7 +258,7 @@ def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys,
         return subprocess.CompletedProcess(argv, 3 if outcome.startswith("exit") else 0, text, "")
 
     monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: None if provider == "ag" and outcome == "missing" else ["fake"])
-    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "run_text_probe", run)
     monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0

@@ -305,3 +305,40 @@ def test_a_cancel_during_job_setup_never_resumes_the_probe(windows):
     assert "terminate" in windows.events and windows.events.count("close") == 1
     windows.proc.kill.assert_called()
 
+
+
+def test_synchronous_windows_text_probe_owns_a_private_job(windows):
+    """#1201: without a caller's cancellation, the Windows text probe still runs inside its own kill-on-close job."""
+    windows.proc.returncode = 0
+    result = common.run_text_probe(COMMAND, timeout=WAIT_SECONDS, cancellation=None)
+
+    assert result.returncode == 0
+    assert windows.events == ["resolve resume", "spawn", "create", "set", "assign", "resume", "communicate",
+                              "terminate", "close", "wait"]
+    windows.kernel.CloseHandle.assert_called_once_with(JOB_HANDLE)
+    assert windows.options["stdin"] is subprocess.DEVNULL
+
+
+def test_synchronous_windows_text_probe_timeout_closes_its_job(windows):
+    windows.proc.communicate.side_effect = subprocess.TimeoutExpired(COMMAND, WAIT_SECONDS)
+    with pytest.raises(subprocess.TimeoutExpired):
+        common.run_text_probe(COMMAND, timeout=WAIT_SECONDS, cancellation=None)
+
+    assert windows.events[-3:] == ["terminate", "close", "wait"]
+    windows.kernel.CloseHandle.assert_called_once_with(JOB_HANDLE)
+
+
+def test_synchronous_text_probe_keeps_subprocess_run_off_windows(monkeypatch):
+    calls = []
+
+    def run(command, **options):
+        calls.append(options)
+        return subprocess.CompletedProcess(command, 0, "out", "")
+
+    monkeypatch.setattr(common, "os", SimpleNamespace(name="posix", environ=os.environ))
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", Mock(side_effect=AssertionError("no job path off Windows")))
+
+    assert common.run_text_probe(COMMAND, timeout=WAIT_SECONDS, cancellation=None).stdout == "out"
+    options, = calls
+    assert options["timeout"] == WAIT_SECONDS and options["capture_output"] and options["text"]

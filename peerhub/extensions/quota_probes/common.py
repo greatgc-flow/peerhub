@@ -265,8 +265,21 @@ def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], 
 def run_text_probe(command: Sequence[str], *, timeout: float, cancellation: ProbeCancellation | None,
                    **options: Any) -> subprocess.CompletedProcess[str]:
     options = _probe_options(options)
-    if cancellation is None:
+    if cancellation is not None:
+        return _run_owned_text_probe(cancellation, command, timeout, options)
+    if os.name != "nt":
         return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False, **options)
+    # #1201: a private kill-on-close job ends the whole tree when the probe returns, so a provider
+    # self-updater the CLI spawned in the background (agy) cannot outlive a single-peer refresh.
+    owner = ProbeCancellation()
+    try:
+        return _run_owned_text_probe(owner, command, timeout, options)
+    finally:
+        owner.close()
+
+
+def _run_owned_text_probe(cancellation: ProbeCancellation, command: Sequence[str], timeout: float,
+                          options: dict[str, Any]) -> subprocess.CompletedProcess[str]:
     options.setdefault("stdin", subprocess.DEVNULL)
     proc = cancellation.spawn(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options)
     try:
@@ -274,6 +287,10 @@ def run_text_probe(command: Sequence[str], *, timeout: float, cancellation: Prob
         return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
     finally:
         cancellation.finish(proc)
+        for pipe in (proc.stdout, proc.stderr):  # a timed-out probe leaves them open
+            if pipe is not None:
+                with suppress(Exception):
+                    pipe.close()
 
 
 def finish_probe(proc: subprocess.Popen[str], cancellation: ProbeCancellation | None) -> None:

@@ -528,8 +528,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "ag_subagent_unverified": GuidanceEntry(
         code="ag_subagent_unverified",
         meaning="agy ran a subagent in a read-only ask's conversation under --sandbox (in this ask or an earlier one); PeerHub cannot check its commands for a sandbox bypass, so the reply is withheld.",
-        why=("agy's subagent tools (invoke_subagent, browser_subagent, manage_subagents, run_workflow, send_message) run "
-             "another agent in its own conversation. That agent's run_command calls, a BypassSandbox run included, are "
+        why=("agy's subagent tools (invoke_subagent, browser_subagent, manage_subagents, run_workflow, send_message, "
+             "swarm) run another agent in its own conversation. That agent's run_command calls, a BypassSandbox run included, are "
              "recorded only in its own conversation database, not in the asking conversation or its stream, so the "
              "bypass check would see none of them. A read-only ask withholds its reply instead of reporting a clean "
              "check; a writable ask keeps its reply with ag_bypass_check unverified and the subagents named. The subagent "
