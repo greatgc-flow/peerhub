@@ -83,8 +83,20 @@ commands use `-c` for reasoning effort (`model_reasoning_effort`), web search
 defaults to `cached`), and the workspace network override
 (`sandbox_workspace_write.network_access`). Resumes also use it for sandbox
 mode and additional writable roots (`sandbox_workspace_write.writable_roots`), because `exec resume` has no
-`--add-dir`; the list is the config's own `writable_roots` followed by the ask's roots, since a `-c` list replaces the config's (#1250). PeerHub writes
-these string values as TOML literal strings (single quotes): when `codex.cmd`
+`--add-dir`. The `-c` list replaces the config's roots, so PeerHub puts the Codex
+user config's roots before the ask's `--add-dir` roots when the project layer
+checks find no project config (#1250, #1254). A present or indeterminate project
+layer keeps only the ask's roots and records `project_roots_skipped`.
+
+On Windows, when `CODEX_HOME` is unset, PeerHub uses `.codex` in the Windows
+Profile known folder, as Codex does. If both that `.codex` and the child's
+`%USERPROFILE%\.codex` exist with different `config.toml` contents or file
+presence, PeerHub keeps only the ask's roots and records `config_roots_unread`.
+The same fallback applies when the profile lookup is indeterminate, the user
+config cannot be read, or the user `.codex` or `config.toml` is a dangling
+symlink or junction (#1259).
+
+PeerHub writes these string values as TOML literal strings (single quotes). When `codex.cmd`
 cannot be resolved to its Node entry point, `cmd.exe` runs it and PeerHub
 refuses `"` in its arguments (#983).
 
