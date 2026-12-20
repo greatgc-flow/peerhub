@@ -9,7 +9,7 @@ import sys
 import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 from uuid import uuid4
 
@@ -34,7 +34,7 @@ _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 _SCRATCH_PARENT = "PEERHUB_TEST_SCRATCH_PARENT"
 _SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
 _SCRATCH_PROBE = (
-    "from pathlib import Path; import sys; "
+    "from pathlib import Path, PurePosixPath, PureWindowsPath; import sys; "
     "directory = Path(sys.argv[1]) / 'restricted-token-probe'; directory.mkdir(); "
     "file = directory / 'nonce'; nonce = bytes.fromhex(sys.argv[2]); "
     "file.write_bytes(nonce); print(file.read_bytes().hex()); file.unlink(); directory.rmdir()"
@@ -152,6 +152,28 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     if cause is not None:
         cause.append("unexpected_output")
     return None
+
+
+def _is_absolute_root(path: str) -> bool:
+    """True when `path` is absolute on the current platform (including a drive or UNC root on Windows)."""
+    return (PureWindowsPath(path) if sys.platform == "win32" else PurePosixPath(path)).is_absolute()
+
+
+def _valid_root_marker(marker: object) -> bool:
+    """True when `marker` is a single relative path component (no separators, drive, or dot segments)."""
+    if not isinstance(marker, str) or not marker or marker in {".", ".."}:
+        return False
+    if "/" in marker or "\\" in marker or "\x00" in marker:
+        return False
+    win = PureWindowsPath(marker)
+    return not win.drive and not win.root and win.parts == (marker,) and not os.path.isabs(marker)
+
+
+def _absolute_roots(roots: list[str], on_relative: Callable[[], None]) -> list[str]:
+    kept = [r for r in roots if _is_absolute_root(r)]
+    if len(kept) != len(roots):
+        on_relative()
+    return kept
 
 
 def _config_roots(config: dict[str, Any], explicit: bool = False) -> list[str] | None:
@@ -355,6 +377,8 @@ class CxSpec(ProviderSpec):
             return add_dirs
         if project is not None:  # an array in a nearer layer replaces the user's, as Codex layers it
             found = project
+        elif found:
+            found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
         if not found:
             return add_dirs
         return tuple(dict.fromkeys((*found, *add_dirs)))
@@ -368,13 +392,17 @@ class CxSpec(ProviderSpec):
         root or the working directory). Anything uncertain (untrusted, unreadable) adds nothing: never wider than a
         fresh session.
         """
+        def strip_prefix(text: str) -> str:
+            return "\\\\" + text[8:] if text[:8].upper() == "\\\\?\\UNC\\" else text.removeprefix("\\\\?\\")
+
         def norm(p: str | Path) -> str:
-            text = str(p)
-            text = "\\\\" + text[8:] if text.startswith("\\\\?\\UNC\\") else text.removeprefix("\\\\?\\")
-            return os.path.normcase(os.path.normpath(text))
+            return os.path.normcase(os.path.normpath(strip_prefix(str(p))))
+
+        def record(table: dict[str, str], key: str, level: str) -> None:
+            table[key] = level if table.get(key, level) == level else "untrusted"
 
         markers = user.get("project_root_markers", [".git"])
-        if not isinstance(markers, list) or not all(isinstance(m, str) for m in cast(list[object], markers)):
+        if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
             note("project_roots_skipped", reason="invalid_project_root_markers")
             return None
         try:
@@ -392,16 +420,30 @@ class CxSpec(ProviderSpec):
         if not layers:
             return None
         projects: object = user.get("projects", {})
-        levels: dict[str, str | None] = {}  # conflicting spellings of one path fail closed
+        raw_levels: dict[str, str] = {}
+        resolved_levels: dict[str, str] = {}  # conflicting spellings of one path fail closed
         if isinstance(projects, dict):
-            for k, v in cast(dict[str, Any], projects).items():
-                level = cast(dict[str, Any], v).get("trust_level") if isinstance(v, dict) else None
-                key = norm(k)
-                levels[key] = level if isinstance(level, str) and levels.get(key, level) == level else "untrusted"
-        # Codex checks the working directory before the project root, and an explicit level there wins
-        level = levels.get(norm(start))
+            for k, v in cast(dict[object, Any], projects).items():
+                if not isinstance(k, str):
+                    continue
+                raw_level = cast(dict[str, Any], v).get("trust_level") if isinstance(v, dict) else None
+                level = raw_level if isinstance(raw_level, str) else "untrusted"
+                record(raw_levels, norm(k), level)
+                clean = strip_prefix(k)
+                if _is_absolute_root(clean):
+                    try:
+                        record(resolved_levels, norm(Path(clean).resolve()), level)
+                    except OSError:
+                        pass
+        # Explicit non-trusted on either raw or resolved cwd wins; trust itself only matches resolved paths.
+        raw_cwd_level = raw_levels.get(norm(workspace))
+        cwd_level = resolved_levels.get(norm(start))
+        if (raw_cwd_level is not None and raw_cwd_level != "trusted") or (cwd_level is not None and cwd_level != "trusted"):
+            note("project_roots_skipped", reason="untrusted")
+            return None
+        level = cwd_level
         if level is None and root is not None:
-            level = levels.get(norm(root))
+            level = resolved_levels.get(norm(root))
         if level != "trusted":
             note("project_roots_skipped", reason="untrusted")
             return None
@@ -414,7 +456,7 @@ class CxSpec(ProviderSpec):
                 note("project_roots_skipped", reason=type(e).__name__)
                 return None
             if found is not None:
-                return found
+                return _absolute_roots(found, lambda: note("project_roots_skipped", reason="relative_root"))
         return None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
