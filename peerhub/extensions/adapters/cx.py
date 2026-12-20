@@ -402,7 +402,9 @@ class CxSpec(ProviderSpec):
         if not path.is_absolute():  # a drive-relative home resolves differently in the child
             note("config_roots_unread", error="home_not_absolute")
             return add_dirs
-        state = _probe(path, want="file")
+        state = _probe(path.parent, want="any")
+        if state == "present":
+            state = _probe(path, want="file")
         if state == "indeterminate":
             note("config_roots_unread", error="probe_indeterminate")
             return add_dirs
@@ -433,7 +435,8 @@ class CxSpec(ProviderSpec):
 
         Codex can replace the user config's writable roots with a trusted project layer. After checking markers,
         inspect the resolved workspace and all ancestors regardless of marker placement. A present or indeterminate
-        layer limits the resume to the ask's roots. Exclude the file already read as the user config by identity.
+        layer limits the resume to the ask's roots. The user config identity can exclude only layers outside the
+        original scan, which covered the workspace through the first marked ancestor or the workspace alone.
         """
         markers = user.get("project_root_markers", [".git"])
         if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
@@ -444,8 +447,10 @@ class CxSpec(ProviderSpec):
             note("project_roots_skipped", reason="resolve_indeterminate")
             return True
         ancestors = (start, *start.parents)
+        chain: list[Path] = []
         marked = False
         for d in ancestors:
+            chain.append(d)
             for m in cast(list[str], markers):
                 state = _probe(d / m, want="any")
                 if state == "indeterminate":
@@ -454,6 +459,7 @@ class CxSpec(ProviderSpec):
                 marked = marked or state == "present"
             if marked:
                 break
+        original_scan = set(chain if marked else [start])
         for d in ancestors:
             directory = d / ".codex"
             layer = directory / "config.toml"
@@ -462,9 +468,11 @@ class CxSpec(ProviderSpec):
                 state = _probe(layer, want="file")
             if state == "absent":
                 continue
-            if state == "present" and user_config is not None:
+            if state == "present" and d not in original_scan and user_config is not None:
                 try:
-                    if os.path.samefile(layer, user_config):
+                    layer_stat = os.stat(layer)
+                    user_stat = os.stat(user_config)
+                    if layer_stat.st_ino != 0 and user_stat.st_ino != 0 and os.path.samestat(layer_stat, user_stat):
                         continue
                 except (OSError, RuntimeError, ValueError):
                     state = "indeterminate"
