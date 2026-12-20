@@ -899,13 +899,16 @@ class _WorkspaceEvidence:
         return clean_text(self.redact(path))[:workspace_changes.EVIDENCE_PATH_CHARS]
 
     def _reset_read_only_delivery(self, delivery: str) -> None:
+        # Probe edits seen before any delivery was bound (AG metadata probe) belong to the first delivery; keep them.
+        carry = self.delivery is None
         self.delivery = delivery
         self.before = None
         self.receipt = None
-        self.read_only_edits.clear()
-        self.read_only_min_count = 0
-        self.read_only_partial = False
-        self.local_probe_ids.clear()
+        if not carry:
+            self.read_only_edits.clear()
+            self.read_only_min_count = 0
+            self.read_only_partial = False
+            self.local_probe_ids.clear()
 
     def _load_persisted_probes(self, delivery: str) -> None:
         if cast(object, self.token) is None:
