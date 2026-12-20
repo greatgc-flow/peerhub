@@ -1,2 +1,0 @@
-- Added `peerhub explain` guidance for detached runs, unavailable follow-ups, invalid monitor session cursors, unavailable result reads, and exhausted provider quotas.
-- `peerhub sandbox grant-read --help` now names both groups that receive inheritable read and execute access, including the built-in Users group, and advises using it only for directories whose contents may be read by local users.

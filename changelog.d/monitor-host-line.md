@@ -1,1 +1,0 @@
-- Monitor now shows CPU, available RAM, GPU and VRAM readings, and running asks by provider on one SYSTEM line above POOLS. Expanded SYSTEM adds the store volume's free and total disk space. Short frames give up SYSTEM and its omission hint to keep whole pool families visible.
