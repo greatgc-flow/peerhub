@@ -1,0 +1,12 @@
+Guidance Code: quota_exhausted
+Meaning:       The provider reported that the ask's quota or credits were exhausted.
+Why:           The account reached a usage or spending limit. The provider's message may identify
+               the limit or its reset time.
+Exit Code:     1
+Avoid:         Wait for quota or credits to become available before retrying against the same limit.
+Recovery Steps:
+  1. Command: peerhub diag quota
+     Purpose: Check recorded quota and resets. For API peers, check credits and spending limits in
+              the provider account.
+     Prereqs: Read the provider's message from the failed ask.
+Documentation: docs/api-credits.md

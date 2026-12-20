@@ -69,6 +69,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `delivery_failed` | 1 | The command failed before returning a usable result. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `diag_unavailable` | 4 or 5 (context-dependent) | Diagnostic evidence is unavailable or incomplete. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `dispatch_excluded` | 2 | Owner policy excluded the resolved adapter kind before dispatch. | `peerhub diag --plan` (Choose an eligible peer) | Retrying another profile of the excluded peer applies the same exclusion. |
+| `followup_unavailable` | 5 | The follow-up command could not load the queue extension. | `peerhub --version` (Identify the active installation and use one with the follow-up queue extension.) | Changing the run worker switch cannot fix a missing queue extension. |
 | `frontier_unrelated` | 0 | The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `generation_changed` | 0 | A queued follow-up holds: a turn since its anchor ran in another workspace generation. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `host_check` | 0 or 2 (context-dependent) | A host check (`peerhub ask cx --writable --host-check ID`, Windows) was refused before the ask, or after the cx turn it was skipped, refused, failed or uncertain (ask JSON host_check). Refusals: unsupported_platform, not_cx, not_writable, expect_paths_required, single_ask_only, allowlist_missing, allowlist_invalid, allowlist_unsafe, not_approved, allowlist_changed, unknown_check, repo_mismatch, program_unsafe, program_in_writable_root, git_dir_writable, add_dir_contains_workspace, slot_invalid, base_unverified, host_check_running, lock_unavailable. Skips: peer_not_delivered, peer_tree_not_exited, host_check_busy, cx_ask_live, lock_unavailable, tree_unverified, tree_link, exec_config_changed, tree_changed_outside_expected, untracked_outside_expected, scratch_unsafe, spawn_failed, deadline, replay. | `peerhub host-check verify ID -w WORKSPACE --host-check-arg NAME=VALUE` (Run every static check of the entry for the workspace without running it) | Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an interpreter into the workspace. A skipped or uncertain check is not a pass. |
@@ -76,6 +77,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `incomplete` | 1 | The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit, or a provider usage limit ended an ag turn after tool steps; the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Read the reason, then rephrase or use another profile or peer on a new stream) | Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream. |
 | `invalid_arguments` | 2 | The command arguments were rejected. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `invalid_manifest` | 1 | Batch validation failed before any worker was launched. | `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run` (Correct the reported validation error and validate the manifest) | Do not change the batch identifier to bypass an uncertain earlier execution. |
+| `invalid_session_cursor` | 2 | Monitor could not read the requested session page in the selected scope. | `peerhub monitor --snapshot --json` (Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available.) | Avoid reusing a cursor after the store, group selection or session scope changes. |
 | `invalid_web_grant` | 2 | The requested web grant was refused before launch. | `peerhub explain invalid_web_grant` (Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.) | Keep --web and --writable on separate asks. |
 | `legacy_import_claimed` | 0 | An imported legacy follow-up holds: the old store had already claimed it. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -92,10 +94,20 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `prompt_too_large` | 0 | A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Split the text into smaller follow-ups; do not raise the limit locally. |
 | `queued_worker_unavailable` | 0 | The follow-up is durably queued, but no worker is running to deliver it. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not resend the prompt with ask; the queued entry is delivered by the drain. |
 | `quota_blocked` | 2 | The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call. | `peerhub diag --plan` (Pick a profile on a pool that is not blocked, or read when this one resets) | Do not retry the same profile before the reset; it spends nothing but delays the work. |
+| `quota_exhausted` | 1 | The provider reported that the ask's quota or credits were exhausted. | `peerhub diag quota` (Check recorded quota and resets. For API peers, check credits and spending limits in the provider account.) | Wait for quota or credits to become available before retrying against the same limit. |
 | `read_only_workspace_contains_store` | 2 | A read-only ask was refused because its workspace contains the active PeerHub store. | `peerhub explain read_only_workspace_contains_store` (Point -w and --add-dir outside the monitored root (Git worktree and its metadata included), or select a store outside it with --db / PEERHUB_DB.) | Do not run a read-only ask with the active store inside its workspace. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
 | `review_sha_unverified` | 2 | A scoring review lacks a Reviewed-SHA line that matches the expected head. | `peerhub review summary --expect-sha SHA PATH` (Verify a saved review against the current PR head) | Reusing a prior review after the PR head changes. |
+| `run_ack_rejected` | 2 | The run inbox acknowledgement was rejected. | `peerhub run inbox --json` (Read the inbox and use a cursor from a row you have processed.) | Use only cursors from settled inbox rows. |
+| `run_await_rejected` | 2 | The run completion wait was rejected. | `peerhub run inbox --json` (Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this scope, or omit --after.) | Avoid reusing cursors from another caller or store generation. |
+| `run_caller_unidentified` | 2 | PeerHub could not identify the caller for a detached run command. | `peerhub explain caller-ownership` (Use a detectable session or owner identity and keep it consistent across run commands.) | A caller label alone cannot authorize access to runs or the inbox. |
+| `run_disabled` | 2 | Detached run commands are disabled in this process. | `peerhub run inbox --json` (Check the inbox after enabling the run worker.) | Leave the switch off until the operator approves detached runs. |
+| `run_generation_missing` | 2 | PeerHub could not read a nonempty workspace generation for the selected store. | `peerhub --db PATH diag health` (Verify the selected store and ask its operator to check the generation file if the path is correct.) | Keep the store's generation metadata intact and avoid inventing a replacement value. |
+| `run_inbox_rejected` | 2 | The run inbox command failed validation while reading or acknowledging rows. | `peerhub run inbox --json` (Read the inbox without automatic acknowledgement and check the original error message.) | Treat rows as acknowledged only after a successful acknowledgement. |
+| `run_submit_rejected` | 2 | The run submission was rejected before a run ID was returned. | `peerhub run submit STREAM --request-key KEY --ask-json ASK_JSON` (Correct the JSON before submitting. For a committed submission, use its original stream, snapshot and key.) | Keep an existing request key bound to the original submission. |
+| `run_unavailable` | 5 | The detached run command could not load its required extensions. | `peerhub --version` (Identify the active installation and use one with the caller and run worker extensions.) | Changing the run worker switch cannot fix a missing extension. |
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `scope_changed` | 1 | The workspace generation changed during a result read. | `peerhub --db PATH diag health` (Verify the intended store and repeat the read once its workspace generation is stable.) | Repeat only the read to recover from a scope change. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `started_unreconciled` | 0 | A claimed follow-up batch holds: its invocation was reserved but no verified reply exists. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `storage_busy` | 4 | A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
@@ -106,6 +118,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `stream_heavy` | 2 | The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call. | `peerhub diag health --stream STREAM` (Read the session's verdict, resumed turns and drift) | Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded. |
 | `stream_not_found` | 1 | The selected stream does not exist in this store. | `peerhub stream list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `truncated` | 1 | The reply of an API peer (ca, oa, ga) was cut at its output limit (16,000 tokens for ca and oa; 32,000 for ga); the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Ask again on a new stream with a narrower question or a request for a shorter answer, the text inlined) | Do not treat the cut text as a complete reply, and do not ask again on the same stream (it is refused: one ask per stream). |
+| `unknown_id` | 1 | The selected scope returned no ask evidence for this ID. | `peerhub result ID` (Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask.) | Avoid guessing IDs or treating a lookup miss as proof that the ask never ran. |
 
 ### Detailed Recovery Advice by Outcome Code
 
@@ -391,6 +404,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Retrying another profile of the excluded peer applies the same exclusion.
 - **Documentation**: [docs/config-hierarchy.md#dispatch-exclusions](config-hierarchy.md#dispatch-exclusions)
 
+#### `followup_unavailable`
+
+- **Exit Code**: 5
+- **Meaning**: The follow-up command could not load the queue extension.
+- **Why**: The follow-up queue extension failed to import.
+- **Safe Recovery Actions**:
+  1. `peerhub --version`: Identify the active installation and use one with the follow-up queue extension. (Prerequisites: Use the same shell that reported the error.)
+- **Avoid**: Changing the run worker switch cannot fix a missing queue extension.
+- **Documentation**: [docs/commands.md#follow-up-queue](commands.md#follow-up-queue)
+
 #### `frontier_unrelated`
 
 - **Exit Code**: 0
@@ -465,6 +488,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run`: Correct the reported validation error and validate the manifest (Prerequisites: Use the intended manifest and batch identifier.)
 - **Avoid**: Do not change the batch identifier to bypass an uncertain earlier execution.
 - **Documentation**: [docs/batch.md](batch.md)
+
+#### `invalid_session_cursor`
+
+- **Exit Code**: 2
+- **Meaning**: Monitor could not read the requested session page in the selected scope.
+- **Why**: The session scope is unavailable or changed, or the cursor does not match the store, groups or session scope.
+- **Safe Recovery Actions**:
+  1. `peerhub monitor --snapshot --json`: Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available. (Prerequisites: Keep the intended store and group selection when requesting another page.)
+- **Avoid**: Avoid reusing a cursor after the store, group selection or session scope changes.
+- **Documentation**: [docs/monitor.md#commands-and-output](monitor.md#commands-and-output)
 
 #### `invalid_web_grant`
 
@@ -637,6 +670,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not retry the same profile before the reset; it spends nothing but delays the work.
 - **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
+#### `quota_exhausted`
+
+- **Exit Code**: 1
+- **Meaning**: The provider reported that the ask's quota or credits were exhausted.
+- **Why**: The account reached a usage or spending limit. The provider's message may identify the limit or its reset time.
+- **Safe Recovery Actions**:
+  1. `peerhub diag quota`: Check recorded quota and resets. For API peers, check credits and spending limits in the provider account. (Prerequisites: Read the provider's message from the failed ask.)
+- **Avoid**: Wait for quota or credits to become available before retrying against the same limit.
+- **Documentation**: [docs/api-credits.md](api-credits.md)
+
 #### `read_only_workspace_contains_store`
 
 - **Exit Code**: 2
@@ -667,6 +710,86 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Reusing a prior review after the PR head changes.
 - **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
+#### `run_ack_rejected`
+
+- **Exit Code**: 2
+- **Meaning**: The run inbox acknowledgement was rejected.
+- **Why**: The cursor did not resolve to a settled inbox row for this caller and workspace generation.
+- **Safe Recovery Actions**:
+  1. `peerhub run inbox --json`: Read the inbox and use a cursor from a row you have processed. (Prerequisites: Use the same caller and store for the read and acknowledgement.)
+- **Avoid**: Use only cursors from settled inbox rows.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_await_rejected`
+
+- **Exit Code**: 2
+- **Meaning**: The run completion wait was rejected.
+- **Why**: The wait can fail validation for an invalid timeout or a cursor outside the current settled inbox scope.
+- **Safe Recovery Actions**:
+  1. `peerhub run inbox --json`: Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this scope, or omit --after. (Prerequisites: Use the same caller and store.)
+- **Avoid**: Avoid reusing cursors from another caller or store generation.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_caller_unidentified`
+
+- **Exit Code**: 2
+- **Meaning**: PeerHub could not identify the caller for a detached run command.
+- **Why**: Caller detection returned neither a session nor an owner token.
+- **Safe Recovery Actions**:
+  1. `peerhub explain caller-ownership`: Use a detectable session or owner identity and keep it consistent across run commands. (Prerequisites: Use the identity that owns the work.)
+- **Avoid**: A caller label alone cannot authorize access to runs or the inbox.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_disabled`
+
+- **Exit Code**: 2
+- **Meaning**: Detached run commands are disabled in this process.
+- **Why**: PEERHUB_RUN_WORKER is off by default and must equal 1 to enable run commands.
+- **Safe Recovery Actions**:
+  1. `peerhub run inbox --json`: Check the inbox after enabling the run worker. (Prerequisites: Set PEERHUB_RUN_WORKER=1 after row 101 approval and use the intended caller and store.)
+- **Avoid**: Leave the switch off until the operator approves detached runs.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_generation_missing`
+
+- **Exit Code**: 2
+- **Meaning**: PeerHub could not read a nonempty workspace generation for the selected store.
+- **Why**: The workspace.generation file beside the database is missing, empty or unreadable.
+- **Safe Recovery Actions**:
+  1. `peerhub --db PATH diag health`: Verify the selected store and ask its operator to check the generation file if the path is correct. (Prerequisites: PATH is the intended database.)
+- **Avoid**: Keep the store's generation metadata intact and avoid inventing a replacement value.
+- **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
+
+#### `run_inbox_rejected`
+
+- **Exit Code**: 2
+- **Meaning**: The run inbox command failed validation while reading or acknowledging rows.
+- **Why**: The inbox reader or the automatic acknowledgement requested by --ack rejected the operation.
+- **Safe Recovery Actions**:
+  1. `peerhub run inbox --json`: Read the inbox without automatic acknowledgement and check the original error message. (Prerequisites: Use the same caller and store.)
+- **Avoid**: Treat rows as acknowledged only after a successful acknowledgement.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_submit_rejected`
+
+- **Exit Code**: 2
+- **Meaning**: The run submission was rejected before a run ID was returned.
+- **Why**: The ask JSON was invalid or the request key already binds a different stream or ask snapshot.
+- **Safe Recovery Actions**:
+  1. `peerhub run submit STREAM --request-key KEY --ask-json ASK_JSON`: Correct the JSON before submitting. For a committed submission, use its original stream, snapshot and key. (Prerequisites: ASK_JSON is a JSON object. Check the original submission if KEY is already bound.)
+- **Avoid**: Keep an existing request key bound to the original submission.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
+#### `run_unavailable`
+
+- **Exit Code**: 5
+- **Meaning**: The detached run command could not load its required extensions.
+- **Why**: The caller or run worker extension failed to import.
+- **Safe Recovery Actions**:
+  1. `peerhub --version`: Identify the active installation and use one with the caller and run worker extensions. (Prerequisites: Use the same shell that reported the error.)
+- **Avoid**: Changing the run worker switch cannot fix a missing extension.
+- **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
+
 #### `schema_version_error`
 
 - **Exit Code**: 6
@@ -676,6 +799,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub guide`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `scope_changed`
+
+- **Exit Code**: 1
+- **Meaning**: The workspace generation changed during a result read.
+- **Why**: PeerHub discarded the read because the generation at the end differed from the one at the start.
+- **Safe Recovery Actions**:
+  1. `peerhub --db PATH diag health`: Verify the intended store and repeat the read once its workspace generation is stable. (Prerequisites: PATH is the intended database.)
+- **Avoid**: Repeat only the read to recover from a scope change.
+- **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
 
 #### `session_not_found`
 
@@ -780,6 +913,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE`: Ask again on a new stream with a narrower question or a request for a shorter answer, the text inlined (Prerequisites: A ca, oa or ga stream takes one ask only; read partial_response first to see where the reply stopped.)
 - **Avoid**: Do not treat the cut text as a complete reply, and do not ask again on the same stream (it is refused: one ask per stream).
 - **Documentation**: [docs/api-credits.md](api-credits.md)
+
+#### `unknown_id`
+
+- **Exit Code**: 1
+- **Meaning**: The selected scope returned no ask evidence for this ID.
+- **Why**: The ID did not match readable evidence in the selected store and workspace generation.
+- **Safe Recovery Actions**:
+  1. `peerhub result ID`: Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask. (Prerequisites: Use the original caller identity when looking up a run ID.)
+- **Avoid**: Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.
+- **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
 ## Session Lifecycle & State Definitions
 

@@ -1,0 +1,12 @@
+Guidance Code: unknown_id
+Meaning:       The selected scope returned no ask evidence for this ID.
+Why:           The ID did not match readable evidence in the selected store and workspace
+               generation.
+Exit Code:     1
+Avoid:         Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.
+Recovery Steps:
+  1. Command: peerhub result ID
+     Purpose: Check the ID against the original receipt and verify the selected store. Use the
+              prompt ID for show ask.
+     Prereqs: Use the original caller identity when looking up a run ID.
+Documentation: docs/commands.md#ask

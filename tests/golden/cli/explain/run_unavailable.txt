@@ -1,0 +1,11 @@
+Guidance Code: run_unavailable
+Meaning:       The detached run command could not load its required extensions.
+Why:           The caller or run worker extension failed to import.
+Exit Code:     5
+Avoid:         Changing the run worker switch cannot fix a missing extension.
+Recovery Steps:
+  1. Command: peerhub --version
+     Purpose: Identify the active installation and use one with the caller and run worker
+              extensions.
+     Prereqs: Use the same shell that reported the error.
+Documentation: docs/commands.md#detached-runs

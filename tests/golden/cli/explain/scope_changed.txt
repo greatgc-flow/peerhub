@@ -1,0 +1,11 @@
+Guidance Code: scope_changed
+Meaning:       The workspace generation changed during a result read.
+Why:           PeerHub discarded the read because the generation at the end differed from the one at
+               the start.
+Exit Code:     1
+Avoid:         Repeat only the read to recover from a scope change.
+Recovery Steps:
+  1. Command: peerhub --db PATH diag health
+     Purpose: Verify the intended store and repeat the read once its workspace generation is stable.
+     Prereqs: PATH is the intended database.
+Documentation: docs/config-hierarchy.md#store

@@ -1,0 +1,10 @@
+Guidance Code: followup_unavailable
+Meaning:       The follow-up command could not load the queue extension.
+Why:           The follow-up queue extension failed to import.
+Exit Code:     5
+Avoid:         Changing the run worker switch cannot fix a missing queue extension.
+Recovery Steps:
+  1. Command: peerhub --version
+     Purpose: Identify the active installation and use one with the follow-up queue extension.
+     Prereqs: Use the same shell that reported the error.
+Documentation: docs/commands.md#follow-up-queue

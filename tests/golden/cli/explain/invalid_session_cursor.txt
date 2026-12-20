@@ -1,0 +1,12 @@
+Guidance Code: invalid_session_cursor
+Meaning:       Monitor could not read the requested session page in the selected scope.
+Why:           The session scope is unavailable or changed, or the cursor does not match the store,
+               groups or session scope.
+Exit Code:     2
+Avoid:         Avoid reusing a cursor after the store, group selection or session scope changes.
+Recovery Steps:
+  1. Command: peerhub monitor --snapshot --json
+     Purpose: Get a fresh snapshot without a page cursor and use a cursor from that snapshot if
+              available.
+     Prereqs: Keep the intended store and group selection when requesting another page.
+Documentation: docs/monitor.md#commands-and-output

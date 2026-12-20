@@ -1,0 +1,11 @@
+Guidance Code: run_ack_rejected
+Meaning:       The run inbox acknowledgement was rejected.
+Why:           The cursor did not resolve to a settled inbox row for this caller and workspace
+               generation.
+Exit Code:     2
+Avoid:         Use only cursors from settled inbox rows.
+Recovery Steps:
+  1. Command: peerhub run inbox --json
+     Purpose: Read the inbox and use a cursor from a row you have processed.
+     Prereqs: Use the same caller and store for the read and acknowledgement.
+Documentation: docs/commands.md#detached-runs

@@ -1,0 +1,12 @@
+Guidance Code: run_await_rejected
+Meaning:       The run completion wait was rejected.
+Why:           The wait can fail validation for an invalid timeout or a cursor outside the current
+               settled inbox scope.
+Exit Code:     2
+Avoid:         Avoid reusing cursors from another caller or store generation.
+Recovery Steps:
+  1. Command: peerhub run inbox --json
+     Purpose: Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this
+              scope, or omit --after.
+     Prereqs: Use the same caller and store.
+Documentation: docs/commands.md#detached-runs
