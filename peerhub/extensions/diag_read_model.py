@@ -816,7 +816,7 @@ def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]
                                 "tier": entry.get("tier", "standard"),
                                 "card": {k: card[k]["value"] for k in ("use_for", "avoid_for") if k in card}
                                 if card is not None else None}
-        if alias_of := ((entry.get("fields") or {}).get("alias_of") or {}).get("value"):
+        if alias_of := entry["fields"].get("alias_of", {}).get("value"):
             fact["alias_of"] = alias_of
         if row := by_profile.get(name):
             replies = row["replies"]
