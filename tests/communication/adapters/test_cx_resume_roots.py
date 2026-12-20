@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -20,6 +21,10 @@ def _roots(argv: list[str]) -> list[str]:
     return tomllib.loads("v=" + value)["v"]
 
 
+def _abs(name: str) -> str:
+    return f"C:/{name}" if sys.platform == "win32" else f"/{name}"
+
+
 def _home(tmp_path: Path, text: str) -> Path:
     home = tmp_path / "codex-home"
     home.mkdir()
@@ -28,11 +33,12 @@ def _home(tmp_path: Path, text: str) -> Path:
 
 
 def test_config_roots_come_first_and_nothing_is_added(tmp_path: Path) -> None:
-    home = _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/cfg/a', '/cfg/b']\n")
+    a, b, x = _abs("cfg/a"), _abs("cfg/b"), _abs("ask/x")
+    home = _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{a!r}, {b!r}]\n")
     notes: list[str] = []
     cx = SPECS["cx"]
-    merged = cx.resume_roots(("/ask/x", "/cfg/a"), {"CODEX_HOME": str(home)}, str(tmp_path), lambda e, **k: notes.append(e))
-    assert merged == ("/cfg/a", "/cfg/b", "/ask/x") and not notes
+    merged = cx.resume_roots((x, a), {"CODEX_HOME": str(home)}, str(tmp_path), lambda e, **k: notes.append(e))
+    assert merged == (a, b, x) and not notes
     assert _roots(cx.argv(None, None, "q", writable=True, vendor_session_id="s", add_dirs=merged)) == list(merged)
 
 
@@ -47,10 +53,11 @@ def test_missing_config_or_no_roots_keeps_the_ask_roots(tmp_path: Path) -> None:
 def test_home_comes_from_the_child_environment_and_names_are_exact_off_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cx = SPECS["cx"]
     note = lambda *a, **k: None  # noqa: E731
+    cfg = _abs("cfg")
     (tmp_path / "h" / ".codex").mkdir(parents=True)
-    (tmp_path / "h" / ".codex" / "config.toml").write_text("[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n", encoding="utf-8")
+    (tmp_path / "h" / ".codex" / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = [{cfg!r}]\n", encoding="utf-8")
     var = "USERPROFILE" if sys.platform == "win32" else "HOME"
-    assert cx.resume_roots(("/ask",), {var: str(tmp_path / "h")}, str(tmp_path), note) == ("/cfg", "/ask")
+    assert cx.resume_roots(("/ask",), {var: str(tmp_path / "h")}, str(tmp_path), note) == (cfg, "/ask")
     monkeypatch.setattr("peerhub.extensions.adapters.cx.sys", type("S", (), {"platform": "linux"}))
     home = _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n")
     assert cx.resume_roots(("/ask",), {"codex_home": str(home)}, str(tmp_path), note) == ("/ask",)
@@ -67,8 +74,9 @@ def test_unreadable_config_fails_safe_with_a_note(tmp_path: Path, text: str) -> 
 
 
 def test_relative_codex_home_resolves_against_the_workspace(tmp_path: Path) -> None:
-    _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n")
-    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": "codex-home"}, str(tmp_path), lambda *a, **k: None) == ("/cfg", "/ask")
+    cfg = _abs("cfg")
+    _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{cfg!r}]\n")
+    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": "codex-home"}, str(tmp_path), lambda *a, **k: None) == (cfg, "/ask")
 
 
 def test_read_only_resume_and_fresh_argv_are_unchanged() -> None:
@@ -102,3 +110,123 @@ def test_resumed_ask_launch_carries_the_config_roots(tmp_path: Path, monkeypatch
     assert "--add-dir" in fresh and "resume" in resumed
     roots = _roots(resumed)
     assert roots[0] == cfg_root and str(lane.resolve()) in roots
+
+
+def _project(tmp_path: Path, project_text: str | None, *, nested: bool = False) -> tuple[Path, Path, str]:
+    root = tmp_path / "proj"
+    (root / ".git").mkdir(parents=True)
+    work = root / "sub" if nested else root
+    work.mkdir(exist_ok=True)
+    if project_text is not None:
+        (root / ".codex").mkdir()
+        (root / ".codex" / "config.toml").write_text(project_text, encoding="utf-8")
+    home = _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('user')!r}]\n")
+    return root, work, str(home)
+
+
+def _resume(home: str, work: Path) -> tuple[tuple[str, ...], list[tuple[str, dict[str, object]]]]:
+    notes: list[tuple[str, dict[str, object]]] = []
+    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
+    return out, notes
+
+
+def test_clean_absence_of_every_project_layer_keeps_the_user_roots(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_present_project_layer_gives_the_ask_roots_only(tmp_path: Path, nested: bool) -> None:
+    _, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = []\n", nested=nested)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_layer_in_the_workspace_below_the_root_is_found(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    (work / ".codex").mkdir()
+    (work / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(home, work)[0] == ("/ask",)
+
+
+@pytest.mark.parametrize("bad_marker", ["", ".", "..", "a/b", "a\\b", "/abs", "C:", "../.git", "x\x00y", 1])
+def test_invalid_project_root_markers_give_the_ask_roots_only(tmp_path: Path, bad_marker: object) -> None:
+    _, work, home = _project(tmp_path, None)
+    config = Path(home) / "config.toml"
+    config.write_text(f"project_root_markers = [{json.dumps(bad_marker)}]\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "invalid_project_root_markers"})])
+
+
+def test_empty_project_root_markers_inspect_the_workspace_only(tmp_path: Path) -> None:
+    root, work, home = _project(tmp_path, "model = 'x'\n", nested=True)  # the layer sits at the root, not the workspace
+    config = Path(home) / "config.toml"
+    config.write_text("project_root_markers = []\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+def test_relative_user_roots_are_skipped_with_a_note(tmp_path: Path) -> None:
+    _, work, _ = _project(tmp_path, None)
+    home = tmp_path / "h2"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = ['rel', {_abs('abs')!r}]\n", encoding="utf-8")
+    assert _resume(str(home), work) == ((_abs("abs"), "/ask"), [("config_roots_unread", {"error": "relative_root"})])
+
+
+def _deny(monkeypatch: pytest.MonkeyPatch, needle: str, error: type[OSError] = PermissionError) -> None:
+    real = os.stat
+
+    def fake(path: object, *a: object, **k: object) -> os.stat_result:
+        if needle in str(path).replace("\\", "/"):
+            raise error(13, "denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", fake)
+
+
+@pytest.mark.parametrize("needle,reason", [("/proj/.git", "marker_probe_indeterminate"),
+                                           ("/proj/.codex/config.toml", "layer_probe_indeterminate")])
+def test_a_failed_probe_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needle: str, reason: str) -> None:
+    _, work, home = _project(tmp_path, None)
+    _deny(monkeypatch, needle)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": reason})])
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError, ValueError])
+def test_a_failed_workspace_resolve_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]) -> None:
+    _, work, home = _project(tmp_path, None)
+
+    def boom(self: Path, strict: bool = False) -> Path:
+        raise error("loop")
+
+    monkeypatch.setattr(Path, "resolve", boom)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "resolve_indeterminate"})])
+
+
+def test_a_failed_user_config_probe_or_read_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, work, home = _project(tmp_path, None)
+    _deny(monkeypatch, "codex-home/config.toml")
+    assert _resume(home, work) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
+    monkeypatch.undo()
+    real = Path.read_text
+
+    def vanish(self: Path, *a: object, **k: object) -> str:
+        if self.name == "config.toml":
+            raise FileNotFoundError("gone")  # present at probe time, so this is a failure, not absence
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", vanish)
+    assert _resume(home, work) == (("/ask",), [("config_roots_unread", {"error": "FileNotFoundError"})])
+
+
+def test_absence_is_only_a_clean_missing_file_or_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions.adapters.cx import _probe  # type: ignore[attr-defined]
+
+    assert _probe(tmp_path / "none", want="file") == "absent"
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    assert _probe(tmp_path / "f" / "below", want="any") == "absent"  # NotADirectoryError
+    assert _probe(tmp_path, want="file") == "indeterminate"  # not a regular file
+    assert _probe(tmp_path / "f", want="file") == "present"
+    for code in (53, 1231):  # network path errors that Windows maps to FileNotFoundError
+        err = FileNotFoundError(2, "net")
+        err.winerror = code  # type: ignore[attr-defined]
+        monkeypatch.setattr(os, "stat", lambda *a, _e=err, **k: (_ for _ in ()).throw(_e))
+        assert _probe(tmp_path / "x", want="any") == "indeterminate"

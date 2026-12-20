@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from pathlib import Path
-from typing import Any, cast
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
@@ -33,7 +35,7 @@ _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 _SCRATCH_PARENT = "PEERHUB_TEST_SCRATCH_PARENT"
 _SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
 _SCRATCH_PROBE = (
-    "from pathlib import Path; import sys; "
+    "from pathlib import Path, PurePosixPath, PureWindowsPath; import sys; "
     "directory = Path(sys.argv[1]) / 'restricted-token-probe'; directory.mkdir(); "
     "file = directory / 'nonce'; nonce = bytes.fromhex(sys.argv[2]); "
     "file.write_bytes(nonce); print(file.read_bytes().hex()); file.unlink(); directory.rmdir()"
@@ -151,6 +153,70 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     if cause is not None:
         cause.append("unexpected_output")
     return None
+
+
+# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only a clean
+# FileNotFoundError or NotADirectoryError from os.stat counts as absent (on Windows also only the native codes for a
+# missing file, path or directory component); any other OSError, RuntimeError (resolve symlink loop) or ValueError is
+# indeterminate. A project `.codex/config.toml` layer that is present or indeterminate means the resume gets only the
+# ask's --add-dir roots plus a note (#1253): its trust and layering are not re-implemented here.
+_ABSENT_WINERRORS = frozenset({2, 3, 267})
+
+
+def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "absent", "indeterminate"]:
+    """Tri-state filesystem probe using os.stat (follows symlinks)."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        winerror = getattr(e, "winerror", None)
+        return "absent" if winerror is None or winerror in _ABSENT_WINERRORS else "indeterminate"
+    except (OSError, RuntimeError, ValueError):
+        return "indeterminate"
+    if want == "file":
+        return "present" if stat.S_ISREG(st.st_mode) else "indeterminate"
+    return "present"
+
+
+def _resolve_path(path: Path) -> Path | None:
+    """Strictly resolve `path`; None (indeterminate) on any error, symlink loop or missing component."""
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _is_absolute_root(path: str) -> bool:
+    """True when `path` is absolute on the current platform (including a drive or UNC root on Windows)."""
+    return (PureWindowsPath(path) if sys.platform == "win32" else PurePosixPath(path)).is_absolute()
+
+
+def _valid_root_marker(marker: object) -> bool:
+    """True when `marker` is a single relative path component (no separators, drive, or dot segments)."""
+    if not isinstance(marker, str) or not marker or marker in {".", ".."}:
+        return False
+    if "/" in marker or "\\" in marker or "\x00" in marker:
+        return False
+    win = PureWindowsPath(marker)
+    return not win.drive and not win.root and win.parts == (marker,) and not os.path.isabs(marker)
+
+
+def _absolute_roots(roots: list[str], on_relative: Callable[[], None]) -> list[str]:
+    kept = [r for r in roots if _is_absolute_root(r)]
+    if len(kept) != len(roots):
+        on_relative()
+    return kept
+
+
+def _config_roots(config: dict[str, Any]) -> list[str]:
+    """The `[sandbox_workspace_write] writable_roots` of a parsed config ([] when absent)."""
+    section: object = config.get("sandbox_workspace_write", {})
+    if not isinstance(section, dict):
+        raise ValueError("invalid_section")
+    sec = cast(dict[str, Any], section)
+    found: object = sec.get("writable_roots", [])
+    if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
+        raise ValueError("invalid_writable_roots")
+    return list(cast(list[str], found))
 
 
 class CxSpec(ProviderSpec):
@@ -325,22 +391,68 @@ class CxSpec(ProviderSpec):
             return add_dirs
         home = Path(value) if value else Path(cast(str, user)) / ".codex"
         path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
+        if not path.is_absolute():  # a drive-relative home resolves differently in the child
+            note("config_roots_unread", error="home_not_absolute")
+            return add_dirs
+        state = _probe(path, want="file")
+        if state == "indeterminate":
+            note("config_roots_unread", error="probe_indeterminate")
+            return add_dirs
+        if state == "absent":
+            config: dict[str, Any] = {}
+        else:
+            try:
+                config = tomllib.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:  # present, so any failure is not absence
+                note("config_roots_unread", error=type(e).__name__)
+                return add_dirs
         try:
-            config = tomllib.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+            found = _config_roots(config)
+        except ValueError as e:
+            note("config_roots_unread", error=str(e))
             return add_dirs
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
-            note("config_roots_unread", error=type(e).__name__)
+        if self._project_layer(config, Path(workspace), note):
             return add_dirs
-        section: object = config.get("sandbox_workspace_write", {})
-        if not isinstance(section, dict):
-            note("config_roots_unread", error="invalid_section")
+        found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
+        if not found:
             return add_dirs
-        found: object = cast(dict[str, Any], section).get("writable_roots", [])
-        if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
-            note("config_roots_unread", error="invalid_writable_roots")
-            return add_dirs
-        return tuple(dict.fromkeys((*cast(list[str], found), *add_dirs)))
+        return tuple(dict.fromkeys((*found, *add_dirs)))
+
+    @staticmethod
+    def _project_layer(user: dict[str, Any], workspace: Path, note: Callable[..., None]) -> bool:
+        """True when a project `.codex/config.toml` layer is present or cannot be ruled out (#1253).
+
+        Codex layers that file from the project root down to the working directory when the project is trusted, and
+        its `writable_roots` replace the user config's. Re-implementing Codex's trust and layering here kept drawing
+        errors, so a resume with such a layer (trusted or not) gets only the ask's roots; the user config's roots are
+        used only when every layer is cleanly absent. Every probe is tri-state (see `_probe`).
+        """
+        markers = user.get("project_root_markers", [".git"])
+        if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
+            note("project_roots_skipped", reason="invalid_project_root_markers")
+            return True
+        start = _resolve_path(workspace)
+        if start is None:
+            note("project_roots_skipped", reason="resolve_indeterminate")
+            return True
+        chain: list[Path] = []
+        marked = False
+        for d in (start, *start.parents):
+            chain.append(d)
+            for m in cast(list[str], markers):
+                state = _probe(d / m, want="any")
+                if state == "indeterminate":
+                    note("project_roots_skipped", reason="marker_probe_indeterminate")
+                    return True
+                marked = marked or state == "present"
+            if marked:
+                break
+        for d in (chain if marked else [start]):
+            state = _probe(d / ".codex" / "config.toml", want="file")
+            if state != "absent":
+                note("project_roots_skipped", reason="layer_present" if state == "present" else "layer_probe_indeterminate")
+                return True
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
