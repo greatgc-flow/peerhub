@@ -273,10 +273,15 @@ can run the missing check.
 - Run one independent scoped review, then one confirmation of the corrected delta. Only SAFETY blocks; defer EDGE
   findings. If a SAFETY finding remains open, redesign the scope or approach: the round budget never waives a
   blocker (owner, 2026-12-13).
+- Stop rule: merge when the change is never wider or worse than `main` on every SAFETY finding; file the remaining
+  SAFETY residuals and all EDGE findings as follow-up issues. At most one review and one confirmation round, then
+  report the open blocker to the owner instead of starting a third.
 - Point every review brief at the exact [review frame](roles/reviewer.md#scoring-review). Run `peerhub review summary`
-  only on the reviewer's original reply, never on an edited or derived copy. If the reply does not parse, get a
-  re-answer in the frame or keep the PR open. A passing summary proves format and SHA, not approval: read each
+  only on the reviewer's original reply, never on an edited or derived copy. If the reply does not parse (a bare verdict line is not a review), get a
+  re-answer in the frame or keep the PR open; state in the brief that the full frame is required. A passing summary proves format and SHA, not approval: read each
   verdict and open blocker. Scores summarize evidence; they do not define completion.
+- Export the files under review from the PR head or current `origin/main`, never from a stale local branch: a stale
+  export shows false regressions (for example a `_version.py` downgrade).
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
 
