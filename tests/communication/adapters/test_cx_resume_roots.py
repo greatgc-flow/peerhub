@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tomllib
 from pathlib import Path
@@ -14,6 +15,7 @@ from peerhub.extensions.adapters import SPECS
 from tests.communication.adapters.conftest import FAKE
 
 PREFIX = "sandbox_workspace_write.writable_roots="
+LINK_STAT = os.stat_result((stat.S_IFLNK, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 
 
 def _roots(argv: list[str]) -> list[str]:
@@ -130,6 +132,24 @@ def _resume(home: str, work: Path) -> tuple[tuple[str, ...], list[tuple[str, dic
     return out, notes
 
 
+def _stub_stat(monkeypatch: pytest.MonkeyPatch, name: str, path: Path, result: os.stat_result | OSError) -> None:
+    original = getattr(os, name)
+
+    def probe(candidate: object, *args: object, **kwargs: object) -> os.stat_result:
+        if candidate == path:
+            if isinstance(result, OSError):
+                raise result
+            return result
+        return original(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(os, name, probe)
+
+
+def _stub_dangling_link(monkeypatch: pytest.MonkeyPatch, link: Path) -> None:
+    _stub_stat(monkeypatch, "stat", link, FileNotFoundError(str(link)))
+    _stub_stat(monkeypatch, "lstat", link, LINK_STAT)
+
+
 def test_clean_absence_of_every_project_layer_keeps_the_user_roots(tmp_path: Path) -> None:
     _, work, home = _project(tmp_path, None, nested=True)
     assert _resume(home, work) == ((_abs("user"), "/ask"), [])
@@ -156,11 +176,150 @@ def test_invalid_project_root_markers_give_the_ask_roots_only(tmp_path: Path, ba
     assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "invalid_project_root_markers"})])
 
 
-def test_empty_project_root_markers_inspect_the_workspace_only(tmp_path: Path) -> None:
-    root, work, home = _project(tmp_path, "model = 'x'\n", nested=True)  # the layer sits at the root, not the workspace
+def test_empty_project_root_markers_still_inspect_ancestors(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "model = 'x'\n", nested=True)
     config = Path(home) / "config.toml"
     config.write_text("project_root_markers = []\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_ancestor_layer_without_a_matching_marker_gives_the_ask_roots_only(tmp_path: Path) -> None:
+    work = tmp_path / "middle" / "workspace"
+    work.mkdir(parents=True)
+    home = _home(tmp_path, f'project_root_markers = [".hg"]\n[sandbox_workspace_write]\nwritable_roots = [{_abs("user")!r}]\n')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(str(home), work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_layer_above_the_marker_root_gives_the_ask_roots_only(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path / "outer" / "inner", None, nested=True)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_regular_file_named_codex_does_not_supply_a_layer(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    (tmp_path / ".codex").write_text("not a directory", encoding="utf-8")
     assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_ancestor_layer_matching_the_user_config_keeps_the_user_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: bool
+) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    layer_home = tmp_path.resolve() / ".codex"
+    if alias:
+        layer_home.mkdir()
+        _stub_stat(monkeypatch, "stat", layer_home / "config.toml", os.stat(Path(home) / "config.toml"))
+    else:
+        Path(home).rename(layer_home)
+        home = str(layer_home)
+    assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+def test_a_matching_ancestor_does_not_hide_a_distinct_layer(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path / "outer", None, nested=True)
+    user_home = Path(home).with_name(".codex")
+    Path(home).rename(user_home)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(str(user_home), work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked-chain", "unmarked-workspace"])
+def test_user_config_in_the_original_scan_counts_as_a_layer(tmp_path: Path, marked: bool) -> None:
+    root, work, home = _project(tmp_path, None, nested=True)
+    user_home = (root if marked else work) / ".codex"
+    Path(home).rename(user_home)
+    if not marked:
+        config = user_home / "config.toml"
+        config.write_text("project_root_markers = []\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _resume(str(user_home), work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_zero_inode_keeps_a_layer_even_when_stat_results_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    user_home = tmp_path.resolve() / ".codex"
+    Path(home).rename(user_home)
+    config = user_home / "config.toml"
+    st = os.stat(config)
+    _stub_stat(monkeypatch, "stat", config, os.stat_result((st.st_mode, 0, *st[2:])))
+    assert _resume(str(user_home), work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_failed_layer_identity_check_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, work, home = _project(tmp_path, None)
+    layer = tmp_path.resolve() / ".codex" / "config.toml"
+    layer.parent.mkdir()
+    layer.write_text("model = 'x'\n", encoding="utf-8")
+    original = os.stat
+    probed = False
+
+    def inaccessible(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        nonlocal probed
+        if path == layer:
+            if probed:
+                raise PermissionError("denied on identity check")
+            probed = True
+        return original(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", inaccessible)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})])
+
+
+@pytest.mark.parametrize("directory_link", [True, False], ids=["codex-directory", "config-file"])
+def test_a_dangling_project_layer_link_gives_the_ask_roots_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_link: bool
+) -> None:
+    _, work, home = _project(tmp_path, None)
+    link = work.resolve() / ".codex"
+    if not directory_link:
+        link.mkdir()
+        link /= "config.toml"
+    _stub_dangling_link(monkeypatch, link)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})])
+
+
+def test_a_dangling_user_config_link_is_indeterminate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    _stub_dangling_link(monkeypatch, home / "config.toml")
+    assert _resume(str(home), tmp_path) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
+
+
+@pytest.mark.parametrize("explicit_home", [True, False], ids=["codex-home", "default-home"])
+def test_a_dangling_user_config_directory_is_indeterminate(monkeypatch: pytest.MonkeyPatch, explicit_home: bool) -> None:
+    user_home = Path(_abs("peerhub-test-home"))
+    cx_home = user_home / ".codex"
+    home_var = "USERPROFILE" if sys.platform == "win32" else "HOME"
+    env = {"CODEX_HOME": str(cx_home)} if explicit_home else {home_var: str(user_home)}
+    _stub_dangling_link(monkeypatch, cx_home)
+    notes: list[tuple[str, dict[str, object]]] = []
+    out = SPECS["cx"].resume_roots(("/ask",), env, str(user_home), lambda e, **k: notes.append((e, k)))
+    assert out == ("/ask",)
+    assert notes == [("config_roots_unread", {"error": "probe_indeterminate"})]
+
+
+@pytest.mark.parametrize("lstat_result", ["link", "denied", "network-error"])
+def test_stat_absence_requires_clean_lstat_absence(monkeypatch: pytest.MonkeyPatch, lstat_result: str) -> None:
+    from peerhub.extensions.adapters.cx import _probe  # type: ignore[attr-defined]
+
+    path = Path("peerhub-test-missing-link")
+    result: os.stat_result | OSError
+    if lstat_result == "link":
+        result = LINK_STAT
+    elif lstat_result == "denied":
+        result = PermissionError("denied")
+    else:
+        error = FileNotFoundError(2, "network path unavailable")
+        error.winerror = 53  # type: ignore[attr-defined]
+        result = error
+    _stub_stat(monkeypatch, "stat", path, FileNotFoundError(str(path)))
+    _stub_stat(monkeypatch, "lstat", path, result)
+    assert _probe(path, want="file") == "indeterminate"
 
 
 def test_relative_user_roots_are_skipped_with_a_note(tmp_path: Path) -> None:
@@ -183,9 +342,11 @@ def _deny(monkeypatch: pytest.MonkeyPatch, needle: str, error: type[OSError] = P
 
 
 @pytest.mark.parametrize("needle,reason", [("/proj/.git", "marker_probe_indeterminate"),
+                                           ("/proj/.codex", "layer_probe_indeterminate"),
                                            ("/proj/.codex/config.toml", "layer_probe_indeterminate")])
 def test_a_failed_probe_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needle: str, reason: str) -> None:
     _, work, home = _project(tmp_path, None)
+    (work / ".codex").mkdir()
     _deny(monkeypatch, needle)
     assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": reason})])
 

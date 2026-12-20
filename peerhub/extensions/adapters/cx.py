@@ -155,21 +155,29 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     return None
 
 
-# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only a clean
-# FileNotFoundError or NotADirectoryError from os.stat counts as absent (on Windows also only the native codes for a
-# missing file, path or directory component); any other OSError, RuntimeError (resolve symlink loop) or ValueError is
-# indeterminate. A project `.codex/config.toml` layer that is present or indeterminate means the resume gets only the
-# ask's --add-dir roots plus a note (#1253): its trust and layering are not re-implemented here.
+# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only clean missing
+# file or path component errors from both stat and lstat count as absent (on Windows, only the native codes below).
+# A dangling link or any other probe error is indeterminate.
 _ABSENT_WINERRORS = frozenset({2, 3, 267})
 
 
 def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "absent", "indeterminate"]:
-    """Tri-state filesystem probe using os.stat (follows symlinks)."""
+    """Follow symlinks for presence and check for dangling links before reporting absence."""
     try:
         st = os.stat(path)
     except (FileNotFoundError, NotADirectoryError) as e:
         winerror = getattr(e, "winerror", None)
-        return "absent" if winerror is None or winerror in _ABSENT_WINERRORS else "indeterminate"
+        if winerror is not None and winerror not in _ABSENT_WINERRORS:
+            return "indeterminate"
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError) as missing:
+            winerror = getattr(missing, "winerror", None)
+            if winerror is None or winerror in _ABSENT_WINERRORS:
+                return "absent"
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return "indeterminate"
     except (OSError, RuntimeError, ValueError):
         return "indeterminate"
     if want == "file":
@@ -394,7 +402,9 @@ class CxSpec(ProviderSpec):
         if not path.is_absolute():  # a drive-relative home resolves differently in the child
             note("config_roots_unread", error="home_not_absolute")
             return add_dirs
-        state = _probe(path, want="file")
+        state = _probe(path.parent, want="any")
+        if state == "present":
+            state = _probe(path, want="file")
         if state == "indeterminate":
             note("config_roots_unread", error="probe_indeterminate")
             return add_dirs
@@ -411,7 +421,7 @@ class CxSpec(ProviderSpec):
         except ValueError as e:
             note("config_roots_unread", error=str(e))
             return add_dirs
-        if self._project_layer(config, Path(workspace), note):
+        if self._project_layer(config, Path(workspace), path if state == "present" else None, note):
             return add_dirs
         found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
         if not found:
@@ -419,13 +429,14 @@ class CxSpec(ProviderSpec):
         return tuple(dict.fromkeys((*found, *add_dirs)))
 
     @staticmethod
-    def _project_layer(user: dict[str, Any], workspace: Path, note: Callable[..., None]) -> bool:
-        """True when a project `.codex/config.toml` layer is present or cannot be ruled out (#1253).
+    def _project_layer(user: dict[str, Any], workspace: Path, user_config: Path | None,
+                       note: Callable[..., None]) -> bool:
+        """True when a project `.codex/config.toml` layer is present or cannot be ruled out.
 
-        Codex layers that file from the project root down to the working directory when the project is trusted, and
-        its `writable_roots` replace the user config's. Re-implementing Codex's trust and layering here kept drawing
-        errors, so a resume with such a layer (trusted or not) gets only the ask's roots; the user config's roots are
-        used only when every layer is cleanly absent. Every probe is tri-state (see `_probe`).
+        Codex can replace the user config's writable roots with a trusted project layer. After checking markers,
+        inspect the resolved workspace and all ancestors regardless of marker placement. A present or indeterminate
+        layer limits the resume to the ask's roots. The user config identity can exclude only layers outside the
+        original scan, which covered the workspace through the first marked ancestor or the workspace alone.
         """
         markers = user.get("project_root_markers", [".git"])
         if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
@@ -435,9 +446,10 @@ class CxSpec(ProviderSpec):
         if start is None:
             note("project_roots_skipped", reason="resolve_indeterminate")
             return True
+        ancestors = (start, *start.parents)
         chain: list[Path] = []
         marked = False
-        for d in (start, *start.parents):
+        for d in ancestors:
             chain.append(d)
             for m in cast(list[str], markers):
                 state = _probe(d / m, want="any")
@@ -447,11 +459,25 @@ class CxSpec(ProviderSpec):
                 marked = marked or state == "present"
             if marked:
                 break
-        for d in (chain if marked else [start]):
-            state = _probe(d / ".codex" / "config.toml", want="file")
-            if state != "absent":
-                note("project_roots_skipped", reason="layer_present" if state == "present" else "layer_probe_indeterminate")
-                return True
+        original_scan = set(chain if marked else [start])
+        for d in ancestors:
+            directory = d / ".codex"
+            layer = directory / "config.toml"
+            state = _probe(directory, want="any")
+            if state == "present":
+                state = _probe(layer, want="file")
+            if state == "absent":
+                continue
+            if state == "present" and d not in original_scan and user_config is not None:
+                try:
+                    layer_stat = os.stat(layer)
+                    user_stat = os.stat(user_config)
+                    if layer_stat.st_ino != 0 and user_stat.st_ino != 0 and os.path.samestat(layer_stat, user_stat):
+                        continue
+                except (OSError, RuntimeError, ValueError):
+                    state = "indeterminate"
+            note("project_roots_skipped", reason="layer_present" if state == "present" else "layer_probe_indeterminate")
+            return True
         return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
