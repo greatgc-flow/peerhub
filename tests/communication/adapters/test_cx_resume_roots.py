@@ -7,6 +7,8 @@ import stat
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -59,6 +61,7 @@ def test_home_comes_from_the_child_environment_and_names_are_exact_off_windows(t
     (tmp_path / "h" / ".codex").mkdir(parents=True)
     (tmp_path / "h" / ".codex" / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = [{cfg!r}]\n", encoding="utf-8")
     var = "USERPROFILE" if sys.platform == "win32" else "HOME"
+    monkeypatch.setattr("peerhub.extensions.adapters.cx._windows_profile", lambda: tmp_path / "h")
     assert cx.resume_roots(("/ask",), {var: str(tmp_path / "h")}, str(tmp_path), note) == (cfg, "/ask")
     monkeypatch.setattr("peerhub.extensions.adapters.cx.sys", type("S", (), {"platform": "linux"}))
     home = _home(tmp_path, "[sandbox_workspace_write]\nwritable_roots = ['/cfg']\n")
@@ -148,6 +151,72 @@ def _stub_stat(monkeypatch: pytest.MonkeyPatch, name: str, path: Path, result: o
 def _stub_dangling_link(monkeypatch: pytest.MonkeyPatch, link: Path) -> None:
     _stub_stat(monkeypatch, "stat", link, FileNotFoundError(str(link)))
     _stub_stat(monkeypatch, "lstat", link, LINK_STAT)
+
+
+@pytest.mark.parametrize("profile_case", ["matches", "same-content", "known-folder-only", "different-content", "different-presence", "unresolved"])
+def test_windows_default_home(monkeypatch: pytest.MonkeyPatch, profile_case: str) -> None:
+    module = "peerhub.extensions.adapters.cx"
+    profile = Path(_abs("peerhub-known-profile"))
+    legacy = profile if profile_case == "matches" else Path(_abs("peerhub-env-profile"))
+    home, legacy_home = profile / ".codex", legacy / ".codex"
+    root = "C:/user-root"
+    config = f"[sandbox_workspace_write]\nwritable_roots = [{root!r}]\n"
+    files = {home / "config.toml": config}
+    if profile_case not in {"known-folder-only", "different-presence"}:
+        files[legacy_home / "config.toml"] = config if profile_case != "different-content" else config.replace(root, "C:/other-root")
+    dirs = {path.parent for path in files} | ({legacy_home} if profile_case == "different-presence" else set())
+    calls: list[Path] = []
+
+    def resolve_profile() -> Path | None:
+        calls.append(profile)
+        return None if profile_case == "unresolved" else profile
+
+    monkeypatch.setattr(module + ".sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(module + "._windows_profile", resolve_profile)
+    monkeypatch.setattr(module + "._probe", lambda path, **kw: "present" if path in dirs or path in files else "absent")
+    monkeypatch.setattr(module + "._resolve_path", lambda path: path)
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: files[path])
+    notes: list[tuple[str, dict[str, object]]] = []
+    work = _abs("peerhub-workspace")
+    out = SPECS["cx"].resume_roots(("/ask",), {"userprofile": str(legacy)}, work, lambda e, **k: notes.append((e, k)))
+    if profile_case in {"different-content", "different-presence", "unresolved"}:
+        error = "windows_home_unresolved" if profile_case == "unresolved" else "windows_home_mismatch"
+        assert (out, notes) == (("/ask",), [("config_roots_unread", {"error": error})])
+    else:
+        assert (out, notes) == ((root, "/ask"), [])
+    assert calls == [profile]
+
+
+@pytest.mark.parametrize("link_name", [".codex", "config.toml"])
+def test_unfollowed_user_config_reparse_point(monkeypatch: pytest.MonkeyPatch, link_name: str) -> None:
+    work = Path(_abs("peerhub-workspace"))
+    home = Path(_abs("peerhub-test-home")) / ".codex"
+    config = home / "config.toml"
+    _stub_stat(monkeypatch, "stat", home, os.stat_result((stat.S_IFDIR, *(0,) * 9)))
+    _stub_stat(monkeypatch, "stat", config, os.stat_result((stat.S_IFREG, *(0,) * 9)))
+    # A Windows stat fallback can return the reparse entry with an ordinary file or directory mode.
+    if link_name == ".codex":
+        link, mode, tag = home, stat.S_IFDIR, stat.IO_REPARSE_TAG_MOUNT_POINT
+    else:
+        link, mode, tag = config, stat.S_IFREG, stat.IO_REPARSE_TAG_SYMLINK
+    _stub_stat(monkeypatch, "stat", link, cast(os.stat_result, SimpleNamespace(st_mode=mode, st_reparse_tag=tag)))
+    monkeypatch.setattr(Path, "read_text", lambda *a, **kw: "model = 'x'")
+    monkeypatch.setattr("peerhub.extensions.adapters.cx._resolve_path", lambda path: path)
+    assert _resume(str(home), work) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
+
+
+@pytest.mark.parametrize("directory_link", [True, False], ids=["codex-directory", "config-file"])
+def test_dangling_user_symlink(tmp_path: Path, directory_link: bool) -> None:
+    home = tmp_path / ".codex"
+    link = home
+    if not directory_link:
+        home.mkdir()
+        link /= "config.toml"
+    try:
+        link.symlink_to(tmp_path / "missing", target_is_directory=directory_link)
+    except (NotImplementedError, OSError):
+        pytest.skip("symlink creation is unavailable on this filesystem or account")
+    assert _resume(str(home), tmp_path) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
 
 
 def test_clean_absence_of_every_project_layer_keeps_the_user_roots(tmp_path: Path) -> None:
@@ -296,6 +365,7 @@ def test_a_dangling_user_config_directory_is_indeterminate(monkeypatch: pytest.M
     cx_home = user_home / ".codex"
     home_var = "USERPROFILE" if sys.platform == "win32" else "HOME"
     env = {"CODEX_HOME": str(cx_home)} if explicit_home else {home_var: str(user_home)}
+    monkeypatch.setattr("peerhub.extensions.adapters.cx._windows_profile", lambda: user_home)
     _stub_dangling_link(monkeypatch, cx_home)
     notes: list[tuple[str, dict[str, object]]] = []
     out = SPECS["cx"].resume_roots(("/ask",), env, str(user_home), lambda e, **k: notes.append((e, k)))
