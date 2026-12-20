@@ -154,6 +154,13 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     return None
 
 
+class _ProjectRootsIndeterminate:
+    pass
+
+
+_PROJECT_ROOTS_INDETERMINATE = _ProjectRootsIndeterminate()
+
+
 def _is_absolute_root(path: str) -> bool:
     """True when `path` is absolute on the current platform (including a drive or UNC root on Windows)."""
     return (PureWindowsPath(path) if sys.platform == "win32" else PurePosixPath(path)).is_absolute()
@@ -375,6 +382,8 @@ class CxSpec(ProviderSpec):
         except ValueError as e:
             note("config_roots_unread", error=str(e))
             return add_dirs
+        if isinstance(project, _ProjectRootsIndeterminate):
+            return add_dirs
         if project is not None:  # an array in a nearer layer replaces the user's, as Codex layers it
             found = project
         elif found:
@@ -384,13 +393,16 @@ class CxSpec(ProviderSpec):
         return tuple(dict.fromkeys((*found, *add_dirs)))
 
     @staticmethod
-    def _project_roots(user: dict[str, Any], workspace: Path, note: Callable[..., None]) -> list[str] | None:
-        """`writable_roots` from the nearest trusted project `.codex/config.toml` that sets them, else None (#1253).
+    def _project_roots(user: dict[str, Any], workspace: Path,
+                       note: Callable[..., None]) -> list[str] | None | _ProjectRootsIndeterminate:
+        """`writable_roots` from the nearest trusted project `.codex/config.toml` that sets them (#1253).
 
         Codex layers `.codex/config.toml` from the project root down to the working directory (closest wins), and only
         when the project is trusted in the user config (`[projects."PATH"] trust_level = "trusted"`, PATH the project
-        root or the working directory). Anything uncertain (untrusted, unreadable) adds nothing: never wider than a
-        fresh session.
+        root or the working directory). Returns None only when verified that no trusted project layer overrides
+        `writable_roots` (no layer files, untrusted project, or layers omit the key). Returns
+        `_PROJECT_ROOTS_INDETERMINATE` when project layers cannot be safely determined so the caller falls back to
+        `add_dirs` alone rather than re-injecting user roots a fresh session might exclude.
         """
         def strip_prefix(text: str) -> str:
             return "\\\\" + text[8:] if text[:8].upper() == "\\\\?\\UNC\\" else text.removeprefix("\\\\?\\")
@@ -404,19 +416,31 @@ class CxSpec(ProviderSpec):
         markers = user.get("project_root_markers", [".git"])
         if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
             note("project_roots_skipped", reason="invalid_project_root_markers")
-            return None
+            return _PROJECT_ROOTS_INDETERMINATE
         try:
             start = workspace.resolve()
-        except OSError:
-            return None
+        except OSError as e:
+            note("project_roots_skipped", reason=type(e).__name__)
+            return _PROJECT_ROOTS_INDETERMINATE
         chain: list[Path] = []
         root: Path | None = None
         for d in (start, *start.parents):
             chain.append(d)
-            if any((d / m).exists() for m in cast(list[str], markers)):
-                root = d
-                break
-        layers = [d for d in reversed(chain if root else [start]) if (d / ".codex" / "config.toml").is_file()]
+            try:
+                if any((d / m).exists() for m in cast(list[str], markers)):
+                    root = d
+                    break
+            except OSError as e:
+                note("project_roots_skipped", reason=type(e).__name__)
+                return _PROJECT_ROOTS_INDETERMINATE
+        layers: list[Path] = []
+        for d in reversed(chain if root else [start]):
+            try:
+                if (d / ".codex" / "config.toml").is_file():
+                    layers.append(d)
+            except OSError as e:
+                note("project_roots_skipped", reason=type(e).__name__)
+                return _PROJECT_ROOTS_INDETERMINATE
         if not layers:
             return None
         projects: object = user.get("projects", {})
@@ -454,7 +478,7 @@ class CxSpec(ProviderSpec):
                 continue
             except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
                 note("project_roots_skipped", reason=type(e).__name__)
-                return None
+                return _PROJECT_ROOTS_INDETERMINATE
             if found is not None:
                 return _absolute_roots(found, lambda: note("project_roots_skipped", reason="relative_root"))
         return None

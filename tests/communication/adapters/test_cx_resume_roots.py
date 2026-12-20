@@ -145,11 +145,11 @@ def test_untrusted_project_config_is_ignored_with_a_note(tmp_path: Path, trust: 
     assert out == (_abs("user"), "/ask") and notes == ["project_roots_skipped"]
 
 
-def test_unreadable_project_config_keeps_the_user_roots_with_a_note(tmp_path: Path) -> None:
+def test_unreadable_project_config_returns_ask_roots_only_with_a_note(tmp_path: Path) -> None:
     _, work, home = _project(tmp_path, "not = [toml", "trusted")
     notes: list[str] = []
     out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
-    assert out == (_abs("user"), "/ask") and notes == ["project_roots_skipped"]
+    assert out == ("/ask",) and notes == ["project_roots_skipped"]
 
 
 def test_no_project_config_is_silent(tmp_path: Path) -> None:
@@ -190,7 +190,7 @@ def test_invalid_project_root_markers_skip_the_project_layer(tmp_path: Path) -> 
     config.write_text("project_root_markers = 'x'\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
     notes: list[tuple[str, dict[str, object]]] = []
     out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == (_abs("user"), "/ask") and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
+    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
 
 
 @pytest.mark.parametrize("bad_marker", ["", ".", "..", "a/b", "a\\b", "/abs", "C:", "C:rel", "../.git", "x\x00y", 1])
@@ -200,7 +200,7 @@ def test_project_root_markers_must_be_single_relative_components(tmp_path: Path,
     config.write_text(f"project_root_markers = [{json.dumps(bad_marker)}]\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
     notes: list[tuple[str, dict[str, object]]] = []
     out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == (_abs("user"), "/ask") and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
+    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
 
 
 def test_empty_project_root_markers_inspects_cwd_only(tmp_path: Path) -> None:
@@ -317,3 +317,34 @@ def test_relative_writable_roots_are_skipped_with_notes(tmp_path: Path) -> None:
     notes.clear()
     out4 = cx.resume_roots(("/ask",), {"CODEX_HOME": p_home}, str(work), lambda e, **k: notes.append((e, k)))
     assert out4 == ("/ask",) and notes == [("project_roots_skipped", {"reason": "relative_root"})]
+
+
+def test_resolve_and_is_file_failures_return_ask_roots_only_with_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted")
+    cx = SPECS["cx"]
+
+    real_resolve = Path.resolve
+
+    def fail_resolve(self: Path, strict: bool = False) -> Path:
+        if self == work:
+            raise OSError("cannot resolve")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    notes: list[tuple[str, dict[str, object]]] = []
+    out = cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
+    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "OSError"})]
+
+    monkeypatch.undo()
+    real_is_file = Path.is_file
+    layer_cfg = root / ".codex" / "config.toml"
+
+    def fail_is_file(self: Path) -> bool:
+        if self == layer_cfg:
+            raise PermissionError("access denied")
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fail_is_file)
+    notes.clear()
+    out2 = cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
+    assert out2 == ("/ask",) and notes == [("project_roots_skipped", {"reason": "PermissionError"})]
