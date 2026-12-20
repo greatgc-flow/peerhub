@@ -155,23 +155,21 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     return None
 
 
-class _ProjectRootsIndeterminate:
-    pass
+# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only a clean
+# FileNotFoundError or NotADirectoryError from os.stat counts as absent (on Windows also only the native codes for a
+# missing file, path or directory component); any other OSError, RuntimeError (resolve symlink loop) or ValueError is
+# indeterminate. A project `.codex/config.toml` layer that is present or indeterminate means the resume gets only the
+# ask's --add-dir roots plus a note (#1253): its trust and layering are not re-implemented here.
+_ABSENT_WINERRORS = frozenset({2, 3, 267})
 
 
-_PROJECT_ROOTS_INDETERMINATE = _ProjectRootsIndeterminate()
-
-
-# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate.
-# Only a clean FileNotFoundError or NotADirectoryError from os.stat counts as absent; any other
-# OSError, RuntimeError (resolve symlink loop) or ValueError is indeterminate. Indeterminate
-# anywhere => resume gets only the ask's --add-dir roots plus a note.
 def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "absent", "indeterminate"]:
     """Tri-state filesystem probe using os.stat (follows symlinks)."""
     try:
         st = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return "absent"
+    except (FileNotFoundError, NotADirectoryError) as e:
+        winerror = getattr(e, "winerror", None)
+        return "absent" if winerror is None or winerror in _ABSENT_WINERRORS else "indeterminate"
     except (OSError, RuntimeError, ValueError):
         return "indeterminate"
     if want == "file":
@@ -180,9 +178,9 @@ def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "a
 
 
 def _resolve_path(path: Path) -> Path | None:
-    """Resolve `path`, returning None (indeterminate) on OSError, RuntimeError (symlink loop), or ValueError."""
+    """Strictly resolve `path`; None (indeterminate) on any error, symlink loop or missing component."""
     try:
-        return path.resolve()
+        return path.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -209,14 +207,12 @@ def _absolute_roots(roots: list[str], on_relative: Callable[[], None]) -> list[s
     return kept
 
 
-def _config_roots(config: dict[str, Any], explicit: bool = False) -> list[str] | None:
-    """The `[sandbox_workspace_write] writable_roots` of a parsed config; None when absent and `explicit`, else []."""
+def _config_roots(config: dict[str, Any]) -> list[str]:
+    """The `[sandbox_workspace_write] writable_roots` of a parsed config ([] when absent)."""
     section: object = config.get("sandbox_workspace_write", {})
     if not isinstance(section, dict):
         raise ValueError("invalid_section")
     sec = cast(dict[str, Any], section)
-    if explicit and "writable_roots" not in sec:
-        return None
     found: object = sec.get("writable_roots", [])
     if not isinstance(found, list) or not all(isinstance(r, str) and r for r in cast(list[object], found)):
         raise ValueError("invalid_writable_roots")
@@ -395,6 +391,9 @@ class CxSpec(ProviderSpec):
             return add_dirs
         home = Path(value) if value else Path(cast(str, user)) / ".codex"
         path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
+        if not path.is_absolute():  # a drive-relative home resolves differently in the child
+            note("config_roots_unread", error="home_not_absolute")
+            return add_dirs
         state = _probe(path, want="file")
         if state == "indeterminate":
             note("config_roots_unread", error="probe_indeterminate")
@@ -404,122 +403,56 @@ class CxSpec(ProviderSpec):
         else:
             try:
                 config = tomllib.loads(path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, NotADirectoryError):
-                config = {}
-            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:  # present, so any failure is not absence
                 note("config_roots_unread", error=type(e).__name__)
                 return add_dirs
         try:
             found = _config_roots(config)
-            project = self._project_roots(config, Path(workspace), note)
         except ValueError as e:
             note("config_roots_unread", error=str(e))
             return add_dirs
-        if isinstance(project, _ProjectRootsIndeterminate):
+        if self._project_layer(config, Path(workspace), note):
             return add_dirs
-        if project is not None:  # an array in a nearer layer replaces the user's, as Codex layers it
-            found = project
-        elif found:
-            found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
+        found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
         if not found:
             return add_dirs
         return tuple(dict.fromkeys((*found, *add_dirs)))
 
     @staticmethod
-    def _project_roots(user: dict[str, Any], workspace: Path,
-                       note: Callable[..., None]) -> list[str] | None | _ProjectRootsIndeterminate:
-        """`writable_roots` from the nearest trusted project `.codex/config.toml` that sets them (#1253).
+    def _project_layer(user: dict[str, Any], workspace: Path, note: Callable[..., None]) -> bool:
+        """True when a project `.codex/config.toml` layer is present or cannot be ruled out (#1253).
 
-        Codex layers `.codex/config.toml` from the project root down to the working directory (closest wins), and only
-        when the project is trusted in the user config (`[projects."PATH"] trust_level = "trusted"`, PATH the project
-        root or the working directory). Returns None only when verified that no trusted project layer overrides
-        `writable_roots` (no layer files, untrusted project, or layers omit the key). Returns
-        `_PROJECT_ROOTS_INDETERMINATE` when project layers cannot be safely determined so the caller falls back to
-        `add_dirs` alone rather than re-injecting user roots a fresh session might exclude.
+        Codex layers that file from the project root down to the working directory when the project is trusted, and
+        its `writable_roots` replace the user config's. Re-implementing Codex's trust and layering here kept drawing
+        errors, so a resume with such a layer (trusted or not) gets only the ask's roots; the user config's roots are
+        used only when every layer is cleanly absent. Every probe is tri-state (see `_probe`).
         """
-        def strip_prefix(text: str) -> str:
-            return "\\\\" + text[8:] if text[:8].upper() == "\\\\?\\UNC\\" else text.removeprefix("\\\\?\\")
-
-        def norm(p: str | Path) -> str:
-            return os.path.normcase(os.path.normpath(strip_prefix(str(p))))
-
-        def record(table: dict[str, str], key: str, level: str) -> None:
-            table[key] = level if table.get(key, level) == level else "untrusted"
-
         markers = user.get("project_root_markers", [".git"])
         if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
             note("project_roots_skipped", reason="invalid_project_root_markers")
-            return _PROJECT_ROOTS_INDETERMINATE
+            return True
         start = _resolve_path(workspace)
         if start is None:
             note("project_roots_skipped", reason="resolve_indeterminate")
-            return _PROJECT_ROOTS_INDETERMINATE
+            return True
         chain: list[Path] = []
-        root: Path | None = None
+        marked = False
         for d in (start, *start.parents):
             chain.append(d)
-            found_marker = False
             for m in cast(list[str], markers):
                 state = _probe(d / m, want="any")
                 if state == "indeterminate":
                     note("project_roots_skipped", reason="marker_probe_indeterminate")
-                    return _PROJECT_ROOTS_INDETERMINATE
-                if state == "present":
-                    found_marker = True
-                    break
-            if found_marker:
-                root = d
+                    return True
+                marked = marked or state == "present"
+            if marked:
                 break
-        layers: list[Path] = []
-        for d in reversed(chain if root else [start]):
+        for d in (chain if marked else [start]):
             state = _probe(d / ".codex" / "config.toml", want="file")
-            if state == "indeterminate":
-                note("project_roots_skipped", reason="layer_probe_indeterminate")
-                return _PROJECT_ROOTS_INDETERMINATE
-            if state == "present":
-                layers.append(d)
-        if not layers:
-            return None
-        projects: object = user.get("projects", {})
-        raw_levels: dict[str, str] = {}
-        resolved_levels: dict[str, str] = {}  # conflicting spellings of one path fail closed
-        if isinstance(projects, dict):
-            for k, v in cast(dict[object, Any], projects).items():
-                if not isinstance(k, str):
-                    continue
-                raw_level = cast(dict[str, Any], v).get("trust_level") if isinstance(v, dict) else None
-                level = raw_level if isinstance(raw_level, str) else "untrusted"
-                record(raw_levels, norm(k), level)
-                clean = strip_prefix(k)
-                if _is_absolute_root(clean):
-                    resolved = _resolve_path(Path(clean))
-                    if resolved is None:
-                        note("project_roots_skipped", reason="trust_key_indeterminate")
-                        return _PROJECT_ROOTS_INDETERMINATE
-                    record(resolved_levels, norm(resolved), level)
-        # Explicit non-trusted on either raw or resolved cwd wins; trust itself only matches resolved paths.
-        raw_cwd_level = raw_levels.get(norm(workspace))
-        cwd_level = resolved_levels.get(norm(start))
-        if (raw_cwd_level is not None and raw_cwd_level != "trusted") or (cwd_level is not None and cwd_level != "trusted"):
-            note("project_roots_skipped", reason="untrusted")
-            return None
-        level = cwd_level
-        if level is None and root is not None:
-            level = resolved_levels.get(norm(root))
-        if level != "trusted":
-            note("project_roots_skipped", reason="untrusted")
-            return None
-        for d in reversed(layers):  # closest first
-            try:
-                found = _config_roots(tomllib.loads((d / ".codex" / "config.toml").read_text(encoding="utf-8")), explicit=True)
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
-                note("project_roots_skipped", reason=type(e).__name__)
-                return _PROJECT_ROOTS_INDETERMINATE
-            if found is not None:
-                return _absolute_roots(found, lambda: note("project_roots_skipped", reason="relative_root"))
-        return None
+            if state != "absent":
+                note("project_roots_skipped", reason="layer_present" if state == "present" else "layer_probe_indeterminate")
+                return True
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),

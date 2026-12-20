@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import sys
 import tomllib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -114,7 +112,7 @@ def test_resumed_ask_launch_carries_the_config_roots(tmp_path: Path, monkeypatch
     assert roots[0] == cfg_root and str(lane.resolve()) in roots
 
 
-def _project(tmp_path: Path, project_text: str | None, trust: str | None, *, nested: bool = False) -> tuple[Path, Path, str]:
+def _project(tmp_path: Path, project_text: str | None, *, nested: bool = False) -> tuple[Path, Path, str]:
     root = tmp_path / "proj"
     (root / ".git").mkdir(parents=True)
     work = root / "sub" if nested else root
@@ -122,301 +120,113 @@ def _project(tmp_path: Path, project_text: str | None, trust: str | None, *, nes
     if project_text is not None:
         (root / ".codex").mkdir()
         (root / ".codex" / "config.toml").write_text(project_text, encoding="utf-8")
-    projects = f"[projects.{json.dumps(str(root))}]\ntrust_level = '{trust}'\n" if trust else ""
-    home = _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('user')!r}]\n" + projects)
+    home = _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('user')!r}]\n")
     return root, work, str(home)
 
 
-def test_trusted_project_roots_replace_the_user_roots_like_a_fresh_layer(tmp_path: Path) -> None:
-    proj = _abs("proj")
-    _, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n", "trusted", nested=True)
-    notes: list[str] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
-    assert out == (proj, "/ask") and not notes
-
-
-def test_project_without_roots_keeps_the_user_roots(tmp_path: Path) -> None:
-    _, work, home = _project(tmp_path, "model = 'x'\n", "trusted")
-    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda *a, **k: None) == (_abs("user"), "/ask")
-
-
-@pytest.mark.parametrize("trust", [None, "untrusted"])
-def test_untrusted_project_config_is_ignored_with_a_note(tmp_path: Path, trust: str | None) -> None:
-    _, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", trust)
-    notes: list[str] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
-    assert out == (_abs("user"), "/ask") and notes == ["project_roots_skipped"]
-
-
-def test_unreadable_project_config_returns_ask_roots_only_with_a_note(tmp_path: Path) -> None:
-    _, work, home = _project(tmp_path, "not = [toml", "trusted")
-    notes: list[str] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
-    assert out == ("/ask",) and notes == ["project_roots_skipped"]
-
-
-def test_no_project_config_is_silent(tmp_path: Path) -> None:
-    _, work, home = _project(tmp_path, None, "trusted")
-    notes: list[str] = []
-    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e)) == (_abs("user"), "/ask")
-    assert not notes
-
-
-def test_explicitly_untrusted_workspace_inside_a_trusted_root_is_ignored(tmp_path: Path) -> None:
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted", nested=True)
-    config = Path(home) / "config.toml"
-    config.write_text(config.read_text(encoding="utf-8") + f"[projects.{json.dumps(str(work))}]\ntrust_level = 'untrusted'\n",
-                      encoding="utf-8")
-    notes: list[str] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append(e))
-    assert out == (_abs("user"), "/ask") and notes == ["project_roots_skipped"]
-
-
-def test_nearest_layer_wins_falls_through_and_empty_clears(tmp_path: Path) -> None:
-    root_r, near_r = _abs("root"), _abs("near")
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{root_r!r}]\n", "trusted", nested=True)
-    (work / ".codex").mkdir()
-    layer = work / ".codex" / "config.toml"
-    cx = SPECS["cx"]
-    run = lambda: cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda *a, **k: None)  # noqa: E731
-    layer.write_text(f"[sandbox_workspace_write]\nwritable_roots = [{near_r!r}]\n", encoding="utf-8")
-    assert run() == (near_r, "/ask")
-    layer.write_text("model = 'x'\n", encoding="utf-8")
-    assert run() == (root_r, "/ask")
-    layer.write_text("[sandbox_workspace_write]\nwritable_roots = []\n", encoding="utf-8")
-    assert run() == ("/ask",)
-
-
-def test_invalid_project_root_markers_skip_the_project_layer(tmp_path: Path) -> None:
-    _, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted")
-    config = Path(home) / "config.toml"
-    config.write_text("project_root_markers = 'x'\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+def _resume(home: str, work: Path) -> tuple[tuple[str, ...], list[tuple[str, dict[str, object]]]]:
     notes: list[tuple[str, dict[str, object]]] = []
     out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
+    return out, notes
 
 
-@pytest.mark.parametrize("bad_marker", ["", ".", "..", "a/b", "a\\b", "/abs", "C:", "C:rel", "../.git", "x\x00y", 1])
-def test_project_root_markers_must_be_single_relative_components(tmp_path: Path, bad_marker: object) -> None:
-    _, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted")
+def test_clean_absence_of_every_project_layer_keeps_the_user_roots(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_present_project_layer_gives_the_ask_roots_only(tmp_path: Path, nested: bool) -> None:
+    _, work, home = _project(tmp_path, "[sandbox_workspace_write]\nwritable_roots = []\n", nested=nested)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_layer_in_the_workspace_below_the_root_is_found(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    (work / ".codex").mkdir()
+    (work / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(home, work)[0] == ("/ask",)
+
+
+@pytest.mark.parametrize("bad_marker", ["", ".", "..", "a/b", "a\\b", "/abs", "C:", "../.git", "x\x00y", 1])
+def test_invalid_project_root_markers_give_the_ask_roots_only(tmp_path: Path, bad_marker: object) -> None:
+    _, work, home = _project(tmp_path, None)
     config = Path(home) / "config.toml"
     config.write_text(f"project_root_markers = [{json.dumps(bad_marker)}]\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
-    notes: list[tuple[str, dict[str, object]]] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "invalid_project_root_markers"})]
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "invalid_project_root_markers"})])
 
 
-def test_empty_project_root_markers_inspects_cwd_only(tmp_path: Path) -> None:
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted", nested=True)
+def test_empty_project_root_markers_inspect_the_workspace_only(tmp_path: Path) -> None:
+    root, work, home = _project(tmp_path, "model = 'x'\n", nested=True)  # the layer sits at the root, not the workspace
     config = Path(home) / "config.toml"
     config.write_text("project_root_markers = []\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
-    notes: list[tuple[str, dict[str, object]]] = []
-    # Nested cwd has no .codex/config.toml of its own, so ancestor config is not loaded.
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == (_abs("user"), "/ask") and not notes
-    # Directly in the trusted root, cwd's own .codex/config.toml still loads.
-    out_root = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(root), lambda e, **k: notes.append((e, k)))
-    assert out_root == (_abs("proj"), "/ask") and not notes
+    assert _resume(home, work) == ((_abs("user"), "/ask"), [])
 
 
-def test_trust_matching_checks_raw_cwd_and_blocks_lexical_dotdot_folding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    proj = _abs("proj")
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n", "trusted", nested=True)
-    alias = tmp_path / "alias-sub"
-    other = tmp_path / "other"
-    other.mkdir()
-    real_resolve = Path.resolve
-
-    def fake_resolve(self: Path, strict: bool = False) -> Path:
-        if self == alias:
-            return real_resolve(work, strict=strict)
-        if str(self).endswith(("link\\..", "link/..")):
-            return real_resolve(other, strict=strict)
-        return real_resolve(self, strict=strict)
-
-    monkeypatch.setattr(Path, "resolve", fake_resolve)
-    config = Path(home) / "config.toml"
-    # Raw cwd spelling is explicitly untrusted even though resolved cwd is inside the trusted root.
-    config.write_text(config.read_text(encoding="utf-8") + f"[projects.{json.dumps(str(alias))}]\ntrust_level = 'untrusted'\n",
-                      encoding="utf-8")
-    notes: list[tuple[str, dict[str, object]]] = []
-    out = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(alias), lambda e, **k: notes.append((e, k)))
-    assert out == (_abs("user"), "/ask") and notes == [("project_roots_skipped", {"reason": "untrusted"})]
-
-    # Trust key with `..` across a symlink resolves to `other`, so lexical folding must not trust `root`.
-    folded_key = str(root / "link" / "..")
-    config.write_text(
-        f"[sandbox_workspace_write]\nwritable_roots = [{_abs('user')!r}]\n"
-        f"[projects.{json.dumps(folded_key)}]\ntrust_level = 'trusted'\n",
-        encoding="utf-8",
-    )
-    notes.clear()
-    out2 = SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(root), lambda e, **k: notes.append((e, k)))
-    assert out2 == (_abs("user"), "/ask") and notes == [("project_roots_skipped", {"reason": "untrusted"})]
+def test_relative_user_roots_are_skipped_with_a_note(tmp_path: Path) -> None:
+    _, work, _ = _project(tmp_path, None)
+    home = tmp_path / "h2"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = ['rel', {_abs('abs')!r}]\n", encoding="utf-8")
+    assert _resume(str(home), work) == ((_abs("abs"), "/ask"), [("config_roots_unread", {"error": "relative_root"})])
 
 
-def test_windows_unc_and_case_insensitive_trust_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    if sys.platform != "win32":  # Windows UNC and case-insensitive path matching only; a skip marker would raise the skip ratchet
-        return
-    proj = _abs("proj")
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n", None, nested=True)
-    config = Path(home) / "config.toml"
-    # Extended-length prefix with swapped case matches on Windows.
-    swapped = "\\\\?\\" + str(root).swapcase()
-    config.write_text(
-        f"[sandbox_workspace_write]\nwritable_roots = [{_abs('user')!r}]\n"
-        f"[projects.{json.dumps(swapped)}]\ntrust_level = 'trusted'\n",
-        encoding="utf-8",
-    )
-    notes: list[tuple[str, dict[str, object]]] = []
-    assert SPECS["cx"].resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == (proj, "/ask")
-    assert not notes
+def _deny(monkeypatch: pytest.MonkeyPatch, needle: str, error: type[OSError] = PermissionError) -> None:
+    real = os.stat
 
-    # Lowercase `\\?\unc\` matches `\\SERVER\Share` case-insensitively.
-    unc_ws = Path(r"\\SERVER\Share\proj")
-    real_resolve = Path.resolve
-    real_stat = os.stat
-    real_read_text = Path.read_text
-    unc_cfg = unc_ws / ".codex" / "config.toml"
-    unc_git = unc_ws / ".git"
-    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self if str(self).startswith("\\\\") else real_resolve(self, strict=strict))
+    def fake(path: object, *a: object, **k: object) -> os.stat_result:
+        if needle in str(path).replace("\\", "/"):
+            raise error(13, "denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
 
-    def fake_stat(p: object, *a: object, **k: object) -> object:
-        if p == unc_cfg:
-            return SimpleNamespace(st_mode=stat.S_IFREG)
-        if p == unc_git:
-            return SimpleNamespace(st_mode=stat.S_IFDIR)
-        return real_stat(p, *a, **k)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(os, "stat", fake_stat)
-    monkeypatch.setattr(
-        Path, "read_text",
-        lambda self, *a, **k: f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n" if self == unc_cfg else real_read_text(self, *a, **k),
-    )
-    user = {"projects": {r"\\?\unc\server\share\PROJ": {"trust_level": "trusted"}}}
-    assert SPECS["cx"]._project_roots(user, unc_ws, lambda e, **k: notes.append((e, k))) == [proj]
-    assert not notes
+    monkeypatch.setattr(os, "stat", fake)
 
 
-def test_relative_writable_roots_are_skipped_with_notes(tmp_path: Path) -> None:
-    cx = SPECS["cx"]
-    abs_u, abs_p = _abs("user"), _abs("proj")
-    rel_entries = ["../shared", "sub/dir"] + (["/drive-relative", "C:drive-rel"] if sys.platform == "win32" else [])
-
-    # User config: keeps absolute entries, drops relative ones with config_roots_unread(error="relative_root").
-    home = _home(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = {json.dumps([abs_u, *rel_entries])}\n")
-    notes: list[tuple[str, dict[str, object]]] = []
-    out = cx.resume_roots(("/ask",), {"CODEX_HOME": str(home)}, str(tmp_path), lambda e, **k: notes.append((e, k)))
-    assert out == (abs_u, "/ask") and notes == [("config_roots_unread", {"error": "relative_root"})]
-
-    # User config with only relative roots returns add_dirs only.
-    (home / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = {json.dumps(rel_entries)}\n", encoding="utf-8")
-    notes.clear()
-    out2 = cx.resume_roots(("/ask",), {"CODEX_HOME": str(home)}, str(tmp_path), lambda e, **k: notes.append((e, k)))
-    assert out2 == ("/ask",) and notes == [("config_roots_unread", {"error": "relative_root"})]
-
-    # Trusted project layer: keeps absolute entries, skips relative ones with project_roots_skipped(reason="relative_root").
-    p_tmp = tmp_path / "pcase"
-    p_tmp.mkdir()
-    root, work, p_home = _project(p_tmp, f"[sandbox_workspace_write]\nwritable_roots = {json.dumps([abs_p, *rel_entries])}\n", "trusted")
-    notes.clear()
-    out3 = cx.resume_roots(("/ask",), {"CODEX_HOME": p_home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out3 == (abs_p, "/ask") and notes == [("project_roots_skipped", {"reason": "relative_root"})]
-
-    # Trusted project layer with only relative roots replaces user roots with empty (never leaks user roots).
-    (root / ".codex" / "config.toml").write_text(f"[sandbox_workspace_write]\nwritable_roots = {json.dumps(rel_entries)}\n", encoding="utf-8")
-    notes.clear()
-    out4 = cx.resume_roots(("/ask",), {"CODEX_HOME": p_home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out4 == ("/ask",) and notes == [("project_roots_skipped", {"reason": "relative_root"})]
+@pytest.mark.parametrize("needle,reason", [("/proj/.git", "marker_probe_indeterminate"),
+                                           ("/proj/.codex/config.toml", "layer_probe_indeterminate")])
+def test_a_failed_probe_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needle: str, reason: str) -> None:
+    _, work, home = _project(tmp_path, None)
+    _deny(monkeypatch, needle)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": reason})])
 
 
-def test_indeterminate_probes_and_resolves_return_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted")
-    cx = SPECS["cx"]
-    real_stat = os.stat
-    real_resolve = Path.resolve
+@pytest.mark.parametrize("error", [RuntimeError, OSError, ValueError])
+def test_a_failed_workspace_resolve_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]) -> None:
+    _, work, home = _project(tmp_path, None)
 
-    # (a) PermissionError probing a root marker path -> indeterminate -> add_dirs only + project_roots_skipped.
-    marker = root / ".git"
-    monkeypatch.setattr(
-        os, "stat",
-        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == marker else real_stat(p, *a, **k),
-    )
-    notes: list[tuple[str, dict[str, object]]] = []
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-    assert notes == [("project_roots_skipped", {"reason": "marker_probe_indeterminate"})]
+    def boom(self: Path, strict: bool = False) -> Path:
+        raise error("loop")
 
-    # (b) PermissionError probing project .codex/config.toml -> indeterminate -> add_dirs only + project_roots_skipped.
+    monkeypatch.setattr(Path, "resolve", boom)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "resolve_indeterminate"})])
+
+
+def test_a_failed_user_config_probe_or_read_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, work, home = _project(tmp_path, None)
+    _deny(monkeypatch, "codex-home/config.toml")
+    assert _resume(home, work) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
     monkeypatch.undo()
-    layer_cfg = root / ".codex" / "config.toml"
-    monkeypatch.setattr(
-        os, "stat",
-        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == layer_cfg else real_stat(p, *a, **k),
-    )
-    notes.clear()
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-    assert notes == [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})]
+    real = Path.read_text
 
-    # (c) Path.resolve raising RuntimeError (symlink loop) and OSError -> add_dirs only + project_roots_skipped.
-    for exc in (RuntimeError("symlink loop"), OSError("cannot resolve")):
-        monkeypatch.undo()
-        monkeypatch.setattr(
-            Path, "resolve",
-            lambda self, strict=False, _exc=exc: (_ for _ in ()).throw(_exc) if self == work else real_resolve(self, strict=strict),
-        )
-        notes.clear()
-        assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-        assert notes == [("project_roots_skipped", {"reason": "resolve_indeterminate"})]
+    def vanish(self: Path, *a: object, **k: object) -> str:
+        if self.name == "config.toml":
+            raise FileNotFoundError("gone")  # present at probe time, so this is a failure, not absence
+        return real(self, *a, **k)  # type: ignore[arg-type]
 
-    # (d) Trust-key resolution failing with OSError or RuntimeError -> whole lookup indeterminate.
-    bad_key = _abs("broken-trust-key")
-    config = Path(home) / "config.toml"
-    config.write_text(config.read_text(encoding="utf-8") + f"[projects.{json.dumps(bad_key)}]\ntrust_level = 'trusted'\n",
-                      encoding="utf-8")
-    for exc in (PermissionError("denied"), RuntimeError("symlink loop")):
-        monkeypatch.undo()
-        monkeypatch.setattr(
-            Path, "resolve",
-            lambda self, strict=False, _exc=exc: (_ for _ in ()).throw(_exc) if self == Path(bad_key) else real_resolve(self, strict=strict),
-        )
-        notes.clear()
-        assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-        assert notes == [("project_roots_skipped", {"reason": "trust_key_indeterminate"})]
-
-    # User config.toml stat PermissionError -> add_dirs only + config_roots_unread.
-    monkeypatch.undo()
-    monkeypatch.setattr(
-        os, "stat",
-        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == config else real_stat(p, *a, **k),
-    )
-    notes.clear()
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-    assert notes == [("config_roots_unread", {"error": "probe_indeterminate"})]
+    monkeypatch.setattr(Path, "read_text", vanish)
+    assert _resume(home, work) == (("/ask",), [("config_roots_unread", {"error": "FileNotFoundError"})])
 
 
-def test_clean_absence_and_not_a_directory_count_as_absent_while_non_regular_is_indeterminate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cx = SPECS["cx"]
-    root, work, home = _project(tmp_path, None, "trusted")
-    notes: list[tuple[str, dict[str, object]]] = []
+def test_absence_is_only_a_clean_missing_file_or_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions.adapters.cx import _probe  # type: ignore[attr-defined]
 
-    # Clean FileNotFoundError on .codex/config.toml yields user roots silently.
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == (_abs("user"), "/ask")
-    assert not notes
-
-    # NotADirectoryError (.codex is a regular file, or os.stat raises NotADirectoryError) counts as absent -> user roots.
-    real_stat = os.stat
-    layer_cfg = root / ".codex" / "config.toml"
-    monkeypatch.setattr(
-        os, "stat",
-        lambda p, *a, **k: (_ for _ in ()).throw(NotADirectoryError("not a dir")) if Path(p) == layer_cfg else real_stat(p, *a, **k),
-    )
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == (_abs("user"), "/ask")
-    assert not notes
-
-    # Non-regular entry where .codex/config.toml is expected (e.g. a directory) is indeterminate -> add_dirs only + note.
-    monkeypatch.undo()
-    layer_cfg.mkdir(parents=True)
-    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
-    assert notes == [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})]
+    assert _probe(tmp_path / "none", want="file") == "absent"
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    assert _probe(tmp_path / "f" / "below", want="any") == "absent"  # NotADirectoryError
+    assert _probe(tmp_path, want="file") == "indeterminate"  # not a regular file
+    assert _probe(tmp_path / "f", want="file") == "present"
+    for code in (53, 1231):  # network path errors that Windows maps to FileNotFoundError
+        err = FileNotFoundError(2, "net")
+        err.winerror = code  # type: ignore[attr-defined]
+        monkeypatch.setattr(os, "stat", lambda *a, _e=err, **k: (_ for _ in ()).throw(_e))
+        assert _probe(tmp_path / "x", want="any") == "indeterminate"
