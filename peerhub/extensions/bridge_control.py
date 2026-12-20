@@ -281,31 +281,179 @@ class BridgeControl(ABC):
                                (token.stream_id, token.peer_id, pr[0] if pr else 0)).fetchone()
         return hit[0] if hit else None
 
+    @staticmethod
+    def _aggregate_probe_evidence(
+        conn: sqlite3.Connection,
+        stream_id: str,
+        peer_id: str,
+        delivery_id: str,
+        *,
+        exclude_probe_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, Any] | None:
+        """Aggregate delivery-scoped read-only probe evidence; an unfinished probe is reported as uncertain (#1065)."""
+        rows = conn.execute(
+            "SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+            "AND kind IN ('workspace_probe_started','workspace_probe_finished') ORDER BY seq",
+            (delivery_id, stream_id, peer_id),
+        ).fetchall()
+        if not rows:
+            return None
+        unfinished: set[str] = set()
+        edits: dict[str, tuple[str, str]] = {}
+        min_count = 0
+        head_changed = False
+        partial = False
+        non_observed = False
+        seen = False
+        for kind, raw in rows:
+            try:
+                data: object = json.loads(raw)
+            except (ValueError, RecursionError):
+                seen = True
+                partial = non_observed = True
+                continue
+            if not isinstance(data, dict):
+                seen = True
+                partial = non_observed = True
+                continue
+            info = cast(dict[str, Any], data)
+            probe_id = info.get("probe_id")
+            if isinstance(probe_id, str) and probe_id in exclude_probe_ids:
+                continue
+            seen = True
+            if kind == "workspace_probe_started":
+                if isinstance(probe_id, str) and probe_id:
+                    unfinished.add(probe_id)
+                else:
+                    partial = non_observed = True
+                continue
+            if isinstance(probe_id, str) and probe_id:
+                unfinished.discard(probe_id)
+            else:
+                partial = non_observed = True
+            ws = info.get("workspace_changes")
+            if not isinstance(ws, dict):
+                partial = non_observed = True
+                continue
+            ws_dict = cast(dict[str, Any], ws)
+            if ws_dict.get("partial"):
+                partial = True
+            if ws_dict.get("head_changed"):
+                head_changed = True
+            if ws_dict.get("status") != "observed":
+                non_observed = True
+            files = ws_dict.get("files")
+            path_ids_raw = info.get("path_ids")
+            path_ids: list[str] | None = None
+            if isinstance(path_ids_raw, list) and isinstance(files, list) and len(path_ids_raw) == len(files):
+                raw_ids = cast(list[object], path_ids_raw)
+                if all(isinstance(pid, str) and pid for pid in raw_ids):
+                    path_ids = [cast(str, pid) for pid in raw_ids]
+            if isinstance(files, list):
+                display_seen: dict[str, int] = {}
+                for idx, item in enumerate(cast(list[object], files)):
+                    if isinstance(item, dict):
+                        entry = cast(dict[str, Any], item)
+                        path, change = entry.get("path"), entry.get("change")
+                        if isinstance(path, str) and isinstance(change, str):
+                            if path_ids is not None:
+                                identity = f"id:{path_ids[idx]}"
+                            else:
+                                occ = display_seen.get(path, 0)
+                                display_seen[path] = occ + 1
+                                identity = f"display:{occ}:{path}"
+                            edits[identity] = (path, change)
+                            continue
+                    partial = True
+                recorded_count = ws_dict.get("count")
+                if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
+                    min_count = max(min_count, recorded_count)
+                    if recorded_count > len(files):
+                        partial = True
+            elif ws_dict.get("status") == "observed":
+                partial = True
+                recorded_count = ws_dict.get("count")
+                if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
+                    min_count = max(min_count, recorded_count)
+        if not seen:
+            return None
+        if unfinished:
+            partial = non_observed = True
+        count = max(len(edits), min_count)
+        if not count and not head_changed and (non_observed or partial):
+            unknown: dict[str, Any] = {"status": "unavailable", "reason": "interrupted_or_unproven"}
+            if partial:
+                unknown["partial"] = True
+            return {"workspace_changes": unknown, "edits": {}, "min_count": 0, "partial": True}
+        ordered = sorted(edits.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
+        files_out = [{"path": display_path, "change": change} for _, (display_path, change) in ordered]
+        is_partial = partial or non_observed or count > 50
+        ws_out: dict[str, Any] = {
+            "status": "observed",
+            "count": count,
+            "files": files_out[:50],
+            "head_changed": head_changed,
+            "partial": is_partial,
+        }
+        suffix = (" (partial)" if is_partial else "") + ("; HEAD moved" if head_changed else "")
+        if not count:
+            ws_out["summary"] = f"changed: no files{suffix}"
+        elif files_out:
+            listed = files_out[:5]
+            extra = count - len(listed)
+            shown = ", ".join(item["path"] for item in listed) + (f" +{extra}" if extra > 0 else "")
+            ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''} ({shown}){suffix}"
+        else:
+            ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''}{suffix}"
+        return {"workspace_changes": ws_out, "edits": edits, "min_count": min_count, "partial": is_partial}
+
+    @classmethod
+    def persisted_probe_changes(
+        cls,
+        conn: sqlite3.Connection,
+        stream_id: str,
+        peer_id: str,
+        delivery_id: str,
+        *,
+        exclude_probe_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, Any] | None:
+        agg = cls._aggregate_probe_evidence(conn, stream_id, peer_id, delivery_id, exclude_probe_ids=exclude_probe_ids)
+        return None if agg is None else cast(dict[str, Any], agg["workspace_changes"])
+
+    def read_probe_changes(self, token: ClaimToken, delivery_id: str) -> dict[str, Any] | None:
+        with self.claims.snapshot() as conn:
+            return self.persisted_probe_changes(conn, token.stream_id, token.peer_id, delivery_id)
+
+    def read_probe_evidence(
+        self,
+        token: ClaimToken,
+        delivery_id: str,
+        *,
+        exclude_probe_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, Any] | None:
+        with self.claims.snapshot() as conn:
+            return self._aggregate_probe_evidence(
+                conn, token.stream_id, token.peer_id, delivery_id, exclude_probe_ids=exclude_probe_ids
+            )
+
     def _cancel_attempt(self, token: ClaimToken, rec: Record, did: str, cancel_id: str) -> None:
         """Record cancellation, then atomically acknowledge its attempt and advance its offset.
 
-        #1037: a metadata probe may already have changed the workspace; compare it outside the write transaction
-        (the comparison writes its own evidence) and keep the observed changes with the cancellation evidence."""
+        #1037/#1065: a metadata probe persists its start marker and comparison outcome per delivery; read them
+        inside the fenced cancellation write so a claim takeover cannot drop observed edits or unfinished probes."""
         open_sql = ("SELECT acked FROM bridge_deliveries WHERE delivery_id=? AND stream_id=? AND peer_id=? AND record_id=? "
                     "AND certainty=? AND result_json IS NULL AND result_digest IS NULL")
         open_args = (did, token.stream_id, token.peer_id, rec.record_id, NOT_STARTED)
         has_cancel_sql = "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'"
-        detail: dict[str, Any] = {"record_id": rec.record_id, "cancel_record_id": cancel_id}
-        if self.check_workspace_terminal is not None:
-            with self.claims.fenced(token) as conn:
-                row = conn.execute(open_sql, open_args).fetchone()
-                pending = row is not None and not row["acked"] and conn.execute(has_cancel_sql, (did,)).fetchone() is None
-            if pending:
-                changes = self.check_workspace_terminal(did, {"reason": "cancelled_before_invoke"}).get("workspace_changes")
-                if isinstance(changes, dict):
-                    ws = cast(dict[str, Any], changes)
-                    if ws.get("count", 0) or ws.get("head_changed") or ws.get("partial") or ws.get("status") != "observed":
-                        detail["workspace_changes"] = ws
         with self.claims.fenced(token) as conn:
             open_row = conn.execute(open_sql, open_args).fetchone()
             if open_row is None:
                 return
             if not open_row["acked"] and conn.execute(has_cancel_sql, (did,)).fetchone() is None:
+                detail: dict[str, Any] = {"record_id": rec.record_id, "cancel_record_id": cancel_id}
+                ws = self.persisted_probe_changes(conn, token.stream_id, token.peer_id, did)
+                if ws is not None:
+                    detail["workspace_changes"] = ws
                 self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None, **detail)
         self._fire("bridge.cancel_skip_before_ack")
         with self.claims.fenced(token) as conn:
