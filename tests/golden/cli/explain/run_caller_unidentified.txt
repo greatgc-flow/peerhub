@@ -1,0 +1,10 @@
+Guidance Code: run_caller_unidentified
+Meaning:       PeerHub could not identify the caller for a detached run command.
+Why:           Caller detection returned neither a session nor an owner token.
+Exit Code:     2
+Avoid:         A caller label alone cannot authorize access to runs or the inbox.
+Recovery Steps:
+  1. Command: peerhub explain caller-ownership
+     Purpose: Use a detectable session or owner identity and keep it consistent across run commands.
+     Prereqs: Use the identity that owns the work.
+Documentation: docs/commands.md#detached-runs

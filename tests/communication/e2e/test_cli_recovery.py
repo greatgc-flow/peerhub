@@ -1,6 +1,7 @@
 """Tests for S2-A guidance registry, recovery advice, and explain command."""
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -140,6 +141,33 @@ def test_registry_well_formedness():
             assert "argv" in step and isinstance(step["argv"], list) and len(step["argv"]) > 0
             assert "purpose" in step and isinstance(step["purpose"], str) and len(step["purpose"].strip()) > 5
             assert "prereqs" in step and isinstance(step["prereqs"], str)
+
+
+def test_default_explain_hints_resolve():
+    """Literal errors that use the default hint have an explain topic."""
+    package = Path(__file__).resolve().parents[3] / "peerhub"
+    codes: set[str] = set()
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            )
+            if name not in {"error_line", "_unavailable"}:
+                continue
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            if name == "error_line":
+                hint = node.args[2] if len(node.args) > 2 else keywords.get("hint")
+                if hint is not None and not (isinstance(hint, ast.Constant) and hint.value in (None, "")):
+                    continue
+            code = node.args[0] if node.args else keywords.get("code" if name == "error_line" else "reason")
+            if isinstance(code, ast.Constant) and isinstance(code.value, str):
+                codes.add(code.value)
+
+    assert codes, "No literal default explain hints found"
+    unresolved = [code for code in sorted(codes) if get_guidance(code) is None and run_explain_cli(code) != 0]
+    assert not unresolved, f"Default explain hints have no topic: {', '.join(unresolved)}"
 
 
 def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
@@ -465,7 +493,9 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     import io
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
+    from peerhub import extensions
     from peerhub.cli.app import main
+    from peerhub.extensions import caller, run_worker
     from tests.communication.adapters.test_cx_read_grants import mock_windows_acl
     from tests.communication.harness.bridge import BridgeHarness
 
@@ -501,6 +531,38 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     check(["--db", missing, "peer", "list"], "store_missing")
     check(["--db", db, "host-check", "show", "absent"], "host_check")  # no allowlist in the test config home
     assert not Path(missing).exists()
+
+    store = ["--db", db]
+    check([*store, "result", "absent"], "unknown_id")
+    with patch("peerhub.extensions.delivery_reads.running_workspace_generation", side_effect=["before", "after"]):
+        check([*store, "result", "absent"], "scope_changed")
+    check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor")
+
+    unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None}
+    with pytest.MonkeyPatch.context() as monkeypatch, patch.dict(sys.modules, unavailable_modules):
+        monkeypatch.delattr(extensions, "run_worker")
+        check([*store, "run", "inbox"], "run_unavailable")
+        check([*store, "followup", "list", "s"], "followup_unavailable")
+
+    with patch.object(run_worker, "enabled", return_value=False):
+        check([*store, "run", "inbox"], "run_disabled")
+    with patch.object(run_worker, "enabled", return_value=True):
+        with patch.object(caller, "detect_caller", return_value={}):
+            check([*store, "run", "inbox"], "run_caller_unidentified")
+        with patch.object(caller, "detect_caller", return_value={"owner": "test-owner"}):
+            with patch("peerhub.cli.run_cmd.read_run_generation", return_value=""):
+                check([*store, "run", "inbox"], "run_generation_missing")
+            check([*store, "run", "submit", "s", "--request-key", "test", "--ask-json", "[]"], "run_submit_rejected")
+            check([*store, "run", "ack", "absent"], "run_ack_rejected")
+            check([*store, "run", "await", "--timeout", "31"], "run_await_rejected")
+            with patch.object(run_worker.RunStore, "inbox", side_effect=ValueError("invalid inbox page limit")):
+                check([*store, "run", "inbox"], "run_inbox_rejected")
+
+    refusal = {"status": "not_executed", "certainty": "TERMINAL", "reason": "quota_exhausted"}
+    with patch("peerhub.extensions.ask.ask", return_value=refusal), redirect_stdout(io.StringIO()) as output, \
+            redirect_stderr(io.StringIO()):
+        assert main([*store, "ask", "cx", "question", "--json"]) == 1
+    codes.add(json.loads(output.getvalue())["reason"])
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         calls = mock_windows_acl(monkeypatch)

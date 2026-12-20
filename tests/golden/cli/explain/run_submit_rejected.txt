@@ -1,0 +1,12 @@
+Guidance Code: run_submit_rejected
+Meaning:       The run submission was rejected before a run ID was returned.
+Why:           The ask JSON was invalid or the request key already binds a different stream or ask
+               snapshot.
+Exit Code:     2
+Avoid:         Keep an existing request key bound to the original submission.
+Recovery Steps:
+  1. Command: peerhub run submit STREAM --request-key KEY --ask-json ASK_JSON
+     Purpose: Correct the JSON before submitting. For a committed submission, use its original
+              stream, snapshot and key.
+     Prereqs: ASK_JSON is a JSON object. Check the original submission if KEY is already bound.
+Documentation: docs/commands.md#detached-runs

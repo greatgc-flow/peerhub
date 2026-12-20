@@ -1,0 +1,11 @@
+Guidance Code: run_generation_missing
+Meaning:       PeerHub could not read a nonempty workspace generation for the selected store.
+Why:           The workspace.generation file beside the database is missing, empty or unreadable.
+Exit Code:     2
+Avoid:         Keep the store's generation metadata intact and avoid inventing a replacement value.
+Recovery Steps:
+  1. Command: peerhub --db PATH diag health
+     Purpose: Verify the selected store and ask its operator to check the generation file if the
+              path is correct.
+     Prereqs: PATH is the intended database.
+Documentation: docs/config-hierarchy.md#store

@@ -1,5 +1,9 @@
 usage: peerhub sandbox grant-read [-h] [--json] DIR
 
+On Windows, grant inheritable read and execute access on DIR to the local CodexSandboxUsers group
+and the built-in Users group (all local users). Use only for directories whose contents may be
+read by local users.
+
 positional arguments:
   DIR         Absolute path to the directory to grant
 

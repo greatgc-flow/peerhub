@@ -1,0 +1,11 @@
+Guidance Code: run_inbox_rejected
+Meaning:       The run inbox command failed validation while reading or acknowledging rows.
+Why:           The inbox reader or the automatic acknowledgement requested by --ack rejected the
+               operation.
+Exit Code:     2
+Avoid:         Treat rows as acknowledged only after a successful acknowledgement.
+Recovery Steps:
+  1. Command: peerhub run inbox --json
+     Purpose: Read the inbox without automatic acknowledgement and check the original error message.
+     Prereqs: Use the same caller and store.
+Documentation: docs/commands.md#detached-runs
