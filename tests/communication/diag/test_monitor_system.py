@@ -75,6 +75,15 @@ def test_basic_system_line_uses_activity_counts(samples, view, adaptive):
     assert not any(line.lstrip().startswith("DISK") for line in lines)
 
 
+@pytest.mark.parametrize(("running", "expected"), [(False, "RUN ? cx ? ag ? cc ?"), (0, "RUN 0 cx 0 ag 0 cc 0")])
+def test_system_running_zero_ignores_boolean_counts(samples, running, expected):
+    payload = _all_sections_payload()
+    payload["groups"]["system"] = monitor_system.system_group("fixture.db")
+    payload["groups"]["activity"]["data"]["counts"] = {"running": running}
+    screen = render_grouped_frame(payload, width=100)
+    assert expected in next(line for line in screen.splitlines() if line.startswith("SYSTEM"))
+
+
 def test_expanded_system_adds_only_the_store_disk_line(samples):
     payload = {"groups": {"system": monitor_system.system_group("fixture.db")}}
     lines = render_grouped_frame(payload, width=100, expand=True).splitlines()
