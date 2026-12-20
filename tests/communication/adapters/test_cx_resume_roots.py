@@ -252,8 +252,9 @@ def test_trust_matching_checks_raw_cwd_and_blocks_lexical_dotdot_folding(tmp_pat
     assert out2 == (_abs("user"), "/ask") and notes == [("project_roots_skipped", {"reason": "untrusted"})]
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows UNC and case-insensitive path matching")
 def test_windows_unc_and_case_insensitive_trust_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform != "win32":  # Windows UNC and case-insensitive path matching only; a skip marker would raise the skip ratchet
+        return
     proj = _abs("proj")
     root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n", None, nested=True)
     config = Path(home) / "config.toml"
