@@ -11,7 +11,7 @@ from typing import Any, Callable, cast
 from peerhub.core.models import Record
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CoreStore
-from peerhub.extensions import bridge_registry
+from peerhub.extensions import bridge_registry, workspace_changes
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_errors import ControlRejectedError
 from peerhub.extensions.runtime_contract import RuntimeTarget, RuntimeTargetError, SteerableTarget
@@ -343,6 +343,26 @@ class BridgeControl(ABC):
                 head_changed = True
             if ws_dict.get("status") != "observed":
                 non_observed = True
+            recorded_count = ws_dict.get("count")
+            if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
+                min_count = max(min_count, recorded_count)
+            else:
+                recorded_count = 0
+            path_merge = cast(object, info.get("path_merge"))
+            if isinstance(path_merge, list):
+                rows_with_paths = cast(list[object], path_merge)
+                for item in rows_with_paths:
+                    row = cast(list[object], item) if isinstance(item, list) else None
+                    if row is not None and len(row) == 3:
+                        path_id, path, change = row
+                        if isinstance(path_id, str) and path_id and isinstance(path, str) and isinstance(change, str):
+                            identity = f"id:{path_id}"
+                            edits[identity] = (path, change)
+                            edit_seqs[identity] = int(seq)
+                            continue
+                    partial = True
+                partial = partial or recorded_count > len(rows_with_paths)
+                continue
             files = cast(object, ws_dict.get("files"))
             path_ids_raw = info.get("path_ids")
             path_ids: list[str] | None = None
@@ -367,16 +387,9 @@ class BridgeControl(ABC):
                             edit_seqs[identity] = int(seq)
                             continue
                     partial = True
-                recorded_count = ws_dict.get("count")
-                if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
-                    min_count = max(min_count, recorded_count)
-                    if recorded_count > len(cast(list[object], files)):
-                        partial = True
+                partial = partial or recorded_count > len(cast(list[object], files))
             elif ws_dict.get("status") == "observed":
                 partial = True
-                recorded_count = ws_dict.get("count")
-                if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
-                    min_count = max(min_count, recorded_count)
         if not seen:
             return None
         if unfinished:
@@ -388,25 +401,16 @@ class BridgeControl(ABC):
                 unknown["partial"] = True
             return {"workspace_changes": unknown, "edits": {}, "edit_seqs": {}, "min_count": 0, "partial": True}
         ordered = sorted(edits.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
-        files_out = [{"path": display_path, "change": change} for _, (display_path, change) in ordered]
-        is_partial = partial or non_observed or count > 50
+        shown = ordered[:workspace_changes.SHOWN_FILES]
+        is_partial = partial or non_observed or count > workspace_changes.SHOWN_FILES
         ws_out: dict[str, Any] = {
             "status": "observed",
             "count": count,
-            "files": files_out[:50],
+            "files": [{"path": display_path, "change": change} for _, (display_path, change) in shown],
             "head_changed": head_changed,
             "partial": is_partial,
         }
-        suffix = (" (partial)" if is_partial else "") + ("; HEAD moved" if head_changed else "")
-        if not count:
-            ws_out["summary"] = f"changed: no files{suffix}"
-        elif files_out:
-            listed = files_out[:5]
-            extra = count - len(listed)
-            shown = ", ".join(item["path"] for item in listed) + (f" +{extra}" if extra > 0 else "")
-            ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''} ({shown}){suffix}"
-        else:
-            ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''}{suffix}"
+        ws_out["summary"] = workspace_changes.summary(ws_out)
         return {
             "workspace_changes": ws_out,
             "edits": edits,

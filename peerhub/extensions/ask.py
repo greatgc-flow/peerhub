@@ -57,6 +57,7 @@ from peerhub.extensions.stream_health import (downstream_candidate, downstream_l
 
 
 _DEFAULT_AUTHOR = "user"
+_MAX_PROBE_MERGE_PATHS = 2000
 
 
 class LegacySelectorUnsupported(ValueError):
@@ -1024,8 +1025,14 @@ class _WorkspaceEvidence:
                 self.read_only_partial = True
             self.local_probe_ids.add(probe_id)
             if persist and note is not None:
-                outcome, path_ids = self._format_read_only_receipt_with_ids(edits, partial=partial)
-                detail: dict[str, Any] = {"probe_id": probe_id, "workspace_changes": outcome}
+                outcome, path_ids = self._format_read_only_receipt_with_ids(
+                    edits, partial=partial or len(edits) > _MAX_PROBE_MERGE_PATHS,
+                )
+                # Retain identities beyond the displayed files so later probes can supersede them.
+                ordered = sorted(edits.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
+                path_merge = [[key.removeprefix("id:"), path, change]
+                              for key, (path, change) in ordered[:_MAX_PROBE_MERGE_PATHS]]
+                detail: dict[str, Any] = {"probe_id": probe_id, "workspace_changes": outcome, "path_merge": path_merge}
                 if path_ids:
                     detail["path_ids"] = path_ids
                 note(self.token, self.delivery, "workspace_probe_finished", **detail)
