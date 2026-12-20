@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
@@ -159,6 +160,31 @@ class _ProjectRootsIndeterminate:
 
 
 _PROJECT_ROOTS_INDETERMINATE = _ProjectRootsIndeterminate()
+
+
+# Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate.
+# Only a clean FileNotFoundError or NotADirectoryError from os.stat counts as absent; any other
+# OSError, RuntimeError (resolve symlink loop) or ValueError is indeterminate. Indeterminate
+# anywhere => resume gets only the ask's --add-dir roots plus a note.
+def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "absent", "indeterminate"]:
+    """Tri-state filesystem probe using os.stat (follows symlinks)."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except (OSError, RuntimeError, ValueError):
+        return "indeterminate"
+    if want == "file":
+        return "present" if stat.S_ISREG(st.st_mode) else "indeterminate"
+    return "present"
+
+
+def _resolve_path(path: Path) -> Path | None:
+    """Resolve `path`, returning None (indeterminate) on OSError, RuntimeError (symlink loop), or ValueError."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _is_absolute_root(path: str) -> bool:
@@ -369,13 +395,20 @@ class CxSpec(ProviderSpec):
             return add_dirs
         home = Path(value) if value else Path(cast(str, user)) / ".codex"
         path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
-        try:
-            config = tomllib.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            config = {}
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
-            note("config_roots_unread", error=type(e).__name__)
+        state = _probe(path, want="file")
+        if state == "indeterminate":
+            note("config_roots_unread", error="probe_indeterminate")
             return add_dirs
+        if state == "absent":
+            config: dict[str, Any] = {}
+        else:
+            try:
+                config = tomllib.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, NotADirectoryError):
+                config = {}
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
+                note("config_roots_unread", error=type(e).__name__)
+                return add_dirs
         try:
             found = _config_roots(config)
             project = self._project_roots(config, Path(workspace), note)
@@ -417,30 +450,34 @@ class CxSpec(ProviderSpec):
         if not isinstance(markers, list) or not all(_valid_root_marker(m) for m in cast(list[object], markers)):
             note("project_roots_skipped", reason="invalid_project_root_markers")
             return _PROJECT_ROOTS_INDETERMINATE
-        try:
-            start = workspace.resolve()
-        except OSError as e:
-            note("project_roots_skipped", reason=type(e).__name__)
+        start = _resolve_path(workspace)
+        if start is None:
+            note("project_roots_skipped", reason="resolve_indeterminate")
             return _PROJECT_ROOTS_INDETERMINATE
         chain: list[Path] = []
         root: Path | None = None
         for d in (start, *start.parents):
             chain.append(d)
-            try:
-                if any((d / m).exists() for m in cast(list[str], markers)):
-                    root = d
+            found_marker = False
+            for m in cast(list[str], markers):
+                state = _probe(d / m, want="any")
+                if state == "indeterminate":
+                    note("project_roots_skipped", reason="marker_probe_indeterminate")
+                    return _PROJECT_ROOTS_INDETERMINATE
+                if state == "present":
+                    found_marker = True
                     break
-            except OSError as e:
-                note("project_roots_skipped", reason=type(e).__name__)
-                return _PROJECT_ROOTS_INDETERMINATE
+            if found_marker:
+                root = d
+                break
         layers: list[Path] = []
         for d in reversed(chain if root else [start]):
-            try:
-                if (d / ".codex" / "config.toml").is_file():
-                    layers.append(d)
-            except OSError as e:
-                note("project_roots_skipped", reason=type(e).__name__)
+            state = _probe(d / ".codex" / "config.toml", want="file")
+            if state == "indeterminate":
+                note("project_roots_skipped", reason="layer_probe_indeterminate")
                 return _PROJECT_ROOTS_INDETERMINATE
+            if state == "present":
+                layers.append(d)
         if not layers:
             return None
         projects: object = user.get("projects", {})
@@ -455,10 +492,11 @@ class CxSpec(ProviderSpec):
                 record(raw_levels, norm(k), level)
                 clean = strip_prefix(k)
                 if _is_absolute_root(clean):
-                    try:
-                        record(resolved_levels, norm(Path(clean).resolve()), level)
-                    except OSError:
-                        pass
+                    resolved = _resolve_path(Path(clean))
+                    if resolved is None:
+                        note("project_roots_skipped", reason="trust_key_indeterminate")
+                        return _PROJECT_ROOTS_INDETERMINATE
+                    record(resolved_levels, norm(resolved), level)
         # Explicit non-trusted on either raw or resolved cwd wins; trust itself only matches resolved paths.
         raw_cwd_level = raw_levels.get(norm(workspace))
         cwd_level = resolved_levels.get(norm(start))
@@ -474,7 +512,7 @@ class CxSpec(ProviderSpec):
         for d in reversed(layers):  # closest first
             try:
                 found = _config_roots(tomllib.loads((d / ".codex" / "config.toml").read_text(encoding="utf-8")), explicit=True)
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
                 continue
             except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:
                 note("project_roots_skipped", reason=type(e).__name__)

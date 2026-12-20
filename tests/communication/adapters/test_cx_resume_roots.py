@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -272,13 +275,20 @@ def test_windows_unc_and_case_insensitive_trust_matching(tmp_path: Path, monkeyp
     # Lowercase `\\?\unc\` matches `\\SERVER\Share` case-insensitively.
     unc_ws = Path(r"\\SERVER\Share\proj")
     real_resolve = Path.resolve
-    real_is_file = Path.is_file
-    real_exists = Path.exists
+    real_stat = os.stat
     real_read_text = Path.read_text
     unc_cfg = unc_ws / ".codex" / "config.toml"
+    unc_git = unc_ws / ".git"
     monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self if str(self).startswith("\\\\") else real_resolve(self, strict=strict))
-    monkeypatch.setattr(Path, "is_file", lambda self: True if self == unc_cfg else real_is_file(self))
-    monkeypatch.setattr(Path, "exists", lambda self: True if self == unc_ws / ".git" else real_exists(self))
+
+    def fake_stat(p: object, *a: object, **k: object) -> object:
+        if p == unc_cfg:
+            return SimpleNamespace(st_mode=stat.S_IFREG)
+        if p == unc_git:
+            return SimpleNamespace(st_mode=stat.S_IFDIR)
+        return real_stat(p, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", fake_stat)
     monkeypatch.setattr(
         Path, "read_text",
         lambda self, *a, **k: f"[sandbox_workspace_write]\nwritable_roots = [{proj!r}]\n" if self == unc_cfg else real_read_text(self, *a, **k),
@@ -320,32 +330,93 @@ def test_relative_writable_roots_are_skipped_with_notes(tmp_path: Path) -> None:
     assert out4 == ("/ask",) and notes == [("project_roots_skipped", {"reason": "relative_root"})]
 
 
-def test_resolve_and_is_file_failures_return_ask_roots_only_with_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_indeterminate_probes_and_resolves_return_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, work, home = _project(tmp_path, f"[sandbox_workspace_write]\nwritable_roots = [{_abs('proj')!r}]\n", "trusted")
     cx = SPECS["cx"]
-
+    real_stat = os.stat
     real_resolve = Path.resolve
 
-    def fail_resolve(self: Path, strict: bool = False) -> Path:
-        if self == work:
-            raise OSError("cannot resolve")
-        return real_resolve(self, strict=strict)
-
-    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    # (a) PermissionError probing a root marker path -> indeterminate -> add_dirs only + project_roots_skipped.
+    marker = root / ".git"
+    monkeypatch.setattr(
+        os, "stat",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == marker else real_stat(p, *a, **k),
+    )
     notes: list[tuple[str, dict[str, object]]] = []
-    out = cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out == ("/ask",) and notes == [("project_roots_skipped", {"reason": "OSError"})]
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+    assert notes == [("project_roots_skipped", {"reason": "marker_probe_indeterminate"})]
 
+    # (b) PermissionError probing project .codex/config.toml -> indeterminate -> add_dirs only + project_roots_skipped.
     monkeypatch.undo()
-    real_is_file = Path.is_file
     layer_cfg = root / ".codex" / "config.toml"
-
-    def fail_is_file(self: Path) -> bool:
-        if self == layer_cfg:
-            raise PermissionError("access denied")
-        return real_is_file(self)
-
-    monkeypatch.setattr(Path, "is_file", fail_is_file)
+    monkeypatch.setattr(
+        os, "stat",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == layer_cfg else real_stat(p, *a, **k),
+    )
     notes.clear()
-    out2 = cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k)))
-    assert out2 == ("/ask",) and notes == [("project_roots_skipped", {"reason": "PermissionError"})]
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+    assert notes == [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})]
+
+    # (c) Path.resolve raising RuntimeError (symlink loop) and OSError -> add_dirs only + project_roots_skipped.
+    for exc in (RuntimeError("symlink loop"), OSError("cannot resolve")):
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            Path, "resolve",
+            lambda self, strict=False, _exc=exc: (_ for _ in ()).throw(_exc) if self == work else real_resolve(self, strict=strict),
+        )
+        notes.clear()
+        assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+        assert notes == [("project_roots_skipped", {"reason": "resolve_indeterminate"})]
+
+    # (d) Trust-key resolution failing with OSError or RuntimeError -> whole lookup indeterminate.
+    bad_key = _abs("broken-trust-key")
+    config = Path(home) / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8") + f"[projects.{json.dumps(bad_key)}]\ntrust_level = 'trusted'\n",
+                      encoding="utf-8")
+    for exc in (PermissionError("denied"), RuntimeError("symlink loop")):
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            Path, "resolve",
+            lambda self, strict=False, _exc=exc: (_ for _ in ()).throw(_exc) if self == Path(bad_key) else real_resolve(self, strict=strict),
+        )
+        notes.clear()
+        assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+        assert notes == [("project_roots_skipped", {"reason": "trust_key_indeterminate"})]
+
+    # User config.toml stat PermissionError -> add_dirs only + config_roots_unread.
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        os, "stat",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied")) if Path(p) == config else real_stat(p, *a, **k),
+    )
+    notes.clear()
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+    assert notes == [("config_roots_unread", {"error": "probe_indeterminate"})]
+
+
+def test_clean_absence_and_not_a_directory_count_as_absent_while_non_regular_is_indeterminate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cx = SPECS["cx"]
+    root, work, home = _project(tmp_path, None, "trusted")
+    notes: list[tuple[str, dict[str, object]]] = []
+
+    # Clean FileNotFoundError on .codex/config.toml yields user roots silently.
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == (_abs("user"), "/ask")
+    assert not notes
+
+    # NotADirectoryError (.codex is a regular file, or os.stat raises NotADirectoryError) counts as absent -> user roots.
+    real_stat = os.stat
+    layer_cfg = root / ".codex" / "config.toml"
+    monkeypatch.setattr(
+        os, "stat",
+        lambda p, *a, **k: (_ for _ in ()).throw(NotADirectoryError("not a dir")) if Path(p) == layer_cfg else real_stat(p, *a, **k),
+    )
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == (_abs("user"), "/ask")
+    assert not notes
+
+    # Non-regular entry where .codex/config.toml is expected (e.g. a directory) is indeterminate -> add_dirs only + note.
+    monkeypatch.undo()
+    layer_cfg.mkdir(parents=True)
+    assert cx.resume_roots(("/ask",), {"CODEX_HOME": home}, str(work), lambda e, **k: notes.append((e, k))) == ("/ask",)
+    assert notes == [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})]
