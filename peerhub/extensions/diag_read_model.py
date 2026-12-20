@@ -13,7 +13,9 @@ from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us
+from peerhub.extensions.observation_model import (
+    BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us, is_peer_quota_load_delay,
+)
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
@@ -363,7 +365,8 @@ def diagnostic_early_restarts(report: DiagnosticReport, peers: frozenset[str] = 
     return list(latest_early_restarts(event for event in events if not peers or event["peer"] in peers))
 
 
-def _serialize_section(name: str, sec: Section, read_at: float, *, include_billing: bool) -> dict[str, object]:
+def _serialize_section(name: str, sec: Section, read_at: float, *, include_billing: bool,
+                       include_streams: bool) -> dict[str, object]:
     errors: list[dict[str, object]] = [
         _payload_fields(e, ("error_type", "observation_id", "capture_seq", "status", "condition"))
         for e in sec.errors
@@ -379,7 +382,7 @@ def _serialize_section(name: str, sec: Section, read_at: float, *, include_billi
             {k: p[k] for k in keys if k in p}
             for p in object_items(raw_data.get("peers"))
         ]
-    elif name == "streams":
+    elif name == "streams" and include_streams:
         data["streams"] = [
             {k: s[k] for k in ("stream_id", "title", "state", "revision", "head_position", "record_count", "members", "offsets") if k in s}
             for s in object_items(raw_data.get("streams"))
@@ -405,10 +408,10 @@ def _serialize_section(name: str, sec: Section, read_at: float, *, include_billi
 
 
 def dashboard_data(report: DiagnosticReport, *, include_billing: bool = True,
-                   profiles_by_pool: Mapping[str, list[str]] | None = None) -> dict[str, object]:
+                   profiles_by_pool: Mapping[str, list[str]] | None = None, include_streams: bool = True) -> dict[str, object]:
     """Dashboard JSON uses the same evidence coverage and projections as text."""
     sections_dict = {
-        name: _serialize_section(name, sec, report.read_at, include_billing=include_billing)
+        name: _serialize_section(name, sec, report.read_at, include_billing=include_billing, include_streams=include_streams)
         for name, sec in report.sections.items()
     }
     data: dict[str, object] = {
@@ -601,7 +604,7 @@ def _scoped_plan_observations(report: DiagnosticReport, *, current_only: bool) -
         prior = conclusive.get(key)
         if (attempt is peer_attempt and prior is item
                 and quota_observation_order(attempt) > quota_observation_order(item)
-                and as_object(attempt.get("payload")).get("reason") == QUOTA_PROBE_LOAD_DELAY):
+                and is_peer_quota_load_delay(attempt.get("resource_pool_ref"), as_object(attempt.get("payload")).get("reason"))):
             # The peer-wide delay says nothing about the pool. Respect any pool-specific failure and the reading's age.
             if pool_attempt is not None:
                 item = _after_scoped_probe(item, pool_attempt, prior, report.read_at)
@@ -813,6 +816,8 @@ def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]
                                 "tier": entry.get("tier", "standard"),
                                 "card": {k: card[k]["value"] for k in ("use_for", "avoid_for") if k in card}
                                 if card is not None else None}
+        if alias_of := ((entry.get("fields") or {}).get("alias_of") or {}).get("value"):
+            fact["alias_of"] = alias_of
         if row := by_profile.get(name):
             replies = row["replies"]
             n = replies["usable"] + replies["failed"]

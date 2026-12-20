@@ -23,6 +23,7 @@ from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
+    from peerhub.extensions.diag import DiagnosticReport
 
 
 MONITOR_VIEWS = ("summary", "all", *GROUP_IDS)
@@ -93,10 +94,12 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
                              help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
                                   "one monitor group, or print only the decision summary (VIEW summary)")
-    diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
+    diag_parser.add_argument("--pick", action="store_true",
+                             help="With --plan, print one eligible canonical profile, pool and reason. "
+                                  "For Codex deepthink, use --profile cx.effort --effort high")
     diag_parser.add_argument("--tier", choices=("top",), help="With --plan, also consider top-tier profiles for PICK")
     diag_parser.add_argument("--all", dest="show_all", action="store_true",
-                             help="With --plan text, print a compact pool summary including n/a pools")
+                             help="With --json, include the full stream list. With --plan text, include n/a pools in the pool summary")
     diag_parser.add_argument("--brief", action="store_true", help="With --plan, print only usable and blocked pools")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
                              help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
@@ -361,10 +364,11 @@ def _plan_monitor(args: argparse.Namespace, store: dict[str, str], *, read_at: f
             **({"observation_store": {"path": observation_db}} if observation_db is not None else {})}
 
 
-def _stream_summary(data: dict[str, object]) -> dict[str, object]:
-    """Design 08: stream totals by state and the first five ids, next to the full section."""
-    section = cast(dict[str, Any], cast(dict[str, Any], data["sections"]).get("streams") or {})
-    streams = cast(list[dict[str, Any]], cast(dict[str, Any], section.get("data") or {}).get("streams") or [])
+def _stream_summary(rep: DiagnosticReport) -> dict[str, object]:
+    """Stream totals by state and the first five IDs in report order."""
+    from peerhub.extensions.diag_read_model import object_items, section_data
+
+    streams = object_items(section_data(rep, "streams").get("streams"))
     by_state: dict[str, int] = {}
     for stream in streams:
         state = str(stream.get("state"))
@@ -625,8 +629,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         _, profiles_by_pool = _diagnostic_profiles()
         self_update = _ag_self_update_alerts()  # #1201: display only; the status and exit code are unchanged
         if args.json:
-            data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
-            data["streams"] = _stream_summary(data)
+            data = dashboard_data(rep, profiles_by_pool=profiles_by_pool, include_streams=args.show_all)
+            data["streams"] = _stream_summary(rep)
             if self_update:
                 data["agy_self_update"] = self_update
             if venv_issue is not None:

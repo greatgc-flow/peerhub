@@ -56,7 +56,7 @@ def test_plan_child_routes_with_its_weekly_parent(peer, parent_pool, child_pool,
 
 
 @pytest.mark.parametrize("peer,pool,short,expected", [
-    ("cx", "X-7D", None, "cx.deepthink"),
+    ("cx", "X-7D", None, "cx.effort"),
     ("cc", "C-7D", "C-5H", "cc.deepthink"),
     ("ag", "G-7D", "G-5H", "ag.deepthink"),
     ("ag", "3P-7D", "3P-5H", "ag.opus"),
@@ -358,6 +358,40 @@ def test_scoped_monitor_ages_own_prior_and_masks_foreign_prior(monkeypatch):
     assert all(row["remaining"] is None for row in monitor_quota_view.frame_pools(display, {})[2])
 
 
+@pytest.mark.parametrize("age,state", [(QUOTA_TTL_SECONDS - 1, "fast"), (QUOTA_TTL_SECONDS, "aged")])
+def test_plan_and_monitor_snapshot_share_fast_aged_boundary(monkeypatch, capsys, age, state):
+    from peerhub.cli import diag_cmd, monitor_quota_view, store_select
+    from peerhub.extensions import diag_quota, monitor_read_model
+    from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+
+    reading = _item("cc", "C-7D", .4, span=WEEK, elapsed=DAY, age=age,
+                    state="MEASURED" if age < QUOTA_TTL_SECONDS else "STALE")
+    reading["payload"]["account_scope"] = "local"
+    reading["projection_samples"] = 2
+    delay = {**reading, "resource_pool_ref": None, "state": "ERROR", "age_seconds": 10,
+             "observed_at": epoch_to_iso(NOW - 10),
+             "payload": {"account_scope": "local", "reason": QUOTA_PROBE_LOAD_DELAY}}
+    observations = [{**item, "peer_id": item["subject_ref"], "pool_ref": item["resource_pool_ref"],
+                     "stored_state": "MEASURED" if item is reading else "ERROR",
+                     "reason": item["payload"].get("reason"), "last_measurements": item["payload"]}
+                    for item in (reading, delay)]
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _: "local")
+    monkeypatch.setattr(monitor_quota_view, "probe_quota_scope", lambda _: "local")
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **k: _report(reading, delay))
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", lambda *a: ({}, {}))
+    monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: {})
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **k: False)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **k: {
+        "status": "OK", "read_at": NOW, "errors": {}, "_human_observations": observations,
+        "groups": {"capacity": {"status": "OK", "data": {"observations": observations}}}})
+
+    assert main(["--db", __file__, "diag", "--plan"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("cc C-7D"))
+    assert main(["--db", __file__, "monitor", "--snapshot", "--json"]) == 0
+    pool, = json.loads(capsys.readouterr().out)["decision"]["pools"]
+    assert line.split()[2] == pool["state"] == state
+
+
 def test_unknown_reader_scope_keeps_measured_quota_and_pick(monkeypatch):
     from peerhub.cli.diag_plan_view import plan_candidates
     from peerhub.extensions import diag_quota
@@ -620,6 +654,22 @@ def test_plan_host_uses_cached_latest_offline(monkeypatch, tmp_path):
     monkeypatch.setattr("peerhub.cli.diag_plan_view.time.time", lambda: now)
     host = _host(None, "0.1.0")
     assert host["latest"].startswith("1.2.3 (checked 2m ago)")
+
+
+@pytest.mark.parametrize("latest,shown", [("0.47.9", False), ("0.47.12", False), ("0.47.13", True)])
+def test_plan_host_hides_non_newer_cached_latest(monkeypatch, latest, shown):
+    from peerhub.cli import update
+    from peerhub.cli.diag_plan_view import plan_decision, render_plan_text
+
+    monkeypatch.setattr(update, "read_latest_cache", lambda: {"latest": latest, "checked_at": NOW})
+    data = plan_data(_report(), {}, profile_facts={})
+    decision = plan_decision(data, frame=None, admission={}, deferred_kinds=frozenset(), version="0.47.12")
+    line = render_plan_text(decision, admission_lines=[]).splitlines()[0]
+    assert line.startswith("HOST  peerhub 0.47.12")
+    if shown:
+        assert f"(latest {latest} (checked " in line
+    else:
+        assert "(latest unknown)" in line and f"(latest {latest}" not in line
 
 
 @pytest.mark.parametrize("overflow", [None, 0, 2])
