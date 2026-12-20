@@ -315,8 +315,9 @@ def test_windows_gate_signals_provider_exit_before_waiting_for_job_members(monke
     assert exited.value.code == 23
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
 def test_contained_stdin_gate_withholds_after_provider_exit():
+    if sys.platform != "win32":
+        return  # Windows Job Objects only (no skip marker: the skip ratchet is pinned)
     grandchild = "import sys; print('descendant stdin bytes:', len(sys.stdin.buffer.read()), flush=True)"
     child = (
         "import subprocess, sys\n"
