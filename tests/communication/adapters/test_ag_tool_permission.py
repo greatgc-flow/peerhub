@@ -4,12 +4,16 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
+from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from peerhub.extensions import win_job
 from peerhub.extensions.adapters import ag
 from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult
@@ -257,6 +261,90 @@ def test_gated_stdin_withholds_when_process_already_exited(ready_before_poll):
     proc._feed(SimpleNamespace(stdin=fake_stdin, poll=_poll))
     assert fake_stdin.written == [] and fake_stdin.closed
     assert proc._stdin_state == "withheld" and proc._stdin_written == 0 and proc._stdin_done.is_set()
+
+
+@pytest.mark.parametrize("mid_write", [False, True], ids=["before-write", "mid-write"])
+def test_gated_stdin_stops_when_provider_exits_before_supervisor(mid_write):
+    gate = FirstLineGate(lambda _: True)
+    gate.feed(b"ok\n")
+    proc = BoundedProcess([sys.executable, "-c", "pass"], stdin=b"PROMPT\n", cwd=".",
+                          env=dict(os.environ), timeout_s=5, stdin_gate=gate)
+    proc._t0 = time.monotonic()
+
+    if not mid_write:
+        proc._child_exited.set()
+    fake_stdin = _FakeStdin(max_chunk=3, on_write=lambda _: proc._child_exited.set())
+    proc._feed(SimpleNamespace(stdin=fake_stdin, poll=lambda: None))
+
+    assert fake_stdin.written == ([b"PRO"] if mid_write else []) and fake_stdin.closed
+    assert proc._stdin_state == ("short" if mid_write else "withheld")
+    assert proc._stdin_written == (3 if mid_write else 0) and proc._stdin_done.is_set()
+
+
+@pytest.mark.parametrize("approval", [b"42", b"l42"], ids=["normal", "low-integrity"])
+def test_windows_gate_signals_provider_exit_before_waiting_for_job_members(monkeypatch, approval):
+    notice = BytesIO()
+    inheritable = dict.fromkeys((3, 4, 5), True)
+    checks = iter((True, False))
+
+    def wait_child():
+        assert notice.getvalue() == b""
+        return 23
+
+    def launch(argv, **_):
+        assert argv == ["peer"] and not any(inheritable.values())
+        return SimpleNamespace(wait=wait_child, integrity=lambda: win_job.LOW_INTEGRITY_SID,
+                               resume=lambda: None, close=lambda: None)
+
+    def job_active(handle):
+        assert handle == 42 and notice.getvalue() == b"x"
+        return next(checks)
+
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=lambda handle, _: handle))
+    monkeypatch.setattr(win_job, "sys", SimpleNamespace(argv=["win_job.py", "3", "4", "5", "peer"]))
+    monkeypatch.setattr(win_job, "os", SimpleNamespace(
+        O_BINARY=0, set_inheritable=inheritable.__setitem__, fdopen=lambda *args, **kwargs: nullcontext(notice),
+        read=lambda _, size: approval if size == 32 else b"1", write=lambda _, data: len(data), close=lambda _: None,
+    ))
+    monkeypatch.setattr(win_job, "subprocess", SimpleNamespace(CREATE_NO_WINDOW=0, Popen=launch))
+    monkeypatch.setattr(win_job, "LowIntegrityChild", launch)
+    monkeypatch.setattr(win_job, "_job_has_provider_members", job_active)
+
+    with pytest.raises(SystemExit) as exited:
+        win_job._run_launch_gate()
+    assert exited.value.code == 23
+
+
+def test_contained_stdin_gate_withholds_after_provider_exit():
+    if sys.platform != "win32":
+        return  # Windows Job Objects only (no skip marker: the skip ratchet is pinned)
+    grandchild = "import sys; print('descendant stdin bytes:', len(sys.stdin.buffer.read()), flush=True)"
+    child = (
+        "import subprocess, sys\n"
+        "print(sys.argv[2], flush=True)\n"
+        "subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdin=0, stdout=1, stderr=2)\n"
+    )
+    init = json.dumps({"event": "init", "conversation_id": "c", "init": {"permission_mode": "request-review"}})
+    allow_init = threading.Event()
+    gate = FirstLineGate(lambda line: allow_init.wait(15) and ag.init_allows_prompt(line))
+    proc = BoundedProcess([sys.executable, "-c", child, grandchild, init], stdin=b"PROMPT\n", cwd=".",
+                          env=dict(os.environ), timeout_s=30, stdin_gate=gate)
+    proc.start(suspended=True, contain_tree=True)
+    try:
+        proc.prepare_launch()
+        proc.release_launch()
+        # The descendant reads until EOF while the valid init decision waits for the provider's exit.
+        assert proc._child_exited.wait(10)
+        allow_init.set()
+        res = proc.wait()
+    except BaseException:
+        allow_init.set()
+        proc.abort()
+        raise
+    assert res.returncode == 0 and res.tree_exited, res.stderr
+    assert gate.allowed
+    assert res.stdin_state == "withheld" and res.stdin_bytes_written == 0
+    assert res.stdout.splitlines() == [init.encode(), b"descendant stdin bytes: 0"]
 
 
 @pytest.mark.parametrize(("expected", "actual", "allowed"), [

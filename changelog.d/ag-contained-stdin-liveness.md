@@ -1,0 +1,1 @@
+- ag: on Windows, a read-only ask's gated stdin now stops when agy itself exits, not only when the job supervisor does. The supervisor reports the exit on a private pipe before it waits for remaining job members, so a descendant that still holds the inherited stdin cannot receive the prompt after a published init (#1057).

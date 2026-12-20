@@ -201,9 +201,14 @@ def test_windows_job_gate_launches_the_chosen_interpreter(tmp_path, monkeypatch)
     monkeypatch.setattr(process, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda fd: fd + 1000))
     monkeypatch.setattr(process.os, "set_handle_inheritable", lambda handle, inheritable: None, raising=False)
-    process.BoundedProcess._start_gated(SimpleNamespace(_argv=["peer"], _cwd=None, _env=None), 3, 4)
+    proc = process.BoundedProcess(["peer"], stdin=None, cwd=".", env={})
+    try:
+        proc._start_gated(3, 4)
+    finally:
+        proc.cancel_launch()
     assert launched[0][0] == str(venv) == hp.isolated_base_interpreter()
     assert launched[0][1:3] == ["-I", "-S"]
+    assert launched[0][4:6] == ["1003", "1004"] and launched[0][7:] == ["peer"]
 
 
 def test_chosen_interpreter_on_this_host_runs_without_site():

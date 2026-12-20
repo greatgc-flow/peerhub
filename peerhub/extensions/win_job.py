@@ -482,21 +482,33 @@ class LowIntegrityChild:
 def _run_launch_gate() -> None:
     import msvcrt
 
-    gate, status = (msvcrt.open_osfhandle(int(handle), os.O_BINARY) for handle in sys.argv[1:3])
-    for fd in (gate, status):
+    gate, status, exit_fd = (msvcrt.open_osfhandle(int(handle), os.O_BINARY) for handle in sys.argv[1:4])
+    for fd in (gate, status, exit_fd):
         os.set_inheritable(fd, False)
-    approval = os.read(gate, 32)
-    if not approval:
-        raise SystemExit(125)
-    if approval.startswith(b"l"):  # #1213: suspended at Low integrity
-        _run_low_integrity(gate, status, int(approval[1:]))
-        return
-    suspended = approval.startswith(b"s")
-    job_handle = int(approval.removeprefix(b"s"))
+    with os.fdopen(exit_fd, "wb", buffering=0) as child_exit:
+        approval = os.read(gate, 32)
+        if not approval:
+            raise SystemExit(125)
+        job_handle = int(approval[1:] if approval.startswith((b"l", b"s")) else approval)
+        argv = sys.argv[4:]
+        if approval.startswith(b"l"):  # #1213: suspended at Low integrity
+            code = _run_low_integrity(argv, gate, status)
+        else:
+            code = _run_provider(argv, gate, status, suspended=approval.startswith(b"s"))
+        try:
+            child_exit.write(b"x")
+        except OSError:
+            pass  # Keep supervising the job if PeerHub closed its reader.
+    while _job_has_provider_members(job_handle):
+        time.sleep(0.05)
+    raise SystemExit(code)
+
+
+def _run_provider(argv: list[str], gate: int, status: int, *, suspended: bool) -> int:
     try:
         flags = subprocess.CREATE_NO_WINDOW | (CREATE_SUSPENDED if suspended else 0)
         resume = resolve_resume_process() if suspended else None
-        child = subprocess.Popen(sys.argv[3:], stdin=0, stdout=1, stderr=2, creationflags=flags)
+        child = subprocess.Popen(argv, stdin=0, stdout=1, stderr=2, creationflags=flags)
         if resume is not None:
             try:
                 os.write(status, b"ready")
@@ -513,19 +525,16 @@ def _run_launch_gate() -> None:
     finally:
         os.close(gate)
         os.close(status)
-    code = child.wait()
-    while _job_has_provider_members(job_handle):
-        time.sleep(0.05)
-    raise SystemExit(code)
+    return child.wait()
 
 
-def _run_low_integrity(gate: int, status: int, job_handle: int) -> None:
+def _run_low_integrity(argv: list[str], gate: int, status: int) -> int:
     """Create the child suspended at Low integrity, report `ready low` only after its own token says Low, and resume it
     on the second approval. Any other answer or failure kills the child before it ran."""
     child: LowIntegrityChild | None = None
     try:
         try:
-            child = LowIntegrityChild(sys.argv[3:])
+            child = LowIntegrityChild(argv)
             observed = child.integrity()
             if observed != LOW_INTEGRITY_SID:
                 raise OSError(0, f"the child token reports integrity {observed}, not Low")
@@ -546,12 +555,9 @@ def _run_low_integrity(gate: int, status: int, job_handle: int) -> None:
         os.close(gate)
         os.close(status)
     try:
-        code = child.wait()
+        return child.wait()
     finally:
         child.close()
-    while _job_has_provider_members(job_handle):
-        time.sleep(0.05)
-    raise SystemExit(code)
 
 
 if __name__ == "__main__":

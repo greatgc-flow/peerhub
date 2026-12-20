@@ -270,6 +270,8 @@ class BoundedProcess:
         self._launch_gate: int | None = None
         self._launch_prepared = False
         self._launch_status: int | None = None
+        self._child_exit_reader: int | None = None
+        self._child_exited = threading.Event()
         self._job: win_job.Job | None = None
         self._containment_job: win_job.Job | None = None
         self._gated = False
@@ -328,19 +330,23 @@ class BoundedProcess:
             # even when the caller's python.exe is a virtualenv redirector. #1188: when the base's ._pth forces
             # `site`, a venv copy with its own DLL (not a redirector) that is not forced runs the gate instead.
             interpreter = isolated_base_interpreter()
-            handles = [msvcrt.get_osfhandle(fd) for fd in (gate, status)]
-            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+            self._child_exit_reader, write_exit = os.pipe()
             try:
-                for handle in handles:
-                    os.set_handle_inheritable(handle, True)
-                return subprocess.Popen([interpreter, "-I", "-S", str(win_job.__file__),
-                                         *map(str, handles), *self._argv],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        cwd=self._cwd, env=self._env, startupinfo=startup, close_fds=True,
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                handles = [msvcrt.get_osfhandle(fd) for fd in (gate, status, write_exit)]
+                startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+                try:
+                    for handle in handles:
+                        os.set_handle_inheritable(handle, True)
+                    return subprocess.Popen([interpreter, "-I", "-S", str(win_job.__file__),
+                                             *map(str, handles), *self._argv],
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            cwd=self._cwd, env=self._env, startupinfo=startup, close_fds=True,
+                                            creationflags=subprocess.CREATE_NO_WINDOW)
+                finally:
+                    for handle in handles:
+                        os.set_handle_inheritable(handle, False)
             finally:
-                for handle in handles:
-                    os.set_handle_inheritable(handle, False)
+                os.close(write_exit)
         gate_program = _LINUX_WAIT_FOR_LAUNCH if sys.platform.startswith("linux") else _WAIT_FOR_LAUNCH
         return subprocess.Popen([sys.executable, "-I", "-S", "-c", gate_program,
                                  str(gate), str(status), *self._argv],
@@ -389,6 +395,11 @@ class BoundedProcess:
                     # Keep its handle private. The gate receives only the named monitoring job.
                     self._containment_job = win_job.Job(handle)
                 self._gate_job_handle = self._job.duplicate_into(handle)
+            if self._child_exit_reader is not None:
+                # The reader owns the fd once started. Cancellation or job teardown wakes it via EOF.
+                exit_thread = threading.Thread(target=self._watch_child_exit, args=(self._child_exit_reader,), daemon=True)
+                exit_thread.start()
+                self._child_exit_reader = None
             # default bufsize=-1 => the pipes are io.BufferedReader (read1 available)
             out, err = cast(io.BufferedReader, p.stdout), cast(io.BufferedReader, p.stderr)
             out_thread = threading.Thread(target=self._pump, args=(out, "out"), daemon=True)
@@ -499,10 +510,23 @@ class BoundedProcess:
     def cancel_launch(self) -> None:
         gate, status = self._launch_gate, self._launch_status
         self._launch_gate = self._launch_status = None
+        reader, self._child_exit_reader = self._child_exit_reader, None
         if gate is not None:
             os.close(gate)
         if status is not None:
             os.close(status)
+        if reader is not None:
+            os.close(reader)
+
+    def _watch_child_exit(self, reader: int) -> None:
+        # A marker means the provider exited. EOF or a read failure also closes the stdin gate.
+        try:
+            os.read(reader, 1)
+        except OSError:
+            pass
+        finally:
+            self._child_exited.set()
+            os.close(reader)
 
     def _close_job(self) -> None:
         if self._containment_job is not None:
@@ -608,11 +632,11 @@ class BoundedProcess:
                 return
             gate = self._stdin_gate
             if gate is not None:
-                while (not gate.decided.wait(0.05) and p.poll() is None
+                while (not gate.decided.wait(0.05) and p.poll() is None and not self._child_exited.is_set()
                        and not self._aborted.is_set() and time.monotonic() < self.deadline):
                     pass
             if gate is not None and (not gate.decided.is_set() or not gate.allowed
-                                     or p.poll() is not None or self._aborted.is_set()
+                                     or p.poll() is not None or self._child_exited.is_set() or self._aborted.is_set()
                                      or time.monotonic() >= self.deadline):
                 # never send the prompt; EOF lets the child end without a turn
                 try:
@@ -625,7 +649,7 @@ class BoundedProcess:
             state = "complete"
             try:
                 while self._stdin_written < len(payload):
-                    if gate is not None and (p.poll() is not None or self._aborted.is_set()
+                    if gate is not None and (p.poll() is not None or self._child_exited.is_set() or self._aborted.is_set()
                                              or time.monotonic() >= self.deadline):
                         state = "short"
                         break
