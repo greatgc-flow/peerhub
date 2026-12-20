@@ -147,7 +147,8 @@ PRESTART_KINDS = ("attempt_created",)  # nothing invoked yet
 
 _BOOKKEEPING_KINDS = ("caller", "offset_acked", "response_appended", "session_telemetry", "execution_metadata", "duplicate_terminal",
                       "conflicting_terminal", "reconcile_registered", "control_applied", "workspace_head",
-                      "workspace_progress_v1", "workspace_comparison_v1")
+                      "workspace_progress_v1", "workspace_comparison_v1",
+                      "workspace_probe_started", "workspace_probe_finished")
 
 
 def _sql_list(values: tuple[str, ...]) -> str:

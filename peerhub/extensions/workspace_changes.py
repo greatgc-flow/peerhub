@@ -821,7 +821,11 @@ def summary(evidence: object) -> str | None:
     head = "; HEAD moved" if evidence.get("head_changed") else ""
     if not count:
         return f"changed: no files{partial}{head}"
-    shown = ", ".join(files[:5]) + (f" +{count - 5}" if count > 5 else "")
+    if not files:
+        return f"changed: {count} file{'s' if count != 1 else ''}{partial}{head}"
+    listed = files[:5]
+    extra = count - len(listed)
+    shown = ", ".join(listed) + (f" +{extra}" if extra > 0 else "")
     return f"changed: {count} file{'s' if count != 1 else ''} ({shown}){partial}{head}"
 
 

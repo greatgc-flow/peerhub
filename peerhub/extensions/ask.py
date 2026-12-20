@@ -12,7 +12,7 @@ import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, cast
 
 from peerhub._model_config import (ASK_USAGE_PHASES, STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
@@ -277,7 +277,14 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         if settled is None or settled["certainty"] not in ("TERMINAL", "STARTED", "NOT_STARTED"):
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
-        result = _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
+        resolved_kind = peer_kind(registered[0] if registered else None, peer)
+        result = _read_delivery_result(conn, settled, peer, resolved_kind)
+        if (writable is False
+                and (result["status"], result.get("reason")) == ("cancelled", "cancelled_before_invoke")
+                and "workspace_changes" not in result
+                and getattr(provider_traits(resolved_kind), "workspace_access", None) != "none"
+                and resolved_kind not in API_TARGETS):
+            result["workspace_changes"] = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
         if (settled["certainty"] != "TERMINAL"
                 and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started")
                 and (result["status"], result.get("reason")) != ("cancelled", "cancelled_before_invoke")):
@@ -875,16 +882,111 @@ class _WorkspaceEvidence:
         self.scope: dict[str, Any] = {}
         self.read_only_trees: list[workspace_changes.ReadOnlyWorkspace] = []
         self.bridge_store_entries: set[str] = set()
-        self.read_only_edits: dict[str, str] = {}
+        self.read_only_edits: dict[str, tuple[str, str]] = {}
+        self.read_only_edit_seqs: dict[str, tuple[int, int]] = {}
+        self._read_only_max_seq = 0
+        self._read_only_local_tick = 0
+        self.read_only_min_count = 0
         self.read_only_partial = False
+        self.local_probe_ids: set[str] = set()
         self.receipt: dict[str, Any] | None = None
 
     def _note(self, kind: str, **detail: Any) -> None:
         self.bridge._note(self.token, self.delivery, kind, **self.scope, **detail)  # pyright: ignore[reportPrivateUsage]
 
-    def bind_delivery(self, delivery: str) -> None:
+    def _path_identity(self, path: str) -> str:
+        scope = self.delivery or ""
+        return hashlib.sha256(f"{scope}\0{path}".encode("utf-8", "surrogatepass")).hexdigest()
+
+    def _display_path(self, path: str) -> str:
+        return clean_text(self.redact(path))[:workspace_changes.EVIDENCE_PATH_CHARS]
+
+    def _reset_read_only_delivery(self, delivery: str) -> None:
+        # Probe edits seen before any delivery was bound (AG metadata probe) belong to the first delivery; keep them.
+        carry = self.delivery is None
         self.delivery = delivery
+        self.before = None
         self.receipt = None
+        if not carry:
+            self.read_only_edits.clear()
+            self.read_only_edit_seqs.clear()
+            self._read_only_max_seq = 0
+            self._read_only_local_tick = 0
+            self.read_only_min_count = 0
+            self.read_only_partial = False
+            self.local_probe_ids.clear()
+
+    def _load_persisted_probes(self, delivery: str) -> None:
+        if cast(object, self.token) is None:
+            return
+        exclude = frozenset(self.local_probe_ids)
+        read_evidence = getattr(self.bridge, "read_probe_evidence", None)
+        if callable(read_evidence):
+            agg = read_evidence(self.token, delivery, exclude_probe_ids=exclude)
+            if not isinstance(agg, dict):
+                return
+            agg_dict = cast(dict[str, Any], agg)
+            ws = agg_dict.get("workspace_changes")
+            if isinstance(ws, dict):
+                ws_dict = cast(dict[str, Any], ws)
+                if ws_dict.get("partial") or ws_dict.get("status") != "observed":
+                    self.read_only_partial = True
+            elif agg_dict.get("partial"):
+                self.read_only_partial = True
+            raw_edits = agg_dict.get("edits")
+            raw_edit_seqs = agg_dict.get("edit_seqs")
+            edit_seqs = cast(dict[object, object], raw_edit_seqs) if isinstance(raw_edit_seqs, dict) else {}
+            if isinstance(raw_edits, dict):
+                for key, value in cast(dict[object, object], raw_edits).items():
+                    if isinstance(key, str) and isinstance(value, tuple):
+                        pair = cast(tuple[object, ...], value)
+                        if len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str):
+                            seq_val = edit_seqs.get(key)
+                            seq = seq_val if isinstance(seq_val, int) and not isinstance(seq_val, bool) else 0
+                            if seq > self._read_only_max_seq:
+                                self._read_only_max_seq = seq
+                            order = (seq, 0)
+                            existing = self.read_only_edit_seqs.get(key) if key in self.read_only_edits else None
+                            if existing is None or order > existing:
+                                self.read_only_edits[key] = (pair[0], pair[1])
+                                self.read_only_edit_seqs[key] = order
+            min_count = agg_dict.get("min_count")
+            if isinstance(min_count, int) and not isinstance(min_count, bool) and min_count > 0:
+                self.read_only_min_count = max(self.read_only_min_count, min_count)
+            return
+        read_probes = getattr(self.bridge, "read_probe_changes", None)
+        if not callable(read_probes):
+            return
+        persisted = read_probes(self.token, delivery)
+        if not isinstance(persisted, dict):
+            return
+        ws = cast(dict[str, Any], persisted)
+        if ws.get("partial") or ws.get("status") != "observed":
+            self.read_only_partial = True
+        files = ws.get("files")
+        if isinstance(files, list):
+            display_seen: dict[str, int] = {}
+            for item in cast(list[object], files):
+                if isinstance(item, dict):
+                    entry = cast(dict[str, Any], item)
+                    path, change = entry.get("path"), entry.get("change")
+                    if isinstance(path, str) and isinstance(change, str):
+                        occ = display_seen.get(path, 0)
+                        display_seen[path] = occ + 1
+                        key = f"display:{occ}:{path}"
+                        existing = self.read_only_edit_seqs.get(key) if key in self.read_only_edits else None
+                        if existing is None:
+                            self.read_only_edits[key] = (path, change)
+                            self.read_only_edit_seqs[key] = (0, 0)
+        recorded_count = ws.get("count")
+        if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
+            self.read_only_min_count = max(self.read_only_min_count, recorded_count)
+
+    def bind_delivery(self, delivery: str) -> None:
+        if self.delivery != delivery:
+            self._reset_read_only_delivery(delivery)
+        self.receipt = None
+        self._load_persisted_probes(delivery)
 
     def _discover_read_only_trees(self) -> list[workspace_changes.ReadOnlyWorkspace]:
         if sys.platform != "win32":
@@ -903,12 +1005,39 @@ class _WorkspaceEvidence:
     @contextmanager
     def probe_scope(self) -> Generator[None]:
         # AG can probe while collecting execution metadata, before the delivery baseline.
+        # #1065: persist a delivery-scoped start marker before the probe and its comparison outcome once it finishes.
         trees = self._discover_read_only_trees()
+        probe_id = uuid.uuid4().hex
+        note = getattr(self.bridge, "_note", None)
+        persist = self.delivery is not None and cast(object, self.token) is not None and callable(note)
+        if persist and note is not None:
+            note(self.token, self.delivery, "workspace_probe_started", probe_id=probe_id)
         before = self._try_read_only_snapshot(trees, baseline=True)
+        completed = False
         try:
             yield
+            completed = True
         finally:
-            self._record_read_only_changes(before, self._try_read_only_snapshot(trees))
+            edits, partial = self._record_read_only_changes(before, self._try_read_only_snapshot(trees))
+            if not completed:
+                partial = True
+                self.read_only_partial = True
+            self.local_probe_ids.add(probe_id)
+            if persist and note is not None:
+                outcome, path_ids = self._format_read_only_receipt_with_ids(edits, partial=partial)
+                detail: dict[str, Any] = {"probe_id": probe_id, "workspace_changes": outcome}
+                if path_ids:
+                    detail["path_ids"] = path_ids
+                note(self.token, self.delivery, "workspace_probe_finished", **detail)
+                read_seq = getattr(self.bridge, "read_probe_seq", None)
+                finished_seq = (read_seq(self.token, self.delivery, probe_id)
+                                if callable(read_seq) and self.delivery is not None else None)
+                if isinstance(finished_seq, int) and not isinstance(finished_seq, bool):
+                    if finished_seq > self._read_only_max_seq:
+                        self._read_only_max_seq = finished_seq
+                    order = (finished_seq, self._read_only_local_tick)
+                    for key in edits:
+                        self.read_only_edit_seqs[key] = order
 
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
@@ -919,7 +1048,9 @@ class _WorkspaceEvidence:
         self.target.workspace_activity = None
         if not self.writable:
             if self.before is None or self.delivery != delivery:
-                self.delivery = delivery
+                if self.delivery != delivery:
+                    self._reset_read_only_delivery(delivery)
+                self._load_persisted_probes(delivery)
                 self.read_only_trees = self._discover_read_only_trees()
                 self.before = self._read_only_snapshot(self.read_only_trees, baseline=True)
                 store = Path(self.bridge.claims.db_path).resolve()
@@ -1089,24 +1220,79 @@ class _WorkspaceEvidence:
         self._record_read_only_changes(self.before, self._try_read_only_snapshot(self.read_only_trees))
         return self._read_only_receipt()
 
-    def _record_read_only_changes(self, before: workspace_changes.Snapshot | None,
-                                  after: workspace_changes.Snapshot | None) -> None:
+    @staticmethod
+    def _diff_read_only(before: workspace_changes.Snapshot | None,
+                        after: workspace_changes.Snapshot | None) -> tuple[dict[str, str], bool]:
         if before is None or after is None:
+            return {}, True
+        return workspace_changes.changed_paths(before, after), bool(before["partial"] or after["partial"])
+
+    def _record_read_only_changes(
+        self,
+        before: workspace_changes.Snapshot | None,
+        after: workspace_changes.Snapshot | None,
+    ) -> tuple[dict[str, tuple[str, str]], bool]:
+        raw_edits, partial = self._diff_read_only(before, after)
+        if partial:
             self.read_only_partial = True
-            return
-        if before["partial"] or after["partial"]:
-            self.read_only_partial = True
-        self.read_only_edits.update(workspace_changes.changed_paths(before, after))
+        edits = {
+            f"id:{self._path_identity(path)}": (self._display_path(path), change)
+            for path, change in raw_edits.items()
+        }
+        if edits:
+            self._read_only_local_tick += 1
+            order = (self._read_only_max_seq, self._read_only_local_tick)
+            for key, value in edits.items():
+                self.read_only_edits[key] = value
+                self.read_only_edit_seqs[key] = order
+        return edits, partial
+
+    def _format_read_only_receipt_with_ids(
+        self,
+        edits: Mapping[str, tuple[str, str]],
+        *,
+        unavailable: bool = False,
+        partial: bool = False,
+        min_count: int = 0,
+    ) -> tuple[dict[str, Any], list[str]]:
+        count = max(len(edits), min_count)
+        if not count and (unavailable or partial):
+            unknown: dict[str, Any] = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
+            return (dict(unknown, partial=True) if partial else unknown), []
+        ordered = sorted(edits.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
+        shown = ordered[:workspace_changes.SHOWN_FILES]
+        files = [{"path": display_path, "change": change} for _, (display_path, change) in shown]
+        path_ids = [key.removeprefix("id:") for key, _ in shown]
+        receipt: dict[str, Any] = {
+            "status": "observed",
+            "count": count,
+            "files": files,
+            "head_changed": False,
+            "partial": unavailable or partial or count > workspace_changes.SHOWN_FILES,
+        }
+        receipt["summary"] = workspace_changes.summary(receipt)
+        return receipt, path_ids
+
+    def _format_read_only_receipt(
+        self,
+        edits: Mapping[str, tuple[str, str]],
+        *,
+        unavailable: bool = False,
+        partial: bool = False,
+        min_count: int = 0,
+    ) -> dict[str, Any]:
+        receipt, _ = self._format_read_only_receipt_with_ids(
+            edits, unavailable=unavailable, partial=partial, min_count=min_count
+        )
+        return receipt
 
     def _read_only_receipt(self, *, unavailable: bool = False) -> dict[str, Any]:
-        if not self.read_only_edits and (unavailable or self.read_only_partial):
-            unknown = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
-            return dict(unknown, partial=True) if self.read_only_partial else unknown
-        receipt = workspace_changes.change_evidence(self.read_only_edits, partial=unavailable or self.read_only_partial)
-        for file in receipt["files"]:
-            file["path"] = clean_text(self.redact(file["path"]))[:workspace_changes.EVIDENCE_PATH_CHARS]
-        receipt["summary"] = workspace_changes.summary(receipt)
-        return receipt
+        return self._format_read_only_receipt(
+            self.read_only_edits,
+            unavailable=unavailable,
+            partial=self.read_only_partial,
+            min_count=self.read_only_min_count,
+        )
 
     def check_terminal(self, delivery: str, terminal: dict[str, Any]) -> dict[str, Any]:
         self.receipt = self.finish(delivery)
@@ -1393,12 +1579,25 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             lineage_receipt = {"from_stream": downstream_of,
                                "downstream": dict(from_stream=downstream_of, suggested_stream=None, reason="recorded_lineage")}
 
+        provider = kind if runtime is None else target.runtime_kind
+        traits = provider_traits(provider)
+        access = getattr(target, "workspace_access", getattr(traits, "workspace_access", None))
+        if access is None and provider in API_TARGETS:
+            access = "none"  # API constructors can be wrapped by factories without provider traits.
+        native = isinstance(target, adapters.CliRuntimeTarget)
+        workspace_writable = target.workspace_writable if native else writable
+        observe = access != "none" and (not workspace_writable or runtime is None or native)
+
         def replay_receipt(conn: sqlite3.Connection, delivery: sqlite3.Row, record_id: str) -> dict[str, Any]:
             replay = _read_delivery_result(conn, delivery, peer_id, kind)
             replay.update(lineage_receipt)
             replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id, web=web)
             if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
+            elif (observe and not workspace_writable
+                    and (replay.get("status"), replay.get("reason")) == ("cancelled", "cancelled_before_invoke")
+                    and "workspace_changes" not in replay):
+                replay["workspace_changes"] = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
             _add_scope_breach(replay, expect_paths)
             if host_check is not None:
                 replay["host_check"] = {"id": host_check, "status": "skipped", "reason": "replay"}
@@ -1767,14 +1966,6 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     except Exception:
                         pass  # Advisory collection must not strand the persisted prompt.
 
-            provider = kind if runtime is None else target.runtime_kind
-            traits = provider_traits(provider)
-            access = getattr(target, "workspace_access", getattr(traits, "workspace_access", None))
-            if access is None and provider in API_TARGETS:
-                access = "none"  # API constructors can be wrapped by factories without provider traits.
-            native = isinstance(target, adapters.CliRuntimeTarget)
-            workspace_writable = target.workspace_writable if native else writable
-            observe = access != "none" and (not workspace_writable or runtime is None or native)
             collector = _WorkspaceEvidence.attach(bridge, token, target, writable=workspace_writable) if observe else None
             if observe and collector is None and not workspace_writable:
                 raise PrespawnError("Read-only workspace asks require an observable, contained runtime.")

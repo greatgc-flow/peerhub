@@ -866,6 +866,450 @@ def test_read_only_ag_probe_edits_survive_interrupted_cancel(repo: Path, monkeyp
     runtime.deliver_supervised.assert_not_called()
 
 
+@READ_ONLY_HOST
+def test_read_only_ag_probe_edits_survive_claim_takeover_before_cancel_write(repo: Path, monkeypatch) -> None:
+    """R-ro-cancel-probe-evidence (#1065): takeover after probe comparison + metadata cache hit keeps edits."""
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions import bridge as bridge_mod
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.bridge_claims import StaleClaimError
+
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-takeover-after-probe"
+
+    runtime1 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+
+    def metadata1(**_kwargs):
+        assert runtime1.workspace_probe_scope is not None
+        with runtime1.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1065-takeover",
+                                     created_at="2026-12-20T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime1, "execution_metadata", Mock(side_effect=metadata1))
+    monkeypatch.setattr(runtime1, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+
+    def expire_before_cancel(_self, point: str) -> None:
+        if point == "bridge.before_session_resolve":
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE bridge_claims SET expires_at=0 WHERE stream_id=? AND peer_id='ag'", (stream_id,))
+
+    with monkeypatch.context() as takeover:
+        takeover.setattr(bridge_mod.Bridge, "_fire", expire_before_cancel)
+        with pytest.raises(StaleClaimError):
+            ask_mod.ask(db, "ag", "look", runtime=runtime1, workspace=repo, stream_id=stream_id,
+                        request_id="probe-cancel-takeover")
+
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT 1 FROM bridge_evidence WHERE kind='cancelled_before_invoke'").fetchone() is None
+        probe_kinds = [row[0] for row in conn.execute(
+            "SELECT kind FROM bridge_evidence WHERE kind IN ('workspace_probe_started','workspace_probe_finished') ORDER BY seq"
+        )]
+    assert probe_kinds == ["workspace_probe_started", "workspace_probe_finished"]
+
+    # Successor reuses the delivery and hits the metadata cache (no probe runs).
+    runtime2 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(runtime2, "execution_metadata", Mock(return_value={"ag_transport": "stream"}))
+    monkeypatch.setattr(runtime2, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime2, workspace=repo, stream_id=stream_id, request_id="probe-cancel-takeover")
+
+    recovered = ask_mod.ask(db, "ag", "look", **options)
+    expected = [{"path": "probe.txt", "change": "added"}]
+    assert (recovered["status"], recovered["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert recovered["workspace_changes"]["files"] == expected
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (recovered["delivery_id"],),
+        ).fetchone()[0])
+    assert detail["workspace_changes"] == recovered["workspace_changes"]
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert (replay["status"], replay["reason"], replay["certainty"]) == (
+        "cancelled", "cancelled_before_invoke", "NOT_STARTED",
+    )
+    assert replay["workspace_changes"] == recovered["workspace_changes"]
+    runtime2.execution_metadata.assert_called_once()
+    runtime1.deliver_supervised.assert_not_called()
+    runtime2.deliver_supervised.assert_not_called()
+
+
+@READ_ONLY_HOST
+def test_read_only_ag_unfinished_probe_reports_uncertain_on_cancel_takeover(repo: Path, monkeypatch) -> None:
+    """R-ro-cancel-probe-evidence (#1065): takeover before probe finishes marks cancellation workspace_changes uncertain."""
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.bridge_claims import StaleClaimError
+
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-unfinished-probe"
+
+    runtime1 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+
+    def metadata1(**_kwargs):
+        assert runtime1.workspace_probe_scope is not None
+        with runtime1.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE bridge_claims SET expires_at=0 WHERE stream_id=? AND peer_id='ag'", (stream_id,))
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime1, "execution_metadata", Mock(side_effect=metadata1))
+    monkeypatch.setattr(runtime1, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+
+    with pytest.raises(StaleClaimError):
+        ask_mod.ask(db, "ag", "look", runtime=runtime1, workspace=repo, stream_id=stream_id,
+                    request_id="probe-unfinished-cancel")
+
+    CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                 body="stop", targets=["ag"], idempotency_key="cancel-1065-unfinished",
+                                 created_at="2026-12-20T00:00:00Z")
+
+    with closing(sqlite3.connect(db)) as conn:
+        probe_kinds = [row[0] for row in conn.execute(
+            "SELECT kind FROM bridge_evidence WHERE kind IN ('workspace_probe_started','workspace_probe_finished') ORDER BY seq"
+        )]
+    assert probe_kinds == ["workspace_probe_started"]
+
+    # Successor reuses the delivery and hits the metadata cache (no probe runs).
+    runtime2 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(runtime2, "execution_metadata", Mock(return_value={"ag_transport": "stream"}))
+    monkeypatch.setattr(runtime2, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime2, workspace=repo, stream_id=stream_id, request_id="probe-unfinished-cancel")
+
+    recovered = ask_mod.ask(db, "ag", "look", **options)
+    expected = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN, "partial": True}
+    assert (recovered["status"], recovered["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert recovered["workspace_changes"] == expected
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (recovered["delivery_id"],),
+        ).fetchone()[0])
+    assert detail["workspace_changes"] == expected
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert replay["workspace_changes"] == expected
+    runtime2.execution_metadata.assert_called_once()
+    runtime1.deliver_supervised.assert_not_called()
+    runtime2.deliver_supervised.assert_not_called()
+
+
+@READ_ONLY_HOST
+def test_read_only_ag_probe_two_paths_same_redacted_name_survive_cancel_and_replay(repo: Path, monkeypatch) -> None:
+    """#1065: two distinct changed paths that redact to the same display name never collapse on cancel or replay."""
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-redacted-collision"
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "sk-aaaaaaaaaa.txt").touch()
+            (repo / "sk-bbbbbbbbbb.txt").touch()
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1065-collision",
+                                     created_at="2026-12-20T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime, workspace=repo, stream_id=stream_id, request_id="probe-redacted-collision")
+
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["certainty"]) == ("cancelled", "NOT_STARTED")
+    ws = result["workspace_changes"]
+    assert ws["status"] == "observed"
+    assert ws["count"] == 2
+    assert not ws["partial"]
+    assert ws["files"] == [
+        {"path": "[REDACTED].txt", "change": "added"},
+        {"path": "[REDACTED].txt", "change": "added"},
+    ]
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (result["delivery_id"],),
+        ).fetchone()[0])
+    assert detail["workspace_changes"] == ws
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert (replay["status"], replay["reason"], replay["certainty"]) == (
+        "cancelled", "cancelled_before_invoke", "NOT_STARTED",
+    )
+    assert replay["workspace_changes"] == ws
+    runtime.execution_metadata.assert_called_once()
+    runtime.deliver_supervised.assert_not_called()
+
+
+@READ_ONLY_HOST
+def test_read_only_ag_probe_redacted_path_not_double_counted_on_regular_invocation(repo: Path, monkeypatch) -> None:
+    """#1065: regular invocation skips re-importing its own probe so a redacted path is counted once, not twice."""
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            (repo / "sk-aaaaaaaaaa.txt").touch()
+        return {"ag_transport": "stream"}
+
+    def supervised(_session, _record, _catch_up, publish):
+        publish({})
+        yield ("started", "exec")
+        runtime.workspace_tree_exited = True
+        assert runtime.workspace_after_exit is not None
+        runtime.workspace_after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", supervised)
+    options = dict(runtime=runtime, workspace=repo, request_id="probe-redacted-regular")
+
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert result["status"] == "workspace_changed"
+    assert result["response"] is None
+    ws = result["workspace_changes"]
+    assert ws["status"] == "observed"
+    assert ws["count"] == 1
+    assert not ws["partial"]
+    assert ws["files"] == [{"path": "[REDACTED].txt", "change": "added"}]
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert replay["status"] == "workspace_changed"
+    assert replay["workspace_changes"] == ws
+    runtime.execution_metadata.assert_called_once()
+
+
+@READ_ONLY_HOST
+def test_read_only_ag_clean_probe_cancel_persists_observed_zero_edits(repo: Path, monkeypatch) -> None:
+    """#1065: a clean finished probe cancelled before invoke persists and returns observed with zero edits."""
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-clean-probe"
+
+    def metadata(**_kwargs):
+        assert runtime.workspace_probe_scope is not None
+        with runtime.workspace_probe_scope():
+            pass
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1065-clean",
+                                     created_at="2026-12-20T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime, workspace=repo, stream_id=stream_id, request_id="probe-clean-cancel")
+
+    expected = {
+        "status": "observed",
+        "count": 0,
+        "files": [],
+        "head_changed": False,
+        "partial": False,
+        "summary": "changed: no files",
+    }
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert result["workspace_changes"] == expected
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (result["delivery_id"],),
+        ).fetchone()[0])
+    assert detail["workspace_changes"] == expected
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert (replay["status"], replay["reason"], replay["certainty"]) == (
+        "cancelled", "cancelled_before_invoke", "NOT_STARTED",
+    )
+    assert replay["workspace_changes"] == expected
+    runtime.execution_metadata.assert_called_once()
+    runtime.deliver_supervised.assert_not_called()
+
+
+@READ_ONLY_HOST
+def test_read_only_cancel_without_probe_keeps_unavailable_on_live_and_replay(repo: Path, monkeypatch) -> None:
+    """#1065: a read-only cancel with no probe evidence keeps explicit unavailable on both live ask and replay."""
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import ag
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "cancel-no-probe"
+
+    def metadata(**_kwargs):
+        CoreStore(db).append_record(stream_id=stream_id, author_peer_id="user", kind="control.cancel",
+                                     body="stop", targets=["ag"], idempotency_key="cancel-1065-no-probe",
+                                     created_at="2026-12-20T00:00:00Z")
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime, "execution_metadata", Mock(side_effect=metadata))
+    monkeypatch.setattr(runtime, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+    options = dict(runtime=runtime, workspace=repo, stream_id=stream_id, request_id="cancel-no-probe")
+
+    expected = {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN}
+    result = ask_mod.ask(db, "ag", "look", **options)
+    assert (result["status"], result["certainty"]) == ("cancelled", "NOT_STARTED")
+    assert result["workspace_changes"] == expected
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'",
+            (result["delivery_id"],),
+        ).fetchone()[0])
+    assert "workspace_changes" not in detail
+
+    replay = ask_mod.ask(db, "ag", "look", **options)
+    assert (replay["status"], replay["reason"], replay["certainty"]) == (
+        "cancelled", "cancelled_before_invoke", "NOT_STARTED",
+    )
+    assert replay["workspace_changes"] == expected
+    runtime.execution_metadata.assert_called_once()
+    runtime.deliver_supervised.assert_not_called()
+
+
+@READ_ONLY_HOST
+def test_read_only_probe_merge_keeps_newer_local_over_older_persisted(repo: Path, monkeypatch) -> None:
+    """#1065: an older claimant's persisted probe result must not override a successor's newer local probe result."""
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions import bridge as bridge_mod
+    from peerhub.extensions.adapters import ag
+    from peerhub.extensions.bridge_claims import StaleClaimError
+
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)
+    monkeypatch.setattr(ag, "require_read_only_stream", lambda *_: None)
+    db = repo.parent / "store" / "core.db"
+    stream_id = "probe-order-takeover"
+
+    runtime1 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+
+    def metadata1(**_kwargs):
+        assert runtime1.workspace_probe_scope is not None
+        with runtime1.workspace_probe_scope():
+            (repo / "probe.txt").touch()
+        return {"ag_transport": "stream"}
+
+    monkeypatch.setattr(runtime1, "execution_metadata", Mock(side_effect=metadata1))
+    monkeypatch.setattr(runtime1, "deliver_supervised", Mock(side_effect=AssertionError("turn launched")))
+
+    def expire_before_invoke(_self, point: str) -> None:
+        if point == "bridge.before_session_resolve":
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE bridge_claims SET expires_at=0 WHERE stream_id=? AND peer_id='ag'", (stream_id,))
+
+    with monkeypatch.context() as takeover:
+        takeover.setattr(bridge_mod.Bridge, "_fire", expire_before_invoke)
+        with pytest.raises(StaleClaimError):
+            ask_mod.ask(db, "ag", "look", runtime=runtime1, workspace=repo, stream_id=stream_id,
+                        request_id="probe-order")
+
+    runtime2 = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+
+    def metadata2(**_kwargs):
+        assert runtime2.workspace_probe_scope is not None
+        with runtime2.workspace_probe_scope():
+            (repo / "probe.txt").unlink()
+        return {"ag_transport": "stream"}
+
+    def supervised(_session, _record, _catch_up, publish):
+        publish({})
+        yield ("started", "exec")
+        runtime2.workspace_tree_exited = True
+        assert runtime2.workspace_after_exit is not None
+        runtime2.workspace_after_exit()
+        yield ("terminal", {"response": "answer"})
+
+    monkeypatch.setattr(runtime2, "execution_metadata", Mock(side_effect=metadata2))
+    monkeypatch.setattr(runtime2, "deliver_supervised", supervised)
+
+    result = ask_mod.ask(db, "ag", "look", runtime=runtime2, workspace=repo, stream_id=stream_id,
+                         request_id="probe-order")
+    assert result["status"] == "workspace_changed"
+    assert result["response"] is None
+    assert result["workspace_changes"]["count"] == 1
+    assert result["workspace_changes"]["files"] == [{"path": "probe.txt", "change": "deleted"}]
+
+
+def test_read_only_probe_merge_orders_persisted_and_local_by_seq(repo: Path, monkeypatch) -> None:
+    """#1065: merging persisted and local probe evidence picks the higher bridge_evidence seq in both directions."""
+    from peerhub.core.models import Peer, Stream
+    from peerhub.core.store import CoreStore
+    from peerhub.core.workspace import Workspace
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    db = repo.parent / "store" / "core.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    lineage = Workspace(db.parent)
+    store = CoreStore(db)
+    store.register_peer(Peer(peer_id="user"))
+    store.register_peer(Peer(peer_id="ag", adapter_ref="ag"))
+    store.create_stream(Stream(stream_id="s1", members=["user", "ag"]))
+    claims = ClaimStore(db, generation=lineage.generation)
+    bridge = Bridge(store, claims)
+    token = claims.acquire("ag", "s1", "owner-1", 60.0)
+
+    runtime = CliRuntimeTarget("ag", repo, command=["must-not-launch"])
+    collector = ask_mod._WorkspaceEvidence(bridge, token, runtime, writable=False)
+    delivery_id = "s1:ag:rec-1:1"
+    collector.bind_delivery(delivery_id)
+
+    # Local probe persists `added` at seq S1.
+    with collector.probe_scope():
+        (repo / "probe.txt").touch()
+    assert collector._read_only_receipt()["files"] == [{"path": "probe.txt", "change": "added"}]
+
+    # A newer persisted probe at seq S2 > S1 overrides the older local result.
+    bridge._note(
+        token,
+        delivery_id,
+        "workspace_probe_finished",
+        probe_id="newer-persisted",
+        workspace_changes={
+            "status": "observed",
+            "count": 1,
+            "files": [{"path": "probe.txt", "change": "deleted"}],
+            "head_changed": False,
+            "partial": False,
+        },
+        path_ids=[collector._path_identity("probe.txt")],
+    )
+    collector._load_persisted_probes(delivery_id)
+    assert collector._read_only_receipt()["files"] == [{"path": "probe.txt", "change": "deleted"}]
+
+    # A subsequent local probe at seq S3 > S2 is not overridden by reloading older persisted S2.
+    with collector.probe_scope():
+        (repo / "probe.txt").write_text("modified\n", encoding="utf-8")
+    assert collector._read_only_receipt()["files"] == [{"path": "probe.txt", "change": "modified"}]
+    collector._load_persisted_probes(delivery_id)
+    assert collector._read_only_receipt()["files"] == [{"path": "probe.txt", "change": "modified"}]
+
+
 @pytest.mark.parametrize("terminated", [True, False])
 def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
     from peerhub.extensions.adapters.process import BoundedProcess
