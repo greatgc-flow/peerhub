@@ -164,6 +164,13 @@ def _version_key(value: str) -> tuple[int, int, int, bool]:
     return int(major), int(minor), int(patch), "-" not in value.split("+", 1)[0]
 
 
+def update_available(installed: object, latest: object) -> bool | None:
+    local_version, latest_version = _version(installed), _version(latest)
+    if local_version is None or latest_version is None:
+        return None
+    return _version_key(latest_version) > _version_key(local_version)
+
+
 def _check() -> dict[str, Any]:
     packaged = tomllib.loads(files("peerhub.config_data").joinpath("model-defaults.toml").read_text(encoding="utf-8"))
     observed = packaged["observed_versions"]
@@ -174,9 +181,8 @@ def _check() -> dict[str, Any]:
     versions: dict[str, Any] = {}
     for tool, local in installed.items():
         latest, baseline = (peerhub_latest if tool == "peerhub" else _latest(tool)), observed.get(_PROVIDERS.get(tool))
-        local_version = _version(local)
         versions[tool] = dict(installed=local, latest=latest, packaged=baseline,
-                              update_available=_version_key(latest) > _version_key(local_version) if latest and local_version else None,
+                              update_available=update_available(local, latest),
                               differs_from_packaged=local != baseline if local and baseline else None)
 
     # The bundled flag avoids a refresh of Codex's account-dependent catalog.
