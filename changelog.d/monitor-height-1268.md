@@ -1,0 +1,1 @@
+- `peerhub monitor` keeps whole pool families visible on short terminals and keeps SYSTEM when both fit, even when that leaves no room for an omission hint (#1268).

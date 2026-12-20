@@ -266,6 +266,39 @@ def pool_system_payload() -> dict[str, Any]:
     return payload
 
 
+@pytest.mark.parametrize(("layout", "width", "pool_gap_rows"), [
+    ("compact", 45, 0), ("adaptive", 45, 0), ("expand", 45, 0), ("expand", 69, 1),
+])
+@pytest.mark.parametrize("offset", [-1, 0, 1], ids=["pools-only", "exact-with-system", "one-spare-row"])
+def test_system_at_exact_pool_fit(layout: str, width: int, pool_gap_rows: int, offset: int) -> None:
+    payload = pool_system_payload()
+    if layout == "adaptive":
+        # A lower section also competes for space in the bounded adaptive frame.
+        payload = doc_payload(running=1, ended=2)
+    exact = 2 + 1 + 4 + pool_gap_rows + 1 + FRAME_TRAILING_ROWS  # header, POOLS, families, gap, SYSTEM, newline
+    height = exact + offset
+    lines = render_grouped_frame(payload, view="plain", width=width, height=height,
+                                 adaptive=layout == "adaptive", expand=layout == "expand").splitlines()
+    assert len(lines) <= height - FRAME_TRAILING_ROWS
+    assert [line.split()[1] for line in lines if line.lstrip().startswith(("cc ", "└─ "))] == [
+        "C-7D", "C-5H", "F-7D", "F-5H",
+    ]
+    assert len(lines) == height - FRAME_TRAILING_ROWS
+    assert lines[-1].strip()
+    assert sum(line.startswith("SYSTEM ") for line in lines) == int(offset >= 0)
+
+
+def test_expanded_pool_rows_fit_without_the_gap() -> None:
+    # The four pool rows fit exactly after SYSTEM and the optional gap give way.
+    height = 2 + 1 + 4 + FRAME_TRAILING_ROWS
+    lines = render_grouped_frame(pool_system_payload(), view="plain", expand=True, width=69, height=height).splitlines()
+    assert len(lines) == height - FRAME_TRAILING_ROWS
+    assert [line.split()[1] for line in lines if line.lstrip().startswith(("cc ", "└─ "))] == [
+        "C-7D", "C-5H", "F-7D", "F-5H",
+    ]
+    assert not any(line.startswith(("SYSTEM ", "gap vs ")) for line in lines)
+
+
 def test_adaptive_system_hint_yields_to_an_exact_pool_fit():
     # Two header rows, one POOLS heading and four pool rows leave no room for a hint.
     rows = document(pool_system_payload(), layout="adaptive", width=69, bounded=True,
@@ -285,14 +318,14 @@ def test_expanded_folded_system_yields_to_whole_pool_families(limit, pool_count)
     assert body_groups(rows) == ["pools"]
 
 
-def test_expanded_yielded_system_keeps_the_full_hint_for_kept_blocks():
-    # A width where the full hint needs two rows. The pool families fit after SYSTEM gives way.
+def test_expanded_system_and_pools_keep_the_full_hint_when_it_fits():
+    # The two-line hint fits after the SYSTEM details and all pool families.
     rows = document(pool_system_payload(), layout="expand", width=69, bounded=True,
                     height=12 + FRAME_TRAILING_ROWS, folds={"system": True})
     assert len(with_id(rows, "pool:")) == 4
-    assert body_groups(rows) == ["pools", "hidden"]
+    assert body_groups(rows) == ["system", "pools", "hidden"]
     assert [row.text for row in rows if row.group == "hidden"] == [
-        "+23 rows hidden; all rows:",
+        "+21 rows hidden; all rows:",
         "peerhub monitor --snapshot --group all --expand | more",
     ]
 
