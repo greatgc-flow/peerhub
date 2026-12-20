@@ -185,9 +185,10 @@ class Fake:
         return subprocess.CompletedProcess(cmd, 0, b"HTTP/2.0 200 OK\n\n" + raw)
 
 
-@pytest.mark.parametrize("failure", [None, "unavailable", "mismatch", "non-object", "blocking-process", "sharing-violation"])
+@pytest.mark.parametrize("failure", [None, "unavailable", "mismatch", "non-object", "blocking-process", "sharing-violation",
+                                     "process-scan-failed"])
 def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, failure):
-    windows = sys.platform == "win32" or failure in (None, "blocking-process", "sharing-violation")
+    windows = sys.platform == "win32" or failure in (None, "blocking-process", "sharing-violation", "process-scan-failed")
     host = Path.cwd() / "host venv" / "Scripts"
     cli = host / ("peerhub.exe" if windows else "peerhub")
     python = host / ("python.exe" if windows else "python")
@@ -256,6 +257,14 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
         with pytest.raises(release_flow.FlowError, match="host peerhub --version returned"):
             flow.upgrade_host()
         assert commands == [version, diag, version, diag, pip, version]
+    elif failure == "process-scan-failed":
+        monkeypatch.setattr(release_flow.update, "blocking_processes", Mock(side_effect=PermissionError))
+        with pytest.raises(release_flow.HostUpgradePending) as pending:
+            flow.upgrade_host()
+        message = str(pending.value)
+        assert message.startswith("host upgrade pending (installation process scan failed (PermissionError)).")
+        assert message.splitlines()[-1] == retry
+        assert commands == [version, diag] * 2
     elif failure in ("blocking-process", "sharing-violation"):
         with pytest.raises(release_flow.HostUpgradePending, match="host upgrade pending") as pending:
             flow.upgrade_host()
@@ -368,6 +377,107 @@ def fake_host_upgrade(monkeypatch):
                            pip_timeouts=pip_timeouts, pip_envs=pip_envs, version_timeouts=version_timeouts,
                            version=version, lease=lease, pip=pip, runner=runner, advance=advance, sleep=sleep,
                            clock=lambda: elapsed)
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    pytest.param("foreign", None, id="foreign"),
+    pytest.param("host-image", "PID 317 uses the host installation", id="host-image"),
+    pytest.param("host-command", "PID 317 uses the host installation", id="host-command"),
+    pytest.param("host-script", "PID 317 uses the host installation", id="host-script"),
+    pytest.param("host-script-hash-option", "PID 317 uses the host installation", id="host-script-hash-option"),
+    pytest.param("blocking-process", "PID 317 uses the host installation", id="blocking-process"),
+    pytest.param("missing-pid", "caller.ask_pid is missing or invalid", id="missing-pid"),
+    pytest.param("invalid-pid", "caller.ask_pid is missing or invalid", id="invalid-pid"),
+    pytest.param("dead", "PID 317 no longer exists", id="dead"),
+    pytest.param("unreadable", "PID 317 process paths are unreadable", id="unreadable"),
+    pytest.param("cmdline-denied", "PID 317 process paths are unreadable", id="cmdline-denied"),
+    pytest.param("cmdline-empty", "PID 317 process paths are unreadable", id="cmdline-empty"),
+    pytest.param("exe-denied", "PID 317 process paths are unreadable", id="exe-denied"),
+    pytest.param("ambiguous", "PID 317 installation could not be determined", id="ambiguous"),
+    pytest.param("other-namespace", "PID 317 belongs to another host or PID namespace", id="other-namespace"),
+    pytest.param("orphan", "PID 317 exited while the lease is active", id="orphan"),
+    pytest.param("truncated", "lease report is truncated", id="truncated"),
+])
+def test_host_upgrade_lease_ownership(monkeypatch, capsys, fake_host_upgrade, case, reason):
+    host = fake_host_upgrade
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), host.runner, host.sleep, host.clock)
+    flow.host_python = host.python
+    scripts = host.python.parent
+    other = scripts.parent.with_name("host venv other")
+    other_python = other / scripts.name / host.python.name
+    launcher = other_python.with_name("peerhub.exe" if sys.platform == "win32" else "peerhub")
+    base_python = scripts.parent.with_name("base Python") / host.python.name
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: path == other / "pyvenv.cfg" or is_file(path))
+
+    def denied():
+        raise release_flow.psutil.AccessDenied(317)
+
+    foreign = SimpleNamespace(exe=lambda: str(base_python), cmdline=lambda: [str(other_python), "-m", "peerhub", "ask"])
+    process = foreign
+    row = {"caller": {"ask_pid": 317}}
+    if case == "host-image":
+        process = SimpleNamespace(exe=lambda: str(scripts.parent / "lib" / "peerhub"), cmdline=denied)
+    elif case == "host-command":
+        process = SimpleNamespace(exe=lambda: str(base_python), cmdline=lambda: [str(host.python), "-m", "peerhub"])
+    elif case in ("host-script", "host-script-hash-option"):
+        option = ("-X", "dev") if case == "host-script" else ("--check-hash-based-pycs", "always")
+        process = SimpleNamespace(exe=lambda: str(other_python), cmdline=lambda: [
+            str(other_python), *option, str(scripts / launcher.name), "ask",
+        ])
+    elif case == "blocking-process":
+        monkeypatch.setattr(release_flow.update, "blocking_processes", lambda _: [{"pid": 317, "command": "peerhub ask"}])
+    elif case == "missing-pid":
+        row["caller"] = {}
+    elif case == "invalid-pid":
+        row["caller"]["ask_pid"] = True
+    elif case == "unreadable":
+        process = SimpleNamespace(exe=denied, cmdline=denied)
+    elif case in ("cmdline-denied", "cmdline-empty"):
+        process = SimpleNamespace(exe=lambda: str(other_python), cmdline=denied if case == "cmdline-denied" else list)
+    elif case == "exe-denied":
+        process = SimpleNamespace(exe=denied, cmdline=foreign.cmdline)
+    elif case == "ambiguous":
+        process = SimpleNamespace(exe=lambda: str(base_python), cmdline=lambda: [
+            str(base_python), "-m", "peerhub", "ask", "--query-file", str(launcher),
+        ])
+    elif case == "other-namespace":
+        row.update(relation="other", relation_basis="ns")
+    elif case == "orphan":
+        row["state"] = "orphan running"
+
+    processes = {317: process, 318: SimpleNamespace(exe=lambda: str(launcher), cmdline=lambda: [str(launcher), "ask"])}
+    if case == "dead":
+        del processes[317]
+
+    def lookup(pid):
+        if pid not in processes:
+            raise release_flow.psutil.NoSuchProcess(pid)
+        return processes[pid]
+
+    monkeypatch.setattr(release_flow.psutil, "Process", lookup)
+    host.lease.return_value = {**host.clear, "rows": [row, {"caller": {"ask_pid": 318}}], "truncated": case == "truncated"}
+    host.pip.return_value = (0, b"", b"")
+    host.version.side_effect = [host.old, host.expected]
+
+    if reason is None:
+        flow.upgrade_host()
+        assert host.trace == ["version", "lease", "pip", "version"]
+    else:
+        with pytest.raises(release_flow.HostUpgradePending, match=re.escape(reason)) as pending:
+            flow.upgrade_host()
+        resume = release_flow.format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", VERSION,
+                                                   "--publish", "--host-python", str(host.python)])
+        pip = release_flow.format_shell_command([str(host.python), "-m", "pip", "install", "-U", "--no-cache-dir",
+                                                f"peerhub=={VERSION}"])
+        if sys.platform == "win32":
+            pip = "& " + pip
+        assert str(pending.value).splitlines()[-3:] == [resume, "Exact pip command:", pip]
+        assert host.trace == ["version", "lease"]
+    ignored = 2 if case in ("foreign", "truncated") else 1
+    assert [line for line in capsys.readouterr().out.splitlines() if "lease-active asks" in line] == [
+        f"{ignored} lease-active asks from other installations ignored",
+    ]
 
 
 @pytest.mark.parametrize("start_minute,pips,message", [

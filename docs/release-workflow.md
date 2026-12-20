@@ -28,17 +28,26 @@ already reports the published version.
 
 Before each install attempt, the flow runs the host's `peerhub diag running --json`
 from the release checkout. It uses the checkout's selected store, which you
-can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade. If
-the report shows lease-active asks, the flow exits 3 with `host upgrade pending`
-and prints the exact pip command. After the asks finish, rerun the same
-`--publish` command to recheck leases and resume without publishing again.
+can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade.
+The flow checks each lease-active ask by its `caller.ask_pid`. An executable
+or command line that resolves inside the selected host venv, or a PID in the
+host installation's blocking process list, blocks the upgrade. The flow requires
+both a readable executable path and a readable command line before it can identify
+an ask as belonging to another installation. It ignores those asks and prints a
+count. The same rule applies on non-Windows hosts when process information is available.
+
+A host ask, unknown installation (for example, a missing, exited or unreadable
+PID), truncated report or failed installation process scan exits 3 with
+`host upgrade pending`, the reason, the resume command and the exact pip command.
+Once the blockers clear, rerun the publish command to recheck leases and resume
+the upgrade without publishing again.
 The upgrade is also gated by the UTC blackout `08:35-09:30` (start inclusive,
 end exclusive). Override it with `PEERHUB_HOST_UPGRADE_BLACKOUT=HH:MM-HH:MM`
 in UTC, or set it to an empty string to disable it. Invalid values refuse the
 upgrade. A wrap-around window, where start is later than end, is invalid and
 refuses the upgrade. The gate refuses when the interval from now through the
 first 30-second lease check plus 300-second pip attempt, or the remaining retry budget on later attempts,
-overlaps the blackout. When the lease report is clear and the blackout gate
+overlaps the blackout. When the lease gate clears and the blackout gate
 passes, send the NW session this live checklist:
 
 1. Check `peerhub --version`.
