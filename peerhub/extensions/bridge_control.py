@@ -342,10 +342,10 @@ class BridgeControl(ABC):
                 head_changed = True
             if ws_dict.get("status") != "observed":
                 non_observed = True
-            files = ws_dict.get("files")
+            files = cast(object, ws_dict.get("files"))
             path_ids_raw = info.get("path_ids")
             path_ids: list[str] | None = None
-            if isinstance(path_ids_raw, list) and isinstance(files, list) and len(path_ids_raw) == len(files):
+            if isinstance(path_ids_raw, list) and isinstance(files, list) and len(cast(list[object], path_ids_raw)) == len(cast(list[object], files)):
                 raw_ids = cast(list[object], path_ids_raw)
                 if all(isinstance(pid, str) and pid for pid in raw_ids):
                     path_ids = [cast(str, pid) for pid in raw_ids]
@@ -368,7 +368,7 @@ class BridgeControl(ABC):
                 recorded_count = ws_dict.get("count")
                 if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
                     min_count = max(min_count, recorded_count)
-                    if recorded_count > len(files):
+                    if recorded_count > len(cast(list[object], files)):
                         partial = True
             elif ws_dict.get("status") == "observed":
                 partial = True

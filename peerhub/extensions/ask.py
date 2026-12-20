@@ -987,7 +987,7 @@ class _WorkspaceEvidence:
         probe_id = uuid.uuid4().hex
         note = getattr(self.bridge, "_note", None)
         persist = self.delivery is not None and cast(object, self.token) is not None and callable(note)
-        if persist:
+        if persist and note is not None:
             note(self.token, self.delivery, "workspace_probe_started", probe_id=probe_id)
         before = self._try_read_only_snapshot(trees, baseline=True)
         completed = False
@@ -1000,7 +1000,7 @@ class _WorkspaceEvidence:
                 partial = True
                 self.read_only_partial = True
             self.local_probe_ids.add(probe_id)
-            if persist:
+            if persist and note is not None:
                 outcome, path_ids = self._format_read_only_receipt_with_ids(edits, partial=partial)
                 detail: dict[str, Any] = {"probe_id": probe_id, "workspace_changes": outcome}
                 if path_ids:
