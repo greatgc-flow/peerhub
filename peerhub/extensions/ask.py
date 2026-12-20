@@ -893,7 +893,7 @@ class _WorkspaceEvidence:
 
     def _path_identity(self, path: str) -> str:
         scope = self.delivery or ""
-        return hashlib.sha256(f"{scope}\0{path}".encode("utf-8", "surrogateescape")).hexdigest()
+        return hashlib.sha256(f"{scope}\0{path}".encode("utf-8", "surrogatepass")).hexdigest()
 
     def _display_path(self, path: str) -> str:
         return clean_text(self.redact(path))[:workspace_changes.EVIDENCE_PATH_CHARS]
