@@ -156,11 +156,76 @@ def test_invalid_project_root_markers_give_the_ask_roots_only(tmp_path: Path, ba
     assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "invalid_project_root_markers"})])
 
 
-def test_empty_project_root_markers_inspect_the_workspace_only(tmp_path: Path) -> None:
-    root, work, home = _project(tmp_path, "model = 'x'\n", nested=True)  # the layer sits at the root, not the workspace
+def test_empty_project_root_markers_still_inspect_ancestors(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path, "model = 'x'\n", nested=True)
     config = Path(home) / "config.toml"
     config.write_text("project_root_markers = []\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_ancestor_layer_without_a_matching_marker_gives_the_ask_roots_only(tmp_path: Path) -> None:
+    work = tmp_path / "middle" / "workspace"
+    work.mkdir(parents=True)
+    home = _home(tmp_path, f'project_root_markers = [".hg"]\n[sandbox_workspace_write]\nwritable_roots = [{_abs("user")!r}]\n')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(str(home), work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+def test_a_layer_above_the_marker_root_gives_the_ask_roots_only(tmp_path: Path) -> None:
+    _, work, home = _project(tmp_path / "outer" / "inner", None, nested=True)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_present"})])
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_ancestor_layer_matching_the_user_config_keeps_the_user_roots(tmp_path: Path, alias: bool) -> None:
+    _, work, home = _project(tmp_path, None, nested=True)
+    layer_home = tmp_path / ".codex"
+    if alias:
+        try:
+            os.symlink(home, layer_home, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return
+    else:
+        Path(home).rename(layer_home)
+        home = str(layer_home)
     assert _resume(home, work) == ((_abs("user"), "/ask"), [])
+
+
+def test_a_failed_layer_identity_check_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, work, home = _project(tmp_path, "model = 'x'\n")
+
+    def inaccessible(*paths: object) -> bool:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os.path, "samefile", inaccessible)
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})])
+
+
+@pytest.mark.parametrize("directory_link", [True, False], ids=["codex-directory", "config-file"])
+def test_a_dangling_project_layer_link_gives_the_ask_roots_only(tmp_path: Path, directory_link: bool) -> None:
+    _, work, home = _project(tmp_path, None)
+    link = work / ".codex"
+    if not directory_link:
+        link.mkdir()
+        link /= "config.toml"
+    try:
+        os.symlink(tmp_path / "missing", link, target_is_directory=directory_link)
+    except (OSError, NotImplementedError):
+        return
+    assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": "layer_probe_indeterminate"})])
+
+
+def test_a_dangling_user_config_link_is_indeterminate(tmp_path: Path) -> None:
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    try:
+        os.symlink(tmp_path / "missing", home / "config.toml")
+    except (OSError, NotImplementedError):
+        return
+    assert _resume(str(home), tmp_path) == (("/ask",), [("config_roots_unread", {"error": "probe_indeterminate"})])
 
 
 def test_relative_user_roots_are_skipped_with_a_note(tmp_path: Path) -> None:
@@ -183,9 +248,11 @@ def _deny(monkeypatch: pytest.MonkeyPatch, needle: str, error: type[OSError] = P
 
 
 @pytest.mark.parametrize("needle,reason", [("/proj/.git", "marker_probe_indeterminate"),
+                                           ("/proj/.codex", "layer_probe_indeterminate"),
                                            ("/proj/.codex/config.toml", "layer_probe_indeterminate")])
 def test_a_failed_probe_gives_the_ask_roots_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needle: str, reason: str) -> None:
     _, work, home = _project(tmp_path, None)
+    (work / ".codex").mkdir()
     _deny(monkeypatch, needle)
     assert _resume(home, work) == (("/ask",), [("project_roots_skipped", {"reason": reason})])
 
