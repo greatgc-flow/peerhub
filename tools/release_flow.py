@@ -31,6 +31,7 @@ from packaging.version import InvalidVersion, Version
 
 from peerhub.cli import update
 from peerhub.core.shell import format_shell_command
+from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD
 from tools.ci_platform import version_changed
 from tools import prerelease_check, release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
@@ -280,6 +281,86 @@ def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> Host
     detail = f"blocking processes: {blockers}" if blockers else "Windows reported a sharing violation (WinError 32)"
     return HostUpgradePending(f"host upgrade pending ({detail}). After closing blockers from this installation, "
                               f"rerun the publish command or run:\n{command}")
+
+
+_PEERHUB_ENTRY_POINT = re.compile(r"peerhub(?:\.exe|-script\.pyw?)?", re.IGNORECASE)
+_PYTHON_IMAGE = re.compile(r"pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?", re.IGNORECASE)
+
+
+def _lease_python_script(argv: list[str]) -> str:
+    args = iter(argv[1:])
+    for arg in args:
+        if arg.startswith(("-m", "-c")) or arg == "-":
+            break
+        if arg == "--":
+            return next(args, "")
+        if arg in ("-W", "-X", "--check-hash-based-pycs"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
+
+
+def _lease_process_blocker(pid: int, host_venv: Path) -> str | None:
+    """Return a reason to defer, or None given evidence of a different installation."""
+    try:
+        proc = psutil.Process(pid)
+        try:
+            image = proc.exe()
+        except psutil.AccessDenied:
+            image = ""
+        try:
+            argv = proc.cmdline()
+        except psutil.AccessDenied:
+            argv = []
+
+        paths = [image, *argv[:1]]
+        # Only interpreter and entry-point paths identify the installation.
+        if any(_PYTHON_IMAGE.fullmatch(Path(value).name) for value in paths):
+            paths.append(_lease_python_script(argv))
+
+        foreign = False
+        for value in filter(None, paths):
+            path = Path(value)
+            if not path.is_absolute() and ("/" in value or "\\" in value):
+                path = Path(proc.cwd()) / path
+            if not path.is_absolute():
+                continue
+            # Keep the interpreter's containing venv even if it symlinks to base Python.
+            directory = path.parent.resolve()
+            resolved = path.resolve()
+            if directory.is_relative_to(host_venv) or resolved.is_relative_to(host_venv):
+                return "uses the host installation"
+            if (_PEERHUB_ENTRY_POINT.fullmatch(resolved.name) or
+                    (directory.name.lower() in ("scripts", "bin") and (directory.parent / "pyvenv.cfg").is_file())):
+                foreign = True
+        if not image or not argv:
+            return "process paths are unreadable"
+        if foreign:
+            return None
+    except psutil.NoSuchProcess:
+        return "no longer exists"
+    except (psutil.Error, OSError, RuntimeError, ValueError, OverflowError) as exc:
+        return f"process lookup failed ({type(exc).__name__})"
+    return "installation could not be determined"
+
+
+def _lease_row_blocker(row: object, host_venv: Path, blocking_pids: set[int]) -> str | None:
+    if not isinstance(row, dict):
+        return "caller.ask_pid is missing or invalid"
+    caller = row.get("caller")
+    pid = caller.get("ask_pid") if isinstance(caller, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return "caller.ask_pid is missing or invalid"
+    if row.get("relation") == "other" and row.get("relation_basis") in ("host", "ns"):
+        reason = "belongs to another host or PID namespace"
+    elif row.get("state") in (PROCESSES_DEAD, ORPHAN_RUNNING):
+        reason = "exited while the lease is active"
+    elif pid in blocking_pids:
+        reason = "uses the host installation"
+    else:
+        reason = _lease_process_blocker(pid, host_venv)
+    return f"PID {pid} {reason}" if reason is not None else None
 
 
 _PIP_INDEX_INFO = re.compile(
@@ -2055,10 +2136,27 @@ class ReleaseFlow:
             if (report.get("status") != "OK" or report.get("basis") != "lease"
                     or not isinstance(report.get("rows"), list) or type(report.get("truncated")) is not bool):
                 raise FlowError("could not verify lease-active asks with peerhub diag running")
-            if report["rows"] or report["truncated"]:
-                raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, recheck "
-                                         f"leases and resume with:\n{resume}\nExact pip command:\n{command}")
-            if windows and (processes := update.blocking_processes(cli)):
+            rows = report["rows"]
+            lease_blockers = ["lease report is truncated"] if report["truncated"] else []
+            processes = []
+            try:
+                processes = update.blocking_processes(cli) if windows or rows else []
+                if rows:
+                    host_venv = python.parent.parent.resolve()
+                    blocking_pids = {proc["pid"] for proc in processes}
+                    reasons = [_lease_row_blocker(row, host_venv, blocking_pids) for row in rows]
+                    lease_blockers.extend(reason for reason in reasons if reason is not None)
+                    if ignored := reasons.count(None):
+                        print(f"{ignored} lease-active asks from other installations ignored")
+            except (psutil.Error, OSError, RuntimeError, ValueError) as exc:
+                lease_blockers.append(f"installation process scan failed ({type(exc).__name__})")
+            if lease_blockers:
+                detail = ", ".join(lease_blockers)
+                if rows:
+                    detail = f"lease-active asks: {detail}"
+                raise HostUpgradePending(f"host upgrade pending ({detail}). Recheck leases and "
+                                         f"resume with:\n{resume}\nExact pip command:\n{command}")
+            if windows and processes:
                 raise _host_upgrade_blocked(command, processes)
             timeout = install_timeout()
             attempts += 1
