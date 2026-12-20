@@ -46,7 +46,12 @@ options:
                         Explicit Runtime Target profile; model/effort override its defaults
   --web                 Grant web tools to a read-only CLI peer (default False)
   --writable            Let the peer write files in the workspace (default: read-only)
-  --add-dir DIR         add an existing workspace directory (repeatable; cc, cx or ag)
+  --add-dir DIR         Add an existing workspace directory (repeatable; cc, cx or ag). Under
+                        --writable, eligible roots enter the provider's writable scope (cc
+                        --permission-mode acceptEdits, ag --mode accept-edits, cx --add-dir or
+                        writable_roots on resume; Windows cx drops roots under
+                        PEERHUB_TEST_SCRATCH), subject to provider policy and filesystem
+                        permissions.
   --class {vote,review,lookup,plan,implement,other}
                         Task class recorded with the ask, so profile stats compare like with like
   --usage-phase {readiness,work}
@@ -74,7 +79,10 @@ options:
                         ask_timeouts config (packaged: off).
   --max-output-bytes MAX_OUTPUT_BYTES
                         Stop collecting reply output after this many bytes (default 1000000)
-  --dry-run             Print the resolved ask without contacting a provider or writing the store
+  --dry-run             Print the resolved ask without contacting a provider or writing the store;
+                        read-only CLI asks still refuse with read_only_workspace_contains_store
+                        when checked workspace roots (-w, default cwd, --add-dir, ancestor .git
+                        entries) overlap store-owned paths
   --final-only          Print only the final response, status, ask ID and session handle as
                         compact JSON (execution only)
   --receipt-only        Print bounded status and review evidence as compact JSON. Read a stored
