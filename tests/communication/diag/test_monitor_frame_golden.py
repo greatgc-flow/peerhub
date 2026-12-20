@@ -111,7 +111,11 @@ def test_full_dashboard_fixture_pins_new_rows_only(monkeypatch):
     assert screen.encode("utf-8") == fixtures["full-dashboard"].encode("utf-8")
     assert screen.splitlines()[0].startswith("PeerHub 0.0.1.dev0 | 23:46Z")
     assert "[#########.] 91%" in screen and "47/52" in screen
-    assert "80k/200k" in screen and "mock-cx" in screen and "8/12 GiB" in screen
+    assert "80k/200k" in screen and "mock-cx" in screen and "8.0/12.0 GiB" in screen
+    lines = screen.splitlines()
+    system = next(i for i, line in enumerate(lines) if line.startswith("SYSTEM"))
+    assert lines[system + 1].lstrip().startswith("DISK ")
+    assert lines[system + 2].startswith("POOLS")
     assert_dashboard_rows_preserved(screen, fixtures["pipe-expand"])
 
 

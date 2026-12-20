@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import time
 from typing import Any, cast
 
+from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import ordered_pools
 from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
 from peerhub.core.quota_policy import format_left_percent, format_pace
@@ -23,7 +24,6 @@ USABLE_SHOWN = 6
 SUMMARY_POOLS_CAP = 12
 SUMMARY_POOL_COLS = ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action"]
 SUMMARY_MORE = ["--monitor capacity", "--monitor activity", "--monitor sessions", "--monitor system", "--monitor all"]
-_GIB_PER_MIB = 1 / 1024
 DECISION_GROUPS = ("activity", "capacity", "system")  # the monitor groups behind the alerts, leads and HOST
 REFRESH_OMITTED_TEXT = " | not reported by the last refresh"  # #1201: no refresh hint, another would omit it again
 
@@ -219,10 +219,7 @@ def _group_data(frame: Mapping[str, Any] | None, group: str) -> dict[str, Any] |
 
 def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
     data = _group_data(frame, "system") or {}
-    gpus = [{"index": gpu.get("index"), "util_pct": gpu.get("utilization_pct"),
-             "vram_used_gib": None if gpu.get("vram_used_mib") is None else gpu["vram_used_mib"] * _GIB_PER_MIB,
-             "vram_total_gib": None if gpu.get("vram_total_mib") is None else gpu["vram_total_mib"] * _GIB_PER_MIB}
-            for gpu in cast(list[dict[str, Any]], data.get("gpus") or [])]
+    gpus = gpu_readings(data)
     from peerhub.cli.update import read_latest_cache
     cached = read_latest_cache()
     latest = None
@@ -371,23 +368,10 @@ def _used(row: Mapping[str, Any]) -> str:
     return _count(row["used"]) + ("" if row["cap"] is None else f"/{row['cap']}")
 
 
-def _gib(value: object) -> str:
-    number = finite_number(value)
-    return "?" if number is None else f"{number:.1f}"
-
-
 def _host_line(host: Mapping[str, Any]) -> str:
-    cpu = finite_number(host["cpu_pct"])
-    parts = [f"HOST  peerhub {clean_text(host['version'])} (latest {host['latest'] or 'unknown'})", f"CPU {'?' if cpu is None else f'{cpu:.0f}%'}",
-             f"RAM {_gib(host['ram_free_gib'])}/{_gib(host['ram_total_gib'])} GiB free"]
-    gpus = cast(list[dict[str, Any]], host["gpus"])
-    for gpu in gpus:
-        util = finite_number(gpu["util_pct"])
-        parts.append(f"GPU{_count(gpu['index'])} {'?' if util is None else f'{util:.0f}%'} "
-                     f"{_gib(gpu['vram_used_gib'])}/{_gib(gpu['vram_total_gib'])} GiB")
-    if not gpus:
-        parts.append("GPU n/a")
-    return "  ".join(parts)
+    host_label = f"HOST  peerhub {clean_text(host['version'])} (latest {host['latest'] or 'unknown'})"
+    resources = cpu_ram_fields(host["cpu_pct"], host["ram_free_gib"], host["ram_total_gib"])
+    return "  ".join([host_label, *resources, *gpu_fields(cast(list[dict[str, Any]], host["gpus"]))])
 
 
 EMPTY_POOLS_LINE = "POOL  none in scope"
@@ -516,10 +500,10 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
     """HOST, RUN, START, ALERT, POOL, PICK; USABLE is always the last line."""
     read_at = float(decision["read_at"])
-    peers = "  ".join(f"{clean_text(row['peer'])} {_used(row)}" for row in decision["peers"])
+    peers = ((row["peer"], _used(row)) for row in decision["peers"])
     running = decision["running"]
     total = _count(running["used"]) + (" (cap n/a)" if running["cap"] is None else f"/{running['cap']}")
-    lines = [_host_line(decision["host"]), f"RUN   {total}" + (f"  {peers}" if peers else ""), *admission_lines]
+    lines = [_host_line(decision["host"]), run_line(total, peers), *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")

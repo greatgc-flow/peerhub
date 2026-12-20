@@ -35,6 +35,8 @@ _TOKENS_LEGEND = (
 _MONITOR_LEGEND = (
     POOL_STATE_LEGEND,
     "TIME: the header time is the snapshot time (when the store was read), not the time quota was measured",
+    "SYSTEM: CPU and GPU utilization | RAM free/total | GPU memory used/total | RUN total and by provider"
+    " | expanded DISK shows free/total on the store volume",
     "LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity"
     f" | ctx = context of the model's maximum input (! {LEAD_CONTEXT_MARK_PCT}% or more; "
     "106k = token count in thousands when window size is unknown; ? no estimate) | running asks | model | title"
@@ -59,10 +61,10 @@ MONITOR_LEGEND = monitor_legend(usage=True)
 # Detail section keys are monitor group IDs.
 FRAME_SECTIONS = {
     "alerts": "ALERTS",
-    "pools": POOLS_HEADING,
     "system": "SYSTEM",
-    "actors": "SESSIONS",
+    "pools": POOLS_HEADING,
     "running": "RUNNING",
+    "actors": "SESSIONS",
     "recent": "RECENT",
     "leads": "LEADS",
     "tokens": "TOKENS",

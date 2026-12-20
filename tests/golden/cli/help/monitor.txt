@@ -74,6 +74,8 @@ stale | reset passed | n/a plan no longer reports it (diag quota may keep an old
 unknown
 TIME: the header time is the snapshot time (when the store was read), not the time quota was
 measured
+SYSTEM: CPU and GPU utilization | RAM free/total | GPU memory used/total | RUN total and by
+provider | expanded DISK shows free/total on the store volume
 LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity |
 ctx = context of the model's maximum input (! 80% or more; 106k = token count in thousands when
 window size is unknown; ? no estimate) | running asks | model | title | cache r/w and out = latest

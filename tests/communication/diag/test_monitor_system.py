@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.cli import app, monitor
+from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.core.migrations import get_migration_registry
 from peerhub.extensions import lead_sessions, monitor_read_model, monitor_system, profile_stats
@@ -61,13 +62,39 @@ def monitor_cli(monkeypatch, capsys, tmp_path: Path):
     return run
 
 
-def test_system_band_bars_and_floor_tick(samples):
+@pytest.mark.parametrize("view", ["plain", "rich"])
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_basic_system_line_uses_activity_counts(samples, view, adaptive):
+    payload = _all_sections_payload()
+    payload["groups"]["system"] = monitor_system.system_group("fixture.db")
+    payload["groups"]["activity"]["data"]["counts"] = {"running": 5, "by_peer": {"cx": 5}}
+    lines = render_grouped_frame(payload, width=100, view=view, adaptive=adaptive).splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("SYSTEM"))
+    assert lines[index] == "SYSTEM CPU 33% RAM 6.6/32.0 GiB free RUN 5 cx 5 ag 0 cc 0 GPU n/a"
+    assert lines[index + 1].lstrip("─ ").startswith("POOLS")
+    assert not any(line.lstrip().startswith("DISK") for line in lines)
+
+
+@pytest.mark.parametrize(("running", "expected"), [(False, "RUN ? cx ? ag ? cc ?"), (0, "RUN 0 cx 0 ag 0 cc 0")])
+def test_system_running_zero_ignores_boolean_counts(samples, running, expected):
+    payload = _all_sections_payload()
+    payload["groups"]["system"] = monitor_system.system_group("fixture.db")
+    payload["groups"]["activity"]["data"]["counts"] = {"running": running}
+    screen = render_grouped_frame(payload, width=100)
+    assert expected in next(line for line in screen.splitlines() if line.startswith("SYSTEM"))
+
+
+def test_expanded_system_adds_only_the_store_disk_line(samples):
     payload = {"groups": {"system": monitor_system.system_group("fixture.db")}}
-    lines = render_grouped_frame(payload, width=100).splitlines()
+    lines = render_grouped_frame(payload, width=100, expand=True).splitlines()
     assert lines[0].startswith("PeerHub 0.31.0") and lines[1] == "DB unknown unknown"
-    assert "RAM 6.6/32.0G free [####|.................] ok" in lines[2]
-    assert "CPU 33% [#####......|..] warn 80%" in lines[2]
-    assert "DISK 260/1900G free [###...................]" in lines[3]
+    system = [line for line in lines if line.startswith(("SYSTEM", "       DISK"))]
+    assert system == [
+        "SYSTEM CPU 33% RAM 6.6/32.0 GiB free RUN ? cx ? ag ? cc ? GPU n/a",
+        "       DISK 260.0/1900.0 GiB free",
+    ]
+    opened = document_rows(payload, width=100, folds={"system": True})
+    assert [row.text for row in opened if row.group == "system"] == system
     short = render_grouped_frame(payload, width=100, height=3).splitlines()
     assert short == lines[:2]
 
@@ -88,7 +115,7 @@ def test_rich_header_keeps_ram_in_system(width: int):
     assert header[1] == "DB unknown unknown"
     assert "RAM" not in screen
     host = render_grouped_frame(payload, width=width, view="rich", expand=True)
-    assert "RAM 0.1/31.9G" in host
+    assert "RAM 0.1/31.9 GiB free" in host
 
 
 def test_live_cpu_sample_never_blocks(samples, monitor_cli):
@@ -124,23 +151,38 @@ def test_psutil_error_renders_unknown(samples, monkeypatch):
     def unavailable(*a, **kw):
         raise monitor_system.psutil.AccessDenied()
 
+    def disk_unavailable(_path):
+        raise OSError
+
     monkeypatch.setattr(monitor_system.psutil, "virtual_memory", unavailable)
     monkeypatch.setattr(monitor_system.psutil, "cpu_percent", unavailable)
+    monkeypatch.setattr(monitor_system.shutil, "disk_usage", disk_unavailable)
     groups["system"] = monitor_system.system_group("fixture.db")
     after = render_grouped_frame(payload, view="rich", width=100, expand=True).splitlines()
-    assert next(line for line in after if line.startswith("SYSTEM")).startswith("SYSTEM RAM ?   CPU ?")
+    assert next(line for line in after if line.startswith("SYSTEM")).startswith("SYSTEM CPU ? RAM ?/? GiB free")
+    assert "       DISK ?/? GiB free" in after
     assert before[:2] == after[:2]
     assert heads("\n".join(before)) == heads("\n".join(after))
 
 
 @pytest.mark.parametrize("adaptive", [False, True])
-def test_system_fits_after_alerts_and_pools(samples, adaptive):
+def test_system_fits_above_pools(samples, adaptive):
     payload = _all_sections_payload()
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["selected_groups"].append("system")
     screen = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(screen)[:4] == ["POOLS", "RUNNING", "RECENT", "SYSTEM"]
+    assert heads(screen)[:4] == ["SYSTEM", "POOLS", "RUNNING", "RECENT"]
     assert "1 running" in screen.splitlines()[0]
+
+
+@pytest.mark.parametrize("width", [16, 30])
+@pytest.mark.parametrize("unicode", [False, True])
+def test_system_lines_truncate_without_wrapping(samples, width, unicode):
+    payload = {"groups": {"system": monitor_system.system_group("fixture.db")}}
+    rows = document_rows(payload, width=width, expand=True, unicode=unicode)
+    system = [row.text for row in rows if row.group == "system"]
+    assert len(system) == 2
+    assert all(cell_width(line) < width and line.endswith("…" if unicode else "~") for line in system)
 
 
 def test_json_all_includes_system(samples, monitor_cli):
@@ -248,9 +290,9 @@ def test_sections_cut_by_priority(samples, token_rows, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["_usable_rows"] = token_rows
     full = render_grouped_frame(payload, width=100, expand=True)
-    assert heads(full)[:6] == ["POOLS", "RUNNING", "RECENT", "SYSTEM", "LEADS", "TOKENS"]
+    assert heads(full)[:6] == ["SYSTEM", "POOLS", "RUNNING", "RECENT", "LEADS", "TOKENS"]
     short = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(short)[:4] == ["POOLS", "RUNNING", "RECENT", "SYSTEM"]
+    assert heads(short)[:4] == ["SYSTEM", "POOLS", "RUNNING", "RECENT"]
     assert "gemini-api" not in short
     assert "PeerHub 0.31.0" in short.splitlines()[0]
 
@@ -302,10 +344,10 @@ def test_gpu_two_cards_reordered_and_zero_load(samples, monitor_cli, monkeypatch
         {"index": 1, "name": "NVIDIA RTX\ufffd 4090", "utilization_pct": 0, "vram_used_mib": 2048, "vram_total_mib": 16384},
     ]
     payload = {"groups": {"system": {"status": "OK", "data": data}}}
-    wide = render_grouped_frame(payload, width=100)
-    assert " GPU 0   72%  [#######...]   VRAM 8/12 GiB       GPU 1    0%  [..........]   VRAM 2/16 GiB" in wide
-    narrow = render_grouped_frame(payload, width=40)
-    assert "GPU0 72%  8/12GiB   GPU1 0%  2/16GiB" in narrow
+    wide = render_grouped_frame(payload, width=120, adaptive=True).splitlines()
+    assert [line for line in wide if "GPU" in line] == [
+        "SYSTEM CPU 33% RAM 6.6/32.0 GiB free RUN ? cx ? ag ? cc ? GPU0 72% 8.0/12.0 GiB GPU1 0% 2.0/16.0 GiB",
+    ]
 
 
 def test_gpu_partial_wddm_and_malformed_rows(samples, monkeypatch):
@@ -335,42 +377,16 @@ def test_gpu_partial_wddm_and_malformed_rows(samples, monkeypatch):
         {"index": 1, "name": "RTX BadPct", "utilization_pct": None, "vram_used_mib": None, "vram_total_mib": 8192},
     ]
     rendered = render_grouped_frame({"groups": {"system": group}}, width=100)
-    assert "GPU 0   n/a" in rendered and "VRAM 4/? GiB" in rendered
+    assert "GPU0 ? 4.0/? GiB" in rendered
 
 
-def test_gpu_vram_columns_align_with_unavailable_utilization():
-    import re
-
+def test_gpu_vram_stays_on_the_summary_line_with_unavailable_utilization():
     from peerhub.cli.monitor_system_view import system_lines
 
     cards = [{"index": 0, "utilization_pct": 100}, {"index": 1, "utilization_pct": None}]
-    _, gpu_line = system_lines({"gpus": cards}, width=120)
-    first, second = re.findall(r"GPU [01].*?VRAM", gpu_line)
-    assert len(first) == len(second)
-    assert "100%" in first and "n/a" in second
-
-
-def test_gpu_rows_align_under_ram_and_the_heading_keeps_cpu():
-    # #877 A2 monitor-compact/expanded-pipe: GPU rows sat one column in while DISK sat under RAM;
-    # A2:monitor-scroll: a sampled CPU field that did not fit beside RAM left the (folded) heading without CPU.
-    from peerhub.cli.monitor_system_view import SYSTEM_INDENT, system_lines
-
-    data = {"ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 12, "disk_free_gb": 260, "disk_total_gb": 1900,
-            "gpus": [{"index": 0, "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
-                     {"index": 1, "utilization_pct": None, "vram_used_mib": 2048, "vram_total_mib": 16384}]}
-    wide = system_lines(data, 99)
-    assert wide[0].endswith("ok   CPU 12% [##.........|..] warn 80%")
-    assert wide[1] == f"{SYSTEM_INDENT}DISK 260/1900G free [###...................]"
-    assert wide[2] == (f"{SYSTEM_INDENT}GPU 0   72%  [#######...]   VRAM 8/12 GiB       "
-                       "GPU 1   n/a                 VRAM 2/16 GiB")
-    tty = system_lines(data, 79)
-    assert tty[0].endswith("ok   CPU 12% warn 80%") and tty[1].startswith(f"{SYSTEM_INDENT}DISK ")
-    assert tty[2] == f"{SYSTEM_INDENT}GPU0 72%  8/12GiB   GPU1 n/a  2/16GiB"
-    assert all(len(line) <= 79 for line in tty)
-    unread = system_lines({**data, "cpu_busy_pct": None}, 79)
-    assert unread[0].endswith("ok   CPU ?") and len(unread) == len(tty)
-    narrow = system_lines(data, 50)  # no SYSTEM heading: rows share the margin
-    assert narrow == ["RAM 6.6/32.0G  CPU 12%  DISK 260G", "GPU0 72%  8/12GiB   GPU1 n/a  2/16GiB"]
+    summary, detail = system_lines({"gpus": cards}, {})
+    assert summary.endswith("GPU0 100% ?/? GiB GPU1 ? ?/? GiB")
+    assert "GPU" not in detail
 
 
 def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch):
@@ -379,7 +395,7 @@ def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch
     assert group_missing["data"]["gpu_status"] == "unavailable"
     assert group_missing["data"]["gpu_reason"] == "utility_unavailable"
     assert group_missing["data"]["ram_free_gb"] == pytest.approx(6.6)
-    assert " GPU n/a (utility_unavailable)" in render_grouped_frame({"groups": {"system": group_missing}}, width=100)
+    assert " GPU n/a" in render_grouped_frame({"groups": {"system": group_missing}}, width=100)
 
     monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: r"C:\Windows\System32\nvidia-smi.exe")
 

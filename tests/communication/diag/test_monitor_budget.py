@@ -238,7 +238,63 @@ def body_groups(rows: list[Any]) -> list[str]:
 
 def test_blocks_claim_height_in_owner_order():
     rows = document(doc_payload(running=2, ended=2, actors=[actor("one", "active"), actor("two")]), height=30)
-    assert body_groups(rows) == ["pools", "running", "sessions", "recent", "system"]
+    assert body_groups(rows) == ["system", "pools", "running", "sessions", "recent"]
+
+
+@pytest.mark.parametrize("layout", ["compact", "adaptive", "expand"])
+def test_short_system_yields_to_pool_rows(layout):
+    def screen(system, height=None):
+        return render_grouped_frame(doc_payload(pools=(2,), system=system), width=100, height=height,
+                                    adaptive=layout == "adaptive", expand=layout == "expand").splitlines()
+
+    def pools(lines):
+        return [line for line in lines if line.lstrip().startswith(("cc C-7D ", "└─ C-5H "))]
+
+    full = screen(True)
+    assert len(wanted := pools(full)) == 2
+    # Use the smallest frame that holds both pool rows without SYSTEM.
+    height = next(height for height in range(4, len(full) + 3) if pools(screen(False, height)) == wanted)
+    short = screen(True, height)
+    assert pools(short) == wanted
+    assert not any(line.lstrip().startswith("DISK") for line in short)
+
+
+def pool_system_payload() -> dict[str, Any]:
+    payload = doc_payload(pools=(2, 2))
+    payload["selected_groups"] = ["capacity", "system"]
+    payload["groups"] = {group: payload["groups"][group] for group in payload["selected_groups"]}
+    return payload
+
+
+def test_adaptive_system_hint_yields_to_an_exact_pool_fit():
+    # Two header rows, one POOLS heading and four pool rows leave no room for a hint.
+    rows = document(pool_system_payload(), layout="adaptive", width=69, bounded=True,
+                    height=7 + FRAME_TRAILING_ROWS)
+    assert len(with_id(rows, "pool:")) == 4
+    assert body_groups(rows) == ["pools"]
+
+
+@pytest.mark.parametrize(("limit", "pool_count"), [(6, 2), (8, 4)])
+def test_expanded_folded_system_yields_to_whole_pool_families(limit, pool_count):
+    # The last available row belongs to the pool gap, even when SYSTEM is folded.
+    rows = document(pool_system_payload(), layout="expand", width=69, bounded=True,
+                    height=limit + FRAME_TRAILING_ROWS, folds={"system": False})
+    assert len(with_id(rows, "pool:")) == pool_count
+    assert len(rows) == limit
+    assert rows[-1].id == "line:pools:gap0"
+    assert body_groups(rows) == ["pools"]
+
+
+def test_expanded_yielded_system_keeps_the_full_hint_for_kept_blocks():
+    # A width where the full hint needs two rows. The pool families fit after SYSTEM gives way.
+    rows = document(pool_system_payload(), layout="expand", width=69, bounded=True,
+                    height=12 + FRAME_TRAILING_ROWS, folds={"system": True})
+    assert len(with_id(rows, "pool:")) == 4
+    assert body_groups(rows) == ["pools", "hidden"]
+    assert [row.text for row in rows if row.group == "hidden"] == [
+        "+23 rows hidden; all rows:",
+        "peerhub monitor --snapshot --group all --expand | more",
+    ]
 
 
 def test_recent_and_retained_shrink_first():

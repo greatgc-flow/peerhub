@@ -60,7 +60,7 @@ COMPACT_WIDTH = 100
 COMPACT_MAX_LINES = 24
 COMPACT_MAX_BYTES = 8192
 # Design 08 D1: the frame's blocks in one order for every view; height is given back from the tail.
-BLOCK_ORDER = ("pools", "running", "actors", "recent", "system", "leads", "tokens")
+BLOCK_ORDER = ("system", "pools", "running", "actors", "recent", "leads", "tokens")
 NO_READING_NOTE = quota_stale_line(None).partition(" -> ")[0]  # `quota: no reading`
 
 
@@ -308,12 +308,12 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         pool_notices.append("next: peerhub observation refresh")
     frame = CompactFrame(verdict=title, header=[db_line], db_source=source, db_details=db_details,
                          stopped="STOPPED" in refresh_state)
+    activity_data = group_data(groups, "activity")
     if system:
-        frame.system = system_lines(system, width)
+        frame.system = system_lines(system, activity_data)
     frame.alerts = alert_section(payload, width, unicode, keep, rich=rich, paint=paint, expand=expand, notices=warnings)
     frame.alert_details = alert_section(payload, width, unicode, keep, rich=False, paint=False,
                                         expand=True, notices=warnings, disclose_unread=True) or ["No alerts"]
-    activity_data = group_data(groups, "activity")
     running_asks, ended_asks, _ = ask_split(activity_data)
     if any(row.get("_ask_id") for row in running_asks):
         frame.running_hint = "peerhub monitor open ID"
