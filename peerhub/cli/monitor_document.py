@@ -14,7 +14,7 @@ API (package D's viewport builds on it):
   `pool:<peer>:<pool_ref>`, `ask:<ask id>`, `actor:<public id>`, `fold:<group>`. A further line of the same entry
   appends `#<n>` (`pool:cc:quota:cc:C-7D#1`). Lines without a source id read `line:<group>:<n>`, which is stable
   only while the block keeps its rows; the multi-line asks of `--expand` use these.
-- Groups, in the D1 order: `header`, `pools`, `running`, `sessions`, `retained`, `unregistered`, `system`,
+- Groups, in display order: `header`, `system`, `pools`, `running`, `sessions`, `retained`, `unregistered`,
   `recent`, `leads`, `tokens`; `--expand` adds `detail:<group id>` blocks and `coverage`. The adaptive layout adds
   `usable` (without a RECENT block), `accounts` (above TOKENS), `detail:<group id>` blocks and `coverage`.
 - `build_document(payload, facts, *, layout, width, height=None, folds=None, ...) -> list[Row]`. `layout` is
@@ -62,7 +62,7 @@ SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessio
 # accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
 ADAPTIVE_TAIL = ("details", "tokens", "leads")
 ADAPTIVE_SHRINK_ORDER = (*ADAPTIVE_TAIL, *SHRINK_ORDER)
-# The compact frame (pipes and snapshots) gives back the alerts, then the blocks below RECENT (rows, then the block),
+# The compact frame (pipes and snapshots) gives back the alerts, then the tail blocks (rows, then the block),
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
 COMPACT_SHRINK_ORDER = ("alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
@@ -173,7 +173,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                          target=target, height=height, keep=keep)
     dense = not expand and frame.pools is not None and frame.running is not None
     for block in blocks:
-        if dense and block.group in {"recent", "system", "tokens", "leads"}:
+        if dense and block.group in {"recent", "tokens", "leads"}:
             block.cap = 0
         if dense and block.group.startswith("detail:"):
             block.cap = block.floor or 0
@@ -198,8 +198,13 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                           height=height, keep=keep, section_details=section_details, fit=fit)
              if details and expand else [])
     if bounded and height is not None and expand:
-        _fold_retained(blocks, header, height - FRAME_TRAILING_ROWS)
-        return _cut(header, blocks, extra, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target, unicode=unicode,
+        limit = height - FRAME_TRAILING_ROWS
+        _fold_retained(blocks, header, limit)
+        if _size(blocks, header) > limit:
+            for block in blocks:
+                if block.group == "system" and block.user is None:
+                    block.shown = 0
+        return _cut(header, blocks, extra, tail, limit, fit=fit, width=target, unicode=unicode,
                     shorten=_shorten_recent(blocks, frame, facts, fit) if expand else None)
     return [*header, *(row for block in blocks for row in block.rows()), *extra, *tail]
 
@@ -263,7 +268,7 @@ def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, 
         elif key == "system" and frame.system:
             lines = [fit(line) for line in frame.system]
             blocks.append(_Block(group, [_heading(group, lines[0])], [[row] for row in _lines(group, lines[1:])],
-                                 noun="system rows", fold_text=counted("system rows")))
+                                 cap=0))
         elif key in {"leads", "tokens"} and (lines := getattr(frame, key)):
             block = _Block(group, [_heading(group, fit(lines[0]))],
                            [[row] for row in _lines(group, [fit(line) for line in lines[1:]])], noun=key,
@@ -355,6 +360,7 @@ def _print_adaptive(header: list[Row], blocks: list[_Block], tail: list[Row], li
     body = [row for piece in pieces for row in piece]
     hidden = sum(len(block.rows()) + sum(map(len, block.units)) for block in gone)
     if len(body) + int(hidden > 0) > limit:
+        pieces = _yield_system_to_pools(pieces, limit - 1)
         hidden += len(body)
         body: list[Row] = []
         for piece in pieces:
@@ -365,6 +371,14 @@ def _print_adaptive(header: list[Row], blocks: list[_Block], tail: list[Row], li
     rows = [*body, *(Row(f"line:hidden:{index}", "hidden", "note", fit(line))
                      for index, line in enumerate(hidden_lines(hidden, width, unicode, single_line=True)) if hidden)]
     return [*rows, *tail] if len(rows) + len(tail) <= limit else rows
+
+
+def _yield_system_to_pools(pieces: list[list[Row]], room: int) -> list[list[Row]]:
+    """If SYSTEM would displace a pool entry, let POOLS use those rows."""
+    through_pools = sum(len(piece) for piece in pieces if piece and piece[0].group in {"header", "system", "pools"})
+    if through_pools > room and any(piece and piece[0].group == "pools" for piece in pieces):
+        return [piece for piece in pieces if not piece or piece[0].group != "system"]
+    return pieces
 
 
 def _adaptive_blocks(blocks: list[_Block], payload: dict[str, Any], facts: FrameFacts, details: Any,
@@ -468,6 +482,10 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
                 break
             if group == "pools":  # the alerts of a stopped refresh give way before POOLS does
                 header[:] = [row for row in header if not row.id.startswith("line:header:alerts")]
+                if not fits() and (system := by_group.get("system")) is not None and system in blocks:
+                    blocks.remove(system)
+                if fits():
+                    break
             if block not in blocks:
                 continue
             if close and group == "pools":  # open POOLS gives back whole families from the bottom before it closes
@@ -593,21 +611,25 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
         if number == len(stages) - 1:
             pieces = [[row for row in piece if not (row.group == "pools" and row.kind == "note"
                                                     and row.id.startswith("pool:"))] for piece in pieces]
-        pools = sum(piece[0].group == "pools" for piece in blocks_pieces)
-        gap = [row for row in pieces[pools - 1] if row.id.startswith("line:pools:gap")] if pools else []
+            pieces = _yield_system_to_pools(pieces, limit - len(pinned))
+        pool_indexes = [index for index, piece in enumerate(pieces) if piece and piece[0].group == "pools"]
+        pool_start, pool_end = (pool_indexes[0], pool_indexes[-1] + 1) if pool_indexes else (0, 0)
+        gap = [row for row in pieces[pool_end - 1] if row.id.startswith("line:pools:gap")] if pool_end else []
 
         def prefix(notes_kept: list[Row], count: int) -> list[Row]:
             rows = [*pinned, *notes_kept, *(row for piece in pieces[:count] for row in piece)]
-            return [*rows, *gap] if 0 < count < pools else rows  # the gap line stays with the pool rows
+            return [*rows, *gap] if pool_start < count < pool_end else rows
 
         if number == 0:
             least = len(blocks_pieces)
         elif number == 1:
-            least = next((index + 1 for index, piece in enumerate(blocks_pieces) if piece[0].group == "running"), pools)
+            least = next((index + 1 for index, piece in enumerate(blocks_pieces) if piece[0].group == "running"),
+                         pool_end)
         else:
-            head = next((index for index, row in enumerate(pieces[0]) if row.kind == "row"), 0) if pools else 0
-            protected = len(pinned) + head + 1 + len(gap)  # verdict, title, POOLS heading, one pool row and the gap
-            least = int(pools > 0 and len(prefix([], 1)) <= limit <= protected)
+            first_pool = pool_start + 1
+            head = next((index for index, row in enumerate(pieces[pool_start]) if row.kind == "row"), 0) if pool_end else 0
+            protected = len(prefix([], pool_start)) + head + 1 + len(gap)
+            least = first_pool if pool_end and len(prefix([], first_pool)) <= limit <= protected else 0
         # The coverage line gives way before the detail rows do, and is gone once the blocks give way.
         order = [(footer, count) for footer in (tail, []) for count in range(len(pieces), least - 1, -1)
                  if not footer or count >= len(blocks_pieces)]

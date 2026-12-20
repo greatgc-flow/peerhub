@@ -43,7 +43,7 @@ for callers that attach a key trace to the input reader; the interactive watch d
   has a value, pass it to `monitor --snapshot --json --session-before CURSOR` on the same store to continue the retained-session sample.
   With activity and context selected, this is a scoped cursor shared with `session_evidence.next`.
   Keep both groups selected when continuing with either `--session-before` or `--session-after`.
-  SYSTEM includes GPU availability and device readings in MiB, with JSON null for unknown fields.
+  The system group includes GPU availability and device readings in MiB, with JSON null for unknown fields.
 - `diag --plan --json --monitor` adds the same monitor projection. With `--observation-db`, quota comes from the observation
   store, and work and sessions come from the selected work store.
 - `--view plain` uses an ASCII frame. Free-text fields retain characters the output encoding can display. Request and reply text is cleaned of known secrets. Use `PEERHUB_MONITOR_TEXT=off` to hide it. `--view rich` uses terminal glyphs and colour when available. See [CLI help](commands.md#guide-and-explain) and the [probe contract](implementation/OBSERVATION_PROBES.md).
@@ -74,6 +74,15 @@ as `459.6 MB`. JSON retains the exact byte count or null.
 After a timeout, the monitor can keep a measured value less than 15 minutes old
 and show a note such as `cc probe timeout (last observed 3m ago)`. A quota probe
 that times out under high CPU load is labeled `delayed by load`.
+
+## SYSTEM
+
+The line immediately above POOLS shows CPU utilization, RAM free/total, running asks in the selected store
+(total and per provider), and GPU utilization with used/total VRAM for each sampled GPU. Memory sizes use GiB.
+Unknown readings appear as `?` or `n/a`. Narrow frames truncate the line.
+
+`--expand` or opening SYSTEM adds one DISK line with free/total GiB on the store volume. On short frames,
+SYSTEM gives up space before POOLS.
 
 ## POOLS
 
