@@ -292,7 +292,7 @@ class BridgeControl(ABC):
     ) -> dict[str, Any] | None:
         """Aggregate delivery-scoped read-only probe evidence; an unfinished probe is reported as uncertain (#1065)."""
         rows = conn.execute(
-            "SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+            "SELECT seq, kind, detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
             "AND kind IN ('workspace_probe_started','workspace_probe_finished') ORDER BY seq",
             (delivery_id, stream_id, peer_id),
         ).fetchall()
@@ -300,12 +300,13 @@ class BridgeControl(ABC):
             return None
         unfinished: set[str] = set()
         edits: dict[str, tuple[str, str]] = {}
+        edit_seqs: dict[str, int] = {}
         min_count = 0
         head_changed = False
         partial = False
         non_observed = False
         seen = False
-        for kind, raw in rows:
+        for seq, kind, raw in rows:
             try:
                 data: object = json.loads(raw)
             except (ValueError, RecursionError):
@@ -363,6 +364,7 @@ class BridgeControl(ABC):
                                 display_seen[path] = occ + 1
                                 identity = f"display:{occ}:{path}"
                             edits[identity] = (path, change)
+                            edit_seqs[identity] = int(seq)
                             continue
                     partial = True
                 recorded_count = ws_dict.get("count")
@@ -384,7 +386,7 @@ class BridgeControl(ABC):
             unknown: dict[str, Any] = {"status": "unavailable", "reason": "interrupted_or_unproven"}
             if partial:
                 unknown["partial"] = True
-            return {"workspace_changes": unknown, "edits": {}, "min_count": 0, "partial": True}
+            return {"workspace_changes": unknown, "edits": {}, "edit_seqs": {}, "min_count": 0, "partial": True}
         ordered = sorted(edits.items(), key=lambda item: (item[1][0], item[1][1], item[0]))
         files_out = [{"path": display_path, "change": change} for _, (display_path, change) in ordered]
         is_partial = partial or non_observed or count > 50
@@ -405,7 +407,13 @@ class BridgeControl(ABC):
             ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''} ({shown}){suffix}"
         else:
             ws_out["summary"] = f"changed: {count} file{'s' if count != 1 else ''}{suffix}"
-        return {"workspace_changes": ws_out, "edits": edits, "min_count": min_count, "partial": is_partial}
+        return {
+            "workspace_changes": ws_out,
+            "edits": edits,
+            "edit_seqs": edit_seqs,
+            "min_count": min_count,
+            "partial": is_partial,
+        }
 
     @classmethod
     def persisted_probe_changes(
@@ -435,6 +443,17 @@ class BridgeControl(ABC):
             return self._aggregate_probe_evidence(
                 conn, token.stream_id, token.peer_id, delivery_id, exclude_probe_ids=exclude_probe_ids
             )
+
+    def read_probe_seq(self, token: ClaimToken, delivery_id: str, probe_id: str) -> int | None:
+        with self.claims.snapshot() as conn:
+            row = conn.execute(
+                "SELECT seq FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+                "AND kind='workspace_probe_finished' "
+                "AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.probe_id')=? "
+                "ORDER BY seq DESC LIMIT 1",
+                (delivery_id, token.stream_id, token.peer_id, probe_id),
+            ).fetchone()
+        return None if row is None else int(row[0])
 
     def _cancel_attempt(self, token: ClaimToken, rec: Record, did: str, cancel_id: str) -> None:
         """Record cancellation, then atomically acknowledge its attempt and advance its offset.

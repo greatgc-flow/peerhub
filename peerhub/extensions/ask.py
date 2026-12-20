@@ -883,6 +883,9 @@ class _WorkspaceEvidence:
         self.read_only_trees: list[workspace_changes.ReadOnlyWorkspace] = []
         self.bridge_store_entries: set[str] = set()
         self.read_only_edits: dict[str, tuple[str, str]] = {}
+        self.read_only_edit_seqs: dict[str, tuple[int, int]] = {}
+        self._read_only_max_seq = 0
+        self._read_only_local_tick = 0
         self.read_only_min_count = 0
         self.read_only_partial = False
         self.local_probe_ids: set[str] = set()
@@ -906,6 +909,9 @@ class _WorkspaceEvidence:
         self.receipt = None
         if not carry:
             self.read_only_edits.clear()
+            self.read_only_edit_seqs.clear()
+            self._read_only_max_seq = 0
+            self._read_only_local_tick = 0
             self.read_only_min_count = 0
             self.read_only_partial = False
             self.local_probe_ids.clear()
@@ -928,12 +934,22 @@ class _WorkspaceEvidence:
             elif agg_dict.get("partial"):
                 self.read_only_partial = True
             raw_edits = agg_dict.get("edits")
+            raw_edit_seqs = agg_dict.get("edit_seqs")
+            edit_seqs = cast(dict[object, object], raw_edit_seqs) if isinstance(raw_edit_seqs, dict) else {}
             if isinstance(raw_edits, dict):
                 for key, value in cast(dict[object, object], raw_edits).items():
                     if isinstance(key, str) and isinstance(value, tuple):
                         pair = cast(tuple[object, ...], value)
                         if len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str):
-                            self.read_only_edits[key] = (pair[0], pair[1])
+                            seq_val = edit_seqs.get(key)
+                            seq = seq_val if isinstance(seq_val, int) and not isinstance(seq_val, bool) else 0
+                            if seq > self._read_only_max_seq:
+                                self._read_only_max_seq = seq
+                            order = (seq, 0)
+                            existing = self.read_only_edit_seqs.get(key) if key in self.read_only_edits else None
+                            if existing is None or order > existing:
+                                self.read_only_edits[key] = (pair[0], pair[1])
+                                self.read_only_edit_seqs[key] = order
             min_count = agg_dict.get("min_count")
             if isinstance(min_count, int) and not isinstance(min_count, bool) and min_count > 0:
                 self.read_only_min_count = max(self.read_only_min_count, min_count)
@@ -957,7 +973,11 @@ class _WorkspaceEvidence:
                     if isinstance(path, str) and isinstance(change, str):
                         occ = display_seen.get(path, 0)
                         display_seen[path] = occ + 1
-                        self.read_only_edits[f"display:{occ}:{path}"] = (path, change)
+                        key = f"display:{occ}:{path}"
+                        existing = self.read_only_edit_seqs.get(key) if key in self.read_only_edits else None
+                        if existing is None:
+                            self.read_only_edits[key] = (path, change)
+                            self.read_only_edit_seqs[key] = (0, 0)
         recorded_count = ws.get("count")
         if isinstance(recorded_count, int) and not isinstance(recorded_count, bool) and recorded_count > 0:
             self.read_only_min_count = max(self.read_only_min_count, recorded_count)
@@ -1009,6 +1029,15 @@ class _WorkspaceEvidence:
                 if path_ids:
                     detail["path_ids"] = path_ids
                 note(self.token, self.delivery, "workspace_probe_finished", **detail)
+                read_seq = getattr(self.bridge, "read_probe_seq", None)
+                finished_seq = (read_seq(self.token, self.delivery, probe_id)
+                                if callable(read_seq) and self.delivery is not None else None)
+                if isinstance(finished_seq, int) and not isinstance(finished_seq, bool):
+                    if finished_seq > self._read_only_max_seq:
+                        self._read_only_max_seq = finished_seq
+                    order = (finished_seq, self._read_only_local_tick)
+                    for key in edits:
+                        self.read_only_edit_seqs[key] = order
 
     def begin(self, delivery: str, invocation: int) -> None:
         workspace = self.target.workspace
@@ -1210,7 +1239,12 @@ class _WorkspaceEvidence:
             f"id:{self._path_identity(path)}": (self._display_path(path), change)
             for path, change in raw_edits.items()
         }
-        self.read_only_edits.update(edits)
+        if edits:
+            self._read_only_local_tick += 1
+            order = (self._read_only_max_seq, self._read_only_local_tick)
+            for key, value in edits.items():
+                self.read_only_edits[key] = value
+                self.read_only_edit_seqs[key] = order
         return edits, partial
 
     def _format_read_only_receipt_with_ids(
