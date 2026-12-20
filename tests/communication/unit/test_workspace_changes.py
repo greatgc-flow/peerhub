@@ -1310,6 +1310,58 @@ def test_read_only_probe_merge_orders_persisted_and_local_by_seq(repo: Path, mon
     assert collector._read_only_receipt()["files"] == [{"path": "probe.txt", "change": "modified"}]
 
 
+def test_read_only_probe_merge_caps_display_after_takeover(repo: Path, monkeypatch) -> None:
+    """#1260: a deletion beyond the successor's display cap supersedes the older addition."""
+    from peerhub.core.models import Peer, Stream
+    from peerhub.core.store import CoreStore
+    from peerhub.core.workspace import Workspace
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    monkeypatch.setattr(ask_mod, "sys", SimpleNamespace(platform="win32"))
+    db = repo.parent / "store" / "core.db"
+    db.parent.mkdir()
+    lineage = Workspace(db.parent)
+    store = CoreStore(db)
+    store.register_peer(Peer(peer_id="user"))
+    store.register_peer(Peer(peer_id="ag", adapter_ref="ag"))
+    store.create_stream(Stream(stream_id="s1", members=["user", "ag"]))
+    now = 100.0
+    claims = ClaimStore(db, generation=lineage.generation, clock=lambda: now)
+    bridge = Bridge(store, claims)
+    delivery_id = "s1:ag:rec-1:1"
+    first_token = claims.acquire("ag", "s1", "owner-1", 60.0)
+    first = ask_mod._WorkspaceEvidence(bridge, first_token, CliRuntimeTarget("ag", repo), writable=False)
+    first.bind_delivery(delivery_id)
+
+    paths = [f"sk-{index:010d}.txt" for index in range(workspace_changes.SHOWN_FILES + 1)]
+    omitted_path = max(paths, key=first._path_identity)
+    for path in paths:
+        if path != omitted_path:
+            (repo / path).touch()
+    with first.probe_scope():
+        (repo / omitted_path).touch()
+
+    now += 61.0
+    second_token = claims.acquire("ag", "s1", "owner-2", 60.0)
+    second = ask_mod._WorkspaceEvidence(bridge, second_token, CliRuntimeTarget("ag", repo), writable=False)
+    second.bind_delivery(delivery_id)
+    with second.probe_scope():
+        for path in paths:
+            (repo / path).unlink()
+
+    result = bridge.read_probe_changes(second_token, delivery_id)
+    assert result is not None and result["status"] == "observed"
+    assert result["files"] == [{"path": "[REDACTED].txt", "change": "deleted"}] * workspace_changes.SHOWN_FILES
+    assert result["count"] == len(paths)
+    assert result["partial"] is True
+    assert result["summary"].startswith(f"changed: {len(paths)} files")
+    reader = ask_mod._WorkspaceEvidence(bridge, second_token, CliRuntimeTarget("ag", repo), writable=False)
+    reader.bind_delivery(delivery_id)
+    assert reader._read_only_receipt() == result
+
+
 @pytest.mark.parametrize("terminated", [True, False])
 def test_read_only_workspace_requires_the_job_to_be_empty(monkeypatch, terminated) -> None:
     from peerhub.extensions.adapters.process import BoundedProcess

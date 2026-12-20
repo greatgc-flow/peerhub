@@ -1,0 +1,1 @@
+- Safety: read-only workspace probe receipts merge persisted path identities before applying the 50-file display limit, so a claim takeover preserves the latest changes and total even when distinct paths redact to the same name (#1260).

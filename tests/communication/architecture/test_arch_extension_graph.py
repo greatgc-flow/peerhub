@@ -38,7 +38,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_refusal": {"adapters", "diag_quota", "diag_read_model", "observation", "observation_model", "pool_health", "quota_windows"},
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
-    "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
+    "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract", "workspace_changes"},
     "session_receipts": {"usage_normalization"},
     "monitor_read_model": {"adapters", "ask_budgets", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
                            "monitor_sessions", "monitor_spike", "monitor_system", "monitor_view_model", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
