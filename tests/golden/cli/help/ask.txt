@@ -81,8 +81,8 @@ options:
                         Stop collecting reply output after this many bytes (default 1000000)
   --dry-run             Print the resolved ask without contacting a provider or writing the store;
                         read-only CLI asks still refuse with read_only_workspace_contains_store
-                        when checked workspace roots (-w, default cwd, --add-dir, ancestor .git
-                        entries) overlap store-owned paths
+                        when checked workspace roots (-w or the current directory, --add-dir,
+                        ancestor .git entries) overlap store-owned paths
   --final-only          Print only the final response, status, ask ID and session handle as
                         compact JSON (execution only)
   --receipt-only        Print bounded status and review evidence as compact JSON. Read a stored

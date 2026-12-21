@@ -99,7 +99,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--dry-run", action="store_true",
                             help="Print the resolved ask without contacting a provider or writing the store; "
                                  "read-only CLI asks still refuse with read_only_workspace_contains_store when checked "
-                                 "workspace roots (-w, default cwd, --add-dir, ancestor .git entries) overlap store-owned paths")
+                                 "workspace roots (-w or the current directory, --add-dir, ancestor .git entries) overlap store-owned paths")
     ask_parser.add_argument("--final-only", action="store_true",
                             help="Print only the final response, status, ask ID and session handle as compact JSON (execution only)")
     ask_parser.add_argument("--receipt-only", action="store_true",
