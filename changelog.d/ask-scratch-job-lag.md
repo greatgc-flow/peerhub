@@ -1,0 +1,1 @@
+- Remove Windows per-ask scratch folders when Job Object accounting briefly lags behind worker exit; they were left in the temp folder.

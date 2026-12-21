@@ -8,12 +8,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
 from pathlib import Path
 from uuid import uuid4
 
+from peerhub._model_config import NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS
 from peerhub.core.git_program import git_program, run_trusted_git
 from peerhub.extensions.win_job import Job, open_ask_job
 
@@ -320,7 +322,16 @@ class AskScratch:
     def cleanup(self, note: Callable[..., None]) -> None:
         try:
             try:
-                worker_may_be_live = self._uncertain or any(job.active() for job in self._jobs)
+                worker_may_be_live = self._uncertain
+                if not worker_may_be_live and self._jobs:
+                    # Windows can signal process exit before the Job Object updates its active count.
+                    deadline = time.monotonic() + NATIVE_EXIT_CONFIRMATION_SECONDS
+                    while any(job.active() for job in self._jobs):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            worker_may_be_live = True
+                            break
+                        time.sleep(min(NATIVE_POLL_SECONDS, remaining))
             except OSError:
                 worker_may_be_live = True
             if worker_may_be_live:
