@@ -19,9 +19,17 @@ cc-allow-rules: cc and cx permissions, sandbox limits and long asks
        - Store access: When cx sandbox lanes cannot open the peerhub store, reader asks must be
          launched by the orchestrator. Give the lane its task in the query file to avoid forwarding
          it as another ask.
+       - Read-only cx reviews: Point `-w` at a Git-free export outside the active store and keep
+         `--db` on the original store. Large checkouts can fail before launch with
+         `read_only_baseline_partial`. Shared Git changes can cause `workspace_changed`. See
+         docs/permissions.md#read-only-reviews-of-a-checkout.
+       - Writable cx resume on Windows: An ambiguous Codex home or dangling user config link leaves
+         only the ask's `--add-dir` entries in the resume override (`config_roots_unread`). A
+         dangling project config link gives the same fallback with `project_roots_skipped`. See
+         docs/adapters/cx.md.
        - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial
          edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise
          long jobs and check in short polls. Unelevated Windows process and task enumeration can
          report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect
          receipts and partial effects before starting new work.
-  Issue: #285, #286, #288, #303, #352, #391, #547; downstream lessons <DATE>
+  Issue: #285, #286, #288, #303, #352, #391, #547, #1131, #1259; downstream lessons <DATE>
