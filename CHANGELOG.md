@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.13] - 2026-12-21
+
+- Fixed CLI help, recovery guidance and command docs (#1267): `ask --dry-run` notes `read_only_workspace_contains_store` for read-only CLI asks, `ask --add-dir` states per-peer writability under `--writable`, `peerhub explain read_only_workspace_contains_store` gives concrete `--db`/`PEERHUB_DB` and `-w` recovery commands instead of pointing to itself, and `docs/commands.md` recommends `peerhub result ID --full` to retrieve a reply.
+- cx writable resumes use the Windows Profile known folder when `CODEX_HOME` is unset. An unresolved profile, conflicting user configs, or a dangling `.codex` or `config.toml` link keeps only the ask's `--add-dir` roots and records `config_roots_unread` (#1259).
+- Changed `diag --json` to emit the stream summary by default. Use `diag --json --all` to include the full stream list (#1267).
+- Fixed `diag --plan` so PICK skips compatibility aliases and HOST shows a cached latest release only when it is newer than the installed version. `monitor --snapshot` and `diag --plan` use the pool reading's own age after a peer-wide probe delay caused by load (#1267).
+- `peerhub monitor` keeps whole pool families visible on short terminals and keeps SYSTEM when both fit, even when that leaves no room for an omission hint (#1268).
+- Release flow now ignores lease-active asks from other PeerHub installations when upgrading the selected host venv. Host asks, unknown ownership and truncated reports still defer the upgrade with a reason and resume commands (#1272).
+
 ## [0.47.12] - 2026-12-20
 
 - Safety: read-only metadata probes now persist a delivery-scoped start marker (`workspace_probe_started`) before probing and their comparison outcome (`workspace_probe_finished`) as soon as the probe finishes, and pre-invoke cancellation reads that evidence inside its fenced `cancelled_before_invoke` write. A claim takeover between a mutating probe and cancellation settlement followed by a metadata cache hit now preserves the observed `workspace_changes` (and reports an unfinished probe as uncertain) instead of losing them (#1065).
