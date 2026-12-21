@@ -1,0 +1,1 @@
+- cx writable resumes use the Windows Profile known folder when `CODEX_HOME` is unset. An unresolved profile, conflicting user configs, or a dangling `.codex` or `config.toml` link keeps only the ask's `--add-dir` roots and records `config_roots_unread` (#1259).

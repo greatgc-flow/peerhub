@@ -360,13 +360,13 @@ def _print_adaptive(header: list[Row], blocks: list[_Block], tail: list[Row], li
     body = [row for piece in pieces for row in piece]
     hidden = sum(len(block.rows()) + sum(map(len, block.units)) for block in gone)
     if len(body) + int(hidden > 0) > limit:
-        fitted = _yield_system_to_pools(pieces, limit - 1)
-        system_yielded = len(fitted) < len(pieces)
+        has_system = any(row.group == "system" for row in body)
+        fitted = _yield_system_to_pools(pieces, limit)
         hidden += len(body)
         body: list[Row] = []
         for piece in fitted:
-            # At an exact fit, the SYSTEM omission hint yields to the pool family.
-            reserve = int(not (system_yielded and piece[0].group == "pools"))
+            # An omission hint gives way when a pool entry uses the last available row.
+            reserve = int(not (has_system and piece[0].group == "pools"))
             if len(body) + len(piece) > limit - reserve:
                 break
             body.extend(piece)
@@ -378,9 +378,11 @@ def _print_adaptive(header: list[Row], blocks: list[_Block], tail: list[Row], li
 
 
 def _yield_system_to_pools(pieces: list[list[Row]], room: int) -> list[list[Row]]:
-    """If SYSTEM would displace a pool entry, let POOLS use those rows."""
-    through_pools = sum(len(piece) for piece in pieces if piece and piece[0].group in {"header", "system", "pools"})
-    if through_pools > room and any(piece and piece[0].group == "pools" for piece in pieces):
+    """Budget SYSTEM against the pool families and their gap, before optional hints."""
+    pools = [row for piece in pieces for row in piece if row.group == "pools"]
+    required = sum(row.kind != "note" or row.id.startswith("line:pools:gap") for row in pools)
+    overhead = sum(len(piece) for piece in pieces if piece and piece[0].group in {"header", "system"})
+    if pools and required + overhead > room:
         return [piece for piece in pieces if not piece or piece[0].group != "system"]
     return pieces
 
@@ -612,13 +614,12 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
         blocks_pieces = [piece for block in blocks for piece in _pieces(block)]
         detail_pieces = _detail_pieces(details)
         total = len(header) + sum(map(len, blocks_pieces)) + sum(map(len, detail_pieces))
-        system_yielded = False
+        prioritize_pools = False
         if number == len(stages) - 1:
             blocks_pieces = [[row for row in piece if not (row.group == "pools" and row.kind == "note"
                                                            and row.id.startswith("pool:"))] for piece in blocks_pieces]
-            fitted = _yield_system_to_pools(blocks_pieces, limit - len(pinned))
-            system_yielded = len(fitted) < len(blocks_pieces)
-            blocks_pieces = fitted
+            prioritize_pools = any(piece and piece[0].group == "system" for piece in blocks_pieces)
+            blocks_pieces = _yield_system_to_pools(blocks_pieces, limit - len(pinned))
         pieces = [*blocks_pieces, *detail_pieces]
         blocks_end = len(blocks_pieces)
         pool_indexes = [index for index, piece in enumerate(pieces) if piece and piece[0].group == "pools"]
@@ -627,7 +628,9 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
 
         def prefix(notes_kept: list[Row], count: int) -> list[Row]:
             rows = [*pinned, *notes_kept, *(row for piece in pieces[:count] for row in piece)]
-            return [*rows, *gap] if pool_start < count < pool_end else rows
+            if pool_start < count < pool_end and (not prioritize_pools or len(rows) + len(gap) <= limit):
+                rows.extend(gap)
+            return rows
 
         if number == 0:
             least = blocks_end
@@ -637,8 +640,8 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
         else:
             first_pool = pool_start + 1
             least = first_pool if pool_end and len(prefix([], first_pool)) == limit else 0
-            if system_yielded:
-                # Keep every family that fits in the reclaimed space, including its gap.
+            if prioritize_pools:
+                # Keep every family that fits, even when no room remains for the hint.
                 least = next((count for count in range(pool_end, pool_start, -1)
                               if any(row.kind == "row" for row in pieces[count - 1])
                               and len(prefix([], count)) <= limit), least)

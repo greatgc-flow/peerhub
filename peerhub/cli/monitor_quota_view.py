@@ -41,6 +41,7 @@ from peerhub.extensions.observation_model import (
     QUOTA_MAX_AGE_SECONDS,
     QUOTA_PROBE_LOAD_DELAY,
     QUOTA_PROBE_LOAD_LABEL,
+    is_peer_quota_load_delay,
     quota_probe_timed_out,
 )
 from peerhub.extensions.pool_health import PoolHealth
@@ -373,6 +374,8 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
             if (age is not None and 0 <= age + elapsed < QUOTA_MAX_AGE_SECONDS and fraction is not None and 0 <= fraction <= 1
                     and (remaining is None or remaining > elapsed)):
                 ages.append(age + elapsed)
+                if is_peer_quota_load_delay(failure.get("pool_ref"), failure.get("reason")):
+                    continue  # the existing reading keeps its own freshness and shared pool-health classification
                 if scope:
                     retained.update(state="STALE", measurements=None)
                 replacements[id(original)] = retained

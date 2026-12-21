@@ -23,6 +23,7 @@ GIB = 1024 ** 3
 WEEK = 7 * DAY
 # Baseline on b433262f, measured on this fixture before the change: --plan text 976 bytes, --plan --json 15,157,
 # --plan --json --monitor 16,035 (stub monitor snapshot), bare --json 27,017.
+# With #1267, dashboard JSON on the 40-stream fixture is about 11.6 KB by default and 27.2 KB with --all.
 TEXT_BYTES, SUMMARY_BYTES = 2400, 2000
 # 12 pools in 5 families (X, C, F, G, 3P); X-1D and G-1D are n/a.
 POOLS = [("cx", "X-7D", .624, WEEK, 3 * DAY), ("cx", "X-5H", .81, 5 * HOUR, 2 * HOUR),
@@ -157,8 +158,8 @@ def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, caps
     assert roots[-1] == "3P-7D"  # the out family sorts last (D1 order)
 
 
-# Full JSON keeps its original fields. The design budgets apply to the opt-in --brief reports.
-LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
+# Allow for host temp paths. The dashboard budget excludes the opt-in stream list.
+LEGACY_JSON_CEILING, BARE_JSON_CEILING = 20000, 16000
 
 
 def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
@@ -262,19 +263,39 @@ def test_top_tier_follows_the_effective_profile_layers(tmp_path, monkeypatch):
         inspect_profile("cx.effort", tmp_path, include_meta=True)
 
 
-def test_bare_json_summarizes_streams(diag_plan_fixture, capsys):
-    data = json.loads(_run(diag_plan_fixture, capsys, "--json"))
+def test_bare_json_stays_under_the_legacy_ceiling(capsys, monkeypatch):
+    db = Path(__file__).resolve()
+    monkeypatch.setattr("peerhub.extensions.diag.ReadonlyDiag", _Diag)
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", _profiles)
+    monkeypatch.setattr(diag_cmd, "_instruction_section", lambda args: ({"instruction_files": {"status": "OK"}}, ""))
+    out = _run(db, capsys, "--json")
+    assert len(out.encode()) <= BARE_JSON_CEILING, len(out.encode())
+    data = json.loads(out)
     streams = data["streams"]
     assert set(streams) == {"total", "by_state", "sample"} and streams["total"] == 40
     assert streams["by_state"] == {"closed": 10, "open": 30} and streams["sample"] == [f"stream-{i:02d}" for i in range(5)]
-    assert len(data["sections"]["streams"]["data"]["streams"]) == 40  # the existing section stays
-    full = json.loads(_run(diag_plan_fixture, capsys, "--json", "--all"))
+    section = data["sections"]["streams"]
+    assert section["status"] == "OK" and section["data"] == {}
+    full = json.loads(_run(db, capsys, "--json", "--all"))
+    assert full["streams"] == streams
     assert len(full["sections"]["streams"]["data"]["streams"]) == 40
 
 
-def test_bare_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
-    out = _run(diag_plan_fixture, capsys, "--json")
-    assert len(out.encode()) <= LEGACY_BARE_CEILING, len(out.encode())
+def test_pick_skips_configured_profile_aliases(capsys, monkeypatch):
+    from peerhub.extensions.adapters import profiles
+
+    db = Path(__file__).resolve()
+    names = {"cx.effort", "cx.deepthink"}
+    list_profiles = profiles.list_profiles
+    monkeypatch.setattr(profiles, "profile_config_paths", lambda *_: [])
+    monkeypatch.setattr(profiles, "list_profiles", lambda *a, **k: [
+        entry for entry in list_profiles(*a, **k) if entry["profile"] in names])
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report)
+    monkeypatch.delenv(PACT_PATH_ENV, raising=False)
+    assert _run(db, capsys, "--plan", "--pick", "--peer", "cx").split()[1] == "profile=cx.effort"
+    names.remove("cx.effort")
+    assert _run(db, capsys, "--plan", "--pick", "--peer", "cx").strip() == (
+        "PICK profile=- pool=- reason=compatibility alias 1")
 
 
 def test_brief_json_budgets_and_offline_version(capsys, monkeypatch):

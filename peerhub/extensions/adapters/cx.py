@@ -1,6 +1,7 @@
 """Codex CLI arguments and terminal output."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.core.load_limits import probe_timeout_factor
@@ -155,6 +156,30 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     return None
 
 
+def _windows_profile() -> Path | None:
+    """Resolve the profile known folder used by Codex's Windows home lookup."""
+    # FOLDERID_Profile, the current user's profile folder. A null token selects the current user.
+    folder_id = ctypes.create_string_buffer(UUID("5e6c858f-0e22-4760-9afe-ea3317b67173").bytes_le)
+    path = ctypes.c_void_p()
+    try:
+        shell: ctypes.CDLL = getattr(ctypes, "WinDLL")("shell32")
+        ole: ctypes.CDLL = getattr(ctypes, "WinDLL")("ole32")
+        resolve = shell.SHGetKnownFolderPath
+        resolve.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+        resolve.restype = ctypes.c_long  # HRESULT
+        free = ole.CoTaskMemFree
+        free.argtypes = (ctypes.c_void_p,)
+        free.restype = None
+        try:
+            if resolve(folder_id, 0, None, ctypes.byref(path)) == 0 and path.value:
+                return Path(ctypes.wstring_at(path))
+        finally:
+            free(path)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
 # Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only clean missing
 # file or path component errors from both stat and lstat count as absent (on Windows, only the native codes below).
 # A dangling link or any other probe error is indeterminate.
@@ -180,9 +205,30 @@ def _probe(path: Path, *, want: Literal["file", "any"]) -> Literal["present", "a
         return "indeterminate"
     except (OSError, RuntimeError, ValueError):
         return "indeterminate"
+    # Windows can return the reparse entry itself when following it fails.
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) in (
+        stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT,
+    ):
+        return "indeterminate"
     if want == "file":
         return "present" if stat.S_ISREG(st.st_mode) else "indeterminate"
     return "present"
+
+
+def _read_user_config(home: Path, note: Callable[..., None]) -> tuple[bool, str | None] | None:
+    """Read the user layer and report whether the home exists. None means an indeterminate read."""
+    path = home / "config.toml"
+    home_state = _probe(home, want="any")
+    state = _probe(path, want="file") if home_state == "present" else home_state
+    if state == "indeterminate":
+        note("config_roots_unread", error="probe_indeterminate")
+        return None
+    try:
+        contents = path.read_text(encoding="utf-8", newline="") if state == "present" else None
+    except (OSError, ValueError) as e:
+        note("config_roots_unread", error=type(e).__name__)
+        return None
+    return home_state == "present", contents
 
 
 def _resolve_path(path: Path) -> Path | None:
@@ -393,35 +439,53 @@ class CxSpec(ProviderSpec):
             return next((v for k, v in env.items() if v and (k.upper() == name if sys.platform == "win32" else k == name)), None)
 
         value = lookup("CODEX_HOME")
-        user = lookup("USERPROFILE" if sys.platform == "win32" else "HOME")
-        if not value and not user:  # no home in the child's environment: do not guess from this process's
-            note("config_roots_unread", error="no_home")
-            return add_dirs
-        home = Path(value) if value else Path(cast(str, user)) / ".codex"
-        path = (Path(workspace) / home if not home.is_absolute() else home) / "config.toml"
-        if not path.is_absolute():  # a drive-relative home resolves differently in the child
+        legacy_home = None
+        if value:
+            home = Path(workspace) / Path(value)
+        elif sys.platform == "win32":
+            profile = _windows_profile()
+            if profile is None or not profile.is_absolute():
+                note("config_roots_unread", error="windows_home_unresolved")
+                return add_dirs
+            home = profile / ".codex"
+            user = lookup("USERPROFILE")
+            if user:
+                legacy_home = Path(user) / ".codex"
+        else:
+            user = lookup("HOME")
+            if not user:
+                note("config_roots_unread", error="no_home")
+                return add_dirs
+            home = Path(workspace) / Path(user) / ".codex"
+        if not home.is_absolute():  # a drive-relative home resolves differently in the child
             note("config_roots_unread", error="home_not_absolute")
             return add_dirs
-        state = _probe(path.parent, want="any")
-        if state == "present":
-            state = _probe(path, want="file")
-        if state == "indeterminate":
-            note("config_roots_unread", error="probe_indeterminate")
+        read = _read_user_config(home, note)
+        if read is None:
             return add_dirs
-        if state == "absent":
-            config: dict[str, Any] = {}
-        else:
-            try:
-                config = tomllib.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as e:  # present, so any failure is not absence
-                note("config_roots_unread", error=type(e).__name__)
+        home_present, contents = read
+        if home_present and legacy_home is not None and os.path.normcase(str(legacy_home)) != os.path.normcase(str(home)):
+            if not legacy_home.is_absolute():
+                note("config_roots_unread", error="windows_home_unresolved")
                 return add_dirs
+            legacy = _read_user_config(legacy_home, note)
+            if legacy is None:
+                return add_dirs
+            legacy_present, legacy_contents = legacy
+            if legacy_present and legacy_contents != contents:
+                note("config_roots_unread", error="windows_home_mismatch")
+                return add_dirs
+        try:
+            config = tomllib.loads(contents) if contents is not None else {}
+        except tomllib.TOMLDecodeError as e:
+            note("config_roots_unread", error=type(e).__name__)
+            return add_dirs
         try:
             found = _config_roots(config)
         except ValueError as e:
             note("config_roots_unread", error=str(e))
             return add_dirs
-        if self._project_layer(config, Path(workspace), path if state == "present" else None, note):
+        if self._project_layer(config, Path(workspace), home / "config.toml" if contents is not None else None, note):
             return add_dirs
         found = _absolute_roots(found, lambda: note("config_roots_unread", error="relative_root"))
         if not found:

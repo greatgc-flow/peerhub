@@ -1,0 +1,2 @@
+- Changed `diag --json` to emit the stream summary by default. Use `diag --json --all` to include the full stream list (#1267).
+- Fixed `diag --plan` so PICK skips compatibility aliases and HOST shows a cached latest release only when it is newer than the installed version. `monitor --snapshot` and `diag --plan` use the pool reading's own age after a peer-wide probe delay caused by load (#1267).

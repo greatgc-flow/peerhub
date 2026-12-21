@@ -142,6 +142,11 @@ QUOTA_PROBE_LOAD_DELAY = "quota_probe_delayed_by_load"
 QUOTA_PROBE_LOAD_LABEL = "delayed by load"
 
 
+def is_peer_quota_load_delay(pool_ref: object, reason: object) -> bool:
+    """A peer-wide load delay carries no new evidence about any individual pool."""
+    return pool_ref is None and reason == QUOTA_PROBE_LOAD_DELAY
+
+
 def quota_probe_timed_out(reason: object) -> bool:
     return isinstance(reason, str) and (reason == "timeout" or reason.endswith("_timeout"))
 

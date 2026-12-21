@@ -1,0 +1,1 @@
+- Release flow now ignores lease-active asks from other PeerHub installations when upgrading the selected host venv. Host asks, unknown ownership and truncated reports still defer the upgrade with a reason and resume commands (#1272).

@@ -67,6 +67,7 @@ def _pick_pool_blocker(row: Mapping[str, Any]) -> str:
 
 def _profile_blocker(facts: Mapping[str, Any], *, deferred: bool, include_top: bool) -> str | None:
     return ("deferred" if deferred else "excluded" if facts.get("excluded")
+            else "compatibility alias" if facts.get("alias_of")
             else "no quota pool" if facts.get("mapping") == "n/a"
             else "unverified mapping" if facts.get("mapping") != "verified"
             else "top tier" if facts.get("tier") == "top" and not include_top else None)
@@ -220,14 +221,16 @@ def _group_data(frame: Mapping[str, Any] | None, group: str) -> dict[str, Any] |
 def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
     data = _group_data(frame, "system") or {}
     gpus = gpu_readings(data)
-    from peerhub.cli.update import read_latest_cache
+    from peerhub.cli.update import read_latest_cache, update_available
+
+    installed = data.get("version") or version or "unknown"
     cached = read_latest_cache()
     latest = None
-    if cached is not None:
+    if cached is not None and update_available(installed, cached["latest"]):
         seconds = max(0, int(time.time() - cached["checked_at"]))
         age = f"{seconds // 86400}d" if seconds >= 86400 else f"{seconds // 3600}h" if seconds >= 3600 else f"{seconds // 60}m"
         latest = f"{cached['latest']} (checked {age} ago)"
-    return {"version": data.get("version") or version or "unknown", "latest": latest, "upgrade": "unknown",
+    return {"version": installed, "latest": latest, "upgrade": "unknown",
             "cpu_pct": data.get("cpu_busy_pct"), "ram_free_gib": data.get("ram_free_gb"),
             "ram_total_gib": data.get("ram_total_gb"), "gpus": gpus}
 
@@ -236,8 +239,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
                   include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
                   pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The design 08 decision fields. `caps` is the workspace pact's (total, per-peer kind) start caps; without a
-    pact the caps stay None. No offline source gives the latest release, so the upgrade state stays unknown."""
+    """The design 08 decision fields, with optional (total, per-peer kind) workspace pact caps."""
     read_at = float(cast(float, data["read_at"]))
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
