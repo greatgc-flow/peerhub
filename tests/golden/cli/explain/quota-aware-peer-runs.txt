@@ -23,8 +23,12 @@ parallel-quota: Route eligible parallel work by lowest PACE
          load thresholds and wave sizing.
        - Use `peerhub profile show PROFILE` for the resolved model and pools. Verify mappings with
          measured evidence before editing configuration. See docs/model-profiles/README.md.
-       - Keep state in a short root file and shared rules in `AGENTS.md`. For ag, use a trusted
-         `-w`. Give lanes disjoint files and topic-slug IDs. Supervise delayed jobs. For stream
-         reuse, see `peerhub explain ask-basics`.
+       - Keep shared rules in `AGENTS.md`. cx loads it, Claude Code can import it from `CLAUDE.md`
+         when instruction loading permits, and `GEMINI.md` directs writable ag to it in a trusted
+         `-w`. Writable cc uses `--setting-sources user`, and enabled `cc.disable_claude_mds`
+         suppresses `CLAUDE.md`. Read-only ag uses `inheritCustomizations: false`. Supply batch
+         `role_file` or name the role in the brief and include its file in the export or worktree.
+         Give lanes disjoint files and topic-slug IDs. Supervise delayed jobs. For stream reuse, see
+         `peerhub explain ask-basics`.
   Issue: #288, #297, #298, #299, #340, #1278, <VERSION> plan D5, owner decisions <DATE> and
          <DATE>

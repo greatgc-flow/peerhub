@@ -1,10 +1,13 @@
 """Stage 1 native session identities, argv, binding and static adapter capability."""
+import atexit
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from string import ascii_letters
@@ -255,7 +258,11 @@ _SCRATCH_WORKSPACES: dict[bool, Path] = {}
 def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
     """The gate alone decides (#676): the settings hold no allow rule, and the deny globs are only a backstop."""
     if workspace is None:
-        workspace = _SCRATCH_WORKSPACES.setdefault(writable, Path(__import__("tempfile").mkdtemp(prefix="cc-ws-")))
+        if writable not in _SCRATCH_WORKSPACES:  # setdefault would call mkdtemp on every call and leak a folder each time
+            workspace = Path(tempfile.mkdtemp(prefix="cc-ws-"))
+            atexit.register(shutil.rmtree, workspace, True)
+            _SCRATCH_WORKSPACES[writable] = workspace
+        workspace = _SCRATCH_WORKSPACES[writable]
     settings = CcSpec().launch_settings(writable=writable, workspace=workspace)
     assert settings is not None and settings["permissions"]["allow"] == []
     return _gate_allows(settings, command)

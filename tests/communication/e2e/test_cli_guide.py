@@ -254,9 +254,9 @@ def test_independent_peer_votes_is_extended_not_duplicated():
     assert ids.count("independent-peer-votes") == 1 and not [i for i in ids if "vote" in i and i != "independent-peer-votes"]
     text = _explained("independent-peer-votes")
     for needle in ("an independent review in a fresh session", "different model family when available",
-                   "--fresh on a used stream", "up to 100 earlier records", "24 KB", "VERDICT / BLOCKERS / NITS",
+                   "--fresh on a used stream", "up to 100 earlier records", "24 KB", "docs/roles/reviewer.md#scoring-review",
                    "1.5 KB", "no `vote` command", "--max-parallel n --responses",
-                   "reviewer who did not author the change", "not writable", "private empty directory"):
+                   "reviewer who did not author the change", "omit `writable`", "Git-free export", "private empty folder"):
         assert needle in text, needle
     assert "11 s" not in text
     observations = Path("docs/history/observations.md").read_text(encoding="utf-8")

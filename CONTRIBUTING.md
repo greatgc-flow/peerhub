@@ -167,7 +167,7 @@ Before a pull request, check [what to update together](docs/co-change.md); `test
 2. **Mechanically Backed Efficiency Only**: Include at most 3 efficiency lines in `peerhub guide`, and only where a concrete PeerHub mechanism directly supports the claim.
 3. **Reuse and Profiles Scope**: Explain session reuse with compatible peer, store, stream, and binding. Follow the task-class tier floors in [batch planning](docs/batch.md): pick the lowest tier that meets the task class.
 4. **Transport vs Savings**: `--query-file` and `--json` are transport and parsing choices; make no inherent token-saving claim.
-5. **Guide Bounds and Size Budget**: `peerhub guide` must remain within 1600 bytes and 14 lines of ASCII text with LF endings for packaged defaults (measured, tested in `tests/communication/e2e/test_cli_guide.py`), ensuring it fits compactly in model context windows without displacing operational context.
+5. **Guide Bounds and Size Budget**: Packaged `peerhub guide` defaults must fit within 1600 bytes and 20 lines of ASCII text with LF endings (`tests/communication/e2e/test_cli_guide.py`).
 6. **Evidence-Dependent Lessons**: Operational lessons hold evidence-dependent advice accompanied by explicit applicability scope, target version, checked date, and verifiable source commands or logs.
 7. **No Shipped Personal Preferences**: Personal language, verbosity, and terminal-balancing preferences (e.g. "English between AIs", prompt/reply language rules) belong in user-controlled configuration or instructions, NOT in shipped defaults or code.
 8. **Volatile Facts Excluded**: Dynamic prices, changing provider rate limits, and transient measured timings stay out of `peerhub guide` and static docs.
@@ -276,16 +276,6 @@ it to a file; when a pipeline is needed, run it through `cmd /c`. Do not use `py
 For focused verification, run `python -m pytest -q --tb=line <files>` directly and inspect its exit code and output.
 See the [cx Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow) for scratch and `tmp_path` limits.
 
-After **any edit under `docs/m1_spec`**, run:
-
-```bash
-python docs/m1_spec/tools/seal_package.py
-```
-
-This rebuilds `MANIFEST.json` and `SHA256SUMS.txt`, then validates the package.
-A product-maturity item may be `VERIFIED` only with a `git_sha`
-`candidate_identity` whose value is a full 40-hex Git SHA.
-
 #### Installed-CLI profile smoke
 
 For a manual smoke check (#148), list profiles with `peerhub profile list` for human-readable output or `peerhub profile list --json` for scripts. Use a dedicated store and a fresh stream and request ID per profile. Ask for a unique nonce and verify the reply matches. See [ask flags](docs/commands.md#ask) and [adapter permissions](docs/adapters/peer-cli-reference.md#sandbox-and-event-limits). Record profile, peer, stream, nonce match, status and verdict together. An exhausted peer stays unverified. Follow the [recovery guidance](docs/guidance-reference.md#ask_uncertain) for uncertain attempts.
@@ -300,10 +290,9 @@ calls in maintainer sessions that require it.
 ## Development notes
 
 - The frozen M1 catalog tests define Bridge behaviour. Fix code to satisfy the
-  contract; do not weaken tests to accommodate a bug. Catalog edits under
-  `docs/m1_spec` require `seal_package.py` as described above.
-- Ordinary text uses LF in the Git index. Preserve each file's existing working
-  tree line endings; frozen package files have explicit `.gitattributes` rules.
+  contract; do not weaken tests to accommodate a bug.
+- A product-maturity item may be `VERIFIED` only with a `git_sha`
+  `candidate_identity` whose value is a full 40-hex Git SHA.
 - If the Windows Git credential helper blocks a push, check its configured
   executable: the recorded `gh.exe` path (for example
   `C:\tools\gh\bin\gh.exe`) can point to a file that no longer exists.
@@ -323,5 +312,5 @@ calls in maintainer sessions that require it.
 - Give each shared threshold, phrase or list a single named source. Derive related tests and generated docs from that source.
 - For new concurrency tests, synchronize with events and reserve wall-clock limits for hang guards and designated latency checks. Import lazy modules before patching a dependency they bind with `from ... import ...`.
 - Exercise candidate behavior against a disposable copy when checking a real store. Clean up only known scratch paths and disposable stores after checking for active users.
-- For shared stores, follow `peerhub explain caller-ownership`. Near a session limit, record decisions, open work and file references in a handoff and leave one resume prompt.
+- Near a session limit, record decisions, open work and file references in a handoff and leave one resume prompt.
 - Earlier handoff notes are in Git (`git show 7497a70f:docs/HANDOFF.md`). Previous maintainer checkpoints are in the [October session log](docs/history/session-log-2026-10.md) and the [cross-repository handoff audit](docs/history/cross-repo-handoff-audit-2026-10-16.md).

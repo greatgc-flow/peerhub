@@ -1,40 +1,34 @@
-Read NOW.md first for the current state and next steps; recent flow is the top of CHANGELOG.md.
+Leads read NOW.md first for current state and next steps. Recent flow is at the top of CHANGELOG.md. Implementer and reviewer peers skip NOW.md unless the brief names it.
 
 # Working in PeerHub
 
-Use [CONTRIBUTING.md](CONTRIBUTING.md) for [local pre-PR checks](CONTRIBUTING.md#local-pre-pr-checks-and-close-out),
-[setup](CONTRIBUTING.md#development-setup) and [PR gates](CONTRIBUTING.md#releasing) only when your task needs them.
-Live tests require explicit opt-in.
-New to the CLI? Start with [README.md](README.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and PR gates, and [README.md](README.md) for CLI setup. Live tests require explicit opt-in.
 
 - Before using a shared store, follow `peerhub explain caller-ownership`.
-- Use LF for new and edited text; preserve the frozen CSV exceptions in
-  `.gitattributes`.
+- Use LF for edits and preserve the frozen CSV exceptions in `.gitattributes`.
 - After any edit under `docs/m1_spec`, run
   `python docs/m1_spec/tools/seal_package.py` and include the regenerated seal.
-- Register new M2/M3 extension modules in the appropriate module lists in
-  `tests/continuity/test_m2_m3_exit_gates.py`. Register module classification and
-  permitted imports in `tests/communication/architecture/test_arch_extension_graph.py`;
-  keep both gates consistent with the extension boundaries.
+- Register new M2/M3 extension modules in `tests/continuity/test_m2_m3_exit_gates.py` and their classification and
+  imports in `tests/communication/architecture/test_arch_extension_graph.py`. Keep the gates consistent.
 
-## Lane rules (every AI lane reads these; prompts carry only the task)
+## Lane rules
 
 Keep secrets, credentials and personal data out of files, commits, issues and replies.
 
-Your role file (the brief names it; read only that one):
+Read only your role file. Peer briefs name the role.
 
 - implementer (writable worktree): [docs/roles/implementer.md](docs/roles/implementer.md)
-- reviewer (read-only review, vote, consult, fact-finding): [docs/roles/reviewer.md](docs/roles/reviewer.md)
+- reviewer (read-only): [docs/roles/reviewer.md](docs/roles/reviewer.md)
+- lead/orchestrator: [docs/roles/lead.md](docs/roles/lead.md)
 
-- lead/orchestrator (no role file): [sync before work](docs/collaboration.md#sync-before-work), [reviews and votes](docs/collaboration.md#reviews-and-votes), [PR gates](CONTRIBUTING.md#releasing). Before dispatch, check the issue's comments and merged PRs; keep `NOW.md` at most 30 lines (CI pin).
+- Point read-only asks at a [Git-free export](docs/permissions.md#read-only-reviews-of-a-checkout) via `-w`.
+- Writable cc uses `--setting-sources user`. Read-only cc excludes user, project and local settings (`--setting-sources=` or restricted mode). When enabled, `cc.disable_claude_mds` suppresses `CLAUDE.md` on cc turns. Read-only ag uses `inheritCustomizations: false`. Supply batch `role_file`, or name the role in the brief and include its file in the export or worktree.
 
-- Read-only asks (reviews, votes, fact-finding) take `-w` on a Git-free export of the files under review, never a linked worktree or live checkout; see [read-only reviews](docs/permissions.md#read-only-reviews-of-a-checkout).
-
-- Use your own stream name per lane (for example `peer:cx:laneXX-task`), never the shared `peer:cx:chat`: a stranded earlier ask there blocks new asks (`ask_blocked_uncertain`).
-- Orchestrators and subagents send one final report, not interim hand-backs.
+- Give each lane its own stream (e.g. `peer:cx:laneXX-task`). A stranded ask on `peer:cx:chat` blocks its reuse (`ask_blocked_uncertain`).
+- Orchestrators and subagents send one final hand-back.
 
 Peer tool limits:
 
-- cx: follow the [Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow); report `tmp_path` tests as NOT RUN and never add test shims or temp folders to the repo. Read workspace files and run the read/test commands authorized for this ask. Use `git status` and the named `python -m pytest` node within the workspace. Run `python -m pyright` only when granted. Use web tools only with the [web grant](docs/permissions.md#web-access) and report any unavailable operation.
-- ag: edit files and use the file reader in authorized roots, including trusted `--add-dir` roots. ag cannot run shell commands (pytest, git) unless the brief grants them; a denied command ends as `ask_denied_empty`. Brief ag for edits only and run tests via cx or the lead.
+- cx: follow the [Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow). Report `tmp_path` tests as NOT RUN and keep test shims and temp folders out of the repo. Use authorized workspace reads, `git status` and named `python -m pytest` nodes. Skip `gh` in the default no-network sandbox. Run `python -m pyright` and use [web tools](docs/permissions.md#web-access) only with their grants. Report unavailable operations.
+- ag: read granted roots and edit when writable. PeerHub grants `rg`, Git display and `python -I -B -m pytest`, plus `python -I -B -m pyright` and relative Python scripts when writable. Skip `gh`. Follow edit-only guidance when the brief calls for it.
 - cc: read only inside `-w` and the ask's `--add-dir` roots; `gh` read works as granted in [docs/permissions.md](docs/permissions.md#capability-policy-one-for-every-peer).

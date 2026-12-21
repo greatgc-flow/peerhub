@@ -267,8 +267,8 @@ Since agy 1.5.24, `accept-edits` and `auto` still protect `.git`, `.env` and
 PeerHub supplies search, file listing, Git display and an exact `gh --version` allow rule in both modes.
 End every `rg` with the path `.` and no other path. Use `rg -g GLOB TERM .` to narrow search and
 `rg --files -g GLOB .` to list matching files. Use allowlisted search flags.
-Git paths must be relative to the workspace, with no glob, drive, leading slash or `..`. The pytest and pyright rules require
-`--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
+Git paths must be relative to the workspace, with no glob, drive, leading slash or `..`. Read-only asks grant
+`python -I -B -m pytest`. Pyright and workspace scripts require `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 
 On agy 1.5.27, per-ask `--settings` replaces the user's allow list, but user deny

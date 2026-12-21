@@ -102,14 +102,12 @@ def test_ca_stdin_prompt_preamble(monkeypatch):
     ("Batch task prompt",
      "Complete the task below. Report the result and any blockers.\n\n"),
     ("Batch vote prompt",
-     "Review the proposal and evidence below. Reply in at most 300 tokens.\n"
-     "VERDICT: AGREE or OBJECT\nBLOCKERS: file:line and the exact fix for each, or none\nNITS: optional, one line each\n\n"),
+     "Review the proposal and evidence below. Reply using the supplied reviewer frame.\n\n"),
 ])
 def test_documented_prompt_preamble(section, preamble):
     batch_doc = Path(__file__).resolve().parents[3] / "docs" / "batch.md"
-    _, marker, body = batch_doc.read_text(encoding="utf-8").partition(f"### {section}\n\n```text\n")
-    assert marker
-    template = body.split("\n```", 1)[0]
+    body = batch_doc.read_text(encoding="utf-8").split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
+    template = body.split("\n```text\n", 1)[1].split("\n```", 1)[0]
     assert template == preamble + "<facts>"
     assert_preamble(lambda facts: template.replace("<facts>", facts), preamble,
                     ("first facts",), ("different facts",))

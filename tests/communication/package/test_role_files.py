@@ -13,7 +13,7 @@ def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
     lane = agents[agents.index("## Lane rules"):]
     assert "Keep secrets, credentials and personal data out of files, commits, issues and replies." in lane
     roles = re.findall(r"\]\((docs/roles/[a-z-]+\.md)\)", lane)
-    assert roles == ["docs/roles/implementer.md", "docs/roles/reviewer.md"]
+    assert roles == ["docs/roles/implementer.md", "docs/roles/reviewer.md", "docs/roles/lead.md"]
     for role in roles:
         path = REPO / role
         assert path.is_file() and path.stat().st_size < 3072, role
@@ -45,7 +45,7 @@ def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
                    "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark if unusable:"):
         assert needle in doc, needle
     assert "Review verdicts are at most 1.5 KB" in doc
-    assert "Writable peers put their hand-back or verdict in a separate\n`VERDICT.md` file." in doc
+    assert "Writable implementers reply inline using the [hand-back template](roles/implementer.md#hand-back)" in doc
     assert "A read-only peer's reply is its verdict." in doc
 
 
