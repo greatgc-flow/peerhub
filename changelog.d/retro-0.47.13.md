@@ -1,0 +1,1 @@
+- Documented contribution rules from the 0.47.13 retrospective (#1288): group small fixes per area, run `ci_local pre-pr` before every push, `Refs #N` for partial fixes, review rubric per change type, reviewer exports include the code, and the known limits of cx resume roots.

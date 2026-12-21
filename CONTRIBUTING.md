@@ -59,7 +59,9 @@ records the temporary scope and restoration criteria.
 ### Local pre-PR checks and close-out
 
 Run `python -m tools.ci_local pre-pr --base origin/main` and repeat `--test NODE`
-for each focused pytest node in the brief. The command reports committed, staged,
+for each focused pytest node in the brief. Run it before every push, including
+follow-up pushes and small edits by the lead; focused tests alone miss Pyright,
+help-gap and pinned-text checks. The command reports committed, staged,
 unstaged and untracked paths against the local base. For ordinary prose it checks
 relative links. Check changed prose claims against source or recorded evidence
 and get one fresh reader.
@@ -145,8 +147,13 @@ Use concise Conventional Commit subjects, following the repository's existing
 history: `fix(cli): correct adapter detection`, `docs: clarify setup`, or
 `feat(governance): add a workflow`. Open a focused pull request to `main` that
 explains the change and the checks you ran.
-Finish related changes and tests locally, then open one focused PR. Repeat the
-closing keyword for each issue the PR resolves. When deferring a proposal,
+Finish related changes and tests locally, then open one focused PR. Group small
+fixes in one area (for example diag and monitor, or docs and lessons) into one PR
+rather than one PR per fix: every PR and every push runs the full CI matrix.
+Repeat the closing keyword for each issue the PR resolves; for a partial fix use
+`Refs #N` instead and list the remaining items on the issue, because a closing
+keyword closes the whole issue. Public issues and PRs use generic wording: no
+local paths, host names or private workspace names. When deferring a proposal,
 record the reason and the condition that would reopen it on its issue.
 Follow the [PR gates](#releasing). For security vulnerabilities, see [SECURITY.md](SECURITY.md).
 <a id="changelog-fragments"></a>

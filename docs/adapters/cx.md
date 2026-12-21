@@ -96,6 +96,11 @@ The same fallback applies when the profile lookup is indeterminate, the user
 config cannot be read, or the user `.codex` or `config.toml` is a dangling
 symlink or junction (#1259).
 
+Known limits (no wider than #1251): PeerHub reads `project_root_markers` from the
+user config only, so markers set in a system-level Codex config are not seen; and
+a writable root whose path contains both an apostrophe and a non-BMP character
+cannot be written as a TOML literal string.
+
 PeerHub writes these string values as TOML literal strings (single quotes). When `codex.cmd`
 cannot be resolved to its Node entry point, `cmd.exe` runs it and PeerHub
 refuses `"` in its arguments (#983).
