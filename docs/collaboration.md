@@ -79,6 +79,11 @@ binding but prints a deprecation line, so briefs name the explicit form.
 Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
 top-tier seat within that stage.
 
+Text whose claims must be checked against code (help, recovery steps, lessons) needs a seat that can read the
+repository, or a packet that ships the code; an edit-only seat without it costs an extra review round. Fix seats
+by capability and pace, not by a standing peer-per-role rule: when a caller's own launcher enforces a pace ceiling,
+apply it to `diag --plan` candidates and wait rather than reroute across pools that share a parent.
+
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
 `mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% (OK% in `profile stats`) is an upper bound on usefulness and
@@ -207,6 +212,9 @@ Reviews follow [reviews and votes](#reviews-and-votes).
 - After a writable ask, read `workspace_changes` and compare it with what the lane claimed. With
   `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
+- Plan and report by dependency order and remaining CI runs, not wall-clock times; CI waits dominate a release.
+- Before judging another workspace's routing or quota decision, ask its lead for the evidence (refusal codes,
+  its own launch gates); PeerHub output alone may not show them.
 
 **Example C — A denied write.** The peer names the denied write and the unchanged file, shares its analysis or
 proposed patch, and reports executable verification as NOT RUN. The lead can use the read-only result, route the
@@ -281,7 +289,13 @@ can run the missing check.
   re-answer in the frame or keep the PR open; state in the brief that the full frame is required. A passing summary proves format and SHA, not approval: read each
   verdict and open blocker. Scores summarize evidence; they do not define completion.
 - Export the files under review from the PR head or current `origin/main`, never from a stale local branch: a stale
-  export shows false regressions (for example a `_version.py` downgrade).
+  export shows false regressions (for example a `_version.py` downgrade). Include the code the reviewer must check
+  claims against; a read-only ask cannot use a linked worktree (see
+  [read-only reviews of a checkout](permissions.md#read-only-reviews-of-a-checkout)).
+- Match the rubric to the change type: code (each acceptance item has a test that fails on `main`), docs (each claim
+  checked against source with file:line; no new tests for prose), config (the effect shown by a command or test).
+  Ask for every finding in one pass with severity, file:line and the exact fix, and return all findings in one fix
+  round.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
 
