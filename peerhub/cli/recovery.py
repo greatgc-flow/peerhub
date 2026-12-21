@@ -661,11 +661,18 @@ REGISTRY: dict[str, GuidanceEntry] = {
         code="read_only_workspace_contains_store",
         meaning="A read-only ask was refused because its workspace contains the active PeerHub store.",
         why="The active store changes during an ask, so a read-only workspace baseline comparison can never pass when the store lives inside -w or --add-dir.",
-        recover=[{
-            "argv": ["peerhub", "explain", "read_only_workspace_contains_store"],
-            "purpose": "Point -w and --add-dir outside the monitored root (Git worktree and its metadata included), or select a store outside it with --db / PEERHUB_DB.",
-            "prereqs": "None.",
-        }],
+        recover=[
+            {
+                "argv": ["peerhub", "--db", "OUTSIDE_STORE", "ask", "PEER_ID", "-w", "WORKSPACE", "--query-file", "BRIEF.md"],
+                "purpose": "Select a store outside the workspace with global --db / PEERHUB_DB",
+                "prereqs": "The resolved workspace roots (-w, default current directory, and --add-dir) must not contain or sit inside the store's paths (database dir/.peerhub, scratch, quota lock) or Git metadata.",
+            },
+            {
+                "argv": ["peerhub", "--db", "ORIGINAL_DB", "ask", "PEER_ID", "-w", "EXPORT_DIR", "--query-file", "BRIEF.md"],
+                "purpose": "Or pass a workspace (for example a Git-free export of the files under review) outside the store, keeping --db ORIGINAL_DB (the database the failed ask used)",
+                "prereqs": "The resolved workspace roots (-w, default current directory, and --add-dir) and their Git worktree/metadata must not contain or sit inside the store's paths (database dir/.peerhub, scratch, quota lock).",
+            },
+        ],
         avoid="Do not run a read-only ask with the active store inside its workspace.",
         docs="docs/config-hierarchy.md#store",
         exits=[{"code": INVALID_ARGUMENTS_EXIT, "context": "Read-only ask workspace contains the active PeerHub store."}],

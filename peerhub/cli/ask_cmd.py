@@ -65,7 +65,11 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default %(default)s)")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
-                            help="add an existing workspace directory (repeatable; cc, cx or ag)")
+                            help="Add an existing workspace directory (repeatable; cc, cx or ag). "
+                                 "Under --writable, eligible roots enter the provider's writable scope "
+                                 "(cc --permission-mode acceptEdits, ag --mode accept-edits, cx --add-dir or "
+                                 "writable_roots on resume; Windows cx drops roots under PEERHUB_TEST_SCRATCH), "
+                                 "subject to provider policy and filesystem permissions.")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--usage-phase", choices=ASK_USAGE_PHASES,
@@ -92,7 +96,10 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                                  "Default follows ask_timeouts config (packaged: off).")
     ask_parser.add_argument("--max-output-bytes", type=int, default=1_000_000,
                             help="Stop collecting reply output after this many bytes (default %(default)s)")
-    ask_parser.add_argument("--dry-run", action="store_true", help="Print the resolved ask without contacting a provider or writing the store")
+    ask_parser.add_argument("--dry-run", action="store_true",
+                            help="Print the resolved ask without contacting a provider or writing the store; "
+                                 "read-only CLI asks still refuse with read_only_workspace_contains_store when checked "
+                                 "workspace roots (-w or the current directory, --add-dir, ancestor .git entries) overlap store-owned paths")
     ask_parser.add_argument("--final-only", action="store_true",
                             help="Print only the final response, status, ask ID and session handle as compact JSON (execution only)")
     ask_parser.add_argument("--receipt-only", action="store_true",
