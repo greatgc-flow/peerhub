@@ -80,7 +80,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## cc and cx permissions, sandbox limits and long asks (`cc-allow-rules`)
 
 - Aliases: `cx-sandbox-and-prompt-hygiene`, `concurrent-cc-lanes`
-- Updated: 0.30.2
+- Updated: 0.47.13
 - Keywords: cc, claude, allow, rules, rule, allowlist, bash, permission, permissions, denied, denied_actions, model, fable, haiku, headless, prefix, exact, settings, cx, codex, windows, sandbox, unelevated, process, enumeration, AGENTS.md, file, query, forward, implementer, pytest, tmp_path, acl, basetemp, store, reader, orchestrator, checkpoint, receipts, runtime_error, silence, partial, concurrent, lanes, memory, reaper, supervisor, parent, shell
 - Symptom: Headless cc denies a command or loses its parent shell, or a cx lane cannot read the store, run tmp_path tests or finish a long ask.
 - Fix: For cc, check denied_actions for the exact command form the peer attempted. Models can wrap a command differently from the granted form. Editing Claude Code settings does not widen the grant: the PeerHub per-ask grant is the only Bash allow path, and read-only asks do not load user settings. Rephrase the ask to one plain granted command per call, or use a writable ask. See [docs/adapters/cc.md#headless-cc-peers-readtest-allow-rules](adapters/cc.md#headless-cc-peers-readtest-allow-rules).
@@ -88,27 +88,30 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Scratch: On Windows cx, owner-only tempfile directories can be inaccessible. If scratch is unavailable, report affected tmp_path nodes as NOT RUN for the lead. See [docs/adapters/cx.md#windows-sandbox-workflow](adapters/cx.md#windows-sandbox-workflow).
   - Shell and clone: Git Bash can fail to map shared memory in the sandbox. Use a .cmd entry that skips Bash. `git clone` can fail with exit 128 and `CreateFileMapping ... access denied`, even through a Python subprocess. Checks that need a clone (including installer drills and hooks) stay UNKNOWN in cx until run where cloning works (#547).
   - Store access: When cx sandbox lanes cannot open the peerhub store, reader asks must be launched by the orchestrator. Give the lane its task in the query file to avoid forwarding it as another ask.
+  - Read-only cx reviews: Point `-w` at a Git-free export outside the active store and keep `--db` on the original store. Large checkouts can fail before launch with `read_only_baseline_partial`. Shared Git changes can cause `workspace_changed`. See [docs/permissions.md#read-only-reviews-of-a-checkout](permissions.md#read-only-reviews-of-a-checkout).
+  - Writable cx resume on Windows: An ambiguous Codex home or dangling user config link leaves only the ask's `--add-dir` entries in the resume override (`config_roots_unread`). A dangling project config link gives the same fallback with `project_roots_skipped`. See [docs/adapters/cx.md](adapters/cx.md).
   - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise long jobs and check in short polls. Unelevated Windows process and task enumeration can report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work.
-- Issue: #285, #286, #288, #303, #352, #391, #547; downstream lessons 2026-11-30
+- Issue: #285, #286, #288, #303, #352, #391, #547, #1131, #1259; downstream lessons 2026-11-30
 
 ## Collaboration playbook: task classes, briefs and independent review (`collaboration`)
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
-- Updated: 0.30.5
+- Updated: 0.47.13
 - Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
 - Fix: Record the task class with --class and use the tier floors in [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class). Use a new stream for each independent vote. For votes and short reviews, use an inline packet by putting the prompt and evidence directly in the ask. Use a pack for lookups and plans, a separate worktree with a brief card and --expect-paths for implementation. Sync only if the brief lacks acceptance tests. For PR gates and releases, see [CONTRIBUTING.md#releasing](../CONTRIBUTING.md#releasing). Use one opt-in top-tier seat only when the usual stage tier falls short on hard analysis, design or review. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Run the command after `mark if unusable:` in the receipt. Usable% (OK% in profile stats) is an upper bound on usefulness and cannot establish correctness.
   - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile> --batch-id ID --max-parallel n` (repeat `--to`). Before resuming a lane, read diag health --stream ID. A HEAVY resume is refused unless --allow-heavy.
-  - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Keep verdicts within 1.5 KB. Writable peers use VERDICT.md. For read-only peers the reply is the verdict. See [docs/collaboration.md](collaboration.md).
-- Issue: #518; peer efficiency 2026-11-29; owner decision 2026-12-02
+  - Use [docs/collaboration.md#briefs-that-cost-little](collaboration.md#briefs-that-cost-little) and #peer-output for briefs and hand-backs. Follow #reviews-and-votes for the review frame and round limit. For an acceptance-focused review, number the acceptance checks, ask the implementer to self-check, and have the reviewer map each check to test evidence and list what passed.
+- Issue: #518; peer efficiency 2026-11-29; owner decision 2026-12-02; 0.47.13 cycle
 
 ## Discovery and inspection commands (`discovery-commands`)
 
+- Updated: 0.47.13
 - Keywords: discovery, inspection, commands, diag, model, models, slugs, sessions, facts, needs_recheck
 - Symptom: Which read-only commands show quota, pools, sessions, accounts and models, and how to recheck a facts drift alert.
-- Fix: Use peerhub diag --plan for machine and quota evidence and peerhub diag quota for pool readings. Use peerhub session list, peerhub account list and peerhub profile list for retained sessions, accounts and models. Find topics with peerhub explain lessons. See [docs/commands.md](commands.md) for more inspection commands.
-  - For an a6 facts drift alert (version_drift or unknown_pool), refresh or upgrade the packaged facts per [docs/model-profiles/README.md#refresh-from-installed-clis](model-profiles/README.md#refresh-from-installed-clis). Rerun peerhub diag --plan to check whether the facts alert clears. See peerhub explain monitor-states.
-- Issue: 0.25.0 plan D5
+- Fix: Use `peerhub diag --plan` for routing and `peerhub diag quota` for pool readings. `PICK` prints canonical IDs such as `cx.effort`. To request Codex deepthink, pass `--profile cx.effort --effort high` to `ask`. `peerhub diag --json` summarizes streams. Add `--all` for the full stream list. See `peerhub session list`, `peerhub account list`, `peerhub profile list`, `peerhub explain lessons` and [docs/commands.md](commands.md).
+  - For a6 facts drift, see `peerhub explain monitor-states`. Rerun `peerhub diag --plan` after updating facts.
+- Issue: 0.25.0 plan D5; #1267
 
 ## CLI exit codes and error output (`exit-codes`)
 
@@ -161,10 +164,11 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Monitor layout, quota states and alerts (`monitor-states`)
 
 - Aliases: `monitor-view`, `monitor-accounts`, `monitor-alerts`, `monitor-insuff`, `monitor-stale-window`, `monitor-probe-age`, `monitor-drift`, `plan-windows`, `cx-plan-windows`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`, `a8`
+- Updated: 0.47.13
 - Keywords: monitor, pace, low, fast, aged, cycles, tty, legend, quota, unknown, est, estimated, gone, overdue, orphan, view, order, rich, plain, glyph, glyphs, colour, color, colours, bar, pill, rule, rules, meter, palette, NO_COLOR, unicode, accounts, account, login, token, expiry, credits, display_plan, plan_changed, alerts, a1, a2, a3, a4, a5, a6, INSUFF, STALE, window, PROBE, age, DRIFT, cc, ag, cx, absent, not reported, plan, windows, cx-plan-windows, codex, claude, agy, pool, 5h, 7d, X-5H, X-7D, prolite, reported, incomplete
 - Symptom: You want to interpret the terminal frame, account rows, quota readings or alerts.
 - Fix: Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS disables OSC 8 and prints a copyable Guide: line when it fits. See [docs/monitor.md](monitor.md) for layout and refresh timing.
-  - Pool states: ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | blocked parent pool out | aged stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value) | ? unknown. Check the reading's age before acting on LEFT or PACE; a reset short window under a weekly parent shows `reset · refresh pending`. Both monitor views hide unavailable pools. Use peerhub diag --plan --all to see n/a pools. For aged/reset evidence or a failed probe, run peerhub observation refresh --peers PEER; if refresh fails again, check authentication and the installed CLI. For a6 facts drift (such as `<peer>: version_drift` or `ag: unknown_pool`; expanded footer `DRIFT:<peers>`), refresh the packaged model facts or upgrade PeerHub. See [docs/monitor.md#pools](monitor.md#pools) and [docs/model-profiles/README.md#refresh-from-installed-clis](model-profiles/README.md#refresh-from-installed-clis).
+  - Pool states: ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | blocked parent pool out | aged stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value) | ? unknown. A reset short window shows `reset · refresh pending`. Check age before using LEFT or PACE. For aged or reset readings or a failed probe, follow [docs/monitor.md#pools](monitor.md#pools). Use `peerhub diag --plan --all` for n/a pools. For pace advice and shared-pool limits, see `peerhub explain parallel-quota`.
   - Read ACCOUNTS in --expand or JSON capacity.accounts for the plan, login and token expiry. See [docs/monitor.md#accounts](monitor.md#accounts).
   - For gone, orphaned and overdue asks, see [docs/monitor.md#running](monitor.md#running). Alert meanings are in [docs/monitor.md#alerts](monitor.md#alerts).
   - a1 Ask ended badly.
@@ -172,9 +176,9 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a3 Quota pool is exhausted.
   - a4 Reserved.
   - a5 Account is logged out or its token has expired or is expiring.
-  - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version.
+  - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version. For facts drift, refresh packaged facts or upgrade PeerHub. See [docs/model-profiles/README.md#refresh-from-installed-clis](model-profiles/README.md#refresh-from-installed-clis).
   - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
-- Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
+- Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422, #1278
 
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
 
@@ -198,15 +202,15 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: 0.30.5
+- Updated: 0.47.13
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
-- Fix: Read peerhub diag --plan once per turn. Among profiles that qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower use than even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
-  - Refresh and reread if a launch depends on stale quota. Use the plan's peerhub observation refresh --peers PEER command. Refresh selects a peer even when one pool drives the decision. Defer exhausted pools and reconcile uncertain work before retrying. Use spare quota near reset on needed review or preparation. See [docs/batch.md#parallel-work-over-the-least-quota](batch.md#parallel-work-over-the-least-quota) for load thresholds and wave sizing.
-  - For an unverified mapping, use peerhub profile show PROFILE to inspect the effective model and its declared pools. Verify the model-to-pool mapping with measured evidence before recording it in the model configuration. Refreshing quota updates readings for pools already known to the provider. See [docs/model-profiles/README.md](model-profiles/README.md).
-  - Brief lanes from the repository, not the prompt: keep current state and next steps in a short root file and shared lane rules in the repository AGENTS.md (cx/cc read it themselves; ag reads files under a trusted -w). A lane prompt then carries only the task; give lanes disjoint files and new IDs as topic slugs, not the next number.
-  - Run delayed jobs in a supervised process so they can outlive the caller session. See peerhub explain ask-basics for stream reuse.
-- Issue: #288, #297, #298, #299, #340, 0.25.0 plan D5, owner decisions 2026-11-22 and 2026-11-25
+- Fix: Read peerhub diag --plan once per turn, and again after a refresh. Among profiles that qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower use than even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
+  - `STATE fast` with `DO rest` advises against new launches. Running asks continue. For a confirmed parent and current measured readings, effective LEFT is `min(own, parent)`. Read `limited by` in `diag quota` or `monitor`. For example, F-7D at 40% with C-7D at 22% has 22% effective LEFT, and both `cc.deepthink` and `cc.fable` spend C-7D. `reset credits ... available=0` counts credits.
+  - Refresh and reread if a launch depends on stale quota: run `peerhub observation refresh --peers PEER` and reread the plan. Apply your launcher's ceiling, such as +15 pp, to each candidate's limiting PACE in `diag --plan --json`. Wait if no eligible route passes. Defer exhausted pools, reconcile uncertain work before retrying, and use spare quota near reset for needed review or preparation. See [docs/batch.md#parallel-work-over-the-least-quota](batch.md#parallel-work-over-the-least-quota) for load thresholds and wave sizing.
+  - Use `peerhub profile show PROFILE` for the resolved model and pools. Verify mappings with measured evidence before editing configuration. See [docs/model-profiles/README.md](model-profiles/README.md).
+  - Keep state in a short root file and shared rules in `AGENTS.md`. For ag, use a trusted `-w`. Give lanes disjoint files and topic-slug IDs. Supervise delayed jobs. For stream reuse, see `peerhub explain ask-basics`.
+- Issue: #288, #297, #298, #299, #340, #1278, 0.25.0 plan D5, owner decisions 2026-11-22 and 2026-11-25
 
 ## Peer sub-agents inside one ask (`peer-subagents`)
 
@@ -236,11 +240,12 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: 0.29.2
+- Updated: 0.47.13
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. The plan is blocked while an ask lease is live: wait for the lane. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
-- Issue: 0.25.0 plan D5; #123; #518; #520; downstream lessons 2026-11-30
+- Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+  - The release flow counts and skips lease-active asks verified to belong to another installation. It defers on host asks, unknown ownership, unreadable processes, incomplete lease reports or failed process scans. Use the flow's blocker report as the upgrade gate. See [docs/release-workflow.md](release-workflow.md).
+- Issue: 0.25.0 plan D5; #123; #518; #520; #1272; downstream lessons 2026-11-30
 
 ## store_missing database selection (`store-missing`)
 

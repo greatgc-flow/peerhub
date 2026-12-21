@@ -1,11 +1,15 @@
 store-and-upgrade: Store selection, upgrade and restore hazards
   Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an
            old version cannot open a new store.
-  Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after
-       restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json
-       (apply each fix to your settings source, then the live file, then rerun the peer's check) and
-       peerhub explain lessons --since <old version>. The plan is blocked while an ask lease is
-       live: wait for the lane. After an upgrade the lane sandbox write roots can change, so probe
-       one write from a lane before the next wave. See docs/windows.md#upgrade and
-       docs/config-hierarchy.md#store.
-  Issue: <VERSION> plan D5; #123; #518; #520; downstream lessons <DATE>
+  Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the
+       selected store or a potentially running local ask. Back up the store before upgrading and
+       reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag
+       permissions --json (apply each fix to your settings source, then the live file, then rerun
+       the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the
+       lane sandbox write roots can change, so probe one write from a lane before the next wave. See
+       docs/windows.md#upgrade and docs/config-hierarchy.md#store.
+       - The release flow counts and skips lease-active asks verified to belong to another
+         installation. It defers on host asks, unknown ownership, unreadable processes, incomplete
+         lease reports or failed process scans. Use the flow's blocker report as the upgrade gate.
+         See docs/release-workflow.md.
+  Issue: <VERSION> plan D5; #123; #518; #520; #1272; downstream lessons <DATE>

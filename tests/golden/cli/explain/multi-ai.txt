@@ -14,7 +14,8 @@ collaboration: Collaboration playbook: task classes, briefs and independent revi
        - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile>
          --batch-id ID --max-parallel n` (repeat `--to`). Before resuming a lane, read diag health
          --stream ID. A HEAVY resume is refused unless --allow-heavy.
-       - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a
-         brief names the role file and the task. Keep verdicts within 1.5 KB. Writable peers use
-         VERDICT.md. For read-only peers the reply is the verdict. See docs/collaboration.md.
-  Issue: #518; peer efficiency <DATE>; owner decision <DATE>
+       - Use docs/collaboration.md#briefs-that-cost-little and #peer-output for briefs and
+         hand-backs. Follow #reviews-and-votes for the review frame and round limit. For an
+         acceptance-focused review, number the acceptance checks, ask the implementer to self-check,
+         and have the reviewer map each check to test evidence and list what passed.
+  Issue: #518; peer efficiency <DATE>; owner decision <DATE>; <VERSION> cycle

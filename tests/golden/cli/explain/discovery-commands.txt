@@ -1,11 +1,11 @@
 discovery-commands: Discovery and inspection commands
   Symptom: Which read-only commands show quota, pools, sessions, accounts and models, and how to
            recheck a facts drift alert.
-  Fix: Use peerhub diag --plan for machine and quota evidence and peerhub diag quota for pool
-       readings. Use peerhub session list, peerhub account list and peerhub profile list for
-       retained sessions, accounts and models. Find topics with peerhub explain lessons. See
-       docs/commands.md for more inspection commands.
-       - For an a6 facts drift alert (version_drift or unknown_pool), refresh or upgrade the
-         packaged facts per docs/model-profiles/README.md#refresh-from-installed-clis. Rerun peerhub
-         diag --plan to check whether the facts alert clears. See peerhub explain monitor-states.
-  Issue: <VERSION> plan D5
+  Fix: Use `peerhub diag --plan` for routing and `peerhub diag quota` for pool readings. `PICK`
+       prints canonical IDs such as `cx.effort`. To request Codex deepthink, pass `--profile
+       cx.effort --effort high` to `ask`. `peerhub diag --json` summarizes streams. Add `--all` for
+       the full stream list. See `peerhub session list`, `peerhub account list`, `peerhub profile
+       list`, `peerhub explain lessons` and docs/commands.md.
+       - For a6 facts drift, see `peerhub explain monitor-states`. Rerun `peerhub diag --plan` after
+         updating facts.
+  Issue: <VERSION> plan D5; #1267

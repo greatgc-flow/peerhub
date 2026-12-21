@@ -67,7 +67,7 @@ def test_cx_card_lesson_and_doc_state_the_sandbox_git_clone_failure():
     from peerhub.cli.lessons import lesson_by_id
 
     (lesson,) = lesson_by_id("cx-sandbox-and-prompt-hygiene")  # alias of cc-allow-rules, the card's evidence
-    assert lesson["updated"] == "0.30.2" and "#547" in lesson["issue"]  # the release that carries it, and its issue
+    assert lesson["updated"] == "0.47.13" and "#547" in lesson["issue"]  # the release that carries it, and its issue
     fix = " ".join(lesson["fix"].split())
     doc = " ".join((REPO / "docs" / "adapters" / "cx.md").read_text(encoding="utf-8").split())
     for text in (fix, doc, card["avoid_for"]):

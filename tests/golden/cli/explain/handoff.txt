@@ -1,28 +1,30 @@
 parallel-quota: Route eligible parallel work by lowest PACE
   Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns
            HTTP 429.
-  Fix: Read peerhub diag --plan once per turn. Among profiles that qualify for the task and
-       workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer
-       order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is
-       even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower
-       use than even burn. Spread work across eligible pools, including distinct pools of one peer.
-       Size the wave from HOST and RUN, including active asks from other sessions. For per-pool
-       in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate
-       with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes
-       no provider calls. Execution spends quota.
-       - Refresh and reread if a launch depends on stale quota. Use the plan's peerhub observation
-         refresh --peers PEER command. Refresh selects a peer even when one pool drives the
-         decision. Defer exhausted pools and reconcile uncertain work before retrying. Use spare
-         quota near reset on needed review or preparation. See
-         docs/batch.md#parallel-work-over-the-least-quota for load thresholds and wave sizing.
-       - For an unverified mapping, use peerhub profile show PROFILE to inspect the effective model
-         and its declared pools. Verify the model-to-pool mapping with measured evidence before
-         recording it in the model configuration. Refreshing quota updates readings for pools
-         already known to the provider. See docs/model-profiles/README.md.
-       - Brief lanes from the repository, not the prompt: keep current state and next steps in a
-         short root file and shared lane rules in the repository AGENTS.md (cx/cc read it
-         themselves; ag reads files under a trusted -w). A lane prompt then carries only the task;
-         give lanes disjoint files and new IDs as topic slugs, not the next number.
-       - Run delayed jobs in a supervised process so they can outlive the caller session. See
-         peerhub explain ask-basics for stream reuse.
-  Issue: #288, #297, #298, #299, #340, <VERSION> plan D5, owner decisions <DATE> and <DATE>
+  Fix: Read peerhub diag --plan once per turn, and again after a refresh. Among profiles that
+       qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness
+       tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent
+       is unknown. PACE is even-burn remaining minus actual remaining, in percentage points.
+       Negative PACE means slower use than even burn. Spread work across eligible pools, including
+       distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other
+       sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag
+       --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n
+       --dry-run. Validation makes no provider calls. Execution spends quota.
+       - `STATE fast` with `DO rest` advises against new launches. Running asks continue. For a
+         confirmed parent and current measured readings, effective LEFT is `min(own, parent)`. Read
+         `limited by` in `diag quota` or `monitor`. For example, F-7D at 40% with C-7D at 22% has
+         22% effective LEFT, and both `cc.deepthink` and `cc.fable` spend C-7D. `reset credits ...
+         available=0` counts credits.
+       - Refresh and reread if a launch depends on stale quota: run `peerhub observation refresh
+         --peers PEER` and reread the plan. Apply your launcher's ceiling, such as +15 pp, to each
+         candidate's limiting PACE in `diag --plan --json`. Wait if no eligible route passes. Defer
+         exhausted pools, reconcile uncertain work before retrying, and use spare quota near reset
+         for needed review or preparation. See docs/batch.md#parallel-work-over-the-least-quota for
+         load thresholds and wave sizing.
+       - Use `peerhub profile show PROFILE` for the resolved model and pools. Verify mappings with
+         measured evidence before editing configuration. See docs/model-profiles/README.md.
+       - Keep state in a short root file and shared rules in `AGENTS.md`. For ag, use a trusted
+         `-w`. Give lanes disjoint files and topic-slug IDs. Supervise delayed jobs. For stream
+         reuse, see `peerhub explain ask-basics`.
+  Issue: #288, #297, #298, #299, #340, #1278, <VERSION> plan D5, owner decisions <DATE> and
+         <DATE>
