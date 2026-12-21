@@ -308,8 +308,31 @@ def test_readonly_ask_gets_no_scratch(
     verify.assert_not_called()
 
 
+def test_cleanup_rechecks_windows_job_accounting_after_worker_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _CHECKOUT.parent / "synthetic-scratch-child"
+    job = Mock(active=Mock(side_effect=[True, False]))
+    remove = Mock()
+    sleep = Mock()
+    monkeypatch.setattr(ask_scratch, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ask_scratch, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    monkeypatch.setattr(ask_scratch, "open_ask_job", Mock(return_value=job))
+    monkeypatch.setattr(ask_scratch, "_remove_scratch_entry", remove)
+    scratch = ask_scratch.AskScratch(child, (1, 2, 3))  # pyright: ignore[reportPrivateUsage]
+    note = Mock()
+
+    with ExitStack() as stack:
+        stack.callback(scratch.cleanup, note)
+        scratch.track_worker("job")
+
+    remove.assert_called_once_with(child, (1, 2, 3))
+    note.assert_called_once_with("scratch_removed", allocation=child.name)
+    sleep.assert_called_once_with(ask_scratch.NATIVE_POLL_SECONDS)
+    job.close.assert_called_once()
+
+
 def test_cleanup_holds_live_or_replaced_child(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_scratch, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ask_scratch, "time", SimpleNamespace(monotonic=Mock(side_effect=range(4))))
     child = _CHECKOUT.parent / "synthetic-scratch-child"
     directory = SimpleNamespace(st_dev=1, st_ino=3, st_ctime_ns=4, st_mode=stat.S_IFDIR)
     kernel = Mock()
