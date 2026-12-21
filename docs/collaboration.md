@@ -31,15 +31,15 @@ writes, resolve the findings from the permissions check.
 - **Brief = role + task.** Keep the task's title, acceptance criteria, inputs and owned files in a task record. The
   brief names the role and the task id, and the peer loads its role file, the current state and a bounded slice of
   the record itself (a few KB). Keep history and ledgers in the repository. PeerHub lanes find the role named
-  in the brief in [AGENTS.md](../AGENTS.md#lane-rules-every-ai-lane-reads-these-prompts-carry-only-the-task).
+  in the brief in [AGENTS.md](../AGENTS.md#lane-rules).
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
 - **Packets for read-only reviewers.** A reviewer without tools (an inline or file-only ask in a private empty
   workspace, or an API peer) gets the material inline, under the 12 KB packet limit in the
   [brief contract](#sync-before-work), and the brief says
   "READ-ONLY. No tools; answer in chat." A code review packet carries the diff or the full file, never a prose
-  summary of it. For repo reviews in plan mode, the reviewer may run the grant-qualified commands the brief lists
-  (`git status --short` and the named `python -m pytest <node> -q -p no:cacheprovider`).
+  summary of it. For file-backed reviews, the reviewer may run the grant-qualified commands the brief lists
+  (`git status --short` and the peer's granted pytest form, e.g. `python -m pytest` on cc/cx or `python -I -B -m pytest` on ag).
 
 ## Route by task class
 
@@ -159,14 +159,7 @@ or retrospective.
 
 ### Consultation in one command
 
-Send one fresh read-only task per seat, each in its own empty folder under the store, so the peer can answer
-from the packet.
-
-```powershell
-peerhub batch run --prompt-file packet.md --to <peer1>:<profile1> --to <peer2>:<profile2> --class review --batch-id <id> --max-parallel n --responses
-```
-
-Use a manifest instead when the seats get different prompts or need the repository.
+Use [batch votes and reviews](batch.md#votes-and-reviews-in-one-command) for inline consults and file-backed reviews.
 
 ## Plan mode (Claude Code)
 
@@ -175,8 +168,8 @@ issue bodies, base SHA and dated plan snapshot to files. Inside plan mode, read
 those files and use only stored-only commands: `peerhub guide`,
 `peerhub explain <topic>` and `peerhub diag --plan` without refresh. Prefer its compact/summary output (about 2 KB)
 over legacy JSON output (about 20/32 KB) for agent context. A fresh
-`ask` needs plan mode exited. After exit, send only new evidence. Peers in their own plan or read-only mode cannot run `gh`; pass
-issue bodies as files.
+`ask` needs plan mode exited. After exit, send only new evidence. cx (no default sandbox network) and sandboxed ag cannot run `gh`.
+Pass issue bodies as files.
 
 For restricted Windows cx writers, use the canonical [shell guidance](../CONTRIBUTING.md#restricted-windows-shell-guidance).
 
@@ -257,10 +250,8 @@ can be read half-written or after the part it affects.
 
 Route repository work to a peer with the required grant. Use a native seat when no qualified peer is available, and record the reason.
 
-Writable implementers use the [hand-back template](roles/implementer.md#hand-back), with a 2,000-byte limit.
-Review verdicts are at most 1.5 KB. Writable peers put their hand-back or verdict in a separate
-`VERDICT.md` file. A read-only peer's reply is its verdict. Include the result,
-changed files if any, checks and open risks. The lead reads the hand-back or verdict.
+Writable implementers reply inline using the [hand-back template](roles/implementer.md#hand-back), with a 2,000-byte limit.
+Review verdicts are at most 1.5 KB. A read-only peer's reply is its verdict. Include the result, checks and open risks.
 
 At a resource limit or stall, report the last progress receipt, measured limit and remaining work. Stop new
 launches at the limit. The lead re-prices or routes the remaining work after confirming ownership.
@@ -284,10 +275,7 @@ can run the missing check.
 - Stop rule: merge when the change is never wider or worse than `main` on every SAFETY finding; file the remaining
   SAFETY residuals and all EDGE findings as follow-up issues. At most one review and one confirmation round, then
   report the open blocker to the owner instead of starting a third.
-- Point every review brief at the exact [review frame](roles/reviewer.md#scoring-review). Run `peerhub review summary`
-  only on the reviewer's original reply, never on an edited or derived copy. If the reply does not parse (a bare verdict line is not a review), get a
-  re-answer in the frame or keep the PR open; state in the brief that the full frame is required. A passing summary proves format and SHA, not approval: read each
-  verdict and open blocker. Scores summarize evidence; they do not define completion.
+- Point every review brief at the [review frame](roles/reviewer.md#scoring-review) and follow the [PR gates](../CONTRIBUTING.md#releasing) for validating review replies.
 - Export the files under review from the PR head or current `origin/main`, never from a stale local branch: a stale
   export shows false regressions (for example a `_version.py` downgrade). Include the code the reviewer must check
   claims against; a read-only ask cannot use a linked worktree (see

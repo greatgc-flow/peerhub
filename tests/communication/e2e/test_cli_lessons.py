@@ -225,8 +225,9 @@ def test_new_and_moved_lesson_content():
     for needle in ("raise a line-1 alert", "display_plan", "plan_changed: true", "at least five minutes old"):
         assert needle in monitor, needle
     votes = by_id["independent-peer-votes"]["fix"]
-    for needle in ("--max-parallel n --responses", "not writable", "private empty directory", "inline",
-                   "an independent review in a fresh session", "different model family when available", "VERDICT / BLOCKERS / NITS"):
+    for needle in ("--max-parallel n --responses", "omit `writable`", "private empty folder", "inline", "Git-free export",
+                   "an independent review in a fresh session", "different model family when available",
+                   "docs/roles/reviewer.md#scoring-review", "SAFETY, PRE-EXISTING or EDGE"):
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
     assert "600 seconds" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts

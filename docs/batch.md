@@ -93,7 +93,7 @@ contain separator lines themselves, so use `--json` for machine parsing. Dry run
 and tasks with other outcomes have no reply text. To read a stored reply later,
 use `peerhub record read --stream <stream> --json`.
 
-**Votes and reviews in one command**
+### Votes and reviews in one command
 
 ```powershell
 peerhub batch run --prompt-file review.md --to <peer-a>:<profile-a> --to <peer-b>:<profile-b> --class review --batch-id ID --max-parallel n --responses
@@ -103,13 +103,9 @@ Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profi
 folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
 although ag and cc count as writers. `--class` (default `review`), `--timeout-seconds`, and `--silence-timeout-seconds` apply to every task. It cannot be combined with a
 manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
-manifest for different prompts, repository workspaces or writable tasks. The manual form:
-
-- cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
-- ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).
-  The overlap check counts every ag task as a writer unless it sets `"overlap": "read"` (plan mode is not an OS sandbox), so
-  the empty directory passes it and keeps ag away from the repo.
-- Put every fact in each prompt; the empty-directory ag peer cannot read the repo.
+manifest for different prompts, file-backed reviews or writable tasks. For a file-backed review, set `workspace`
+to a separate [Git-free export](permissions.md#read-only-reviews-of-a-checkout) per reviewer and omit `writable`.
+For an empty workspace, put the evidence in the prompt.
 - `peerhub batch run votes.json --batch-id vote-001 --max-parallel n --responses`
 - Replies are in the report (before 0.24.13: `peerhub record read --stream <stream> --json`).
 - Measured 2026-11-14: three peers answered in 11 s.
@@ -153,11 +149,10 @@ Complete the task below. Report the result and any blockers.
 
 ### Batch vote prompt
 
+Supply the [reviewer frame](roles/reviewer.md#scoring-review) with `role_file` or in the prompt packet.
+
 ```text
-Review the proposal and evidence below. Reply in at most 300 tokens.
-VERDICT: AGREE or OBJECT
-BLOCKERS: file:line and the exact fix for each, or none
-NITS: optional, one line each
+Review the proposal and evidence below. Reply using the supplied reviewer frame.
 
 <facts>
 ```
