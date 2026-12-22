@@ -22,9 +22,9 @@ The owner is the human who sets policy. The lead AI dispatches work and peer AIs
 5. **Fold.** Keep reports with evidence that applies beyond one project and
    harvest downstream lesson files. Give each accepted report or lesson one
    destination and one check for the next use. For a lesson, update
-   `peerhub/config_data/lessons.toml` with the issue number and
-   `updated = "<next release>"`, then run the regeneration command in
-   the [lessons reference](lessons.md). Put practices
+   `peerhub/config_data/lessons.toml` with the issue number, follow
+   [lesson release marks](release-workflow.md#lesson-release-marks), and run the
+   regeneration command in the [lessons reference](lessons.md). Put practices
    spanning several lessons in the [collaboration playbook](collaboration.md).
    Recheck profile card claims when their evidence is marked unusable and
    record new evidence with `card_checked`. Update `peerhub guide` for safety

@@ -163,13 +163,19 @@ the fragments into the new version section in lexical filename order, and
 deletes the folded files. Fragments merged while that PR is open go into the
 next cut. The release-notes tests use the package version to select the section.
 
-A lesson added or changed since the last release carries `updated = "unreleased"`
-in `lessons.toml`, and `explain lessons --since` lists it for every version. The
-preparation PR writes the release version into `lessons.toml` and
-`docs/lessons.md`. A lesson first marked while that PR is open keeps the mark
-until the next cut. Preparation refuses, before it writes anything, a marker it
-cannot stamp without changing other text; a release test reports this in the
-feature PR. Write the marker on its own line with double quotes.
+If a change on main conflicts with the open preparation PR, close the PR, delete
+its `rel/VERSION-prepare` branch and rerun with `--abandon-stale`.
+
+### Lesson release marks
+
+When you add or change a lesson, set `updated = "unreleased"` on its own line in
+`lessons.toml` and regenerate `docs/lessons.md`; `explain lessons --since` then
+lists it for every version. The mark is for readers of an unreleased checkout:
+release preparation does not depend on it, because it stamps every lesson that
+is marked, new, or different in any field except `updated` from the last release
+tag. It writes the release version into `lessons.toml` and `docs/lessons.md`,
+and refuses before writing anything to GitHub if it cannot read the tag's
+catalog or stamp a lesson without changing other text.
 
 ## Release cross-check
 
