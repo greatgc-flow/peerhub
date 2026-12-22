@@ -43,7 +43,7 @@ def render_guide() -> str:
             topics[2], topics[3], topics[1], topics[12], topics[6], "api-peers", "ask-timeouts")]),
         "Full index: `peerhub explain lessons`",
         f"Stop uncertain streams. See `peerhub explain {topics[4]}`. Defer if no profile fits.",
-        "`peerhub diag readiness`. DECIDE shows value and blockers. Watch: `peerhub monitor`.",
+        "`peerhub diag readiness`. DECIDE shows value and blockers. Human watch: `peerhub monitor`.",
     ])
 
 
