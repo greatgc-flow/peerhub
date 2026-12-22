@@ -14,8 +14,9 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 
 
-def main() -> None:
-    date = sys.argv[1]
+def cards(date: str) -> dict[str, str]:
+    """The `bench` value of each packaged profile that has a code run on DATE, for its current model and effort."""
+    found: dict[str, str] = {}
     lines = (HERE / f"results-{date}.jsonl").read_text(encoding="utf-8").splitlines()
     runs: list[dict[str, Any]] = [r for r in map(json.loads, lines) if r["task"] in ("top", "hard")]
     profiles = tomllib.loads((HERE.parents[2] / "peerhub/config_data/model-defaults.toml").read_text(encoding="utf-8"))["profiles"]
@@ -31,10 +32,16 @@ def main() -> None:
         if len(tried) > len(rows):
             rounds += f", {len(tried) - len(rows)} undelivered"
         measured = effort if effort != "-" else model.rsplit("-", 1)[1]
-        print(f'{name}: bench = {{ checked = "{date}", model = "{model}", effort = "{measured}", task = "code: {rounds}", '
+        found[name] = (f'{{ checked = "{date}", model = "{model}", effort = "{measured}", task = "code: {rounds}", '
               f'score = "{sum(r["score"] for r in rows)}/{sum(r["of"] for r in rows)}", '
               f'seconds = {sum(r["seconds"] for r in top) / len(top):.0f}, cost = {sum(r["cost"] for r in top) / len(top):.3g}, '
               f'evidence = "docs/benchmarks/profile-matrix-{date}.md" }}')
+    return found
+
+
+def main() -> None:
+    for name, card in cards(sys.argv[1]).items():
+        print(f"{name}: bench = {card}")
 
 
 if __name__ == "__main__":
