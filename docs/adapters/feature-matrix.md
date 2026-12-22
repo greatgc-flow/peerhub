@@ -38,7 +38,7 @@ compares every cell with the code, so change the code first.
 | Extra folders, `--add-dir` | yes | yes | yes | n/a | API peers have no workspace |
 | Report of writes outside expected paths, `--expect-paths` | yes | yes | yes | n/a | Runs after the turn and prevents nothing |
 | Effort per ask, `--effort` | yes | yes | partial | no | An agy model slug carries its effort ([ag](ag.md#effort-selection)); API asks take none |
-| Queued follow-ups sent by the running ask, `--deliver-followups` | partial | partial | partial | no | CLI peers: tested with a fake runtime, no live resume run yet ([#681](../design/followup-delivery-2026-12-22.md)). API peers are stateless, so the second turn is refused and the entry stays pending |
+| Queued follow-ups sent by the running ask, `--deliver-followups` | partial | partial | partial | no | cc: one live writable run on 2026-12-23 resumed the same session. cx and ag: fake runtime only ([#681](../design/followup-delivery-2026-12-22.md)). API peers are stateless, so the second turn is refused and the entry stays pending |
 | Capability query, `--capabilities --json` | yes | yes | yes | yes | Reports whether a peer has `--exclusive-writable-root` here; a peer without it answers `false` |
 
 ## Spread a feature

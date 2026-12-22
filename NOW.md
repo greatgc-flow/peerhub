@@ -13,7 +13,7 @@ Updated: 2026-12-23
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
 - Merged for 0.47.15: #1298 (read-only baseline on a busy host), #1287 (lessons stamped at the release), #1299 (plan and monitor speed on a long quota history), #1301 (one writable folder for cx on Windows), cc usage counted per ask (#1319), #1283 (retry time for blocked pools), #1295 part 1 (cost of resuming a session), #1314 (newest sessions in the monitor), #1311 (cx sandbox mode on Windows), #1304 (delivery folder named in writable asks).
-- In work: #1308 (an ask runs only its own prompt), #681 (follow-up delivery, opt-in only, draft #1323; the owner decides on the merge).
+- In work: #1308 (an ask runs only its own prompt). #681: `ask --deliver-followups` (opt-in) is in; live check for cc only, cx and ag are open.
 - Known defects in 0.47.14, fixed on main: #1311, #1314. Open: #1308 (after an ask that failed before launch, the next one on its stream runs the older prompt; use a new stream).
 - Closed: #1272, #1268, #1209; closed as low ROI or vendor-bound with reopen triggers (#1288): #1258, #1263, #1259, #1218, #1201, #1042, #1067, #504, PRs #1093 and #1227; #1236 residuals (owner decided: documented); #1199; #1213, #1233, #1237, #1206, #1140, #1147, #1154, #1131, #1145, #1183; #877 is closed and #1196 recorded the owner-accepted dispositions.
 
