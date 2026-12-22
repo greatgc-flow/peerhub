@@ -706,7 +706,7 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
     with read_snapshot(db) as conn:
         turns = reuse_count(conn, handle)
         if result.get("certainty") == "TERMINAL" and result.get("record_id") == result.get("requested_record_id"):
-            cost = last_turn_cost(conn, result.get("delivery_id"))
+            cost = last_turn_cost(conn, result.get("delivery_id"), workspace)
             if cost["review_resume_advised"] or cost["resume_costly"]:
                 result["peer_resume_budget"] = cost
     if turns is not None and turns >= budget:
@@ -1761,7 +1761,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             last = conn.execute("SELECT delivery_id FROM bridge_deliveries WHERE session_handle=? "
                                                 "ORDER BY seq DESC LIMIT 1", (session_handle,)).fetchone()
                             if last is not None:
-                                resume_cost["peer_resume_budget"] = last_turn_cost(conn, last[0])
+                                resume_cost["peer_resume_budget"] = last_turn_cost(conn, last[0], workspace)
             elif selector.startswith("sess:"):
                 Bridge.check_exact_session(None, target, peer_id, sid, None, time.time())
             session_binding: Callable[[], dict[str, Any]] | None = getattr(target, "session_binding", None)
