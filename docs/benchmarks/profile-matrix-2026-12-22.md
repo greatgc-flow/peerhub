@@ -1,7 +1,7 @@
 # Model, effort and cost matrix, 2026-12-22
 
-Method, tools and selection rules: [profile-matrix](profile-matrix/README.md). Graded runs:
-[results-2026-12-22.jsonl](profile-matrix/results-2026-12-22.jsonl). Host CLIs: codex 0.179.0, claude 2.1.354, agy 1.6.1.
+Method, tools and selection rules: [profile-matrix](profile-matrix/README.md). Every run, failed ones included, with all
+efforts, review replies and pings: [full results](profile-matrix-2026-12-22-full.md). Host CLIs: codex 0.179.0, claude 2.1.354, agy 1.6.1.
 One Windows host, subscription accounts, one fresh read-only ask per run. `x/y/z` is one score per round.
 
 ## Availability
@@ -49,7 +49,7 @@ Mean cost of the code task against the effort below, for the models measured at 
 
 | Setting | Code task /115 | Time | Cost | Hard /100 | Cost of a real-code review |
 | --- | --- | --- | --- | --- | --- |
-| gpt-6-luna medium | 111/0/61 | 50 s | 0.04 | 51/95/95 | - |
+| gpt-6-luna medium | 111/0/61 | 50 s | 0.04 | 95/51/95 | - |
 | gpt-6.1-terra medium | 115/0/115 | 41 s | 0.38 | 100/100/100 | 0.34 |
 | gpt-6.1-terra high | 115/115/0 | 46 s | 0.50 | 100/100/100 | 0.36 |
 | **gpt-6.2-sol medium** | 115/115/115 | 145 s | **2.0** | 100/100/100 | **0.78** |
@@ -65,7 +65,7 @@ Terra refused one of three code tasks at each effort.
 | Setting | Code task /115 | Time | Cost | Hard /100 | Cost of a real-code review |
 | --- | --- | --- | --- | --- | --- |
 | claude-haiku-5-5 medium | 115/115/115 | 134 s | 0.017 | 98/100/100 | 0.018 |
-| claude-haiku-5-5 high | 115/115/115 | 234 s | 0.029 | 100/100/100 | 0.02 |
+| claude-haiku-5-5 high | 115/115/115/115 | 242 s | 0.030 | 100/100/100 | 0.02 |
 | claude-sonnet-5-5 medium | 115/115/115 | 34 s | 0.058 | 100/100 | 0.093 |
 | **claude-sonnet-5-6 medium** | 115/115/115 | 63 s | **0.10** | 100/100 | **0.078** |
 | **claude-sonnet-5-6 high** | 115/115/115 | 113 s | **0.17** | 100/100 | **0.10** |

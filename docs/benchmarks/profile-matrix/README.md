@@ -47,7 +47,9 @@ so repeat the same command to resume.
 9. **Choose** with the seat table below, then change `model-defaults.toml` with the
    [profile checklist](../../model-profiles/README.md#profile-change-checklist).
 10. **Record** a dated page next to the latest one: CLI versions, rates with sources, results, decisions with the
-    reason, quota drawn, limits. Commit graded results, not raw prompts.
+    reason, quota drawn, limits. Then export every run, failed and quota-blocked ones included:
+    `python docs/benchmarks/profile-matrix/export_results.py DATE OUT/ping.jsonl OUT/cx OUT/cc OUT/ag`. The number of
+    rows must equal the number of runs in the `timings.jsonl` files. Quota paid for every run, so none is left out.
 
 | Seat | Quality bar | Then |
 | --- | --- | --- |
