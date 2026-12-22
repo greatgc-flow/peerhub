@@ -240,6 +240,8 @@ Limits:
 - The network is not isolated: a command can open a plain TCP connection.
 - DIR must be a folder the Codex sandbox can enter. An owner-only folder, such as one from Python's
   `tempfile.mkdtemp`, is refused before the turn.
+- PeerHub must be able to start Codex itself. An install that it can only start through a `.cmd` or `.bat` script
+  (pnpm, for example) is refused, because such a script can start a program that a turn put in DIR.
 - Two asks may use one DIR at a time only if the launcher accepts that each can change the other's files.
 
 `tests/communication/adapters/test_exclusive_root_codex.py` repeats the sandbox measurements with the installed Codex

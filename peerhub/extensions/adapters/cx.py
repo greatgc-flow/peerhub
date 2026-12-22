@@ -399,7 +399,7 @@ class CxSpec(ProviderSpec):
         nonce = uuid4().hex
         inside = Path(root) / f"peerhub-proof-{nonce}"
         outside = temp_parent_without_probe() / f"peerhub-proof-{nonce}" / "outside"
-        # The run starts in `root`, so that marker goes by name: the .cmd shim refuses a path with `&`, `%` or `!`.
+        # The run starts in `root`, so that marker goes by name, whatever characters its path has.
         args = [*_EXCLUSIVE_CONFIG, "sandbox", "--", isolated_base_interpreter(), "-B", "-I", "-S", "-c", _ROOT_PROOF,
                 inside.name, str(outside), nonce]
         why: str | None = None
