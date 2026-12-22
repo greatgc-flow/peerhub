@@ -177,6 +177,11 @@ tag. It writes the release version into `lessons.toml` and `docs/lessons.md`,
 and refuses before writing anything to GitHub if it cannot read the tag's
 catalog or stamp a lesson without changing other text.
 
+Two cases still need care. `exit-codes`, `monitor-states` and `orchestrator-check` take part of their text from code:
+when that code changes, set the mark, because preparation compares only `lessons.toml`. A lesson that merges while the
+preparation pull request is open ships with its mark, or with its old version, and the next release does not notice an
+unmarked one: wait with lesson changes until that release is out.
+
 ## Release cross-check
 
 Dispatch one writable effort lane per SAFETY fix and attach the original review
