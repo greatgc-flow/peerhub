@@ -79,7 +79,7 @@ the turn's configuration.
    | `checks_unavailable` | `--expect-paths` or `--host-check`: both need a Git worktree at the workspace |
    | `path` | DIR is not absolute, is missing, is a drive root, on a network drive or on a volume without ACLs, is or contains the original temp folder, or a part of its path is a link or junction |
    | `git` | DIR is inside a Git checkout or is the top of one. A clone below DIR is allowed |
-   | `protected_path` | DIR contains or is inside the store folder, config home, CODEX_HOME of the account in use (the bound config root; `accounts.validate_launch` still checks it afterwards), the PeerHub package, its Python or the Codex program; or a Codex program path is not absolute |
+   | `protected_path` | DIR contains or is inside the store folder, config home, CODEX_HOME of the account in use (the bound config root; `accounts.validate_launch` still checks it afterwards), the PeerHub package, its Python or the Codex program; or a Codex program path is not absolute or is a `.cmd`/`.bat` script, which would look up a program that a turn can plant |
    | `local_settings` | `DIR/.peerhub` or `DIR/.codex` exists. A turn could write settings that change the next one |
    | `system_config` | `OpenAI\Codex` exists under the peer's `PROGRAMDATA` or under the Windows ProgramData known folder. Its effect was not measured, nor which of the two Codex reads |
    | `hard_link` | a file has more links than names found under DIR for the same (device, file ID). The message names the first |
@@ -113,7 +113,7 @@ the turn's configuration.
 - Files on a volume without ACLs (FAT, exFAT), such as a USB stick, are likely writable from an exclusive turn. PeerHub does not
   search for them. Not measured.
 - Two asks may use one DIR at a time only if the launcher accepts that each can change the other's files.
-- The network is not isolated: `--web` still lets the model search, and a command can open a plain TCP connection.
+- The network is not isolated: a command can open a plain TCP connection.
 
 ## Tests first
 

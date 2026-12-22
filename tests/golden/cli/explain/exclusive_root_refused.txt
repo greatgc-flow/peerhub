@@ -11,9 +11,8 @@ Why:           Stated limits of a turn that is accepted: a folder that grants Ev
                and likely a volume without ACLs, stay writable; the peer writes its own state in its
                home; there is no workspace_changes report; your config.toml does not apply (only the
                login), so choose -p, --model or --effort and no custom provider, and instructions in
-               the peer home are expected to load still (not measured); --web still lets the model
-               search and a command can open a TCP connection; two asks on one DIR can change each
-               other's files.
+               the peer home are expected to load still (not measured); a command can open a TCP
+               connection; two asks on one DIR can change each other's files.
 Exit Codes:    Context-dependent:
   - 2: The ask was refused before the prompt was stored.
   - 1: A refusal found at delivery ended the ask failed_not_started with its reason.

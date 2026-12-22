@@ -417,6 +417,20 @@ def test_relative_program_path_is_refused_at_delivery(folders: SimpleNamespace, 
 
 
 @windows
+@pytest.mark.parametrize("suffix", [".cmd", ".BAT"])
+def test_wrapper_script_is_refused(folders: SimpleNamespace, launches: Mock, suffix: str) -> None:
+    """A batch file looks up its own program by bare name, also in the folder the peer can write."""
+    wrapper = folders.root.parent / ("codex" + suffix)
+    wrapper.write_text("@node codex.js %*", encoding="ascii")
+    target = CliRuntimeTarget("cx", folders.root, command=[str(wrapper)], writable=True, exclusive_root_store=folders.db)
+    with pytest.raises(PrespawnError) as caught:
+        _launch(target, launches)
+    assert caught.value.reason == "protected_path"
+    assert "starts another program" in str(caught.value)
+    launches.assert_not_called()
+
+
+@windows
 def test_hard_link_refusal_names_the_file(fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str]) -> None:
     _hard_link(fake_cx)
     _, payload = _run(capsys, fake_cx, "--writable")

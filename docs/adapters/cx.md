@@ -237,7 +237,7 @@ Limits:
 - There is no `workspace_changes` report, because DIR is not a Git worktree.
 - Your `config.toml` does not apply; only the login is kept. Choose model and effort with `-p`, `--model` or `--effort`.
   A custom provider cannot be used. Instructions in CODEX_HOME are expected to load still; not measured.
-- The network is not isolated: `--web` still lets the model search, and a command can open a plain TCP connection.
+- The network is not isolated: a command can open a plain TCP connection.
 - DIR must be a folder the Codex sandbox can enter. An owner-only folder, such as one from Python's
   `tempfile.mkdtemp`, is refused before the turn.
 - Two asks may use one DIR at a time only if the launcher accepts that each can change the other's files.

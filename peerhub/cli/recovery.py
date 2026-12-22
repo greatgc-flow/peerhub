@@ -262,8 +262,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="Stated limits of a turn that is accepted: a folder that grants Everyone write access, and likely a volume "
             "without ACLs, stay writable; the peer writes its own state in its home; there is no workspace_changes "
             "report; your config.toml does not apply (only the login), so choose -p, --model or --effort and no custom "
-            "provider, and instructions in the peer home are expected to load still (not measured); --web still lets "
-            "the model search and a command can open a TCP connection; two asks on one DIR can change each other's "
+            "provider, and instructions in the peer home are expected to load still (not measured); a command can open "
+            "a TCP connection; two asks on one DIR can change each other's "
             "files.",
         recover=[{"argv": ["peerhub", "ask", "cx", "--writable", "--exclusive-writable-root", "DIR", "--dry-run",
                            "--query-file", "BRIEF.md"],

@@ -109,6 +109,9 @@ def _program_folders(program: Sequence[str]) -> Iterator[Path]:
         path = Path(item)
         if not path.is_absolute():  # it would be looked up again at launch, possibly in the folder itself
             raise ExclusiveRootRefusal("protected_path", f"the peer program path {item} is not absolute")
+        if path.suffix.lower() in (".cmd", ".bat"):  # it looks up its own program by bare name, also in the folder
+            raise ExclusiveRootRefusal("protected_path", f"{item} is a script that starts another program; install "
+                                       "Codex with npm so PeerHub can start that program itself")
         if path.is_file():
             path = path.resolve()
             # An npm script runs from its package's bin folder; the whole package is the program.
