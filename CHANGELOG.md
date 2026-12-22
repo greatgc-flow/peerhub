@@ -8,6 +8,23 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.14] - 2026-12-22
+
+- Remove Windows per-ask scratch folders when Job Object accounting briefly lags behind worker exit; they were left in the temp folder.
+- docs: `docs/permissions.md` records what the Windows Codex sandbox blocked (Codex 0.179.0, 2026-12-23): to one public host on TCP 443, `elevated` could not connect and `unelevated` failed only at TLS; both reached a listener on 127.0.0.1. Other ports, UDP and DNS were not tested.
+- Security: cx asks no longer accept approval requests. With `approvals_reviewer = "auto_review"` in the user's Codex config, Codex could approve a command of a read-only ask and run it outside the sandbox. Writable asks can no longer escalate either, so work that relied on such an approval (for example network access) now fails.
+- Fold 0.47.13 operational lessons into `parallel-quota`, `monitor-states`, `store-and-upgrade`, `discovery-commands`, `cc-allow-rules`, and `collaboration` (#1259, #1267, #1272, #1278). `instruction-diet` no longer advises a repo-local pytest launcher for headless cc. `parallel-quota` now names `--max-pace-pp` and `--pace-until`.
+- Check the model matrix pages and the packaged bench cards against the stored benchmark rows, and add an index of all measurements (docs/benchmarks/README.md).
+- Added layered CLI model rates and measured benchmark cards (#1294), value PICK, and the shared DECIDE board (#1296). Monitor and plan show a recommendation by family, cost per task, score, duration, quota and blockers. The board includes host load and lead context size, honors temporary pace ceilings, and preserves pool priority on short screens. Expanded monitor and profile inspection show rate sources and dates.
+- Aligned default PICK across plan and monitor views, compacted JSON candidate references, and applied active pace ceilings to unknown readings.
+- Add a monitor field catalog (docs/monitor-fields.md) that lists each item's terminal label and JSON path and is checked against real output.
+- Add concise onboarding for PeerHub leads and peers, and align review and hand-back instructions across the collaboration docs and CLI lessons.
+- Add a peer feature matrix (docs/adapters/feature-matrix.md) that shows which peer supports what and is checked against the adapter code.
+- Repin packaged profiles by measured quality and cost: `cc.effort` is Sonnet 5.6 medium, `cc.deepthink` is Sonnet 5.6 high (was Opus 5.5 medium), `cc.standard` and `cx.standard` run at medium, and `ag.standard` is Gemini Helium Low (was Hydrogen Low). Retire `ag.hydrogen` and `ag.helium`; use `--model` to reach their models. The `cx.deepthink` card now says to use it only after a verified miss at medium. Add a reusable measurement procedure with rates and results (docs/benchmarks/profile-matrix/README.md).
+- Keep every message of a cx reply until the output limit is really reached. Messages past half of the limit could be dropped, and the ask failed with `response_output_failed` or was marked truncated.
+- Read a provider reset such as `resets in 1h 30m` whole instead of as `1h`.
+- Documented contribution rules from the 0.47.13 retrospective (#1288): group small fixes per area, run `ci_local pre-pr` before every push, `Refs #N` for partial fixes, review rubric per change type, reviewer exports include the code, and the known limits of cx resume roots.
+
 ## [0.47.13] - 2026-12-21
 
 - Fixed CLI help, recovery guidance and command docs (#1267): `ask --dry-run` notes `read_only_workspace_contains_store` for read-only CLI asks, `ask --add-dir` states per-peer writability under `--writable`, `peerhub explain read_only_workspace_contains_store` gives concrete `--db`/`PEERHUB_DB` and `-w` recovery commands instead of pointing to itself, and `docs/commands.md` recommends `peerhub result ID --full` to retrieve a reply.

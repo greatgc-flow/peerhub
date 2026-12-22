@@ -1,2 +1,0 @@
-- Added layered CLI model rates and measured benchmark cards (#1294), value PICK, and the shared DECIDE board (#1296). Monitor and plan show a recommendation by family, cost per task, score, duration, quota and blockers. The board includes host load and lead context size, honors temporary pace ceilings, and preserves pool priority on short screens. Expanded monitor and profile inspection show rate sources and dates.
-- Aligned default PICK across plan and monitor views, compacted JSON candidate references, and applied active pace ceilings to unknown readings.

@@ -1,1 +1,0 @@
-- Add a monitor field catalog (docs/monitor-fields.md) that lists each item's terminal label and JSON path and is checked against real output.
