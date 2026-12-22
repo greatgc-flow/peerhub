@@ -194,6 +194,10 @@ are compared per source, so another source reporting between two captures does n
 `early_restarts` JSON entries include the previous reset, the restart and the next reset as epoch seconds, along with
 both counts when measured.
 
+An existing store gains an index for this read at the next command that opens it for observation writes; building it
+takes about a second on a store with a few hundred thousand observations. Until then the results are the same, but
+reads of a long history are slower.
+
 ### Bar glyphs
 
 | Output | Parent pool (filled / empty) | Child pool (filled / empty) |

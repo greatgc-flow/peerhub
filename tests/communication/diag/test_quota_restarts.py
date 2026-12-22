@@ -13,12 +13,20 @@ from peerhub.cli.view import render_plan, render_view
 from peerhub.extensions import observation
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.diag_read_model import dashboard_data, plan_data
+from peerhub.extensions.monitor_queries import capacity_rows
 from peerhub.extensions.monitor_quota import read_quota_groups
-from peerhub.extensions.observation_model import EvidenceState, Observation, epoch_to_iso
+from peerhub.extensions.observation_model import (
+    EvidenceState,
+    Observation,
+    epoch_to_iso,
+    quota_projection_sample_count,
+)
 from peerhub.extensions.quota_restarts import (
     EARLY_RESTART_TOLERANCE_SECONDS,
     EARLY_RESTART_VISIBLE_SECONDS,
     RESTART_PROBE_ORDER_TOLERANCE_SECONDS,
+    early_restarts_from_sql,
+    read_early_restarts,
 )
 
 
@@ -189,6 +197,136 @@ def test_monitor_early_restart_does_not_rescan_history_per_capture(store):
         conn.set_progress_handler(None, 0)
     restart, = frame["groups"]["capacity"]["data"]["early_restarts"]
     assert (restart["restarted_at"], restart["previous_resets_at"]) == (REDEEMED, PRIOR_START + WEEK)
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "without_index"])
+def test_the_source_walk_reports_the_same_events_in_both_callers(store, indexed):
+    conn, _ = store
+    if not indexed:
+        conn.execute("DROP INDEX IF EXISTS idx_obs_quota_source")
+    now = WITHOUT_CREDIT + 3600
+    cutoff = now - EARLY_RESTART_VISIBLE_SECONDS
+    captured(conn, cutoff - 7200, start=PRIOR_START, left=.5, source="a-old-only")
+    captured(conn, cutoff - 3600, start=PRIOR_START, left=.5, source="a-old-only")
+    captured(conn, WITHOUT_CREDIT - 900, start=PRIOR_START, left=.5, source="b-recent-only")
+    captured(conn, WITHOUT_CREDIT - 600, start=WITHOUT_CREDIT - 600, left=.9, source="b-recent-only")
+    captured(conn, cutoff - 100, start=PRIOR_START, left=.5, source="c-both")
+    captured(conn, WITHOUT_CREDIT, start=WITHOUT_CREDIT, left=.9, source="c-both")
+    captured(conn, WITHOUT_CREDIT - 900, start=PRIOR_START, left=.5, peer="worker", pool=C_WEEK, source="y-other")
+    captured(conn, WITHOUT_CREDIT - 300, start=WITHOUT_CREDIT - 300, left=.9, peer="worker", pool=C_WEEK, source="y-other")
+    expected = [
+        {"peer": peer, "pool": pool.rsplit(":", 1)[-1], "resource_pool_ref": pool, "previous_resets_at": PRIOR_START + WEEK,
+         "restarted_at": start, "next_resets_at": start + WEEK, "cause": "unexplained",
+         "credit_count_before": None, "credit_count_after": None}
+        for peer, pool, start in (("cx", QUOTA, WITHOUT_CREDIT), ("worker", C_WEEK, WITHOUT_CREDIT - 300))
+    ]
+    pools = [("cx", QUOTA), ("cx", F_WEEK), ("worker", C_WEEK)]
+    assert read_early_restarts(conn, pools, now * 1_000_000) == expected
+    assert [event for row in capacity_rows(conn, now, include_restarts=True)
+            for event in early_restarts_from_sql(row["subject_ref"], row["resource_pool_ref"], row["early_restarts"])] == expected
+    source, = [row for row in conn.execute("PRAGMA table_info(observations)") if row["name"] == "source"]
+    assert source["notnull"] == 1  # a NULL source would end the walk early
+
+
+def sql_steps(conn, read):
+    steps = 0
+
+    def step():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    conn.set_progress_handler(step, 1)
+    try:
+        read()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return steps
+
+
+@pytest.mark.parametrize("newest", [
+    {"window_started_at": WITHOUT_CREDIT, "resets_at": WITHOUT_CREDIT + WEEK, "remaining_fraction": .5},
+    {"remaining_fraction": .5},
+], ids=["unique_reset", "without_reset"])
+@pytest.mark.parametrize("caller", ["read_early_restarts", "capacity_rows"])
+def test_restart_and_sample_reads_do_not_grow_with_history(store, caller, newest):
+    conn, _ = store
+    now = WITHOUT_CREDIT + 3600
+    save(conn, WITHOUT_CREDIT + 60, "cx", "quota", QUOTA, newest)
+    reads = {"read_early_restarts": lambda: read_early_restarts(conn, [("cx", QUOTA)], now * 1_000_000),
+             "capacity_rows": lambda: capacity_rows(conn, now, include_restarts=True)}
+    steps = []
+    for first, last in ((0, 2_000), (2_000, 6_000)):
+        conn.execute("BEGIN")
+        for index in range(first, last):
+            captured(conn, now - EARLY_RESTART_VISIBLE_SECONDS - index - 1, start=PRIOR_START, left=.5)
+        conn.execute("COMMIT")
+        steps.append(sql_steps(conn, reads[caller]))
+    assert steps[1] < steps[0] * 1.1, steps
+
+
+@pytest.mark.parametrize("caller", ["read_early_restarts", "capacity_rows"])
+def test_the_source_walk_and_predecessor_lookup_use_the_quota_source_index(store, caller):
+    conn, _ = store
+    now = WITHOUT_CREDIT + 3600
+    captured(conn, WITHOUT_CREDIT, start=WITHOUT_CREDIT, left=.5)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        if caller == "capacity_rows":
+            capacity_rows(conn, now, include_restarts=True)
+        else:
+            read_early_restarts(conn, [("cx", QUOTA)], now * 1_000_000)
+    finally:
+        conn.set_trace_callback(None)
+    statement, = statements
+    used = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + statement) if "idx_obs_quota_source" in row["detail"]]
+    assert len(used) == 3, used  # the walk's first source, its next source, and the predecessor
+    assert any("source>?" in detail for detail in used), used
+    assert any("source=?" in detail for detail in used), used
+
+
+def test_sample_count_of_the_current_reset_window(store):
+    conn, _ = store
+    start = WITHOUT_CREDIT
+
+    def count_of(pool, *readings):
+        for at, payload in readings:
+            save(conn, at, "cx", "quota", pool, payload)
+        newest = conn.execute("SELECT MAX(capture_seq) FROM observations").fetchone()[0]
+        return quota_projection_sample_count(conn, newest)
+
+    window = {"window_started_at": start, "resets_at": start + WEEK}
+    assert count_of(QUOTA, (start, {"remaining_fraction": .5})) == 0
+    assert count_of(QUOTA, (start + 60, window)) == 1
+    assert count_of(G_SHORT, (start, window), (start + 600, window)) == 2  # the older capture is at the window start
+    bare = {"resets_at": start + WEEK}
+    assert count_of(G_WEEK, (start - 2 * WEEK, bare), (start + 600, bare)) == 2  # no window start: all history counts
+    assert count_of(C_WEEK, (start - 7200, window)) == 1  # captured over an hour before its own window start
+    conn.execute("INSERT INTO observations (observation_id, subject_ref, resource_pool_ref, kind, source, state, payload_json,"
+                 " observed_at, effective_at_us) VALUES ('broken', 'cx', ?, 'quota', ?, 'MEASURED', '{', ?, ?)",
+                 (F_WEEK, SOURCE, epoch_to_iso(start), start * 1_000_000))
+    assert count_of(F_WEEK) == 0
+    assert count_of(F_WEEK, (start + 60, window)) == 1
+
+
+def test_opening_the_store_adds_the_quota_source_index_once(tmp_path):
+    path = tmp_path / "observations.db"
+
+    def schema(sql=""):
+        with closing(sqlite3.connect(path)) as conn:
+            if sql:
+                conn.execute(sql)
+            return (conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='idx_obs_quota_source'").fetchone()[0],
+                    conn.execute("PRAGMA schema_version").fetchone()[0])
+
+    observation.ObservationStore(path)
+    assert schema("DROP INDEX IF EXISTS idx_obs_quota_source")[0] == 0
+    observation.ObservationStore(path)
+    upgraded = schema()
+    assert upgraded[0] == 1
+    observation.ObservationStore(path)
+    assert schema() == upgraded
 
 
 def test_plan_reports_unknown_without_credit_data_for_the_selected_family(store):

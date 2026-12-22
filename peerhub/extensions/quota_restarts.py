@@ -59,8 +59,12 @@ def early_restart_sql(peer: str, pool: str) -> str:
             AND effective_at_us > :restart_after_us AND effective_at_us <= :restart_read_us
             UNION ALL
             SELECT prior.*
-            FROM (SELECT DISTINCT source FROM observations WHERE {scope}
-                  AND effective_at_us <= :restart_after_us) AS sources
+            FROM (WITH RECURSIVE walk(source) AS (
+                      SELECT min(source) FROM observations WHERE {scope}
+                      UNION ALL
+                      SELECT (SELECT min(source) FROM observations WHERE {scope} AND source > walk.source)
+                      FROM walk WHERE walk.source IS NOT NULL
+                  ) SELECT source FROM walk WHERE source IS NOT NULL) AS sources
             CROSS JOIN observations AS prior ON prior.capture_seq = (
                 SELECT capture_seq FROM observations WHERE {scope} AND source=sources.source
                 AND effective_at_us <= :restart_after_us ORDER BY effective_at_us DESC, capture_seq DESC LIMIT 1

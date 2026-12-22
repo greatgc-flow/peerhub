@@ -1,0 +1,1 @@
+- `diag --plan` and the monitor read quota history much faster (#1299). The first command that writes to an existing store builds an index once, about a second on a large one.

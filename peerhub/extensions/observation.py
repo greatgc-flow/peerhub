@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS observations (
 CREATE INDEX IF NOT EXISTS idx_obs_subject_kind ON observations(subject_ref, kind, effective_at_us, capture_seq);
 CREATE INDEX IF NOT EXISTS idx_obs_pool ON observations(resource_pool_ref, capture_seq);
 CREATE INDEX IF NOT EXISTS idx_obs_session_quota ON observations(subject_ref,kind,resource_pool_ref,effective_at_us DESC,capture_seq DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_quota_source ON observations(subject_ref,resource_pool_ref,source,effective_at_us DESC,capture_seq DESC) WHERE kind='quota';
 CREATE TABLE IF NOT EXISTS observation_rollups (
     subject_ref TEXT NOT NULL,
     kind TEXT NOT NULL,
