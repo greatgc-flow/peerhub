@@ -26,22 +26,24 @@ from peerhub.cli.monitor_sections import group_label, group_lines
 
 
 _FAILED_OR_CUT = {"error", "failed", "unavailable", "partial", "truncated", "capped"}
+_NOTHING_READ_YET = {"utility_unavailable", "refreshing"}
 _READ_REPORTS = ("errors", "alert_sources", "_decision_read_errors")  # the payload's own record of its reads
 
 
 def _read_failed_or_cut(value: object, key: str = "") -> bool:
     """Whether any state in `value` says a read failed or was cut. An UNKNOWN or STALE value was read: its own row
     marks it. The state of an ask is the outcome of its run, so `asks` holds no read state. Without the utility that
-    reads a value (no NVIDIA GPU, for example) there was nothing to read."""
-    if key == "asks":
+    reads a value (no NVIDIA GPU, for example) there was nothing to read, and a first probe still running has not
+    failed. Private keys hold figures derived from what was read."""
+    if key == "asks" or (key.startswith("_") and key != "_decision_read_errors"):
         return False
-    if key == "errors" or key == "_decision_read_errors" or key.endswith(("truncated", "probe_error")):
+    if key in {"errors", "_decision_read_errors"} or key.endswith(("truncated", "probe_error")):
         return bool(value)
     if isinstance(value, Mapping):
         fields = cast(Mapping[str, object], value)
         return any(_read_failed_or_cut(child, "state" if key == "alert_sources" else str(name))
                    for name, child in fields.items()
-                   if fields.get(str(name).removesuffix("_status") + "_reason") != "utility_unavailable")
+                   if fields.get(str(name).removesuffix("_status") + "_reason") not in _NOTHING_READ_YET)
     if isinstance(value, Sequence) and not isinstance(value, str):
         return any(_read_failed_or_cut(child) for child in cast(Sequence[object], value))
     is_state = key in {"status", "state", "read", "coverage"} or key.endswith(("_status", "_state", "_read"))

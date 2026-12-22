@@ -289,6 +289,8 @@ def test_coverage_footer_is_partial_after_any_failed_or_cut_read(groups, payload
     {"activity": _group(leads_read={"state": "read", "unreadable": 0, "not_read": 0},
                         asks=[{"state": "error"}], truncated=False)},
     {"system": _group(gpu_status="unavailable", gpu_reason="utility_unavailable")},
+    {"system": _group(gpu_status="unavailable", gpu_reason="refreshing")},
+    {"activity": _group(_lead_tally={"coverage": "partial", "unregistered": 1})},
 ])
 def test_coverage_footer_stays_complete_for_uncertain_values_and_failed_asks(groups):
     assert _footer(groups, errors={}, alert_sources={"asks": "read", "spikes": "not_selected"}) == "Coverage: complete"
