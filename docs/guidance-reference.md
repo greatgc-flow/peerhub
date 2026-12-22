@@ -78,7 +78,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `incomplete` | 1 | The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit, or a provider usage limit ended an ag turn after tool steps; the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Read the reason, then rephrase or use another profile or peer on a new stream) | Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream. |
 | `invalid_arguments` | 2 | The command arguments were rejected. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `invalid_manifest` | 1 | Batch validation failed before any worker was launched. | `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run` (Correct the reported validation error and validate the manifest) | Do not change the batch identifier to bypass an uncertain earlier execution. |
-| `invalid_session_cursor` | 2 | Monitor could not read the requested session page in the selected scope. | `peerhub monitor --snapshot --json` (Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available.) | Avoid reusing a cursor after the store, group selection or session scope changes. |
+| `invalid_session_cursor` | 2 | Monitor could not read the requested session page in the selected scope. | `peerhub monitor --snapshot --json` (Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available.) | Avoid reusing a cursor after the store, the session scope or the PeerHub version changes. |
 | `invalid_web_grant` | 2 | The requested web grant was refused before launch. | `peerhub explain invalid_web_grant` (Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.) | Keep --web and --writable on separate asks. |
 | `legacy_import_claimed` | 0 | An imported legacy follow-up holds: the old store had already claimed it. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -507,10 +507,10 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 2
 - **Meaning**: Monitor could not read the requested session page in the selected scope.
-- **Why**: The session scope is unavailable or changed, or the cursor does not match the store, groups or session scope.
+- **Why**: The session scope is unavailable or changed, the cursor does not match the store or session scope, or an older version wrote it.
 - **Safe Recovery Actions**:
-  1. `peerhub monitor --snapshot --json`: Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available. (Prerequisites: Keep the intended store and group selection when requesting another page.)
-- **Avoid**: Avoid reusing a cursor after the store, group selection or session scope changes.
+  1. `peerhub monitor --snapshot --json`: Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available. (Prerequisites: Keep the same store and the context group when requesting another page.)
+- **Avoid**: Avoid reusing a cursor after the store, the session scope or the PeerHub version changes.
 - **Documentation**: [docs/monitor.md#commands-and-output](monitor.md#commands-and-output)
 
 #### `invalid_web_grant`

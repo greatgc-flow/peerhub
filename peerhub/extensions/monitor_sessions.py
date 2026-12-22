@@ -84,6 +84,27 @@ def encode_session_cursor(scope_key: str, last: SessionCursor) -> str:
     return base64.urlsafe_b64encode(json.dumps([scope_key, *last], separators=(",", ":")).encode()).decode()
 
 
+def decode_page_cursor(cursor: str, scope_key: str) -> int | None:
+    """The history rowid a sample page cursor of this scope continues below, or None."""
+    if len(cursor) > 4096:
+        return None
+    try:
+        data: object = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+    except (ValueError, binascii.Error, RecursionError):
+        return None
+    if isinstance(data, list):
+        fields = cast(list[object], data)
+        if len(fields) == 2:
+            scope, rowid = fields
+            if scope == scope_key and type(rowid) is int and 0 < rowid < 2**63:
+                return rowid
+    return None
+
+
+def encode_page_cursor(scope_key: str, rowid: int) -> str:
+    return base64.urlsafe_b64encode(json.dumps([scope_key, rowid], separators=(",", ":")).encode()).decode()
+
+
 def _safe_object(raw: object) -> dict[str, Any]:
     if not isinstance(raw, str):
         return {}
@@ -198,7 +219,6 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
                         errors: dict[str, str], db_path: str, workspace: str | Path | None,
                         *, now: float | None = None, receipt_deliveries: dict[str, str] | None = None,
                         active: list[str] | None = None,
-                        after: tuple[str, str, str, int] | None = None,
                         page: dict[str, Any] | None = None,
                         session_before: int | None = None,
                         ) -> tuple[list[dict[str, Any]], bool]:
@@ -214,21 +234,19 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
             if set(groups) & {"sessions", "usage"} else None)
         active_rows = (session_rows(conn, active=active, include_lineage=page is not None, asks=asks)
                        if needs_sessions and active else [])
-        rows = (session_rows(conn, after=after, before=session_before, include_lineage=page is not None, asks=asks)
+        rows = (session_rows(conn, before=session_before, include_lineage=page is not None, asks=asks)
                 if needs_sessions else [])
         truncated = len(rows) > SESSION_PAGE_SIZE
         if rows or active_rows:
             sessions_total = int((rows or active_rows)[0]["total_sessions"])
-        elif needs_sessions and (after is not None or session_before is not None):
+        elif needs_sessions and session_before is not None:
             sessions_total = int(conn.execute("SELECT COUNT(*) FROM bridge_session_history").fetchone()[0])
         ordinary = rows[:SESSION_PAGE_SIZE]
-        if truncated and after is None:
+        if truncated:
             next_before = int(ordinary[-1]["page_key"])
         active_handles = {row["session_handle"] for row in active_rows}
         if page is not None:
-            page.update(total=sessions_total, active=active_handles, has_more=truncated,
-                        last=(tuple(ordinary[-1][key] for key in ("stream_id", "peer_id", "session_handle", "session_generation"))
-                              if ordinary else None))
+            page.update(total=sessions_total, active=active_handles)
         read_rows = active_rows + [row for row in ordinary if row["session_handle"] not in active_handles]
         if page is not None:
             page["generations"] = {row["session_handle"]: row["workspace_generation"] for row in read_rows}
@@ -439,7 +457,7 @@ def read_retained_page(scope: RetainedSessionScope, cursor: str | None = None, *
                        shown_handles: frozenset[str] = frozenset()) -> RetainedSessionPage:
     """Read a retained page scoped to this store and view.
 
-    The frame's sample and the retained cursor use different orderings. If the entire next page is already
+    The frame's sample (newest first) and the retained cursor (stream order) use different orderings. If the entire next page is already
     shown, include its continuation in the same scoped read so one key can reach a new row.
     """
     db_path = Path(scope.db_path).resolve()
