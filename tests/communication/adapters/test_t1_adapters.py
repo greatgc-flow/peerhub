@@ -59,10 +59,12 @@ def exited(a):
 def _writable_ag_prompt(call, task, workspace):
     prompt = call["prompt"]
     prefix = "TOOLS: Writable scratch directory: "
-    path, separator, rest = prompt.removeprefix(prefix).partition(". Shell commands granted")
+    delivery, _, brief = prompt.partition("\n\n")
+    path, separator, rest = brief.removeprefix(prefix).partition(". Shell commands granted")
     scratch = Path(path)
     tools = SPECS["ag"].brief_tools_for(writable=True)
-    assert prompt.startswith(prefix) and separator
+    assert delivery.startswith("Deliver results in ") and path in delivery
+    assert brief.startswith(prefix) and separator
     assert scratch.is_absolute() and not scratch.is_relative_to(workspace)
     assert f"Shell commands granted{rest}" == f"{tools}\n\n{task}"
     return prompt
@@ -112,6 +114,19 @@ def test_t1_ask_keeps_internal_provider_telemetry_out_of_public_result(tmp_path,
     result = ask(tmp_path / "core.db", "b", "Reply with OK", runtime=mk("cc", writable=True), workspace=mk.ws, writable=True)
     assert result["status"] == "delivered"
     assert "provider_telemetry" not in result
+
+
+def test_t1_delivery_line_is_sent_but_not_stored_or_replayed(tmp_path, mk):
+    db = tmp_path / "core.db"
+    first, again = (ask(db, "b", "Reply with OK", runtime=mk("cc", writable=True), workspace=mk.ws, writable=True,
+                        request_id="same") for _ in range(2))
+    (call,) = calls(mk.log)  # the replay launches nothing
+    assert "Deliver results in " in call["prompt"]
+    assert (first["status"], again["status"]) == ("delivered", "recovered_terminal")
+    assert again["response"] == first["response"]
+    stored = sql(SimpleNamespace(db_path=db), "SELECT body_json, metadata_json FROM records")
+    assert any("Reply with OK" in body for body, _ in stored)
+    assert all("Deliver results in" not in body + metadata for body, metadata in stored)
 
 
 def test_t1_prompt_is_passed_literally_without_shell(mk):

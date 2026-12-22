@@ -1,0 +1,1 @@
+- A writable ask with its own temp folder now tells the peer, on fresh and resumed turns, to deliver results in the workspace and to use the temp folder only for disposable files (#1304). This replaces the note that only `--exclusive-writable-root` asks had. Stored prompts and replay by request id are unchanged.
