@@ -3,6 +3,7 @@
 `peerhub monitor` is the human screen. AI agents use `peerhub diag --plan` for pool groups, profile cards and load as part of [session setup](collaboration.md#before-the-first-ask).
 
 For script output and effective quota gates, see the [diagnostics reference](commands.md#diagnostics-and-observation).
+The [monitor field catalog](monitor-fields.md) lists each item with its terminal label and JSON path.
 
 This page is the target of the `Guide` link at the top right of `peerhub monitor` on supported terminals and of the
 `Guide:` line in snapshots and terminal frames without a Guide link, including redirected rich output. For quick offline help, use `peerhub explain monitor-states`. The alert codes `a1` through `a6` also open that lesson.

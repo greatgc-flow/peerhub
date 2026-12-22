@@ -223,6 +223,7 @@ ceiling until expiry. Unknown routing pace blocks the profile while the ceiling
 is active. A seat at the ceiling remains eligible under the usual rules.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
+The [monitor field catalog](monitor-fields.md) lists the plan's top-level keys and every `monitor --json` path.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
 `resets_in_seconds`. A scoped weekly parent can cap quota and shorten the
 effective reset. `limited_by` identifies that parent when it limits the pool.
