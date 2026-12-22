@@ -465,7 +465,7 @@ def test_monitor_cli_applies_family_ceiling(cost_cli, capsys, monkeypatch, mode)
 @pytest.mark.parametrize("command", [["diag", "--plan"], ["monitor", "--snapshot"]])
 def test_invalid_pace_ceiling_is_a_usage_error(flags, capsys, command):
     with pytest.raises(SystemExit) as exc:
-        main([*command, *flags])
+        main(["--db", __file__, *command, *flags])
     assert exc.value.code == 2
     assert "pace-" in capsys.readouterr().err
 
