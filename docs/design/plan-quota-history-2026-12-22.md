@@ -1,76 +1,100 @@
 # Plan reads and quota history (#1299)
 
-Status: draft for scoring. No code is written before the design scores 91 or more.
+Status: second draft. The first scored 66; each finding is answered here. No code before 91.
 
 ## Problem
 
-`diag --plan` gets slower as quota history grows, because the early-restart projection reads each pool's whole history to
-find which sources reported it. The plan runs that projection twice: in `read_early_restarts` for the observations
-section and in `capacity_rows` for the monitor frame. Launchers that call the plan before each dispatch wait longer on
-older stores.
+`diag --plan --json` gets slower as quota history grows. Launchers call it before each dispatch. On a scratch copy of one lead
+store (354,931 observations over 67 days, 11 quota pools) it took 7.2 s, 6.0 s of that in SQL. Two reads caused 5.8 s:
 
-## Measured (2026-12-22, scratch copies of one lead store, 354,931 observations, 11 quota pools, busy host)
+- **Early restarts.** `early_restart_sql` runs `SELECT DISTINCT source` over all quota rows of a pool older than 24 h
+  (`quota_restarts.py:62-63`). The plan runs it in `read_early_restarts` (`diag.py:422`) and again in `capacity_rows`
+  (`monitor_queries.py:67`).
+- **Window sample count.** `QUOTA_PROJECTION_SAMPLE_COUNT_SQL` looks for two captures in the current reset window. It stops
+  early only when it finds them. An idle 5-hour pool reports a new reset time at each capture, so it finds one, and a row
+  without a reset finds none. Both then parse the JSON of the pool's whole history. The plan runs it three times per pool.
 
-Both functions at four read times (0, 1, 3 and 7 days back). Every result was identical before and after.
+`plan_history` also reads by kind (`diag_quota.py:129-137`), but took 0.1 s here. It stays as it is.
 
-| Read | Before | After |
+## Measured (2026-12-22, busy host, the same copy)
+
+| Version | `--plan --json` | SQL in it | `--plan --brief` |
+| --- | --- | --- | --- |
+| main | 7.2 s | 6.0 s | 2.8 s |
+| with the restart change | 3.9 s | 2.2 s | 0.4 s |
+| with both changes | 1.7 s | 0.4 s | not measured |
+
+Same results on main and with the change: 132 restart reads at 12 read times, 26 of them with events; the sample count of 120
+rows of every state and of 220 `MEASURED` rows spread over the history (22 with one capture, 198 with two).
+
+| Restart SQL, 11 pools | without the new index | with it |
 | --- | --- | --- |
-| `read_early_restarts` | 1.31 to 1.62 s | 0.04 to 0.20 s |
-| `capacity_rows` with restarts | 1.73 to 2.39 s | 0.58 to 0.71 s |
-| `capacity_rows` without restarts | 0.47 to 0.53 s | 0.49 to 0.52 s |
+| today | 2.6 to 3.3 s | 0.14 s |
+| recursive lookup | 5.8 to 5.9 s | 0.06 s |
 
-| Candidate index | Size | Insert cost, 20,000 rows, two runs |
-| --- | --- | --- |
-| none added | 0 | 62 and 46 us per row |
-| partial, `WHERE kind='quota'` | 14 to 16 MiB | 52 and 45 us per row |
-| same columns with `kind`, all rows | 20 MiB | not measured |
+The new index took 1.2 s to build and 14 to 16 MiB. Inserts cost 45 to 62 us per row with and without it.
 
-The insert difference is inside the noise. The whole command was not measured with the change; it took 8 to 12 s before.
+## Decisions
 
-## Decision
-
-1. **Add a partial index** beside the existing one:
+1. **One partial index**, added to `observation._DDL` only. The required-object check there creates it at the next
+   `ObservationStore` open. `bridge_registry` keeps its own index text; it may not import from `observation`.
 
    ```sql
    CREATE INDEX IF NOT EXISTS idx_obs_quota_source ON observations(
      subject_ref, resource_pool_ref, source, effective_at_us DESC, capture_seq DESC) WHERE kind='quota'
    ```
 
-2. **Replace `SELECT DISTINCT source`** in `early_restart_sql` with a recursive `min(source)` lookup. It does one index
-   seek per source, however long the history is. The rest of the projection, its parameters and its result format stay.
-3. **Create the index where `idx_obs_session_quota` is created**: the observation schema and the bridge registry
-   initialization, from one shared constant instead of today's two copies of the text.
+2. **Look up each source once.** In `early_restart_sql` the source list becomes:
+
+   ```sql
+   FROM (WITH RECURSIVE walk(source) AS (
+           SELECT min(source) FROM observations WHERE {scope}
+           UNION ALL
+           SELECT (SELECT min(source) FROM observations WHERE {scope} AND source > walk.source)
+           FROM walk WHERE walk.source IS NOT NULL
+         ) SELECT source FROM walk WHERE source IS NOT NULL) AS sources
+   ```
+
+   The walk has no time filter. A source without a capture before the cutoff has no predecessor, and the `CROSS JOIN` drops it.
+   The index alone would leave a read that still grows with history.
+3. **Count only where the window can be.** In `QUOTA_PROJECTION_SAMPLE_COUNT_SQL` a row without a reset answers 0 without a
+   read. Otherwise the search starts one hour before the row's stored `window_started_at`; a capture of the same window
+   cannot be older. A row without that field is searched as today.
 
 ## Not in this change
 
-- **Sharing one restart read** between the plan and the monitor frame. After step 2 the second read costs at most about
-  0.2 s, and sharing would couple two read models. Reopen if a profile shows it above 10% of the command.
-- **Retention or rollup of old observations.** This read no longer depends on history length. Other readers may, so #1299
-  keeps the question open.
-- **The rest of `capacity_rows`**, about 0.5 s without restarts. Profile it after this change.
-- **The exit code contract.** It needs no speed change and gets its own PR: exit 5 already means a missing store, and the
-  JSON already carries `status`, `age_seconds`, `ttl_seconds` and `action` per pool. That PR documents and tests them.
+- **Sharing one restart read** between plan and monitor frame: the second read now costs under 0.1 s.
+- **Retention of old observations.** #1299 keeps the question open; these two reads no longer need it.
+- **The exit code contract** named in the issue gets its own change.
 
 ## Risks
 
 | Risk | Handling |
 | --- | --- |
-| A read-only reader opens a store that has no new index yet | Results stay correct, but each `min(source)` then scans the pool history, so it can be slower than today. The next writable open creates the index. A test covers the result; the PR records the time. |
-| First open after the upgrade builds the index | 0.7 s for the larger all-rows variant on 354,931 rows, once per store. It runs inside the existing schema step, so a concurrent writer waits on the normal busy timeout. |
-| SQLite ignores a partial index unless the query proves its condition | `kind='quota'` is a literal in the query, not a parameter. A query-plan test pins the index by name. |
-| An older PeerHub opens the upgraded store | An extra index changes no table and no `user_version`; SQLite maintains it. |
-| A NULL source | `source` must be `NOT NULL` for the `min` walk to end correctly. The first test checks the schema. |
+| A store that is only read has no new index yet | Results are the same; the table above shows the cost. The next `ObservationStore` open builds it. A bridge write alone does not. |
+| The first open builds the index | 1.2 s once per store, inside the existing schema step. Other writers wait on their busy timeout. The claim-refusal writer waits 0.25 s and is best effort (`ask.py:471`), so one such record can be lost or that refusal delayed. |
+| SQLite ignores a partial index unless the query proves its condition | `kind='quota'` is a literal. Test 3 pins the index by name. |
+| An older PeerHub opens the store | An extra index changes no table and no `user_version`. |
+| A NULL source would end the walk early | The column is `NOT NULL` (`observation.py:59`); test 1 checks the schema. |
+| A provider clock is wrong by more than an hour | Captures before the stored start are not counted. The pool is then shown as having one sample, which is the cautious answer. |
 
 ## Tests first
 
-1. `early_restart_sql` returns the same events as today on the existing fixtures, plus: two sources, a source with only old
-   captures, a source with only recent captures, no captures, and a store without the new index.
-2. A store with 300,000 generated quota rows: SQLite steps counted by a progress handler stay under a fixed bound, and
-   tripling the old history raises them by less than 10%. No wall-clock assertion.
-3. The query plan of both callers names `idx_obs_quota_source` for the source lookup.
-4. Opening an existing store without the index for writing creates it once; opening it again changes nothing.
+1. **Same events.** Literal expected events, read through `read_early_restarts` and through `capacity_rows`: three sources, one with
+   only old and one with only recent captures, a pool without captures, and another peer and pool with other source names.
+   Also run without the index. The schema has `source NOT NULL`.
+2. **No growth.** Count progress-handler steps of `read_early_restarts` and of `capacity_rows(include_restarts=True)` with 2,000 and
+   then 6,000 rows older than 24 h, for a pool whose newest reset is unique and for one without a reset. Each count grows by
+   less than 10%.
+3. **Plan.** `EXPLAIN QUERY PLAN` names `idx_obs_quota_source` for the source walk and the predecessor lookup, in both callers.
+4. **Sample count.** 0 without a reset, 1 for a unique reset, 2 for a shared one, also when the older capture is at the window start
+   and when `window_started_at` is missing.
+5. **Upgrade.** An `ObservationStore` open adds the index to a store without it, once.
+
+Tests 2, 3 and 5 fail today. Tests 1 and 4 pass today and protect the result.
 
 ## Acceptance
 
-All four tests pass, `R-monitor-restart-history-work` names the new ones, and the PR records the whole-command time before
-and after on a copy of a real store, with three calls at once as well as one.
+The five tests pass. On the same copy the plan command takes at most half the time of main, and the plan JSON at a fixed
+`read_at` is equal except for live host and load fields. `R-monitor-restart-history-work` names the new tests and says
+that these reads do not grow with history, in `docs/requirements.md` and in the December roadmap copy.
