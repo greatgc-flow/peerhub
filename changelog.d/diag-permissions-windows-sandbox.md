@@ -1,0 +1,1 @@
+- `peerhub diag permissions` on Windows no longer reports cx as OK whatever its sandbox mode (#1311). It names the `[windows] sandbox` mode of the cx home it reads, reports `unelevated` (no network isolation) as a finding and an unset or unrecognized mode as unknown, and gives the fix `elevated`. It exits 4 in those cases.

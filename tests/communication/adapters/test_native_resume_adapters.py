@@ -1045,7 +1045,9 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
-    prompt = (common.render_prompt(record, [], tools=spec.brief_tools_for(writable=True), scratch=scratch_path) if kind == "ag"
+    folders = (f"Files the brief asks for are delivered where it says, otherwise in {Path(__file__).parent.resolve()}; the "
+               f"scratch directory {scratch_path} is only for disposable files, deleted after this ask.\n\n")  # #1304
+    prompt = (folders + common.render_prompt(record, [], tools=spec.brief_tools_for(writable=True), scratch=scratch_path) if kind == "ag"
               else f"TOOLS: {spec.brief_tools_for(writable=False)}\n\nquestion")  # #676: every peer sees its grant
 
     def launched(index=-1):

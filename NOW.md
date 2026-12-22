@@ -12,14 +12,14 @@ Updated: 2026-12-23
 - Before 0.47.14 the event-shape probe passed for cc 2.1.354; cx and ag have the versions that passed before 0.47.13. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
-- Merged for 0.47.15: #1298 (read-only baseline on a busy host), #1287 (lessons stamped at the release), #1299 (plan and monitor speed on a long quota history), #1301 (one writable folder for cx on Windows).
-- In work: cc usage counted per ask, #1283 (retry time for blocked pools), #1295 (cache-aware resume estimate), #1314 (session sample order), #681 (follow-up delivery, opt-in only; the owner decides on the merge).
-- Known defects in 0.47.14: #1308 (after an ask that failed before launch, the next one on its stream runs the older prompt), #1311 (`diag permissions` calls cx safe in the unelevated sandbox), #1314 (the default monitor snapshot samples sessions in name order). #1308 and #1311 are next.
+- Merged for 0.47.15: #1298 (read-only baseline on a busy host), #1287 (lessons stamped at the release), #1299 (plan and monitor speed on a long quota history), #1301 (one writable folder for cx on Windows), cc usage counted per ask (#1319), #1283 (retry time for blocked pools), #1295 part 1 (cost of resuming a session), #1314 (newest sessions in the monitor), #1311 (cx sandbox mode on Windows), #1304 (delivery folder named in writable asks).
+- In work: #1308 (an ask runs only its own prompt), #681 (follow-up delivery, opt-in only, draft #1323; the owner decides on the merge).
+- Known defects in 0.47.14, fixed on main: #1311, #1314. Open: #1308 (after an ask that failed before launch, the next one on its stream runs the older prompt; use a new stream).
 - Closed: #1272, #1268, #1209; closed as low ROI or vendor-bound with reopen triggers (#1288): #1258, #1263, #1259, #1218, #1201, #1042, #1067, #504, PRs #1093 and #1227; #1236 residuals (owner decided: documented); #1199; #1213, #1233, #1237, #1206, #1140, #1147, #1154, #1131, #1145, #1183; #877 is closed and #1196 recorded the owner-accepted dispositions.
 
 ## Next (ordered)
 
-1. Fix the two known defects that nobody works on yet (State above).
-2. #1278 (one pace ceiling and one effective share in all views), the rest of #1286 (structural checks instead of sentence pins), #1304 (name the delivery folder in the prompt), then #1284 (impact-based test selection). #1285 (temp-directory reaper) waits for the owner's decision.
+1. Merge #1308, then prepare 0.47.15.
+2. #1278 (one pace ceiling and one effective share in all views), the rest of #1286 (structural checks instead of sentence pins), then #1284 (impact-based test selection). #1285 (temp-directory reaper) waits for the owner's decision.
 3. Rerun `ag.read_only_tools` for the remaining agy executables (NW and Engram hosts).
 4. Parked, each with a trigger: #843 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
