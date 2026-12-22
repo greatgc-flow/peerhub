@@ -171,15 +171,19 @@ def test_retired_profile_ids_do_not_leak_into_active_files():
         "docs/benchmarks/profiles-2026-11-08/results.txt",
         "docs/benchmarks/profiles-2026-11-08/rerun-2026-11-09/bindings.json",
     }
-    # A record with a date in its path states what was true then, and the evidence log and changelog notes are records too.
-    dated = re.compile(r"^(?:docs/.*20\d\d-\d\d|changelog\.d/|docs/model-profiles/probe-evidence\.json$)")
+    # A benchmark page or live check with the full date in its own file name states what was true that day. The probe log,
+    # changelog notes and the finished roadmap are records too.
+    record = re.compile(r"(?:docs/(?:benchmarks|model-profiles)/[^/]*20\d\d-\d\d-\d\d[^/]*\.md|changelog\.d/[^/]+\.md"
+                        r"|docs/model-profiles/probe-evidence\.json|docs/design/roadmap-2026-12/.+\.md)")
+    assert not record.fullmatch("docs/benchmarks/profiles-top-2026-11-10/task.md")
+    assert not record.fullmatch("docs/design/peer-efficiency-2026-11-29.md") and not record.fullmatch("docs/adapters/ag.md")
     findings = []
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8", errors="replace").split("\0")
     for relative in tracked:
         if not relative:
             continue
         path = ROOT / relative
-        if (relative in history or dated.match(relative) or relative.startswith(("docs/history/", "docs/m1_spec/"))
+        if (relative in history or record.fullmatch(relative) or relative.startswith(("docs/history/", "docs/m1_spec/"))
                 or path.is_symlink() or not path.is_file() or path.suffix not in {
                     ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
                 }):

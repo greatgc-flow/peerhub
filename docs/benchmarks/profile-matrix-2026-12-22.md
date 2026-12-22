@@ -114,7 +114,8 @@ Five merged fixes, each shown as the module before the fix. All 17 settings miss
 | claude-opus-5-6 medium | 4 of 4 | 1 of 1 |
 | claude-opus-5-5 medium and high, claude-opus-5-6 high, claude-fable-5-2 medium | 1 of 1 each | 1 of 1 each |
 
-The lead judged the replies by reading them. One defect decides most of this table, so treat it as weak evidence.
+The lead read the replies: each one counted as found states the defect, not only its line. One defect decides most of this
+table, so treat it as weak evidence.
 
 ## Decisions
 
@@ -138,6 +139,21 @@ Haiku high is cheaper than either Sonnet seat and passed every code round. It mi
 slower, and was not tested on multi-file edits, where a prompt above 100K tokens costs 5x. Use
 `--profile cc.standard --effort high` for a self-contained task.
 
+## Exceptions to the rules
+
+These seats do not follow the [seat table or rules](profile-matrix/README.md) as written:
+
+- **ag.standard runs at low**, outside the medium to high range. The only Gemini medium setting that passed at a similar
+  price, Helium Medium, is already `ag.effort`, and two seats of a family may not share a binding.
+- **cx.standard misses its bar.** Luna fails code and exact output at both efforts, and Terra refused one code task in
+  three. The next setting that passes is Sol Medium, which is `cx.effort`. The seat stays for triage and text only.
+- **cc.effort is not the cheapest that passes.** Sonnet 5.5 Medium also passed every code round, at 0.6x the code cost.
+  Sonnet 5.6 costs less per review and found `fix_gap` in 2 of 4 runs; Sonnet 5.5 missed it in its only run.
+- **cx.deepthink lost one code case** in three rounds (112/115) and found no more than medium. The passing alternative at
+  the same code cost, 6.2 Astra Medium, costs 2.8x as much per review. The seat is a second attempt, not a stronger one.
+- **cx.astra is not the cheapest top seat.** 6.2 Astra Medium had the same code scores at 0.6x the code cost and about
+  the same review cost. It is the first candidate for that seat.
+
 ## Limits
 
 - Carbon Low passed every code round at 0.8x the cost of Helium Medium. It has no review round, so it is the first
@@ -145,5 +161,6 @@ slower, and was not tested on multi-file edits, where a prompt above 100K tokens
 - The real-defect tasks were not run on Gemini.
 - The code tasks are single-file and saturated: they show which settings fail, not which is best. Multi-file edits were
   not measured.
-- Fable had one code round. Orchestrator agents were left out for their quota use.
+- Fable had one code round. Orchestrator agents got four attempts, gave no reply and were not repeated.
+- The review cost of Haiku high is a mean of two tasks; the other rows cover five.
 - The host was loaded. Times come from the store and exclude PeerHub's load wait.

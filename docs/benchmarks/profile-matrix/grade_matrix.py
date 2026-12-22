@@ -46,6 +46,8 @@ KEY: dict[str, Any] = REVIEW.load_key()
 def grade(run: dict[str, Any], reply: Path) -> dict[str, Any]:
     text = reply.read_text(encoding="utf-8")
     task = str(run["task"])
+    if task.startswith("fix_"):
+        return {"score": None, "of": None}  # a person reads these replies; export_results.py holds the verdicts
     if task in KEY:
         result = REVIEW.grade_reply(KEY[task], text)
         return {"matched": sorted(result.matched), "false": result.false, "score": result.score, "of": 100}
@@ -80,8 +82,9 @@ def main() -> None:
                    db.execute("SELECT stream_id, latency_sum_ns FROM bridge_session_latency_daily WHERE latency_count = 1")}
 
     def one(run: dict[str, Any]) -> dict[str, Any]:
-        if (run["tag"], run["start"]) in old:
-            return old[run["tag"], run["start"]]
+        known = old.get((run["tag"], run["start"]))
+        if known is not None and "grader" not in known:  # a grader that gave no score is tried again
+            return known
         base = {k: run[k] for k in ("tag", "round", "peer", "model", "effort", "task", "start", "elapsed_s", "status")}
         usage: dict[str, Any] = run.get("usage") or {}
         return {**base, "peer_s": latency.get(f"matrix-{run['tag']}"), "out_tokens": usage.get("output_tokens"), "in_tokens": usage.get("input_tokens"),
@@ -91,7 +94,7 @@ def main() -> None:
         out = list(pool.map(one, latest.values()))
     path.write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8", newline="\n")
     for r in out:
-        print(f"{r['score']:>4}/{r['of']} {r['peer_s'] or '-':>7}s {r['out_tokens'] or '-':>7} {r['status']} {r['tag']}"
+        print(f"{str(r['score']):>4}/{r['of']} {r['peer_s'] or '-':>7}s {r['out_tokens'] or '-':>7} {r['status']} {r['tag']}"
               f" {r.get('failed') or r.get('grader') or ''}")
 
 

@@ -125,11 +125,11 @@ pools = ["X-7D"]
 pools_source = "codex account/rateLimits/read: account-wide Codex weekly subscription window (docs/implementation/OBSERVATION_PROBES.md)"
 use_for = "opt-in, one seat for hard analysis, design or review beyond the stage tier"
 avoid_for = "routine work; tight deadlines at ultra"
-traits = ["code 115/115 x3, hard 100/100 x3", "code task cost: 3x Sol medium", "same review defects as Sol medium"]
+traits = ["code 115/115 x3, hard 100/100 x3", "code task cost: 3x Sol medium", "same real defects found as Sol medium"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 bench = { checked = "2026-12-22", model = "gpt-6.3-astra", effort = "medium", task = "code: top x3 + hard x3", score = "645/645", seconds = 143, cost = 6.02, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
-effort_evidence = "measured 2026-12-22 (3 rounds): high cost 2.1x and found nothing more"
+effort_evidence = "measured 2026-12-22 (3 rounds): high cost 2.1x with the same code scores"
 
 [profiles."cc.standard"]
 selection_mode = "pinned"
@@ -173,7 +173,7 @@ pools = ["C-5H", "C-7D"]
 pools_source = "claude /usage: all-models session and weekly windows (cli_runtime.quota_pools; docs/adapters/cc.md)"
 use_for = "design review, hard debugging"
 avoid_for = "routine edits (use effort)"
-traits = ["review defect 4 of 4; medium 2 of 4", "review cost: 35% under Opus medium", "code 115/115 x3, hard 100/100 x2"]
+traits = ["review defect 4 of 4; medium 2 of 4", "review cost: 60% under Opus 5.5 medium", "code 115/115 x3, hard 100/100 x2"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 bench = { checked = "2026-12-22", model = "claude-sonnet-5-6", effort = "high", task = "code: top x3 + hard x2", score = "545/545", seconds = 113, cost = 0.174, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
@@ -208,11 +208,11 @@ checked = "2026-12-22"
 pools = ["G-5H", "G-7D"]
 pools_source = "agy /usage: Gemini Models group, and pool data 2026-12-19 (#1201): 3P-5H/3P-7D flat over 17 gemini-helium runs while G-5H fell"
 use_for = "short read-only reviews, votes and lookups"
-avoid_for = "operations outside the qualified grant or writes in plan mode"
+avoid_for = "exact computed output, writes in plan mode, ops outside the qualified grant"
 traits = ["top regex 111, 115, 115; mean 26 s", "hard 98/100 (2 rounds)", "bills to G (pool data 2026-12-19)"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-22.md", "ag-recipe"]
 card_checked = "2026-12-22"
-effort_evidence = "measured 2026-12-22: cheapest ag setting without a crash on the code tasks"
+effort_evidence = "measured 2026-12-22: exception, low passes and medium is ag.effort"
 bench = { checked = "2026-12-22", model = "gemini-helium-low", effort = "low", task = "code: top x3 + hard x2", score = "537/545", seconds = 26, cost = 0.0494, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 
 # ag.effort moved from Hydrogen Medium to Helium Medium on 2026-12-19 after three paired rounds: Helium found every case

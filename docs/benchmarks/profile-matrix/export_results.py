@@ -21,7 +21,8 @@ from summarize import EFFORTS, cost  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 FIXES: dict[str, dict[str, str]] = json.loads((HERE / "fixes.json").read_text(encoding="utf-8"))
-# A finding that names the real defect. A task without a rule was read in full and no reply named its defect.
+# Index of the findings a person confirmed by reading: each match names the real defect. A task without a rule was read
+# in full and no reply named its defect. Read the replies of a new run before trusting these patterns.
 VERDICTS = {
     "fix_gap": re.compile(r"^FINDING 563 ", re.M),
     "fix_probe": re.compile(r"^FINDING 269 .*(child|descendant|helper|tree)", re.M),
@@ -101,7 +102,7 @@ def page(date: str, rows: list[dict[str, Any]], findings: list[dict[str, Any]], 
         out += [f"## {title}", "", *table(["Setting", *tasks], body)]
     failed = [r for r in rows if r["status"] != "delivered"]
     out += ["## Runs without a reply", "", *table(["Setting", "Task", "Status", "Wall time", "Error"], [
-        [f"{r['model']} {r['effort']}".removesuffix(" -"), r["task"], r["status"], f"{r['elapsed_s']:.0f} s", r["error"]] for r in failed])]
+        [f"{r['model']} {r['effort']}".removesuffix(" -"), r["task"], r["status"], f"{r['elapsed_s']:.0f} s", r.get("error", "")] for r in failed])]
     out += ["## Lines that several settings reported", "",
             "Lines of the module before its fix that at least four settings reported. Reports, not confirmed defects.", ""]
     by_line: dict[tuple[str, int], dict[tuple[str, str], str]] = defaultdict(dict)

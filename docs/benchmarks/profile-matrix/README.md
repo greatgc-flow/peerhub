@@ -12,17 +12,19 @@ Latest run: [2026-12-22](../profile-matrix-2026-12-22.md).
 2. **Cost = published rate x measured tokens.** Token counts alone mislead: in 2026-12 `gpt-6.2-astra` used fewer tokens
    than `gpt-6.2-sol` and still cost 1.8x as much. Look the rates up again for every run ([rates.json](rates.json)).
 3. **Effort multiplies cost.** Start at medium. Each step up costs about 1.4x (low to medium), 1.8x (medium to high)
-   and 2.2x (high to xhigh) at the median, and up to 4x per step, so the steps compound. Choose high only when it
+   and 2.2x (high to xhigh) at the median, and up to 13x for one model (Carbon, low to medium), so the steps compound. Choose high only when it
    finds something medium misses in repeated runs. Profiles stay within medium and high (owner, 2026-12-22); use
    `--effort xhigh` for one ask after a verified miss, never as a profile.
 4. **Reliability counts as quality.** One crash or refusal in three runs rules a setting out for code answers.
 5. **Compare inside one pool.** Codex credits and USD are different units, and no provider publishes how a
    subscription window is charged per model. Choose between families by quota and pace.
+6. **State every exception.** When no free setting meets a seat's bar, keep the cheapest usable one, name the work it
+   fails in `avoid_for`, and list it under "Exceptions to the rules" on the dated page.
 
 ## Procedure
 
-Set `OUT` to a folder outside the repository. Every command runs from the repository root. A finished run is skipped,
-so repeat the same command to resume.
+Set `OUT` to a folder outside the repository. Every command runs from the repository root. A delivered run is skipped,
+so repeat the same command to resume. A failed or uncertain run starts again and costs quota again.
 
 1. **Check quota and host.** `peerhub observation refresh --peers cx cc ag`, then `peerhub diag --plan`. Run pools that
    reset soon first. Keep about six asks in flight on one host: more made PeerHub wait for load and slowed grading.
@@ -30,20 +32,22 @@ so repeat the same command to resume.
    help text; ping it.
 3. **Ping every model and effort.** `python -m tools.model_ping --peer PEER --model MODEL --effort EFFORT --evidence
    OUT/ping/NAME.json`. An agy slug already carries its effort. Drop what does not answer `PONG`.
+   Add one `{"tag": "PEER.MODEL.EFFORT", "rc": EXIT_CODE, "s": SECONDS}` line per ping to `OUT/ping.jsonl`; step 10 reads it.
 4. **Look up the rates** on the pages in `rates.json` and update its values and `checked` date. Search the web for a
    model that is not listed. Use the card for the plan you own, not the Enterprise one.
 5. **Screen once.** Write a jobs file with one `ROUND PEER MODEL EFFORT TASK` row per line (`-` for an agy effort) and
-   run `python docs/benchmarks/profile-matrix/run_matrix.py OUT/cx JOBS WORKERS`. Use `top` (code) and `H2`
+   run `python docs/benchmarks/profile-matrix/run_matrix.py OUT/PEER JOBS WORKERS`,
+   with one folder per peer. Use `top` (code) and `H2`
    (algorithm) at medium and high. Skip xhigh and above, and agents such as the agy orchestrators: they drain a
    five-hour pool in a few runs.
-6. **Grade and price.** `python docs/benchmarks/profile-matrix/grade_matrix.py OUT/cx`, then
-   `python docs/benchmarks/profile-matrix/summarize.py OUT/cx medium,high`. It prints scores, time and cost per task, and the cost
+6. **Grade and price.** `python docs/benchmarks/profile-matrix/grade_matrix.py OUT/PEER`, then
+   `python docs/benchmarks/profile-matrix/summarize.py OUT/PEER medium,high`. It prints scores, time and cost per task, and the cost
    growth per effort step.
 7. **Repeat the finalists.** Three rounds of `top` and `hard`, one of `H1` and the review modules. Drop settings that
    lose a case to a cheaper one.
 8. **Separate review seats** with the `fix_*` tasks ([fixes.json](fixes.json)): real PeerHub defects in the code as it
-   was before the fix. The other tasks are saturated at medium. Read the findings yourself: a hit names the defect,
-   not only the line. Repeat a task on which two candidates differ three times.
+   was before the fix. `grade_matrix.py` does not score them. The other tasks are saturated at medium. Read the findings yourself: a hit names the defect,
+   not only the line. Then add its pattern to `VERDICTS` in `export_results.py`. Repeat a task on which two candidates differ three times.
 9. **Choose** with the seat table below, then change `model-defaults.toml` with the
    [profile checklist](../../model-profiles/README.md#profile-change-checklist).
    After step 10, copy the `bench` cards that `python docs/benchmarks/profile-matrix/bench_cards.py DATE` prints into the

@@ -1,8 +1,8 @@
 Profile: cx.astra (gpt-6.3-astra / medium)
 use_for:         opt-in, one seat for hard analysis, design or review beyond the stage tier  [packaged]
 avoid_for:       routine work; tight deadlines at ultra  [packaged]
-traits:          code 115/115 x3, hard 100/100 x3; code task cost: 3x Sol medium; same review defects as Sol medium  [packaged]
+traits:          code 115/115 x3, hard 100/100 x3; code task cost: 3x Sol medium; same real defects found as Sol medium  [packaged]
 evidence:        docs/model-profiles/README.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profiles-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
-effort_evidence: measured <DATE> (3 rounds): high cost 2.1x and found nothing more  [packaged]
+effort_evidence: measured <DATE> (3 rounds): high cost 2.1x with the same code scores  [packaged]
 context_window:  unknown  [packaged]
