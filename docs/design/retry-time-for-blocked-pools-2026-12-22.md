@@ -163,6 +163,7 @@ Start after the POOL table change of #1278 (both edit `diag_plan_view.py` and th
 
 ## Not known
 - Cost of the search: one plan build per distinct instant, so up to three per reading, one more for each ceiling that tests its PACE, and one for `--pace-until`. Each build also resolves account scopes from local files (`diag_read_model.py:582`, `peer_kinds.py:132-156`). Chosen limit: the search adds at most 500 ms. Measured with 16 windows on a SQLite store in a temporary folder, a default and three per-peer ceilings (only three peers take one), and no instant succeeding: 59 tries; `diag --plan --json` took 547 ms with and 153 ms without the search, and 483 ms and 70 ms on a second run (best of 4 each), so it adds about 400 ms. Host, alert and load sampling were stubbed. More windows or more reporters of an account add tries, and no cap holds the limit.
+- Known limit: with a user profile that leaves out a pool which gates its other pool, the time can be early by at most the age of the reading (under 5 minutes). The packaged profiles list such pools together. Found by reading in the second review, not reproduced.
 - Current byte size of the no-pick outputs.
 - Providers report whole percents on some pools. Half a percent moves a 7-day forecast threshold by about 48 minutes (0.005 / 1.05 × 10080).
 - Whether every provider starts a full window at reset. `docs/monitor.md:174-178` records one restart at the use of a reset credit and one unexplained restart.
