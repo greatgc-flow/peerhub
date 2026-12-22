@@ -352,27 +352,23 @@ def _follow_up(args: argparse.Namespace, result: dict[str, Any], rc: int, option
     entries = _open_entries(args.db, scope, stream)
     if not entries:
         return None
-    state, peer, reason, _anchor = entries[0]
+    state, peer, reason, _ = entries[0]
     if state == "held":
         return {"status": "held", "reason": reason}
     if peer != args.peer:
         return {"status": "skipped", "reason": "other_peer"}
-    followup_delivery.recover_stream(args.db, scope, stream, args.peer, owner_alive=owner_alive)
-    skip = None
+    # Every skip is decided before recovery changes an entry, so `skipped` means this call changed none.
     if rc != 0:
-        skip = "ask_not_ok"
-    elif args.task_class == "review" and any(
+        return {"status": "skipped", "reason": "ask_not_ok"}
+    if args.task_class == "review" and any(
             text.strip().casefold() == "read-only. no tools; answer in chat." for text in args.prompt.splitlines()):
-        skip = "no_tools_brief"  # the batch prompt lacks the line, so cc would resume the session with more tools
-    elif args.task_class == "vote":
-        skip = "vote"
-    else:
-        anchors = [str(anchor) for state, _peer_id, _reason, anchor in _open_entries(args.db, scope, stream)
-                   if state == "pending" and anchor]
-        if anchors and _other_binding(args.db, anchors, str(result["requested_record_id"])):
-            skip = "binding_changed"
-    if skip is not None:
-        return {"status": "skipped", "reason": skip}
+        # the batch prompt lacks the line, so cc would resume the session with more tools
+        return {"status": "skipped", "reason": "no_tools_brief"}
+    if args.task_class == "vote":
+        return {"status": "skipped", "reason": "vote"}
+    anchors = [str(anchor) for state, _peer_id, _reason, anchor in entries if state != "held" and anchor]
+    if anchors and _other_binding(args.db, anchors, str(result["requested_record_id"])):
+        return {"status": "skipped", "reason": "binding_changed"}
     total: object = args.timeout_seconds
     if total is UNSET:  # on a replay this is the stored policy of the original ask
         total = cast("dict[str, object]", result.get("timeout_policy") or {}).get("total_seconds")
@@ -381,6 +377,7 @@ def _follow_up(args: argparse.Namespace, result: dict[str, Any], rc: int, option
     remaining = total - (time.monotonic() - float(args.ask_started_at))
     if remaining < min(FOLLOWUP_MIN_SECONDS, total / 2):
         return {"status": "skipped", "reason": "time_limit"}
+    followup_delivery.recover_stream(args.db, scope, stream, args.peer, owner_alive=owner_alive)
     with _reader(args.db) as conn:
         generation = None if conn is None else _stream_generation(conn, stream)
     sent: dict[str, Any] = {}

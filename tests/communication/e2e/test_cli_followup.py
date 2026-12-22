@@ -542,18 +542,20 @@ def test_an_unsettled_follow_up_holds_its_entries(flagged: Flagged, end: tuple[s
     assert flagged.run("followup", "cancel", str(queue_id), "--expected-revision", "0")[0] == 3
 
 
-@pytest.mark.parametrize(("spent", "sent"), [(700, False), (100, True)])
-def test_the_follow_up_gets_only_the_time_left(flagged: Flagged, spent: int, sent: bool) -> None:
+# The floor is min(600 s, total / 2): 600 s of a total of 3600, and half of a total of 600.
+@pytest.mark.parametrize(("total", "spent", "sent"), [(3600, 2900, True), (3600, 3100, False),
+                                                      (600, 200, True), (600, 400, False)])
+def test_the_follow_up_gets_only_the_time_left(flagged: Flagged, total: int, spent: int, sent: bool) -> None:
     offset, real = [0.0], time.monotonic
     flagged.patch.setattr(time, "monotonic", lambda: real() + offset[0])
     flagged.deliver(lambda: (flagged.stage("next", "k1"), offset.__setitem__(0, float(spent))))
-    code, out, _ = flagged.ask("--timeout-seconds", "1200")
+    code, out, _ = flagged.ask("--timeout-seconds", str(total))
     assert code == 0
     if not sent:
         assert "status=skipped reason=time_limit" in followup_line(out) and flagged.starts() == 2
     else:
         assert "status=delivered" in followup_line(out)
-        assert 1200 - spent - 30 < flagged.options[1]["timeout_s"] <= 1200 - spent
+        assert total - spent - 30 < flagged.options[1]["timeout_s"] <= total - spent
 
 
 def test_an_empty_queue_changes_nothing(flagged: Flagged) -> None:
@@ -678,6 +680,26 @@ def test_a_dead_owners_batch_is_recovered_then_delivered(flagged: Flagged) -> No
     code, out, err = flagged.ask()
     assert code == 0 and "status=delivered" in followup_line(out), (out, err)
     assert flagged.states() == ["delivered"]
+
+
+def test_a_skip_leaves_a_killed_follow_ups_batch_unchanged(flagged: Flagged) -> None:
+    class Killed(BaseException):
+        pass
+
+    def die() -> None:
+        raise Killed
+
+    flagged.during("k1")
+    flagged.deliver(die)
+    with pytest.raises(Killed):
+        flagged.ask()
+    flagged.sql("UPDATE followup_batches SET evidence = json_set(evidence, '$.pid', 999999999)")
+    flagged.sql("UPDATE bridge_claims SET expires_at = 0")
+    assert flagged.states() == ["claimed"]
+    flagged.capsys.readouterr()
+    code, out, err = flagged.ask("--class", "vote")
+    assert "status=skipped reason=" in followup_line(out), (code, out, err)
+    assert flagged.states() == ["claimed"]
 
 
 def test_without_the_flag_a_queued_entry_stays_pending(flagged: Flagged) -> None:
