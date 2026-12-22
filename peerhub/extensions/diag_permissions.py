@@ -1,14 +1,15 @@
 """Static check of each peer CLI's own tool permissions (#518).
 
 It reads the settings files the CLIs read and flags the risks docs/permissions.md describes: agy command rules that
-can chain a second command or read any path, a writable Codex sandbox with network, and broad Claude allow rules that
-write or publish. It never runs a provider and never edits a file.
+can chain a second command or read any path, a writable Codex sandbox with network, a Windows Codex sandbox mode other
+than `elevated`, and broad Claude allow rules that write or publish. It never runs a provider and never edits a file.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -104,20 +105,59 @@ def _ag(home: Path, workspace: Path) -> dict[str, Any]:
     return {"peer": "ag", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings, "fixes": fixes}
 
 
+def _table(config: Mapping[str, Any], name: str) -> dict[str, Any]:
+    raw: object = config.get(name, {})
+    return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+
+
+def _windows_mode(config: Mapping[str, Any]) -> str | None:
+    """The `[windows] sandbox` mode the file sets, `unknown` for anything else; None outside Windows."""
+    if sys.platform != "win32":
+        return None
+    value: object = _table(config, "windows").get("sandbox")
+    return str(value) if value in ("elevated", "unelevated") else "unknown"
+
+
+def _windows_sandbox(mode: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Findings and fixes for `[windows] sandbox` (#1311); docs/permissions.md records what was measured."""
+    if mode == "elevated":
+        return [], []
+    if mode == "unelevated":
+        finding = ("[windows] sandbox = unelevated does not isolate the network (a command could open an outside TCP "
+                   "connection with network_access = false); set it to elevated. Elevated still reaches 127.0.0.1")
+    else:
+        finding = ("[windows] sandbox is not set to elevated or unelevated, so what Codex isolates is unknown; "
+                   "set it to elevated. Elevated still reaches 127.0.0.1")
+    return [finding], [{"set": "[windows] sandbox", "to": "elevated"}]
+
+
 def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
-    path = Path(env.get("CODEX_HOME") or home / ".codex") / "config.toml"
+    codex_home = Path(env.get("CODEX_HOME") or home / ".codex")
+    path = codex_home / "config.toml"
+    config: dict[str, Any] = {}
+    files = [str(path)]
+    unreadable = False
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"peer": "cx", "status": "OK", "files": [], "findings": [], "fixes": []}  # Codex defaults keep network off
+        files = []  # Codex defaults keep network off outside Windows
     except (OSError, tomllib.TOMLDecodeError):
-        return {"peer": "cx", "status": "UNKNOWN", "files": [str(path)], "findings": ["config.toml is unreadable"], "fixes": []}
-    raw: object = config.get("sandbox_workspace_write", {})
-    section = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
-    network = section.get("network_access") is True
+        unreadable = True
+    network = _table(config, "sandbox_workspace_write").get("network_access") is True
     findings = ["writable lanes have network ([sandbox_workspace_write] network_access = true)"] if network else []
     fixes = [{"set": "[sandbox_workspace_write] network_access", "to": "false"}] if network else []
-    return {"peer": "cx", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings, "fixes": fixes}
+    mode = _windows_mode(config)
+    if unreadable:
+        findings = ["config.toml is unreadable"]
+    elif mode is not None:
+        sandbox_findings, sandbox_fixes = _windows_sandbox(mode)
+        findings += sandbox_findings
+        fixes += sandbox_fixes
+    status = "WARN" if network or mode == "unelevated" else "UNKNOWN" if unreadable or mode == "unknown" else "OK"
+    peer: dict[str, Any] = {"peer": "cx", "status": status, "files": files, "findings": findings, "fixes": fixes}
+    if mode is not None:
+        peer["windows_sandbox"] = {"home": str(codex_home), "mode": mode}
+    return peer
 
 
 def _cc(env: Mapping[str, str], home: Path, workspace: Path) -> dict[str, Any]:
@@ -170,6 +210,9 @@ def format_permissions(report: Mapping[str, Any]) -> str:
         lines += [f"{'':<12}{finding}" for finding in peer["findings"][1:4]]
         if len(peer["findings"]) > 4:
             lines.append(f"{'':<12}+{len(peer['findings']) - 4} more (--json)")
+        if isinstance(sandbox := peer.get("windows_sandbox"), dict):
+            named = cast(dict[str, str], sandbox)
+            lines.append(f"{'':<12}[windows] sandbox: {named['mode']} ({named['home']})")
         if isinstance(check := peer.get("sandbox_bypass_check"), dict):  # #1147: composed by the CLI
             lines.append(f"{'':<12}{cast(dict[str, Any], check)['text']}")
     return "\n".join(lines)
