@@ -26,7 +26,7 @@ fix = """Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS dis
 - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version. For facts drift, refresh packaged facts or upgrade PeerHub. See docs/model-profiles/README.md#refresh-from-installed-clis.
 - a8 A family's asks ended with reply_complete=false in a spike ({spike_rule}). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed."""
 issue = "#310, #311, #328, #329, #376, #378, #412, #414, #422, #1278"
-updated = "0.47.13"
+updated = "0.47.14"
 
 [[lessons]]
 id = "installed-vs-checkout"
@@ -83,7 +83,7 @@ fix = """Run an independent review in a fresh session. Choose a different model 
 - Independent review happens only at PR time. Require a passing `python -m tools.cli_snapshot --check` and read only changed golden CLI outputs. Automated shipped-artifact checks run in publish.yml. See CONTRIBUTING.md#releasing.
 - Batch multiple votes with `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses --class vote`. There is no `vote` command. Use a manifest for different prompts or file-backed reviews. Set each vote row's `class` to `vote`. Set each reviewer's workspace to its own Git-free export and omit `writable`. For inline votes, use a private empty folder."""
 issue = "#297, #298, #345, #366, 0.25.0 plan D6; downstream lessons 2026-11-30; owner decision 2026-12-02"
-updated = "0.30.5"
+updated = "0.47.14"
 
 [[lessons]]
 id = "store-missing"
@@ -125,7 +125,7 @@ fix = """For cc, check denied_actions for the exact command form the peer attemp
 - Writable cx resume on Windows: An ambiguous Codex home or dangling user config link leaves only the ask's `--add-dir` entries in the resume override (`config_roots_unread`). A dangling project config link gives the same fallback with `project_roots_skipped`. See docs/adapters/cx.md.
 - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise long jobs and check in short polls. Unelevated Windows process and task enumeration can report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work."""
 issue = "#285, #286, #288, #303, #352, #391, #547, #1131, #1259; downstream lessons 2026-11-30"
-updated = "0.47.13"
+updated = "0.47.14"
 
 [[lessons]]
 id = "caller-timeout-claim-held"
@@ -137,7 +137,7 @@ issue = "#312"
 
 [[lessons]]
 id = "instruction-diet"
-updated = "0.30.5"
+updated = "0.47.14"
 title = "Keep peer instructions, memory and quota spend small"
 keywords = ["instruction", "diet", "memory", "quota", "observation", "refresh", "snapshot", "profile", "ladder", "pytest", "launcher", "allow", "headless", "cc", "tokens", "global", "workspace", "votes", "deepthink"]
 symptom = "Every peer ask re-reads a large memory index or instruction file, a per-turn observation refresh burns quota, or 60-word votes run on the heaviest profile."
@@ -223,7 +223,7 @@ symptom = "Which database an ask uses, what to do before a PeerHub upgrade or re
 fix = """Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See docs/windows.md#upgrade and docs/config-hierarchy.md#store.
 - The release flow counts and skips lease-active asks verified to belong to another installation. It defers on host asks, unknown ownership, unreadable processes, incomplete lease reports or failed process scans. Use the flow's blocker report as the upgrade gate. See docs/release-workflow.md."""
 issue = "0.25.0 plan D5; #123; #518; #520; #1272; downstream lessons 2026-11-30"
-updated = "0.47.13"
+updated = "0.47.14"
 
 [[lessons]]
 id = "discovery-commands"
@@ -234,7 +234,7 @@ symptom = "Which read-only commands show quota, pools, sessions, accounts and mo
 fix = """Use `peerhub diag --plan` for routing and `peerhub diag quota` for pool readings. `PICK` prints canonical IDs such as `cx.effort`. To request Codex deepthink, pass `--profile cx.effort --effort high` to `ask`. `peerhub diag --json` summarizes streams. Add `--all` for the full stream list. See `peerhub session list`, `peerhub account list`, `peerhub profile list`, `peerhub explain lessons` and docs/commands.md.
 - For a6 facts drift, see `peerhub explain monitor-states`. Rerun `peerhub diag --plan` after updating facts."""
 issue = "0.25.0 plan D5; #1267"
-updated = "0.47.13"
+updated = "0.47.14"
 
 [[lessons]]
 id = "report-issues"
@@ -258,7 +258,7 @@ updated = "0.30.0"
 
 [[lessons]]
 id = "parallel-quota"
-updated = "0.47.13"
+updated = "0.47.14"
 guide_order = 6
 title = "Route eligible parallel work by lowest PACE"
 aliases = ["quota-aware-peer-runs", "multi-peer-quota-shaping", "batch-and-load", "stream-reuse-cost", "lane-briefs", "handoff", "lane-rules"]
@@ -312,4 +312,4 @@ fix = """Record the task class with --class and use the tier floors in docs/coll
 - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile> --batch-id ID --max-parallel n` (repeat `--to`). Before resuming a lane, read diag health --stream ID. A HEAVY resume is refused unless --allow-heavy.
 - Use docs/collaboration.md#briefs-that-cost-little for briefs. Writable implementers reply inline using docs/roles/implementer.md#hand-back. Reviewers use docs/roles/reviewer.md for the frame, round limit and diff checks."""
 issue = "#518; peer efficiency 2026-11-29; owner decision 2026-12-02; 0.47.13 cycle"
-updated = "0.47.13"
+updated = "0.47.14"
