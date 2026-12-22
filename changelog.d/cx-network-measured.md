@@ -1,0 +1,1 @@
+- docs: `docs/permissions.md` states what the Windows Codex sandbox really blocks: `elevated` stops public connections, `unelevated` lets TCP through, and both reach servers on the same computer.
