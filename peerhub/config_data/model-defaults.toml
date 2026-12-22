@@ -571,6 +571,20 @@ sandbox_writable = "probe"
 read_only_tools = "probe"
 add_dir = "on"
 
+[cache.cc]
+ttl_seconds = 3600
+write = 2.0
+after_ttl = "cold"
+source = "https://code.claude.com/docs/en/prompt-caching"
+checked = "2026-12-22"
+
+[cache.cx]
+ttl_seconds = 1800
+write = 1.25
+after_ttl = "unknown"
+source = "https://developers.openai.com/api/docs/guides/prompt-caching"
+checked = "2026-12-22"
+
 [model_rates."gpt-6.3-astra"]
 input = 200
 cached = 10

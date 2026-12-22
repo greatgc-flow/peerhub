@@ -1,0 +1,2 @@
+- `resume_costly` now means a fresh session is at least 2x cheaper by a list-price estimate (cc and cx with a known model), not "over 500k input tokens"; sessions without an estimate get no warning, and `PEERHUB_REVIEW_RESUME_INPUT_TOKENS` restores the token rule (#1295).
+- `ask --dry-run`, `diag health` and `session list` show the estimate as `resume_estimate`; the ask result carries it when resuming is costly (`resume_costly` or `review_resume_advised`).

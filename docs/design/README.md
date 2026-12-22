@@ -11,6 +11,7 @@
 - **Active** — [Retry time for blocked pools](retry-time-for-blocked-pools-2026-12-22.md) gives `diag --plan` the earliest time PICK would choose a profile when nothing is pickable (#1283).
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
+- **Active** — [Cache-aware resume estimate and lead nudge](cache-aware-resume-2026-12-22.md) replaces the fixed input-token `resume_costly` warning with a price estimate; the lead line is a second pull request.
 - **Deferred** — Per-peer prompt-cache TTL has [start triggers](../STATUS.md#deferred-backlog-start-triggers) and an [archived measurement plan](../history/design/backlog-cache-ttl-2026-11-20.md).
 - **Active** — [0.29.0 remaining work](remaining-0.29-2026-11-29.md) classifies every open item by its blocker (none, evidence, another party, decision) and details what 0.29.0 builds: the one-command consultation, the stream health verdict, the HEAVY guard and ag per-call context.
 - **Active** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync); slices A-C ship in 0.29.0.

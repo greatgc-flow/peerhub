@@ -167,6 +167,14 @@ through packaged, global, and workspace layers. Changing `unit` requires a
 complete rate in the new unit. Lookup uses the exact model ID first. For agy,
 an effort-qualified slug can fall back to its base model's rate.
 
+`[cache.<runtime kind>]` (`cc`, `cx`) records the prompt cache lifetime `ttl_seconds`,
+the `write` price as a multiple of `input`, `after_ttl` (`cold`, or `unknown` when a
+later resume may still hit the cache), and `source` and `checked` as above. It merges
+by field like the rates. The resume estimate uses it with the exact model ID's rate.
+Claude Code with an API key or usage credits gets a 5-minute lifetime: set
+`ttl_seconds = 300` and `write = 1.25` under `[cache.cc]` with your own `source` and
+`checked`; without that, turns that only wrote the 5-minute cache get no estimate.
+
 A CLI profile can carry a `bench` inline table with `checked`, `model`, `effort`,
 `task`, `score`, `seconds`, `cost`, and `evidence`. Use the model rate's unit for
 the measured cost per task. Enter the score as a percentage from 0 to 100 or a
@@ -322,4 +330,8 @@ key is ignored: a peer CLI's per-ask prompt total sums every model call of the t
 does not measure the context size. Keeping a session keeps its prompt cache, and a fresh
 stream rereads its context uncached.
 
-Set `PEERHUB_REVIEW_RESUME_INPUT_TOKENS` to change the input-token threshold (default 500000) above which `ask` and `diag` report `resume_costly` and suggest `--fresh`.
+`ask` and `diag health` report `resume_costly` and suggest `--fresh` when the estimated cost of
+resuming a cc or cx session is at least twice that of a fresh one, at list prices. Without an
+estimate (no stored model or rate, for example a session started without `--profile` or `--model`)
+there is no warning. Set `PEERHUB_REVIEW_RESUME_INPUT_TOKENS` to warn instead when the last turn's
+input exceeds that many tokens; an invalid value is ignored.
