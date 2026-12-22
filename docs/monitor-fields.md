@@ -373,7 +373,7 @@ Retained peer sessions, and where their profile came from.
 | Inspect ref | `inspect` | - | Ref for `monitor inspect-efficiency`. |
 | Sample | - | `groups.context.data.sample_size`, `groups.context.data.truncated` | Sessions returned, and whether cut. |
 | Total when cut | - | `groups.context.data.sample_total` (when present: the sample was cut) | Total sessions. |
-| Page | - | `groups.context.data.session_page.returned`, `groups.context.data.session_page.total`, `groups.context.data.session_page.next_before` | Retained session page, newest created sessions first, plus the running ones; pass `next_before` to `--session-before` for older ones. |
+| Page | - | `groups.context.data.session_page.returned`, `groups.context.data.session_page.total`, `groups.context.data.session_page.next_before` | Retained session page, newest created sessions first, plus the running ones when activity is selected; pass `next_before` to `--session-before` for older ones. |
 | Lead read | - | `groups.context.data.lead_coverage.state`, `groups.context.data.lead_coverage.unreadable`, `groups.context.data.lead_coverage.not_read` | Lead read result. |
 | Evidence rows | - | `groups.context.data.session_evidence.items[].kind`, `groups.context.data.session_evidence.items[].id`, `groups.context.data.session_evidence.items[].provider`, `groups.context.data.session_evidence.items[].active` | Leads and peers in one list; needs `activity` too. |
 | Evidence peer keys | - | `groups.context.data.session_evidence.items[].stream`, `groups.context.data.session_evidence.items[].peer`, `groups.context.data.session_evidence.items[].handle`, `groups.context.data.session_evidence.items[].generation` | Peer rows. |
