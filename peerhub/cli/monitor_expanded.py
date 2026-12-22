@@ -19,6 +19,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_format import pool_key
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
+from peerhub.cli.monitor_leads_view import PARTIAL_LOOKUP_REASONS
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import display_peer_quotas
 from peerhub.cli.monitor_running_view import ask_split, running_total
@@ -26,6 +27,7 @@ from peerhub.cli.monitor_sections import group_label, group_lines
 
 
 _FAILED_OR_CUT = {"error", "failed", "unavailable", "partial", "truncated", "capped"}
+_FAILED_REASONS = PARTIAL_LOOKUP_REASONS | {"profile_config_unavailable"}  # failed reads whose state says "unknown"
 _NOTHING_READ_YET = {"utility_unavailable", "refreshing"}
 _READ_REPORTS = ("errors", "alert_sources", "_decision_read_errors")  # the payload's own record of its reads
 
@@ -46,6 +48,8 @@ def _read_failed_or_cut(value: object, key: str = "") -> bool:
                    if fields.get(str(name).removesuffix("_status") + "_reason") not in _NOTHING_READ_YET)
     if isinstance(value, Sequence) and not isinstance(value, str):
         return any(_read_failed_or_cut(child) for child in cast(Sequence[object], value))
+    if key == "reason":
+        return str(value) in _FAILED_REASONS
     is_state = key in {"status", "state", "read", "coverage"} or key.endswith(("_status", "_state", "_read"))
     return is_state and str(value).lower() in _FAILED_OR_CUT
 

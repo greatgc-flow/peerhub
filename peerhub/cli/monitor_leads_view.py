@@ -311,7 +311,7 @@ def plain_leads(data: dict[str, Any], now: float | None, width: int, unicode: bo
 SESSIONS_CAP = 6  # active and idle SESSIONS rows of the compact and adaptive frames (design 08 D1)
 _LIVE = ("active", "idle")
 _UNREGISTERED_REASONS = frozenset({"no_registered_session", "missing_registration", "ambiguous_registration"})
-_PARTIAL_REASONS = frozenset({"thread_index_unavailable", "thread_index_schema"})
+PARTIAL_LOOKUP_REASONS = frozenset({"thread_index_unavailable", "thread_index_schema"})
 
 
 @dataclass
@@ -405,7 +405,7 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
 
     def unregistered(item: dict[str, Any]) -> bool:
         return item.get("role") == "lead" and item.get("liveness") not in _LIVE and (
-            item.get("state") == "unregistered" or item.get("reason") in _UNREGISTERED_REASONS | _PARTIAL_REASONS)
+            item.get("state") == "unregistered" or item.get("reason") in _UNREGISTERED_REASONS | PARTIAL_LOOKUP_REASONS)
 
     live = [item for item in actors if not graded or item.get("liveness") in _LIVE]
     live.sort(key=lambda item: graded and item.get("liveness") != "active")
@@ -438,7 +438,7 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
     if graded:
         leads = [item for item in live if item.get("role") == "lead"]
         block.leads = (sum(item.get("liveness") == "active" for item in leads), len(leads))
-        block.partial = (any(item.get("reason") in _PARTIAL_REASONS for item in others if unregistered(item))
+        block.partial = (any(item.get("reason") in PARTIAL_LOOKUP_REASONS for item in others if unregistered(item))
                          or (isinstance(coverage, dict) and (cast(dict[str, Any], coverage).get("state") not in {"read", None}
                                                              or bool(cast(dict[str, Any], coverage).get("unreadable"))
                                                              or bool(cast(dict[str, Any], coverage).get("not_read")))))

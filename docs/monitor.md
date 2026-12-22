@@ -488,7 +488,7 @@ is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer w
 
 A frame printed at a terminal height without a viewport drops the footer before any detail row. When RUNNING does not
 fit, it keeps the heading first, then the first ask (cut at its end, after its state mark), then further whole asks, and
-the hint last, so the smallest heights can cut rows without saying how many.
+the hint last, so a frame that these rows fill exactly does not say how many rows were cut.
 
 Enter on a pool opens its evidence age, capture and expiry, own and effective quota, dependency, and reset time. Enter on POOLS opens shared notes, including accounts, plan omissions, refresh guidance and reset credits when available. With `--expand`, pool details appear under the corresponding rows in the same table.
 

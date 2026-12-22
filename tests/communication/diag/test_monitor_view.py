@@ -277,6 +277,8 @@ def _group(**data: Any) -> dict[str, Any]:
     ({"capacity": _group(accounts_truncated=True)}, {}),
     ({"system": _group(gpu_status="partial")}, {}),
     ({"system": _group(gpu_status="unavailable", gpu_reason="probe_failed")}, {}),
+    ({"context": _group(actors=[{"state": "unknown", "reason": "thread_index_unavailable"}])}, {}),
+    ({"runtime": _group(sessions=[{"current_profile": {"fields": None, "reason": "profile_config_unavailable"}}])}, {}),
     ({"store": _group()}, {"errors": {"spikes": "DatabaseError"}}),
     ({"store": _group()}, {"alert_sources": {"capacity": "truncated"}}),
 ])
