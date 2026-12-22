@@ -74,7 +74,8 @@ goes to a fresh `effort` or `standard` lane with a brief card, even when a `deep
 context (owner, 2026-12-02). Session reuse never justifies a higher tier.
 
 On cx the `deepthink` tier is `--profile cx.effort --effort high`; the `cx.deepthink` alias still resolves to the same
-binding but prints a deprecation line, so briefs name the explicit form.
+binding but prints a deprecation line, so briefs name the explicit form. Its card says to avoid it as a first attempt:
+on cx, start at `cx.effort`.
 
 Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
 top-tier seat within that stage.
@@ -168,7 +169,7 @@ issue bodies, base SHA and dated plan snapshot to files. Inside plan mode, read
 those files and use only stored-only commands: `peerhub guide`,
 `peerhub explain <topic>` and `peerhub diag --plan` without refresh. Prefer its compact/summary output (about 2 KB)
 over legacy JSON output (about 20/32 KB) for agent context. A fresh
-`ask` needs plan mode exited. After exit, send only new evidence. cx (no default sandbox network) and sandboxed ag cannot run `gh`.
+`ask` needs plan mode exited. After exit, send only new evidence. cx ([no usable network](permissions.md#cx-codex) for it by default) and sandboxed ag cannot run `gh`.
 Pass issue bodies as files.
 
 For restricted Windows cx writers, use the canonical [shell guidance](../CONTRIBUTING.md#restricted-windows-shell-guidance).

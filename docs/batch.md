@@ -210,6 +210,10 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 
 - Choose by value: the cheapest profile that meets the task's quality bar, not the newest or most expensive. Start at the profile's effort. Each effort step costs about 1.4x to 2.2x and can cost far more, so raise it only after a verified miss. Re-measure with the [profile matrix](benchmarks/profile-matrix/README.md) when models or prices change.
 - Every tool call re-reads your whole context, and a cold cache is written again (Claude Code subscriptions: after 1 h idle). Batch tool calls, compact or hand off at a task boundary before a long wait, and keep one model per session. Resume a stream for follow-up work on the same files. Use a fresh one for a new task or an independent review. ([#1295](https://github.com/greatgc-flow/peerhub/issues/1295))
+- Web research: `"web": true`, read-only tasks only ([web access](permissions.md#web-access)).
+- Edits: set `writable`; each peer's limits differ ([capability policy](permissions.md#capability-policy-one-for-every-peer)).
+- Structured verdicts: `vote` and `review` asks ([cc](adapters/cc.md#current-contract), [cx](adapters/cx.md#current-contract); ag uses [text frames](adapters/ag.md#current-contract)).
+- Sub-agents inside one ask: see the [lesson](lessons.md#peer-sub-agents-inside-one-ask-peer-subagents); read-only ag asks have [none](adapters/ag.md#current-contract).
 
 ### Context windows
 
