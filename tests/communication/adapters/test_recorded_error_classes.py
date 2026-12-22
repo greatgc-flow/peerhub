@@ -390,3 +390,8 @@ def test_a_reset_duration_with_spaces_is_read_whole(text, reset, seconds):
     """`1h 30m` was read as one hour, so the reset looked half an hour nearer than the provider said."""
     assert common.extract_reset_time(text) == reset
     assert reset_in_seconds(text) == seconds
+
+
+def test_an_ag_refusal_keeps_a_reset_duration_with_spaces():
+    match = ag.stderr_quota(b"error: Individual quota reached. Resets in 1h 30m.\n")
+    assert match is not None and ag._quota_refusal(match, common.Sanitizer())["reset_time"] == "1h 30m"

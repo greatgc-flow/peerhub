@@ -1,2 +1,2 @@
-- Keep every message of a cx reply when one is longer than half of the captured output; the ask used to fail with `response_output_failed` although the text was complete.
+- Keep every message of a cx reply until the output limit is really reached. Messages past half of the limit could be dropped, and the ask failed with `response_output_failed` or was marked truncated.
 - Read a provider reset such as `resets in 1h 30m` whole instead of as `1h`.
