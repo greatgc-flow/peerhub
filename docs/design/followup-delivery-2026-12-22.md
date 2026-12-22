@@ -65,16 +65,16 @@ Inputs:
 Steps:
 
 1. Read the oldest open entry (`pending`, `held`, `claimed`) with its `peer_id`, read-only. None: print nothing and write nothing.
-2. It is `held`: print `held` with its reason. Imported open entries are always held (`followup_import.py:216-220`).
-3. Its peer is not the ask's peer: `skipped other_peer`. A missing peer counts as another, as in `run work` (`followup_cmd.py:405`).
-4. The ask's exit code is not 0: `skipped ask_not_ok`. Write nothing; the next delivery's scan applies the hold rules.
-5. The ask was a no-tools review (the test at `ask.py:1511-1513`): `skipped no_tools_brief`. The batch prompt lacks that line and the binding ignores it, so cc would resume the session with more tools (`cc.py:310-311`). The ask's `task_class` is `vote`: `skipped vote`. A vote is independent, and cc and cx may not keep its session (`common.py:331-332`, `cli_runtime.py:309-310`).
-6. A `pending` or `claimed` entry's anchor turn does not record the same binding (`_prompt`, `followup_delivery.py:188-192`) as this ask's prompt (`requested_record_id`); a missing binding counts as different: `skipped binding_changed`. A `NO_TURN` anchor passes. Needed because without a verified frontier the walk never reads the anchor's own link (`:141-159`): an entry queued behind a read-only turn would get a later writable grant, and a replay would give its old options to entries queued behind newer turns.
-7. No total, or time left below the D6 floor: `skipped time_limit`.
-8. `recover_stream` for this scope and stream. It only touches batches whose owner is gone. It runs after every skip is decided, so a `skipped` line never follows a change to the entries.
-9. `deliver_next` with the D3 options, `ask_fn=ask_module.ask` and `lease_sec=ASK_ADMISSION_SECONDS + WORKER_LEASE_SECONDS` (180 s). `ask` renews the claim with its own lease. Outcome `idle`: print nothing, also when step 8 just repaired the only batch (this call sent nothing).
+2. `recover_stream` for this scope, stream and that entry's peer. It only touches batches whose owner is gone, and runs before every skip, so such a batch does not stay `claimed`, where it cannot be cancelled.
+3. Read again. No open entry (the batch was repaired to `delivered`): print nothing. The head is `held`: print `held` with its reason. Imported open entries are always held (`followup_import.py:216-220`).
+4. Its peer is not the ask's peer: `skipped other_peer`. A missing peer counts as another, as in `run work` (`followup_cmd.py:405`).
+5. The ask's exit code is not 0: `skipped ask_not_ok`. Send nothing; the next delivery's scan applies the hold rules.
+6. The ask was a no-tools review (the test at `ask.py:1511-1513`): `skipped no_tools_brief`. The batch prompt lacks that line and the binding ignores it, so cc would resume the session with more tools (`cc.py:310-311`). The ask's `task_class` is `vote`: `skipped vote`. A vote is independent, and cc and cx may not keep its session (`common.py:331-332`, `cli_runtime.py:309-310`).
+7. A `pending` or `claimed` entry's anchor turn does not record the same binding (`_prompt`, `followup_delivery.py:188-192`) as this ask's prompt (`requested_record_id`); a missing binding counts as different: `skipped binding_changed`. A `NO_TURN` anchor passes. Needed because without a verified frontier the walk never reads the anchor's own link (`:141-159`): an entry queued behind a read-only turn would get a later writable grant, and a replay would give its old options to entries queued behind newer turns.
+8. No total, or time left below the D6 floor: `skipped time_limit`.
+9. `deliver_next` with the D3 options, `ask_fn=ask_module.ask` and `lease_sec=ASK_ADMISSION_SECONDS + WORKER_LEASE_SECONDS` (180 s). `ask` renews the claim with its own lease. Outcome `idle`: print nothing, (this call sent nothing).
 
-Steps 1 and 3 are required: `deliver_next` creates the queue tables even when nothing is queued (`followup_delivery.py:290-291`), and can hold peer B's entries because peer A's turn was uncertain (`:298-301`).
+Steps 1 and 4 are required: `deliver_next` creates the queue tables even when nothing is queued (`followup_delivery.py:290-291`), and can hold peer B's entries because peer A's turn was uncertain (`:298-301`).
 
 The wrapper counts the batch's rows by `batch_id` before it calls `ask` (for `entries` and the notice). `ms` is the duration of the follow-up call.
 
@@ -110,7 +110,7 @@ Field order: `status reason entries id request reply breach denied cc_local_sett
 | `held` | the stored hold reason | `held` |
 | `busy` | `stream_claimed`, `batch_in_flight`, `pending_earlier_record`, `peer_changes`, `frontier_changed` | unchanged |
 | `refused` | exception name, for example `QuotaBlockedError`, `StreamHeavyError` | `pending` if the prompt was not stored, else `held`; `delivered` if the queue repaired the batch from its receipt (check `followup list STREAM --all` before queuing the text again) |
-| `skipped` | `other_peer`, `ask_not_ok`, `no_tools_brief`, `vote`, `binding_changed`, `time_limit` | unchanged: decided before recovery, so this call changed none (a gone owner's batch stays `claimed`) |
+| `skipped` | `other_peer`, `ask_not_ok`, `no_tools_brief`, `vote`, `binding_changed`, `time_limit` | `pending`, or `claimed` by a live owner or claim; decided after recovery |
 | `error` | exception name | as the queue left them |
 
 A clean turn can still be a failed ask, for example `denied_empty` (`ask.py:296-319`), and the queue settles it (`followup_delivery.py:448-460`). If the captured result has an `error`, or its status is not `delivered` or `recovered_terminal`, the line keeps `status=delivered` and adds `reason=<result status>`.
@@ -146,7 +146,7 @@ The first is a `parser.error` in `validate_ask_args`: no `ASK-RESULT`, and with 
 
 - Before the claim: `followup cancel` works. This is the whole first turn.
 - After the claim: cancel is refused (`followup_revision_conflict`), as today.
-- Ctrl-C or a kill during the follow-up: the first reply is already out. The command's exit code is the kill's, not 0. The next opted-in ask on the stream that is not skipped, or `run work`, recovers the batch; delivery on the stream waits until the claim ends. Ctrl-C inside `ask` releases it. After a hard kill before `ask` renews it, it ends within 180 s. After the renewal it lasts up to the follow-up's time limit plus `ASK_LEASE_MARGIN_SECONDS` (526 s), counted from the last renewal. Any `ask` in the same store, or `monitor repair`, releases it sooner when it can prove the killed processes gone (`reap_dead_asks`); `run work` does not check this itself. A reserved batch is held, or marked delivered if its turn had settled cleanly. An unreserved one returns to `pending`, or is held if its prompt was stored. Ctrl-C leaves no `DONE` marker (printed only with `PEERHUB_TERMINAL_MARKER=1`): a successful `ASK-RESULT` without it must not be rerun as new work.
+- Ctrl-C or a kill during the follow-up: the first reply is already out. The command's exit code is the kill's, not 0. The next opted-in ask on the stream, also a skipped one, or `run work`, recovers the batch; delivery on the stream waits until the claim ends. Ctrl-C inside `ask` releases it. After a hard kill before `ask` renews it, it ends within 180 s. After the renewal it lasts up to the follow-up's time limit plus `ASK_LEASE_MARGIN_SECONDS` (526 s), counted from the last renewal. Any `ask` in the same store, or `monitor repair`, releases it sooner when it can prove the killed processes gone (`reap_dead_asks`); `run work` does not check this itself. A reserved batch is held, or marked delivered if its turn had settled cleanly. An unreserved one returns to `pending`, or is held if its prompt was stored. Ctrl-C leaves no `DONE` marker (printed only with `PEERHUB_TERMINAL_MARKER=1`): a successful `ASK-RESULT` without it must not be rerun as new work.
 
 **Entries that stay held.** A follow-up that reserved an invocation and did not settle cleanly leaves `held` entries with it, even if the provider then failed to spawn. These entries cannot be cancelled (`followup_queue.py:425-429`) and block this caller's queue on this stream (`:515-521`). Queue further work on a new stream. Uncertain-turn recovery frees the stream, not the queue.
 

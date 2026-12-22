@@ -352,12 +352,16 @@ def _follow_up(args: argparse.Namespace, result: dict[str, Any], rc: int, option
     entries = _open_entries(args.db, scope, stream)
     if not entries:
         return None
+    # Recovery comes before every skip: a gone owner's batch must not stay claimed, where it cannot be cancelled.
+    followup_delivery.recover_stream(args.db, scope, stream, entries[0][1] or args.peer, owner_alive=owner_alive)
+    entries = _open_entries(args.db, scope, stream)
+    if not entries:
+        return None
     state, peer, reason, _ = entries[0]
     if state == "held":
         return {"status": "held", "reason": reason}
     if peer != args.peer:
         return {"status": "skipped", "reason": "other_peer"}
-    # Every skip is decided before recovery changes an entry, so `skipped` means this call changed none.
     if rc != 0:
         return {"status": "skipped", "reason": "ask_not_ok"}
     if args.task_class == "review" and any(
@@ -377,7 +381,6 @@ def _follow_up(args: argparse.Namespace, result: dict[str, Any], rc: int, option
     remaining = total - (time.monotonic() - float(args.ask_started_at))
     if remaining < min(FOLLOWUP_MIN_SECONDS, total / 2):
         return {"status": "skipped", "reason": "time_limit"}
-    followup_delivery.recover_stream(args.db, scope, stream, args.peer, owner_alive=owner_alive)
     with _reader(args.db) as conn:
         generation = None if conn is None else _stream_generation(conn, stream)
     sent: dict[str, Any] = {}

@@ -682,7 +682,8 @@ def test_a_dead_owners_batch_is_recovered_then_delivered(flagged: Flagged) -> No
     assert flagged.states() == ["delivered"]
 
 
-def test_a_skip_leaves_a_killed_follow_ups_batch_unchanged(flagged: Flagged) -> None:
+def kill_the_follow_up(flagged: Flagged, *extra: str, reserved: bool) -> None:
+    """Kill an ask before or during its follow-up turn, then make its owner and claim look gone."""
     class Killed(BaseException):
         pass
 
@@ -690,16 +691,36 @@ def test_a_skip_leaves_a_killed_follow_ups_batch_unchanged(flagged: Flagged) -> 
         raise Killed
 
     flagged.during("k1")
-    flagged.deliver(die)
+    if reserved:
+        flagged.deliver(die)
+    else:
+        flagged.entering = [None, die]
     with pytest.raises(Killed):
-        flagged.ask()
+        flagged.ask(*extra)
     flagged.sql("UPDATE followup_batches SET evidence = json_set(evidence, '$.pid', 999999999)")
     flagged.sql("UPDATE bridge_claims SET expires_at = 0")
     assert flagged.states() == ["claimed"]
     flagged.capsys.readouterr()
+
+
+def test_a_skipped_ask_still_releases_a_killed_follow_ups_batch(flagged: Flagged) -> None:
+    kill_the_follow_up(flagged, reserved=False)
     code, out, err = flagged.ask("--class", "vote")
-    assert "status=skipped reason=" in followup_line(out), (code, out, err)
-    assert flagged.states() == ["claimed"]
+    assert code == 0 and followup_line(out).startswith("FOLLOWUP-RESULT status=skipped reason=vote next="), (out, err)
+    assert flagged.states() == ["pending"]
+    (queue_id,), = flagged.sql("SELECT queue_id FROM followups")
+    assert flagged.run("followup", "cancel", str(queue_id), "--expected-revision", "0")[0] == 0
+
+
+def test_a_batch_that_recovery_holds_is_reported_held(flagged: Flagged) -> None:
+    same = ("--request-id", "r1", "--timeout-seconds", "1200")
+    kill_the_follow_up(flagged, *same, reserved=True)
+    offset, real = [0.0], time.monotonic
+    flagged.patch.setattr(time, "monotonic", lambda: real() + offset[0])
+    flagged.entering = [None, None, lambda: offset.__setitem__(0, 700.0)]  # too little time left for a follow-up
+    code, out, err = flagged.ask(*same)  # the replay succeeds although the stream's newest turn is uncertain
+    assert code == 0 and followup_line(out).startswith("FOLLOWUP-RESULT status=held reason="), (out, err)
+    assert flagged.states() == ["held"]
 
 
 def test_without_the_flag_a_queued_entry_stays_pending(flagged: Flagged) -> None:
