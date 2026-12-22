@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +95,7 @@ def main() -> None:
     rows = [tuple(line.split()) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()]
     todo = [row for row in rows if "r{}.{}.{}.{}.{}".format(*row) not in done]
     with cf.ThreadPoolExecutor(max_workers=int(sys.argv[3])) as pool:
-        list(pool.map(lambda row: run_one(out, row), todo))
+        list(pool.map(partial(run_one, out), todo))
 
 
 if __name__ == "__main__":
