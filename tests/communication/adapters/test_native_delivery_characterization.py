@@ -45,8 +45,9 @@ ARGV = {
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ],
-    "ag": ["fake.exe", "-p", f"Deliver results in {Path(__file__).resolve().parent}; the scratch directory {SCRATCH} "
-           "is only for disposable files and is deleted after this ask.\n\n"
+    "ag": ["fake.exe", "-p", "Files the brief asks for are delivered where it says, otherwise in "
+           f"{Path(__file__).resolve().parent}; the scratch directory {SCRATCH} is only for disposable files, "
+           "deleted after this ask.\n\n"
            f"TOOLS: Writable scratch directory: {SCRATCH}. "
            f"{AgSpec().brief_tools_for(writable=True)}\n\nquestion",
            "--output-format", "json", "--disable-slash-commands", "--mode", "accept-edits"],

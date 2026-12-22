@@ -173,7 +173,9 @@ def test_per_ask_scratch_permission(kind, writable, windows_scratch_launch, monk
 
 
 @pytest.mark.parametrize("kind", ["cc", "ag", "cx"])
-def test_delivery_line_names_both_folders_only_with_a_temp_folder(kind, windows_scratch_launch, monkeypatch):
+def test_delivery_line_names_both_folders_only_with_a_temp_folder(kind, windows_scratch_launch, monkeypatch,
+                                                                  tmp_path_factory):
+    outside = str(tmp_path_factory.getbasetemp())  # an existing folder outside the workspace, for --add-dir
     parent, process, mkdir, _ = windows_scratch_launch
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="linux"))  # cx's general scratch path, as for cc and ag
     monkeypatch.setattr(cli_runtime.CliRuntimeTarget, "_ag_transport_decision",
@@ -187,17 +189,19 @@ def test_delivery_line_names_both_folders_only_with_a_temp_folder(kind, windows_
         argv = process.call_args.args[0]
         return argv[argv.index("-p") + 1] if kind == "ag" else process.call_args.kwargs["stdin"].decode()
 
-    writable = cli_runtime.CliRuntimeTarget(kind, _CHECKOUT, command=["provider"], writable=True)
-    for resume in (False, True):
-        sent = prompt(writable, resume=resume)
-        child = mkdir.call_args.args[0]
-        line = (f"Deliver results in {_CHECKOUT}; the scratch directory {child} is only for disposable files "
-                "and is deleted after this ask.")
-        assert sent.splitlines().count(line) == 1
-    assert "Deliver results in" not in prompt(cli_runtime.CliRuntimeTarget(kind, _CHECKOUT, command=["provider"]))
+    for add_dirs in ((), (outside,)):  # one wording: the brief may name a path outside the workspace
+        writable = cli_runtime.CliRuntimeTarget(kind, _CHECKOUT, command=["provider"], writable=True, add_dirs=add_dirs)
+        for resume in (False, True):
+            sent = prompt(writable, resume=resume)
+            child = mkdir.call_args.args[0]
+            line = (f"Files the brief asks for are delivered where it says, otherwise in {_CHECKOUT}; the scratch "
+                    f"directory {child} is only for disposable files, deleted after this ask.")
+            assert sent.splitlines().count(line) == 1
+    reader = cli_runtime.CliRuntimeTarget(kind, _CHECKOUT, command=["provider"])
+    assert "Files the brief asks for" not in prompt(reader)
     monkeypatch.setattr(writable, "_allow_add_dir", False)  # a writable ask that gets no temp folder
     without = prompt(writable)
-    assert "Deliver results in" not in without and "scratch directory" not in without
+    assert "Files the brief asks for" not in without and "scratch directory" not in without
 
 
 @pytest.mark.parametrize("component", ["wild[card]", "a%b", "..", "trailing "])

@@ -664,7 +664,7 @@ def _ag_brief(task: str, actual: str) -> str:
     prefix = "TOOLS: Writable scratch directory: "
     delivery, _, brief = actual.partition("\n\n")
     path, separator, _ = brief.removeprefix(prefix).partition(". Shell commands granted")
-    assert delivery.startswith("Deliver results in ") and path in delivery
+    assert delivery.startswith("Files the brief asks for ") and path in delivery
     assert brief.startswith(prefix) and separator and Path(path).is_absolute()
     return f"{delivery}\n\n{prefix}{path}. {AgSpec().brief_tools_for(writable=True)}\n\n{task}"
 
@@ -1824,7 +1824,7 @@ def test_ag_denial_continues_once_with_the_same_session_and_grant(monkeypatch, s
     scratch_prefix = f"TOOLS: Writable scratch directory: {scratch_path}."
     for sent in (initial_prompt, prompt):  # #1304: the first and the follow-up turn both name the two folders
         delivery, _, brief = sent.partition("\n\n")
-        assert delivery.startswith("Deliver results in ") and str(scratch_path) in delivery
+        assert delivery.startswith("Files the brief asks for ") and str(scratch_path) in delivery
         assert brief.startswith(scratch_prefix)
     assert initial_prompt.endswith("original task") and not prompt.endswith("original task")
     assert "Approval is unavailable" in prompt and "python -I -B -m pytest" in prompt and "git status" in prompt

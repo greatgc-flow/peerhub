@@ -284,7 +284,13 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   ```toml
   [sandbox_workspace_write]
   network_access = false   # asks Codex to block network; see the measured limits below
+
+  [windows]                # read on Windows only
+  sandbox = "elevated"
   ```
+
+  `elevated` has been measured here only with `codex sandbox` (below). What it needs on a host, such as setup or
+  rights, and whether PeerHub asks and their workspace checks run in it, have not been recorded; check with one ask.
 
   Known gaps against the capability table (#676), not widened: a read-only cx ask has no writable temp directory,
   so pytest fixtures that need `tmp_path` fail, and in the default configuration neither mode has a usable network for
@@ -304,8 +310,10 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   a command can reach a server on `127.0.0.1`.
   On Windows, `peerhub diag permissions` names the mode in the cx home it reads (`CODEX_HOME`, else `~/.codex`):
   `unelevated` is a finding, and an unset or other value is reported as `unknown`, because what Codex then uses has not
-  been established. The fix for both is `[windows] sandbox = "elevated"`. It reads only that `config.toml`, not project
-  layers or `-c` overrides. `--exclusive-writable-root` asks run in `unelevated` whatever the file says.
+  been established. The fix for both is `[windows] sandbox = "elevated"`. It reads only that home's `config.toml`, not
+  project layers or `-c` overrides; an account-bound ask uses its account's own home, which is not checked (see
+  [accounts](accounts.md)). Without a Codex home folder there is nothing to check and no finding.
+  `--exclusive-writable-root` asks run in `unelevated` whatever the file says.
   The table's `cx` cells describe that default: launch option `cx.disable_workspace_network` on and execpolicy
   rules ignored. A writable ask with the option off inherits the Codex network setting, and
   `PEERHUB_CX_KEEP_RULES=1` lets a matching rule run a command outside the sandbox.

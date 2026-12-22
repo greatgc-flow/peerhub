@@ -140,8 +140,10 @@ def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if not codex_home.is_dir():  # Codex is not configured here: nothing to check, as for cc without settings
+            return {"peer": "cx", "status": "OK", "files": [], "findings": [], "fixes": []}
         files = []  # Codex defaults keep network off outside Windows
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):  # ValueError covers bad TOML and a file that is not UTF-8
         unreadable = True
     network = _table(config, "sandbox_workspace_write").get("network_access") is True
     findings = ["writable lanes have network ([sandbox_workspace_write] network_access = true)"] if network else []
@@ -156,7 +158,8 @@ def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
     status = "WARN" if network or mode == "unelevated" else "UNKNOWN" if unreadable or mode == "unknown" else "OK"
     peer: dict[str, Any] = {"peer": "cx", "status": status, "files": files, "findings": findings, "fixes": fixes}
     if mode is not None:
-        peer["windows_sandbox"] = {"home": str(codex_home), "mode": mode}
+        peer["windows_sandbox"] = {"home": str(codex_home), "mode": mode,
+                                   "note": "only this home is read; an account-bound ask uses its own"}
     return peer
 
 
@@ -212,7 +215,7 @@ def format_permissions(report: Mapping[str, Any]) -> str:
             lines.append(f"{'':<12}+{len(peer['findings']) - 4} more (--json)")
         if isinstance(sandbox := peer.get("windows_sandbox"), dict):
             named = cast(dict[str, str], sandbox)
-            lines.append(f"{'':<12}[windows] sandbox: {named['mode']} ({named['home']})")
+            lines.append(f"{'':<12}[windows] sandbox: {named['mode']} ({named['home']}; {named['note']})")
         if isinstance(check := peer.get("sandbox_bypass_check"), dict):  # #1147: composed by the CLI
             lines.append(f"{'':<12}{cast(dict[str, Any], check)['text']}")
     return "\n".join(lines)

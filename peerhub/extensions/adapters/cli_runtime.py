@@ -602,8 +602,8 @@ class CliRuntimeTarget:
 
     def _delivery_note(self, scratch: Path) -> str:
         """#1304: an ask with its own temp folder has two writable places, so the turn is told which is for what."""
-        return (f"Deliver results in {Path(self._workspace).resolve()}; the scratch directory {scratch} is only for "
-                "disposable files and is deleted after this ask.\n\n")
+        return (f"Files the brief asks for are delivered where it says, otherwise in {Path(self._workspace).resolve()}; "
+                f"the scratch directory {scratch} is only for disposable files, deleted after this ask.\n\n")
 
     def _check_workspace(self, invocation: ExitStack, base: list[str], env: dict[str, str],
                          options: frozenset[str]) -> tuple[AskScratch | None, frozenset[str]]:
