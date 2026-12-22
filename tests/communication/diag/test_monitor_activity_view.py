@@ -14,7 +14,7 @@ from peerhub.cli.monitor_legend import (
     POOL_MARGIN_COLUMN,
 )
 from peerhub.cli.monitor_links import GUIDE_TEXT
-from peerhub.cli.monitor_legend import FRAME_HEADS
+from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_USE_FIRST_HINT
 from peerhub.cli.monitor_view import document_rows, render_grouped_frame
 from peerhub.cli.quota_format import format_left_percent
@@ -148,7 +148,7 @@ def test_compact_frame_order_and_width_with_korean_text(frame, width, unicode_mo
     assert all(field in lines[0] for field in ("PeerHub", "3 running", "23:46Z", "0 alerts"))
     assert lines[1] == "DB env ok"
     heads = [line.split()[0] for line in lines if line.startswith(FRAME_HEADS)]
-    assert heads == list(FRAME_HEADS)
+    assert heads == [head for head in FRAME_HEADS if head != FRAME_SECTIONS["decide"]]  # no decision in this payload
     assert any(line.startswith("POOLS 10 ") for line in lines) and "RUNNING 3 | cc 2 cx 1" in lines
     assert all(cell_width(line) <= width - 1 for line in lines), screen
     korean = next(line for line in lines if "activity-374-cc" in line or "평가" in line or "?? ??" in line)
@@ -490,7 +490,7 @@ def test_expand_lists_every_field_of_asks_leads_and_alerts(frame):
     assert "ATTN 2" in lines[0]
     assert lines[1].startswith("DB env")
     order = [next(i for i, line in enumerate(lines) if line.removeprefix("-- ").startswith(heading))
-             for heading in FRAME_HEADS]
+             for heading in FRAME_HEADS if heading != FRAME_SECTIONS["decide"]]
     assert order == sorted(order) and "ACTIVITY [" not in screen
     for text in ("empty: ag.standard denied-postinstall | age 3m | high | a1", "facts: ag: version_drift | age - | low | a6",
                  "flag ? (other host)", "state run", "elapsed 16m", "started 2026-11-14 23:30:40Z", "lease left 10m",

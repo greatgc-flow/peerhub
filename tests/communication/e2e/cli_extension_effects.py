@@ -326,7 +326,7 @@ def diag_tier_effect(e):
     ref = "quota:view-peer:view-5H"
     seed(db, pools=[(ref, "QUOTA")], rows=[("view-peer", "quota", ref, "MEASURED", 5, {"remaining_fraction": 0.5}, "view")])
 
-    def profiles(catalog=None):
+    def profiles(catalog=None, **_):
         if catalog is not None:
             catalog.append({"profile": "view-peer.top", "fields": {}, "card": None, "mapped_pools": ["view-5H"],
                             "mapping": "verified", "tier": "top"})
@@ -344,6 +344,65 @@ def diag_pick_effect(e):
     seed_view_pool(db)
     code, out, err = e.run(db, "diag", "--plan", "--pick")
     assert code == 0 and not err and len(out.splitlines()) == 1 and out.startswith("PICK profile=- pool=- ")
+
+
+def diag_value_effect(e):
+    from peerhub.extensions.observation import ObservationStore
+    from tests.communication.e2e.test_cli_diag_quota import seed
+
+    db = e.fresh()
+    ObservationStore(db)
+    ref = "quota:view-peer:view-5H"
+    seed(db, pools=[(ref, "QUOTA")], rows=[("view-peer", "quota", ref, "MEASURED", 5, {"remaining_fraction": 0.5}, "view")])
+
+    def profiles(catalog=None, **kwargs):
+        names = {"view-peer.strong": ["view-5H"], "view-peer.cheap": ["view-5H"]}
+        if catalog is not None:
+            for name, score, cost in (("view-peer.strong", 100, 2), ("view-peer.cheap", 80, .1)):
+                catalog.append({"profile": name, "fields": {}, "card": None, "mapped_pools": names[name],
+                                "mapping": "verified", "rate": {"unit": "usd"},
+                                "bench": {"model": "fixture", "effort": "medium", "score_pct": score,
+                                          "cost": cost, "seconds": 20}})
+        return names, {"view-5H": list(names)}
+
+    with patch("peerhub.cli.diag_cmd._diagnostic_profiles", profiles):
+        code, pace, _ = e.run(db, "diag", "--plan", "--pick", "--by", "pace")
+        assert code == 0 and pace.startswith("PICK profile=view-peer.cheap ")
+        entered = ["diag", "--plan", "--pick", "--by", "value"]
+        assert e.j(db, *entered)["pick"]["profile"] == "view-peer.strong"
+        assert e.j(db, *entered, "--min-score", "80")["pick"]["profile"] == "view-peer.cheap"
+
+
+def pace_ceiling_effect(e, command):
+    """A ceiling below the pool's pace blocks its only profile; an expired one does not."""
+    from peerhub.cli import monitor
+    from tests.communication.diag.test_diag_plan_budget import _quota_report
+    from tests.communication.diag.test_monitor_pool_health import frame, reading
+
+    db = e.fresh()
+    layer = {"profiles": {"cx.standard": {"selection_mode": "pinned", "model": "fixture-pro", "pools": ["X-7D"],
+                                          "pools_source": "fixture", "reasoning_effort": "medium"}}}
+    argv = {"diag": ["diag", "--plan", "--pick"],
+            "monitor": ["monitor", "--snapshot", "--group", "capacity", "--view", "plain"]}[command]
+    chosen = {"diag": "PICK profile=cx.standard ", "monitor": "NEXT   cx.standard"}[command]
+    payload = {**frame(reading("cx", "X-7D", .624, -5.26)), "status": "OK"}
+    monitor._cached_profiles.cache_clear()
+    monitor._monitor_exclusions.cache_clear()
+    try:
+        with patch("peerhub.extensions.adapters.profiles._load_layers", lambda *_: [("workspace", layer)]), \
+             patch("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda *_: {}), \
+             patch("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report), \
+             patch("peerhub.extensions.dispatch_policy.WorkspacePact.configured", lambda: None), \
+             patch("peerhub.extensions.monitor_read_model.render_monitor_frame", return_value=payload):
+            code, free, err = e.run(db, *argv)
+            assert code == 0 and chosen in free, (free, err)
+            code, blocked, _ = e.run(db, *argv, "--max-pace-pp", "cx=-6")
+            assert code == 0 and chosen not in blocked
+            code, expired, _ = e.run(db, *argv, "--max-pace-pp", "cx=-6", "--pace-until", "2000-01-01T00:00:00Z")
+            assert code == 0 and chosen in expired
+    finally:
+        monitor._cached_profiles.cache_clear()
+        monitor._monitor_exclusions.cache_clear()
 
 
 def diag_monitor_effect(e):
@@ -1070,7 +1129,11 @@ EFFECT["diag --tier"] = diag_tier_effect
 for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
     EFFECT[f"diag {_option}"] = lambda e, option=_option: diag_instruction_effect(e, option)
 EFFECT["diag --pick"] = diag_pick_effect
+EFFECT["diag --by"] = diag_value_effect
+EFFECT["diag --min-score"] = diag_value_effect
 EFFECT["diag --brief"] = diag_brief_effect
+EFFECT.update({f"{command} {option}": (lambda e, command=command: pace_ceiling_effect(e, command))
+               for command in ("diag", "monitor") for option in ("--max-pace-pp", "--pace-until")})
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))
                for option in ("--peer", "--observation-db", "--class")})
 EFFECT["diag quota --max-age-seconds"] = diag_quota_age_effect

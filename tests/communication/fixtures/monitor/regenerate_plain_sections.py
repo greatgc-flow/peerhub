@@ -55,6 +55,7 @@ def main() -> None:
                          for output, (_, tty) in frames.OUTPUTS.items()
                          for detail in (("default", "compact", "expand") if tty else ("compact", "expand"))}
             snapshots["full-dashboard"] = frames.snapshot(patch, "pipe", "expand", dashboard=True)
+            snapshots["compact-dashboard"] = frames.snapshot(patch, "pipe", "compact", dashboard=True)
         frames.GOLDEN.write_bytes((json.dumps(snapshots, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
         print(f"{frames.GOLDEN.name}: refreshed {len(snapshots)} CLI snapshots")
 

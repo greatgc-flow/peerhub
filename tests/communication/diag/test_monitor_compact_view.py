@@ -410,13 +410,15 @@ def test_human_only_last_measurements_are_read_only_and_json_bytes_unchanged(tmp
     assert left(.55) in capsys.readouterr().out
     assert h.db_path.read_bytes() == baseline
     from unittest.mock import patch
-    from peerhub.cli.monitor import _render_human_frame, _usable_rows_cached
+    from peerhub.cli.monitor import _human_payload, _render_human_frame, _usable_rows_cached
     # The usable line reads the store at most once a minute per store (0.29.2); every other redraw in that minute is
     # served from the payload and that cache, with no query.
     monkeypatch.setattr("peerhub.cli.monitor.monotonic", lambda: 60.0 * 1_000_003)
     _usable_rows_cached.cache_clear()
     human = {**human, "store_selection": {"path": str(h.db_path), "source": "explicit"}}
     assert left(.55) in _render_human_frame(human, view="plain", width=100, height=None, color=False)
+    first = _human_payload(human, view="plain", links=False)  # a watch redraw keeps the decision of its full read
+    human.update({key: first[key] for key in ("_value_decision", "_decision_board")})
     with patch("sqlite3.connect", side_effect=AssertionError("redraw queried the database")):
         assert left(.55) in _render_human_frame(human, view="plain", width=100, height=None, color=False)
     assert h.db_path.read_bytes() == baseline
@@ -572,17 +574,20 @@ def test_cached_profiles_keep_public_fields_and_add_link_provenance(monkeypatch)
 
     workspace = Path(__file__).resolve().parent
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
-    assert _cached_profiles(str(workspace), _profile_fingerprints(workspace)) == [
+    cached = _cached_profiles(str(workspace), _profile_fingerprints(workspace))
+    assert all("pools" in profile["_cost_mapping"] for profile in cached)
+    assert [{key: value for key, value in profile.items() if key != "_cost_mapping"} for profile in cached] == [
         {**profile, "_definition_layer": "packaged"}
-        for profile in list_profiles(workspace)
+        for profile in list_profiles(workspace, include_cost=True)
     ]
 
 
 def test_profile_cache_reuses_parse_and_invalidates_overlay(tmp_path, monkeypatch):
     from peerhub.cli.monitor import _render_human_frame
+    monkeypatch.chdir(tmp_path)  # DECIDE reads the caller's profiles: here the same workspace as the store
     calls = []
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles",
-                        lambda root, *, include_meta: calls.append(root) or [])
+                        lambda root, **kwargs: calls.append(root) or [])
     frame = {"store_selection": {"path": str(tmp_path / ".peerhub/core.db")}, "groups": {}}
     for _ in range(2):
         _render_human_frame(frame, view="plain", width=100, height=None, color=False)

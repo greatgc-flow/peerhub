@@ -43,6 +43,7 @@ from peerhub.cli.monitor_compact import (
     build_frame, frame_bytes,
 )
 from peerhub.cli.monitor_expanded import detail_blocks, detail_sections
+from peerhub.cli.diag_plan_view import decision_cells, decision_context
 from peerhub.cli.monitor_format import omitted_pool_label
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow,
@@ -51,6 +52,8 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
 from peerhub.cli.monitor_running_view import RUNNING_CAP, ask_split, expanded_running, running_order
+from peerhub.cli.profile_cost_view import RATE_NOTE, cost_details
+from peerhub.core.text import clean_text
 
 LAYOUTS = ("compact", "adaptive", "expand")
 FOOTER_ROWS = 1  # the viewport's one-line footer
@@ -61,11 +64,11 @@ SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessio
 # `detail:<group id>` block), ACCOUNTS, TOKENS and LEADS. A failed group keeps its first entry, ACCOUNTS its problem
 # accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
 ADAPTIVE_TAIL = ("details", "tokens", "leads")
-ADAPTIVE_SHRINK_ORDER = (*ADAPTIVE_TAIL, *SHRINK_ORDER)
+ADAPTIVE_SHRINK_ORDER = ("decision_details", *ADAPTIVE_TAIL, *SHRINK_ORDER, "decide")
 # The compact frame (pipes and snapshots) gives back the alerts, then the tail blocks (rows, then the block),
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
-COMPACT_SHRINK_ORDER = ("alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
+COMPACT_SHRINK_ORDER = ("decision_details", "alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
                         "sessions", "running")
 # The compact caps (D1 table), in entries. POOLS has none: it opens whole (owner 2026-12-12).
 CAPS: dict[str, int] = {"running": RUNNING_CAP, "sessions": SESSIONS_CAP, "recent": RECENT_CAP,
@@ -104,6 +107,8 @@ class _Block:
     user: bool | None = None  # the user's fold state: True open, False closed
     counted: bool = True  # False: the compact frame cuts the block without a fold line (RECENT, TOKENS)
     floor: int | None = None  # the entries the height fit keeps, when the block sets them itself (FLOORS otherwise)
+
+    compact_units: list[list[Row]] | None = None
 
     def fold(self) -> Row | None:
         rest = self.units[self.shown:]
@@ -168,6 +173,10 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                              "note", "facts"))
     blocks = _blocks(frame, facts, fit, target=target, pool_width=pool_width, expand=expand,
                      compact=compact, unicode=unicode, keep=keep)
+    board: dict[str, Any] | None = payload.get("_decision_board")
+    if board is not None and (board["families"] or board.get("unavailable")):
+        system_end = next((index + 1 for index, block in enumerate(blocks) if block.group == "system"), 0)
+        blocks.insert(system_end, _decision_block(board, fit, target, expand=expand))
     if adaptive and details:
         _adaptive_blocks(blocks, payload, facts, details, frame, fit, rich=rich, paint=paint, unicode=unicode,
                          target=target, height=height, keep=keep)
@@ -199,6 +208,17 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
              if details and expand else [])
     if bounded and height is not None and expand:
         limit = height - FRAME_TRAILING_ROWS
+        # Cost rows can fold to leave room for the existing detail sections and a plain Guide trailer.
+        cost_room = limit - len(extra) - len(tail) - int(not payload.get("_guide_url"))
+        _fit_height(blocks, header, lambda: _size(blocks, header) <= cost_room, ("decision_details",))
+        priority = [block for block in blocks if block.group in {"system", "pools", "decide"}]
+
+        def priority_fits() -> bool:
+            # The cut can drop header and pool evidence without losing their rows.
+            return len(header[:2]) + sum(row.kind != "note" or block.group == "decide"
+                                         for block in priority for row in block.rows()) <= limit
+
+        _fit_height(blocks, header, priority_fits, ("decide",))
         _fold_retained(blocks, header, limit)
         if _size(blocks, header) > limit:
             for block in blocks:
@@ -309,6 +329,46 @@ def _pool_block(frame: CompactFrame, fit: Callable[..., str], *, target: int,
     else:  # its own id: a bounded cut keeps the gap with the pool rows
         block.notes.extend(_lines("pools", gap, "note", "gap"))
     return [block]
+
+
+def _decision_block(board: Mapping[str, Any], fit: Callable[..., str], width: int, *, expand: bool) -> _Block:
+    group = "decide"
+    narrow = width < 78
+    head = "DECIDE profile@effort   score cost/task  time  pool   left      pace  now"
+    compact: list[list[Row]] = []
+    detailed: list[list[Row]] = []
+    for family in board["families"]:
+        peer = clean_text(family["peer"])
+        for index, candidate in enumerate(family["candidates"] if expand else family["candidates"][:1]):
+            label, score, cost, elapsed, pool, left, pace, reason = decision_cells(candidate)
+            mark = "*" if candidate["state"] == "winner" else " "
+            prefix = f" {peer} {mark}" if index == 0 else " " * (len(peer) + 3)
+            line = f"{prefix} {label:<14} {score:>5} {cost:>8} {elapsed:>5} {pool:>5} {left:>6} {pace:>8}  {reason}"
+            if narrow or len(line) > width:
+                line = f"{prefix} {label} {reason} | {score} {cost} {elapsed} {pool} {left} {pace}"
+            evidence = [part for detail in cost_details(candidate, unknown="?")
+                        for part in wrap_text(detail, max(1, width - 2))]
+            row = Row(f"line:decide:{candidate['profile']}", group, "row", fit(line),
+                      details=tuple(fit(item) for item in evidence))
+            if index == 0:
+                compact.append([row])
+            if expand:
+                detailed.append([row, *_lines(group, [fit("  " + item) for item in evidence],
+                                               "note", f"evidence:{candidate['profile']}")])
+    host = board["host"]
+    cpu, ram = host["cpu_pct"], host["ram_free_gib"]
+    cpu_text = "?" if cpu is None else f"{cpu:g}%"
+    ram_text = "?" if ram is None else f"{ram:.1f} GiB"
+    host_text = f" HOST   CPU {cpu_text}, RAM {ram_text}"
+    if host["hold_new_lanes"]:
+        host_text += " | hold new lanes"
+    notes = [host_text, f" LEAD   {decision_context(board['lead'])} context",
+             f" NEXT   {clean_text(board['next'] or '?')}"]
+    if expand:
+        notes.append(" " + RATE_NOTE)
+    return _Block(group, [_heading(group, fit("DECIDE" if narrow else head))], detailed or compact,
+                  notes=_lines(group, [fit(line) for line in notes], "note"), counted=False,
+                  compact_units=compact if expand else None)
 
 
 def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str],
@@ -443,6 +503,15 @@ def _fit_height(blocks: list[_Block], header: list[Row], fits: Callable[[], bool
             continue
         if group == "alerts":
             header[:] = [row for row in header if not (row.kind == "note" and row.id.startswith("line:header:alerts"))]
+        if group == "decision_details" and (board := by_group.get("decide")) is not None:
+            del board.notes[:2]  # HOST and LEAD yield before NEXT and the family rows.
+            if not fits() and board.compact_units is not None and board.user is not False:
+                board.units = board.compact_units
+                board.shown = len(board.units)
+            continue
+        if group == "decide" and (board := by_group.get(group)) is not None and board in blocks:
+            blocks.remove(board)
+            continue
         if group == "empty":
             blocks[:] = [block for block in blocks
                          if block.units or block.hidden or block.user is not None or block.group in {"pools", "running"}]
@@ -481,7 +550,7 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
 
     if not _fit_height(blocks, header, fits, COMPACT_SHRINK_ORDER):
         # Past the floors: every block closes to its heading with its count, then the blocks go; POOLS goes last.
-        groups: list[str] = [*SHRINK_ORDER[1:], "pools"]
+        groups: list[str] = [*SHRINK_ORDER[1:], "decide", "pools"]
         for group, close in [*((group, True) for group in groups), *((group, False) for group in groups)]:
             block = by_group.get(group)
             if fits():
@@ -499,6 +568,8 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
                     block.shown -= 1
                 if not fits():
                     block.shown = 0
+            elif group == "decide":
+                blocks.remove(block)
             elif close:
                 block.shown = 0 if block.head else block.shown
             else:

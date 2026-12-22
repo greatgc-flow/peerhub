@@ -2648,6 +2648,16 @@
         },
         {
           "default": null,
+          "dest": "pick_by",
+          "flags": [
+            "--by"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
           "dest": "cc_account",
           "flags": [
             "--cc-account"
@@ -2698,6 +2708,26 @@
         },
         {
           "default": null,
+          "dest": "max_pace_pp",
+          "flags": [
+            "--max-pace-pp"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "min_score",
+          "flags": [
+            "--min-score"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
           "dest": "monitor",
           "flags": [
             "--monitor"
@@ -2711,6 +2741,16 @@
           "dest": "plan_obs_db",
           "flags": [
             "--observation-db"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "pace_until",
+          "flags": [
+            "--pace-until"
           ],
           "positional": false,
           "required": false,
@@ -2882,6 +2922,16 @@
           "takes_value": false
         },
         {
+          "default": null,
+          "dest": "max_pace_pp",
+          "flags": [
+            "--max-pace-pp"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": false,
           "dest": "no_probe",
           "flags": [
@@ -2890,6 +2940,16 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "pace_until",
+          "flags": [
+            "--pace-until"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         },
         {
           "default": "['cx', 'cc', 'ag']",

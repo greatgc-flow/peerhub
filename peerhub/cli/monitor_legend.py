@@ -62,6 +62,7 @@ MONITOR_LEGEND = monitor_legend(usage=True)
 FRAME_SECTIONS = {
     "alerts": "ALERTS",
     "system": "SYSTEM",
+    "decide": "DECIDE",
     "pools": POOLS_HEADING,
     "running": "RUNNING",
     "actors": "SESSIONS",

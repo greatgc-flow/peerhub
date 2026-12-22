@@ -30,6 +30,7 @@ CONTEXTUAL_DEFAULTS = {
     ("ask", "--silence-timeout-seconds"): UNSET,
     ("diag running", "--limit"): None,
     ("diag", "--workspace"): None,
+    ("diag", "--min-score"): None,  # the bar applies only with --by value
     ("record append", "--created-at"): None,
     ("ask", "--stream"): None,  # stream depends on peer and request ID
     ("ask", "-w"): None,  # the current directory

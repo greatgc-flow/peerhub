@@ -16,6 +16,9 @@ from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.caller import host_id
 from tests.communication.diag.test_monitor_activity_view import NOW, activity_data, ask, frame  # noqa: F401
 
+# These payloads carry no quota evidence, so no DECIDE block (test_profile_cost_view.py covers it).
+ORDER_HEADS = tuple(head for head in FRAME_HEADS if head != FRAME_SECTIONS["decide"])
+
 
 def session(*, mode: str | None = "reused", uses: int | None = 3, generation: int | None = 2, pct: float | None = 6.0,
             tokens: int | None = 62_000, window: int | None = 1_000_000) -> dict[str, Any]:
@@ -92,7 +95,7 @@ def lines(screen: str) -> list[str]:
     return screen.splitlines()
 
 
-SPEC_ORDER = [*FRAME_HEADS, "PEERS", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT"]
+SPEC_ORDER = [*ORDER_HEADS, "PEERS", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT"]
 _HEAD = re.compile(r"(?:ATTN|OK\??|PeerHub|" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?![A-Za-z])")
 _GUIDE_TRAILER = f"{GUIDE_TEXT}:"
 
@@ -132,8 +135,8 @@ def recent_rows(screen: str) -> list[str]:
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True), ("rich", False)])
 def test_compact_order_puts_running_ahead_of_recent(busy, view, unicode_mode):
     screen = render_grouped_frame(busy, view=view, unicode=unicode_mode, width=100)
-    names = [name for name in head_names(screen) if name in FRAME_HEADS]
-    assert names == list(FRAME_HEADS)
+    names = [name for name in head_names(screen) if name in ORDER_HEADS]
+    assert names == list(ORDER_HEADS)
     assert recent_rows(screen) == []  # the overview folds history beneath RUNNING
 
 
@@ -159,10 +162,10 @@ def test_expand_has_the_one_order_of_the_spec_in_both_views(busy, view, unicode_
     names = [n for n in head_names(screen) if n in SPEC_ORDER]
     assert names == SPEC_ORDER, names
     db = next(i for i, line in enumerate(out) if line.startswith("path "))
-    assert db < next(i for i, line in enumerate(out) if _head(line) in FRAME_HEADS)
+    assert db < next(i for i, line in enumerate(out) if _head(line) in ORDER_HEADS)
     compact = [n for n in head_names(render_grouped_frame(busy, view=view, unicode=unicode_mode, width=120))
                if n in SPEC_ORDER]
-    assert compact == list(FRAME_HEADS[:len(compact)])
+    assert compact == list(ORDER_HEADS[:len(compact)])
 
 
 def test_recent_header_counts_finished_asks_and_running_ones(busy):

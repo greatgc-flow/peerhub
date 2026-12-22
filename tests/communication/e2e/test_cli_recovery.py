@@ -484,6 +484,7 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
 DIRECT_CLI_ERRORS = {
     "DispatchExcluded": "dispatch_excluded",
     "DispatchConfigError": "profile_config_error",
+    "CostConfigError": "profile_config_error",
     "NotADirectoryError": "invalid_arguments",  # sandbox grant-read translates a failed path lookup to ValueError.
 }
 
@@ -587,6 +588,8 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "profile_config_error")
     config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
     check(["profile", "show", "cx.effort", "--workspace", str(scratch), "--json"], "profile_config_error")
+    config.write_text('[model_rates."fixture"]\noutput = -1\n', encoding="utf-8")
+    check(["profile", "show", "cx.effort", "--workspace", str(scratch), "--json"], DIRECT_CLI_ERRORS["CostConfigError"])
 
     # A locked store while the batch checks dispatch policy (#533): the batch command's own preflight code.
     import sqlite3
@@ -640,6 +643,7 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path):
         f"Unaccounted: {inventoried_exceptions - accounted_exceptions}; "
         f"Stale: {accounted_exceptions - inventoried_exceptions}"
     )
+
 
     emitted_codes: set[str] = set()
 

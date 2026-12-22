@@ -10,10 +10,12 @@ import json
 import re
 import sys
 import tomllib
+from datetime import date
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from peerhub._model_config import (
     PACKAGED_MODEL_CONFIG,
@@ -22,7 +24,8 @@ from peerhub._model_config import (
     profile_config_paths as profile_config_paths,
     validate_timeout_table,
 )
-from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
+from peerhub.core.peer_kinds import API_PEER_KINDS, BUILTIN_PEER_KINDS, MODEL_SLUG_EFFORTS, QUOTA_CAPABLE_PEERS
+from peerhub.core.scalars import finite_number, is_finite_number
 
 
 DISPATCH_KEY = "dispatch.exclude_peers"
@@ -33,6 +36,10 @@ class DispatchConfigError(ValueError):
 
     code = "profile_config_error"
     exit_code = 1
+
+
+class CostConfigError(DispatchConfigError):
+    """Published rates or benchmark measurements could not be read."""
 
 
 def _load_layer(path: Path | Traversable) -> dict[str, Any]:
@@ -173,6 +180,9 @@ def stream_budget(workspace: str | Path) -> int:
 
 BINDING_KEYS = ("selection_mode", "model", "reasoning_effort")
 CARD_KEYS = ("use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence", "fallback")
+RATE_NUMBERS = ("input", "cached", "output")
+RATE_KEYS = (*RATE_NUMBERS, "unit", "source", "checked")
+BENCH_KEYS = ("checked", "model", "effort", "task", "score", "seconds", "cost", "evidence")
 # 0.25.0 plan D11/A9: optional per-profile fields. They are never inherited from an alias target.
 META_KEYS = ("alias_of", "effort_override", "suggest", "measurement", "top_tier")
 META_DEFAULTS: dict[str, Any] = {"alias_of": None, "effort_override": None, "suggest": True, "measurement": "measured",
@@ -180,6 +190,112 @@ META_DEFAULTS: dict[str, Any] = {"alias_of": None, "effort_override": None, "sug
 MEASUREMENTS = ("measured", "unmeasured")
 _PROFILE_ID = re.compile(rf"(?:{'|'.join(map(re.escape, BUILTIN_PEER_KINDS))})\.[A-Za-z0-9_.-]+")
 _NOTICED: set[tuple[str, str, str | None]] = set()
+
+
+def _nonnegative(value: object) -> bool:
+    return is_finite_number(value, overflow_is_missing=True) and value >= 0
+
+
+def _checked(value: object, field: str) -> str:
+    if type(value) is date:
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise CostConfigError(f"{field} must be a date in YYYY-MM-DD format")
+
+
+def _cost_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+
+def _rate_source(value: object) -> bool:
+    if not _cost_text(value):
+        return False
+    url = cast(str, value)
+    try:
+        parsed = urlsplit(url)
+        return parsed.scheme in ("https", "http") and bool(parsed.hostname) and not any(char.isspace() for char in url)
+    except ValueError:
+        return False
+
+
+def _model_rates(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    rates: dict[str, dict[str, Any]] = {}
+    for layer_name, layer in layers:
+        section = layer.get("model_rates", {})
+        if not isinstance(section, dict):
+            raise CostConfigError(f"{layer_name} [model_rates] must be a table")
+        for model, raw in cast(dict[str, object], section).items():
+            field = f"{layer_name} model_rates.{model}"
+            if not _cost_text(model) or not isinstance(raw, dict):
+                raise CostConfigError(f"{field} must be a named rate table")
+            entry = dict(cast(dict[str, Any], raw))
+            if entry.keys() - set(RATE_KEYS):
+                raise CostConfigError(f"{field} has unknown rate keys")
+            for key in RATE_NUMBERS:
+                if key in entry and not _nonnegative(entry[key]):
+                    raise CostConfigError(f"{field}.{key} must be a finite nonnegative number")
+            if "unit" in entry and entry["unit"] not in ("credits", "usd"):
+                raise CostConfigError(f"{field}.unit must be credits or usd")
+            if "source" in entry:
+                value = entry["source"]
+                urls = cast(list[object], value) if isinstance(value, list) else [value]
+                if not urls or not all(_rate_source(url) for url in urls):
+                    raise CostConfigError(f"{field}.source must contain pricing URLs")
+            if "checked" in entry:
+                entry["checked"] = _checked(entry["checked"], f"{field}.checked")
+            merged = rates.setdefault(model, {})
+            if "unit" in entry and "unit" in merged and entry["unit"] != merged["unit"]:
+                merged.clear()  # A different unit requires its own prices and provenance.
+            merged.update(entry)
+    for model, rate in rates.items():
+        if missing := set(RATE_KEYS) - rate.keys():
+            raise CostConfigError(f"model_rates.{model} missing {', '.join(sorted(missing))}")
+    return rates
+
+
+def _score_pct(value: object) -> float:
+    total = 100.0
+    points: float | None
+    if isinstance(value, str):
+        score, sep, maximum = value.strip().partition("/")
+        points = float(score if sep else score.removesuffix("%"))
+        if sep:
+            total = float(maximum)
+    else:
+        points = finite_number(value, overflow_is_missing=True)
+    if points is None or not is_finite_number(total) or not 0 <= points <= total or total == 0:
+        raise ValueError("score outside its scale")
+    if total == 100:
+        return points
+    scaled = points * 100
+    return scaled / total if is_finite_number(scaled) else (points / total) * 100
+
+
+def _bench(value: object, model: str | None, effort: str | None) -> dict[str, Any] | None:
+    bench = dict(cast(dict[str, Any], value)) if isinstance(value, dict) else {}
+    if bench.keys() != set(BENCH_KEYS):
+        raise ValueError("profile bench requires " + ", ".join(BENCH_KEYS))
+    bench["checked"] = _checked(bench["checked"], "profile bench.checked")
+    for key in ("seconds", "cost"):
+        if not _nonnegative(bench[key]):
+            raise ValueError(f"profile bench.{key} must be a finite nonnegative number")
+    for key in ("task", "evidence"):
+        if not _cost_text(bench[key]):
+            raise ValueError(f"profile bench.{key} must be nonempty text on one line")
+    if not isinstance(bench["model"], str) or not _cost_text(bench["model"]) or any(c.isspace() for c in bench["model"]):
+        raise ValueError("profile bench.model must be a model ID")
+    if not isinstance(bench["effort"], str) or bench["effort"] not in MODEL_SLUG_EFFORTS:
+        raise ValueError("profile bench.effort must name a measured effort")
+    try:
+        bench["score_pct"] = _score_pct(bench["score"])
+    except ValueError as exc:
+        raise ValueError("profile bench.score must be a 0-100 percentage or points/total") from exc
+    return bench if (bench["model"], bench["effort"]) == (model, effort) else None
 
 
 def _card(effective: dict[str, Any], sources: dict[str, str]) -> dict[str, Any] | None:
@@ -221,7 +337,7 @@ def _select_profile(profile: str, layers: list[tuple[str, dict[str, Any]]]) -> t
             raise ValueError("model profile entry must be a table")
         entry = cast("dict[str, Any]", entry)
         if found and any(key in entry and entry[key] != selected.get(key) for key in BINDING_KEYS):
-            for key in CARD_KEYS:  # card claims are bound to the binding they were checked against
+            for key in CARD_KEYS:  # card evidence belongs to the binding it was checked against
                 selected.pop(key, None)
                 sources.pop(key, None)
         for key, value in entry.items():
@@ -270,7 +386,8 @@ def _effective(profile: str, layers: list[tuple[str, dict[str, Any]]]) -> tuple[
     target_entry, target_sources = _select_profile(target, layers)
     if target_entry.get("alias_of") is not None:
         raise ValueError(f"profile {profile}: alias chains are not supported ({target} is itself an alias)")
-    effective = {key: value for key, value in target_entry.items() if key not in CARD_KEYS and key not in META_KEYS}
+    effective = {key: value for key, value in target_entry.items()
+                 if key not in CARD_KEYS and key not in META_KEYS and key != "bench"}
     effective_sources = {key: target_sources[key] for key in effective}
     effective.update(selected)
     effective_sources.update(sources)
@@ -333,17 +450,19 @@ def qualified_profile(kind: str, profile: str) -> str:
 
 
 def inspect_profile(profile: str, workspace: str | Path, *, include_pool_source: bool = False,
-                    include_meta: bool = False) -> dict[str, Any]:
+                    include_meta: bool = False, include_cost: bool = False) -> dict[str, Any]:
     """Return effective declarative values with the winning TOML layer per field.
 
     include_meta adds alias_of, effort_override, suggest and measurement (source "default" when no layer sets one).
     They stay out by default: the monitor read model embeds this result and its JSON must not grow.
     """
-    return _inspect_profile(profile, _load_layers(workspace), include_pool_source=include_pool_source, include_meta=include_meta)
+    layers = _load_layers(workspace)
+    return _inspect_profile(profile, layers, include_pool_source=include_pool_source, include_meta=include_meta,
+                            model_rates=_model_rates(layers) if include_cost else None)
 
 
 def _inspect_profile(profile: str, layers: list[tuple[str, dict[str, Any]]], *, include_pool_source: bool,
-                     include_meta: bool = False) -> dict[str, Any]:
+                     include_meta: bool = False, model_rates: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     qualified = profile
     if "." not in qualified or not all(qualified.split(".", 1)):
         raise ValueError("profile must be a fully qualified provider.profile name")
@@ -372,21 +491,40 @@ def _inspect_profile(profile: str, layers: list[tuple[str, dict[str, Any]]], *, 
         card["context_window"] = {"value": f"{window:,} tokens" if window is not None else "unknown",
                                   "source": "packaged"}
     result["card"] = card
+    kind = qualified.partition(".")[0]
+    if model_rates is not None and kind in QUOTA_CAPABLE_PEERS:
+        from peerhub.extensions.adapters.registry import SPECS
+
+        rate = None
+        if model is not None:
+            spec = SPECS[kind]
+            effort = spec.profile_effort(model, effort)
+            rate_model = model if model in model_rates else spec.profile_model_family(model)
+            if rate_model in model_rates:
+                rate = {"model": rate_model, **model_rates[rate_model]}
+        try:
+            bench = _bench(effective["bench"], model, effort) if "bench" in effective else None
+        except ValueError as exc:
+            raise CostConfigError(f"{qualified}: {exc}") from exc
+        result.update(rate=rate, bench=bench, cost_effort=effort)
     return result
 
 
-def list_profiles(workspace: str | Path, *, include_pool_source: bool = False, include_meta: bool = False) -> list[dict[str, Any]]:
+def list_profiles(workspace: str | Path, *, include_pool_source: bool = False, include_meta: bool = False,
+                  include_cost: bool = False) -> list[dict[str, Any]]:
     """List the union of explicitly named profiles across the same resolver layers."""
-    return list_profiles_from_layers(_load_layers(workspace), include_pool_source=include_pool_source, include_meta=include_meta)
+    return list_profiles_from_layers(_load_layers(workspace), include_pool_source=include_pool_source,
+                                     include_meta=include_meta, include_cost=include_cost)
 
 
 def list_profiles_from_layers(layers: list[tuple[str, dict[str, Any]]], *, include_pool_source: bool = False,
-                              include_meta: bool = False) -> list[dict[str, Any]]:
+                              include_meta: bool = False, include_cost: bool = False) -> list[dict[str, Any]]:
     """Resolve explicitly supplied layers with the same rules used by asks."""
     names: set[str] = set()
     for _, layer in layers:
         names.update(cast("dict[str, Any]", layer.get("profiles", {})))
-    return [_inspect_profile(name, layers, include_pool_source=include_pool_source, include_meta=include_meta)
+    rates = _model_rates(layers) if include_cost else None
+    return [_inspect_profile(name, layers, include_pool_source=include_pool_source, include_meta=include_meta, model_rates=rates)
             for name in sorted(names)]
 
 
@@ -455,6 +593,16 @@ def profile_pool_mapping(fields: dict[str, Any], registry: dict[str, Any]) -> tu
     provenance = fields["pools_source"]
     verified = provenance["source"] == pools["source"] and provenance["value"] not in (None, "", "unverified")
     return list(pools["value"] or []), bool(pools["value"] and verified)
+
+
+def profile_route(profile: dict[str, Any], registry: dict[str, Any]) -> dict[str, Any]:
+    fields = profile["fields"]
+    refs, verified = profile_pool_mapping(fields, registry)
+    pools = [ref.rsplit(":", 1)[-1] for ref in refs]
+    kind = profile["profile"].partition(".")[0]
+    mapping = "n/a" if kind in API_PEER_KINDS and not pools else "verified" if verified else "unverified"
+    return {"pools": pools, "mapping": mapping, "alias_of": fields.get("alias_of", {}).get("value"),
+            "tier": "top" if fields.get("top_tier", {}).get("value") is True else "standard"}
 
 
 def resolve_model_pools(model: str, workspace: str | Path | None = None) -> list[str] | None:

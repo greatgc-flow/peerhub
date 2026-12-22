@@ -15,6 +15,7 @@ from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, cell_width
 from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions import monitor_read_model
+from peerhub.extensions.diag import DiagnosticReport, Section
 from tests.communication.diag.test_monitor_activity_view import ask, pool
 from tests.communication.diag.test_monitor_expand_rich import detail_payload
 from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, PROFILES, _payload
@@ -62,7 +63,18 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
         patch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
         patch.setattr(store_select, "select_store", lambda *a, **kw: store_select.StoreSelection("fixture.db", "default"))
         patch.setattr(monitor, "_profile_fingerprints", lambda *_: ())
-        patch.setattr(monitor, "_cached_profiles", lambda *_: PROFILES)
+        profiles = PROFILES
+        if dashboard:
+            rate = {"model": "mock-cx", "input": 50, "cached": 2.5, "output": 250, "unit": "credits",
+                    "checked": "2025-01-01", "source": "https://example.test/pricing"}
+            bench = {"checked": "2026-10-26", "model": "mock-cx", "effort": "medium", "task": "Parser review",
+                     "score": "115/115", "score_pct": 100, "seconds": 22, "cost": .04, "evidence": "bench/parser"}
+            profiles = [{**profile, "rate": rate, "bench": bench, "cost_effort": "medium",
+                         "_cost_mapping": {"pools": profile["fields"]["pools"]["value"], "mapping": "verified",
+                                           "tier": "standard"}}
+                        if profile["profile"] in {"cc.effort", "cx.effort"} else profile for profile in profiles]
+            patch.setattr("peerhub.extensions.dispatch_policy.WorkspacePact.configured", lambda: None)
+        patch.setattr(monitor, "_cached_profiles", lambda *_: profiles)
         patch.setattr(monitor, "_monitor_exclusions", lambda *_: "")
         patch.setattr(monitor, "_usable_rows", lambda *_: TOKEN_ROWS if dashboard else [])
         payload = detail_payload()
@@ -72,6 +84,14 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
                 {"role": "peer", "label": "cx review", "state": "resumed", "used_tokens": 80000,
                  "limit_tokens": 200000, "binding": {"model": "mock-cx"}},
             ]
+            quota = payload["groups"]["capacity"]["data"]["observations"]
+            items = [{**row, "subject_ref": row["peer_id"], "resource_pool_ref": row["pool_ref"],
+                      "payload": {**row["last_measurements"], "resets_at": row["resets_at"]}}
+                     for row in quota if row["state"] == "MEASURED" and row["last_measurements"]]
+            report = DiagnosticReport("OK", payload["read_at"], {}, {
+                "observations": Section("observations", "OK", {"items": items}),
+                "resource_pools": Section("resource_pools", "OK", {"pools": []})})
+            patch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", lambda *a, **kw: report)
         patch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: payload)
         options = [] if detail == "default" else [f"--{detail}"]
         assert app.main(["--db", "fixture.db", "monitor", "--snapshot", "--group", "all", *options]) == 0
@@ -115,8 +135,24 @@ def test_full_dashboard_fixture_pins_new_rows_only(monkeypatch):
     lines = screen.splitlines()
     system = next(i for i, line in enumerate(lines) if line.startswith("SYSTEM"))
     assert lines[system + 1].lstrip().startswith("DISK ")
-    assert lines[system + 2].startswith("POOLS")
+    assert lines[system + 2].startswith("DECIDE")
+    assert " NEXT   cc.effort" in screen and "COST " not in screen
     assert_dashboard_rows_preserved(screen, fixtures["pipe-expand"])
+
+
+def test_compact_decision_snapshot_matches_golden(monkeypatch):
+    screen = snapshot(monkeypatch, "pipe", "compact", dashboard=True)
+    assert screen == json.loads(GOLDEN.read_bytes())["compact-dashboard"]
+    assert "DECIDE" in screen and "COST " not in screen
+
+
+def test_bounded_expand_keeps_decision_families_with_many_recent_asks(monkeypatch):
+    payload = detail_payload()
+    payload["groups"]["activity"]["data"]["asks"] = [ask("done", name=f"recent-{i}") for i in range(50)]
+    monkeypatch.setattr(sys.modules[__name__], "detail_payload", lambda: payload)
+    screen = re.sub(r"\x1b\[[0-9;]*m", "", snapshot(monkeypatch, "tty100", "expand", height=40, dashboard=True))
+    assert "DECIDE" in screen and "cc * effort@medium" in screen and "cx   effort@medium" in screen
+    assert "POOLS" in screen and "hidden" in screen
 
 
 def test_golden_rejects_unrelated_pools_change(monkeypatch):

@@ -18,6 +18,7 @@ from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
 
 from peerhub._model_config import config_home
+from peerhub.core.peer_kinds import MODEL_SLUG_EFFORTS
 from peerhub.extensions.adapters import ag_bypass, ag_self_update, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
@@ -364,7 +365,6 @@ _TOOL_PERMISSIONS = frozenset({"always-proceed", "request-review", "strict", "pr
 # Literal components and portable filenames, including dotfiles and internal spaces.
 _SCRATCH_COMPONENT = r"\.?[a-zA-Z0-9_-]+([. ][a-zA-Z0-9_-]+)*"
 _SCRATCH_ROOT = re.compile(rf"([a-zA-Z]:)?(/{_SCRATCH_COMPONENT})+")
-_SLUG_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
 # Provider-reported stops of a turn that are neither a refusal nor garbage: a transport break or a content stop
@@ -832,11 +832,11 @@ class AgSpec(common.ProviderSpec):
 
     def profile_model_family(self, model: str) -> str:
         base, _, suffix = model.rpartition("-")
-        return base if suffix in _SLUG_EFFORTS else model
+        return base if suffix in MODEL_SLUG_EFFORTS else model
 
     def profile_effort(self, model: str, effort: str | None) -> str | None:
         suffix = model.rpartition("-")[2]
-        return effort if effort is not None else suffix if suffix in _SLUG_EFFORTS else None
+        return effort if effort is not None else suffix if suffix in MODEL_SLUG_EFFORTS else None
 
     def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
         suffix = self.profile_effort(model, None)

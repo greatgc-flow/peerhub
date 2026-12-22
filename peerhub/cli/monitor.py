@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+from peerhub.cli.decision_options import add_pace_options, parse_pace_ceiling
 from peerhub.cli.monitor_legend import MONITOR_LEGEND, POOL_LEGEND
 from peerhub.cli.monitor_refresh import (
     MONITOR_TICK_SECONDS, agy_token_command, agy_token_stop_message, monitor_auto_probe, refresh_monitor_quota,
@@ -31,6 +32,7 @@ from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROU
 
 if TYPE_CHECKING:
     from peerhub._console import KeyReader, KeyTrace, TraceView
+    from peerhub.cli.diag_plan_view import ValueDecision
     from peerhub.cli.monitor_document import Row
     from peerhub.cli.monitor_viewport import ViewState
 
@@ -90,6 +92,7 @@ def register_monitor_parser(subparsers: Any) -> None:
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
     layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use peerhub guide for pool help")
+    add_pace_options(p)
     actions = p.add_subparsers(dest="monitor_action", metavar="[ACTION]")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
@@ -117,6 +120,9 @@ def register_monitor_parser(subparsers: Any) -> None:
 
 
 def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    args.pace_ceiling = parse_pace_ceiling(parser, args)
+    if args.pace_ceiling is not None and args.json:
+        parser.error("--max-pace-pp applies to the human decision board")
     if args.view not in {"auto", "rich", "plain"}:
         parser.error("PEERHUB_MONITOR_VIEW must be auto, rich or plain")
     if not math.isfinite(args.interval) or not args.interval > 0:
@@ -131,18 +137,34 @@ def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 
 @lru_cache(maxsize=32)
-def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, int], ...]) -> list[dict[str, Any]]:
-    from peerhub.extensions.adapters.profiles import META_KEYS, list_profiles
+def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, int], ...], *,
+                     include_cost: bool = True) -> list[dict[str, Any]]:
+    from peerhub.extensions.adapters.profiles import META_KEYS, known_model_pools, list_profiles, profile_route
 
-    profiles = list_profiles(Path(workspace), include_meta=True)
+    profiles = list_profiles(Path(workspace), include_meta=True, include_pool_source=True, include_cost=include_cost)
+    registry = known_model_pools(workspace) if any("rate" in profile for profile in profiles) else None
     for profile in profiles:
         fields: dict[str, dict[str, Any]] = profile["fields"]
+        if registry is not None:
+            profile["_cost_mapping"] = {**profile_route(profile, registry),
+                                        "alias_of": fields.get("alias_of", {}).get("value")}
+        fields.pop("pools_source", None)
         card: dict[str, dict[str, Any]] | None = profile["card"]
         sources = {field["source"] for field in (*fields.values(), *(card or {}).values())}
         profile["_definition_layer"] = next((layer for layer, *_ in reversed(fingerprints) if layer in sources), None)
         for key in META_KEYS:
             fields.pop(key)
     return profiles
+
+
+def _monitor_profiles(workspace: Path, fingerprints: tuple[tuple[str, str, int, int], ...]
+                      ) -> tuple[list[dict[str, Any]], str | None]:
+    from peerhub.extensions.adapters.profiles import CostConfigError
+
+    try:
+        return _cached_profiles(str(workspace), fingerprints), None
+    except CostConfigError as exc:
+        return _cached_profiles(str(workspace), fingerprints, include_cost=False), str(exc)
 
 
 @lru_cache(maxsize=4)
@@ -194,9 +216,11 @@ def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     path = Path(payload["store_selection"]["path"]).resolve()
     workspace = path.parent.parent if path.parent.name == ".peerhub" else path.parent
     try:
-        profiles = _cached_profiles(str(workspace), _profile_fingerprints(workspace))
+        profiles, cost_error = _monitor_profiles(workspace, _profile_fingerprints(workspace))
     except (OSError, ValueError):
-        profiles = []
+        profiles, cost_error = [], None
+    if cost_error is not None:
+        payload = {**payload, "profile_cost_error": cost_error}
     return decision_payload(payload, profiles)
 
 
@@ -218,6 +242,46 @@ def _schema_rejection_report(payload: dict[str, Any]) -> str:
     return "\n".join(escape_controls(line) for line in lines if line)
 
 
+def _monitor_value_decision(payload: dict[str, Any], profiles: list[dict[str, Any]], store_path: Path,
+                            policy: str) -> tuple[ValueDecision | None, dict[str, Any] | None]:
+    from peerhub.cli.diag_plan_view import decision_board, decision_environment, plan_value_decision
+    from peerhub.cli.profile_cost_view import cost_fields
+    from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
+    from peerhub.core.scalars import finite_number
+    from peerhub.core.schema_version import SchemaVersionError
+    from peerhub.extensions.diag_quota import read_quota_snapshot
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, plan_data
+    from peerhub.extensions.dispatch_policy import WorkspacePact
+
+    read_at = finite_number(payload.get("read_at"))
+    groups = cast(list[str] | dict[str, Any], payload.get("selected_groups") or payload.get("groups") or {})
+    if (read_at is None or not {"capacity", "peers"}.intersection(groups) or policy.startswith("profile_config_error")
+            or not any(profile.get("_cost_mapping") for profile in profiles)):
+        return None, None
+    catalog: dict[str, dict[str, Any]] = {}
+    by_pool: dict[str, list[str]] = {}
+    for profile in profiles:
+        if mapping := profile.get("_cost_mapping"):
+            name = str(profile["profile"])
+            for pool in mapping["pools"]:
+                by_pool.setdefault(pool, []).append(name)
+            catalog[name] = {**profile, **mapping, **cost_fields(profile, read_at)}
+    exclusions: dict[str, list[str]] = {peer: [] for peer in policy.removeprefix(EXCLUDED_LABEL + ": ").split(", ") if peer}
+    observation_store = cast(dict[str, Any], payload.get("observation_store") or {})
+    quota_store = observation_store.get("path") or store_path
+    try:
+        report = read_quota_snapshot(quota_store, read_at=read_at, include_quota_samples=True)
+        pact = WorkspacePact.configured()
+        admission = pact.preview(BUILTIN_PEER_KINDS) if pact is not None else {}
+    except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
+        host, lead = decision_environment(payload)
+        return None, {"families": [], "host": host, "lead": lead, "next": None, "unavailable": True}
+    data = plan_data(report, {}, profiles_by_pool=by_pool, profile_facts=catalog, exclusions=exclusions)
+    deferred: frozenset[str] = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
+    value = plan_value_decision(data, deferred_kinds=deferred, ceiling=payload.get("_pace_ceiling"))
+    return value, decision_board(data, value, payload)
+
+
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
     """The snapshot with the workspace facts every human layout reads (profiles, policy, store note, usable rows)."""
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
@@ -225,24 +289,38 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[s
     selection = payload.get("store_selection", {})
     store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
     workspace = store_path.parent.parent if store_path.parent.name == ".peerhub" else store_path.parent
+    caller_workspace = Path.cwd()
     profile_urls: dict[str, str] = {}
+    fingerprints = ()
     try:
         fingerprints = _profile_fingerprints(workspace)
-        profiles = _cached_profiles(str(workspace), fingerprints)
+        profiles, cost_error = _monitor_profiles(workspace, fingerprints)
         if view == "rich" and links and monitor_links_enabled(os.environ):
             urls = {layer: file_link_url(path) for layer, path, _, _ in fingerprints}
             profile_urls = {profile["profile"]: url for profile in profiles
                             if (url := urls.get(profile.get("_definition_layer") or ""))}
     except (OSError, ValueError):
-        profiles = []
+        profiles, cost_error = [], None
+    decision_profiles = profiles
     try:
-        policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
+        caller_fingerprints = fingerprints if caller_workspace == workspace else _profile_fingerprints(caller_workspace)
+        policy = _monitor_exclusions(caller_fingerprints)
+        if caller_workspace != workspace:
+            decision_profiles, cost_error = _monitor_profiles(caller_workspace, caller_fingerprints)
     except (OSError, ValueError) as exc:
         policy = f"profile_config_error: {exc}"
     rejected = _schema_rejected(payload)
+    if rejected:
+        value, board = None, None
+    elif "_value_decision" in payload:
+        value, board = payload["_value_decision"], payload["_decision_board"]
+    else:
+        value, board = _monitor_value_decision(payload, decision_profiles, store_path, policy)
     display = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
                "_store_note": env_override_note(str(store_path), selection.get("source")),
-               "_usable_rows": [] if rejected else _usable_rows(store_path)}
+               "_usable_rows": [] if rejected else _usable_rows(store_path),
+               "_profile_cost_error": cost_error,
+               "_value_decision": value, "_decision_board": board}
     if rejected:
         for key in ("refresh_state", "refresh_warnings", "_live_refresh", "_refresh_outcomes", "display_elapsed_seconds",
                     "next_refresh_in"):
@@ -257,12 +335,13 @@ def _stream_text(view: str) -> tuple[bool, str | None]:
 
 def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
                         height: int | None, color: bool, expand: bool = False, adaptive: bool = False,
-                        links: bool = False) -> str:
+                        links: bool = False, prepared: bool = False) -> str:
     from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
     from peerhub.cli.monitor_view import render_grouped_frame
 
     unicode_ok, text_encoding = _stream_text(view)
-    payload = _human_payload(payload, view=view, links=links)
+    if not prepared:
+        payload = _human_payload(payload, view=view, links=links)
     return render_grouped_frame(payload, view="plain" if view == "plain" else "rich",
                                 color=color, unicode=unicode_ok, width=width,
                                 height=None if height is None else height + FRAME_TRAILING_ROWS,
@@ -437,12 +516,14 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
     def read_frame() -> dict[str, Any]:
         nonlocal last_payload, last_frame_monotonic, rejection_report
-        payload = read_groups(selected)
+        payload = dict(read_groups(selected))
         payload.update({"selected_groups": selected, "available_groups": list(GROUP_IDS),
                        "preference": preference,
                        "store_selection": {"path": str(args.db), "source": getattr(args, "db_source", "unknown")}})
         if not args.json and _schema_rejected(payload):
             rejection_report = _schema_rejection_report(payload)
+        if not args.json:
+            payload["_pace_ceiling"] = getattr(args, "pace_ceiling", None)
         last_payload = payload
         last_frame_monotonic = monotonic()
         return payload
@@ -464,6 +545,15 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed, gpu_sampler=gpu_sampler)
             cpu_primed = True
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
+        if not rejected:  # write_view drops the retained pages first when the schema is rejected
+            payload = _human_payload(payload, view=effective_view, links=links)
+        if last_payload is not None and not rejected:
+            last_payload.update(_value_decision=payload["_value_decision"], _decision_board=payload["_decision_board"])
+        if (board := payload.get("_decision_board")) is not None:
+            from peerhub.cli.diag_plan_view import decision_environment
+
+            host, lead = decision_environment(payload)
+            payload = {**payload, "_decision_board": {**board, "host": host, "lead": lead}}
         bounded = output.live or adaptive or (rejected and sys.stdout.isatty())
         width, height = output.geometry() if bounded else (output.width(), 24)
         terminal_frame = None
@@ -476,7 +566,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         elif terminal_frame is None:
             output.write(_render_human_frame(payload, view=effective_view, width=width,
                                              height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                             color=color, expand=expand, adaptive=adaptive, links=links))
+                                             color=color, expand=expand, adaptive=adaptive, links=links, prepared=not rejected))
         elif terminal_frame or output.started:
             output.write(terminal_frame)
         if rejected_stop is not None and terminal_frame and output.live and output.alt_screen:
@@ -539,9 +629,9 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             focus.pane_top = 0
             focus.update([], height=rows)
             shown.clear()
+            payload = _human_payload(payload, view=effective_view, links=links)
         if terminal_frame is None:
-            prepared = _human_payload(payload, view=effective_view, links=links)
-            shown.update(payload=prepared, width=width, rows=rows)
+            shown.update(payload=payload, width=width, rows=rows)
             focus.update(build_rows(focus.folds), height=rows)
             repainted = output.write(focus.paint())
         else:
@@ -830,6 +920,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     if args.json:
         print(json.dumps(monitor_json_payload(payload), ensure_ascii=True, separators=(",", ":")))
     else:
+        payload["_pace_ceiling"] = getattr(args, "pace_ceiling", None)
         _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
     if _read_failed(payload) or payload["status"] == "FAILED":
         error_line("diag_unavailable", "Monitor evidence could not be read", "peerhub diag health")

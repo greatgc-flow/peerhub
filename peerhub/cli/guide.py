@@ -42,8 +42,8 @@ def render_guide() -> str:
         *_topic_index([f"`peerhub explain {topic}`" for topic in (
             topics[2], topics[3], topics[1], topics[12], topics[6], "api-peers", "ask-timeouts")]),
         "Full index: `peerhub explain lessons`",
-        f"Stop uncertain streams. See `peerhub explain {topics[4]}`.",
-        "`peerhub diag readiness`. Defer if no profile fits. Human watch: `peerhub monitor`.",
+        f"Stop uncertain streams. See `peerhub explain {topics[4]}`. Defer if no profile fits.",
+        "`peerhub diag readiness`. DECIDE shows value and blockers. Human watch: `peerhub monitor`.",
     ])
 
 
