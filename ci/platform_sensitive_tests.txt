@@ -1,3 +1,4 @@
+tests.communication.diag.test_monitor_newest_sessions
 tests.communication.test_adapters_process
 tests.communication.test_output_cap
 tests.communication.test_reply_past_cap
