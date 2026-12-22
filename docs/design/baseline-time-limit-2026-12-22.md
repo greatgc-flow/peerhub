@@ -94,6 +94,15 @@ walk. The entries, order and causes stayed the same. It is not built, because th
 Four runs on different trees cannot prove a small gain; they do show about 4 s more CPU time on a host whose limit is
 the CPU. Reconsider it with repeated runs on a host with free CPU.
 
+### Before and after (2026-12-23)
+
+Same worktree of 5,694 files, files already cached, alternating runs, host at 100% CPU. CPU time is the steadier figure.
+
+| | CPU time | Wall time |
+|---|---|---|
+| Before | 4.3, 5.4, 5.4 s | 15.8, 7.6, 7.0 s |
+| After | 4.2, 4.2, 4.2 s | 6.2, 6.8, 6.6 s |
+
 ## Failure and race cases
 - Every partial snapshot still refuses the launch (`ask.py:1075`). No cause becomes retryable, and no limit is skipped.
 - Ignored paths must not change. A wrong prefix could hide a write. Test sibling names (`refs-old`), exact roots, head refs, ref parents, `refs/worktree` and, on Windows, other letter case.
