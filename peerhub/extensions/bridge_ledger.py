@@ -32,6 +32,7 @@ from peerhub._reply_completeness import (
     unresolved_reply_lifecycle,
 )
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
+from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, scope_attribution, usage_scope
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.bridge_claims import (
     JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError,
@@ -1223,11 +1224,10 @@ class BridgeLedger(BridgeControl):
         usage = result.get("usage")
         detail: dict[str, Any] = {}
         raw_usage: dict[str, Any] | None = cast("dict[str, Any] | None", result.get("usage"))
-        if (m is not None and m["runtime_kind"] in ("cc", "cx", "ag")
-                and isinstance(raw_usage, dict)):
-            detail.update(usage=raw_usage, usage_scope="session_cumulative", usage_attribution="unattributed")
-        elif m is not None and m["runtime_kind"] in ("ca", "oa", "ga") and isinstance(raw_usage, dict):  # one API call per ask (#378)
-            detail.update(usage=raw_usage, usage_scope="delivery", usage_attribution="delivery")
+        scope = usage_scope(m["runtime_kind"] if m is not None else "", "session_cumulative")
+        labels = {"usage_scope": scope, "usage_attribution": scope_attribution(scope)}
+        if m is not None and m["runtime_kind"] in PROVIDER_USAGE_CONTRACT and isinstance(raw_usage, dict):
+            detail.update(labels, usage=raw_usage)
         if (m is not None and not unresolved and m["state"] not in ("LOST", "TOMBSTONED") and m["session_generation"] == delivery["session_generation"]
                     and m["external_session_id"] == delivery["external_session_id"]):
             vendor_id = bridge_registry.observed_vendor_session(result)
@@ -1252,8 +1252,8 @@ class BridgeLedger(BridgeControl):
         if detail:
             detail.setdefault("usage", usage)
             if detail.get("usage") is not None:
-                detail.setdefault("usage_scope", "session_cumulative")
-                detail.setdefault("usage_attribution", "unattributed")
+                for key, value in labels.items():
+                    detail.setdefault(key, value)
         return detail
 
     @staticmethod

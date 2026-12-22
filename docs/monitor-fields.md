@@ -349,7 +349,9 @@ Retained peer sessions, and where their profile came from.
 
 | Item | Terminal label | JSON path | Meaning |
 |---|---|---|---|
-| Section | `USAGE`, `provider-reported tokens` | - | Per peer token totals. |
+| Section | `USAGE`, `provider-reported tokens` | - | Per peer token totals over the listed sessions. A session counts the sum of its asks where usage counts one ask (cc and the API peers), else its latest total (cx, ag). |
+| Lower bound | `>=` | - | Before a session's `tok`, a peer's or session's `provider-reported tokens`, or a heaviest session's `input`: the real count is this or more. `?` means nothing was measured. A cache share beside it covers the measured asks only. |
+| Session sum | `with/`, `without usage` | `groups.usage.data.sessions[].session_total.tokens`, `groups.usage.data.sessions[].session_total.input_tokens`, `groups.usage.data.sessions[].session_total.cached_input_tokens`, `groups.usage.data.sessions[].session_total.complete`, `groups.sessions.data.items[].session_total.tokens`, `groups.sessions.data.items[].session_total.input_tokens`, `groups.sessions.data.items[].session_total.cached_input_tokens`, `groups.sessions.data.items[].session_total.complete` | Per-ask peers only, and not on a store whose deliveries name no session (the latest receipt stands). A running ask is not part of the sum. `complete` is false when an ask has no usage, the session has more than 200 asks, or nothing was summed: the sums are then a lower bound (`>=` in the terminal), and the session counts as without usage. |
 | Session | - | `groups.usage.data.sessions[].handle`, `groups.usage.data.sessions[].peer_id`, `groups.usage.data.sessions[].provider`, `groups.usage.data.sessions[].generation` | Keys. |
 | No usage | - | `groups.usage.data.sessions[].telemetry` | Null when unreported. |
 | Usage header | - | `groups.usage.data.sessions[].telemetry.schema_version`, `groups.usage.data.sessions[].telemetry.scope`, `groups.usage.data.sessions[].telemetry.attribution` | Record version and what it covers. |

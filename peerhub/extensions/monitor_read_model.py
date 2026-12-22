@@ -529,7 +529,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             raise SessionPageError("session page cursor does not match the selected groups")
         receipt_deliveries: dict[str, str] | None = {} if inspect_ref is not None and "context" in groups else None
         sessions, truncated = read_session_groups(conn, groups, output, errors, db_path, workspace,
-                                                  receipt_deliveries=receipt_deliveries, active=active,
+                                                  now=now, receipt_deliveries=receipt_deliveries, active=active,
                                                   after=after, page=session_page,
                                                   session_before=session_before if isinstance(session_before, int) else None)
         _read_scope_groups(conn, groups, output, errors, start_day, end_day)

@@ -242,7 +242,8 @@ The existing `bridge_session_history.usage_json` stores the session's latest usa
 metrics by stream and peer. Profile stats use the underlying delivery evidence, and
 quota readings come from the existing `observations` table. The additive migration
 installs only the outcome history and attributable quota deltas.
-Delivery-scoped counters apply directly to the ask. For session-cumulative counters,
+Delivery-scoped counters apply directly to the ask: cc, ca, oa and ga report one ask, also
+for stored cc rows labelled `session_cumulative`. For session-cumulative counters (cx and ag),
 PeerHub subtracts the previous delivery's values for the same stream, peer, and session
 handle. The first delivery of a fresh session has no previous delivery and takes its values
 as they are, because the session starts at zero. A counter is unknown when either value is

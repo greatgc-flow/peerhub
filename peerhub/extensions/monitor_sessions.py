@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,9 +22,13 @@ from peerhub.extensions.monitor_queries import (
     SESSION_PAGE_SIZE, RetainedSelection, no_bridge_monitor_tables, session_rows,
 )
 from peerhub.extensions.monitor_values import SAFE_MODEL, public_binding_value
+from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, usage_scope
 
 
 SESSION_IDLE_SECONDS = 300
+SESSION_ASK_CAP = 200  # newest asks summed per session; a longer session's sum is a lower bound
+# The peers whose usage counts one ask, by the same rule that reads a stored scope label.
+PER_ASK_KINDS = tuple(kind for kind in PROVIDER_USAGE_CONTRACT if usage_scope(kind, "session_cumulative") == "delivery")
 SessionCursor = tuple[str, str, str, int]
 
 
@@ -132,7 +137,7 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
     def model(value: object) -> str | None:
         return value if isinstance(value, str) and SAFE_MODEL.fullmatch(value) else None
     from peerhub.extensions.session_receipts import AG_CONTEXT_SOURCE, CONTEXT_SOURCE, CONTEXT_TOKENS_MAX, context_estimate
-    from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
+    from peerhub.extensions.usage_normalization import read_receipt
     stored_binding = detail.get("configured_binding")
     binding_matches = binding is None or (
         isinstance(stored_binding, dict) and all(cast(dict[str, Any], stored_binding).get(key) == binding.get(key)
@@ -140,10 +145,8 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
     usage_raw: object = detail.get("usage")
     public_usage: dict[str, Any] | None = None
     if binding_matches and isinstance(usage_raw, dict):
-        usage = cast(dict[str, Any], usage_raw)
-        candidate = usage_candidate_from_receipt(usage)
-        checked = validate_provider_usage(candidate, provider)
-        if checked == usage:
+        usage = read_receipt(cast(dict[str, Any], usage_raw), provider)
+        if usage is not None:
             public_usage = {key: usage.get(key) for key in ("schema_version", "scope", "attribution", "reported", "normalized", "coverage")}
             if "factors" in usage:
                 public_usage["factors"] = usage["factors"]
@@ -193,7 +196,7 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
 
 def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
                         errors: dict[str, str], db_path: str, workspace: str | Path | None,
-                        *, receipt_deliveries: dict[str, str] | None = None,
+                        *, now: float | None = None, receipt_deliveries: dict[str, str] | None = None,
                         active: list[str] | None = None,
                         after: tuple[str, str, str, int] | None = None,
                         page: dict[str, Any] | None = None,
@@ -206,8 +209,13 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
     next_before: int | None = None
     try:
         needs_sessions = bool(set(groups) & {"overview", "sessions", "usage", "context", "runtime", "peers"})
-        active_rows = session_rows(conn, active=active, include_lineage=page is not None) if needs_sessions and active else []
-        rows = session_rows(conn, after=after, before=session_before, include_lineage=page is not None) if needs_sessions else []
+        asks: tuple[tuple[str, ...], int, float] | None = (
+            (PER_ASK_KINDS, SESSION_ASK_CAP + 1, time.time() if now is None else now)
+            if set(groups) & {"sessions", "usage"} else None)
+        active_rows = (session_rows(conn, active=active, include_lineage=page is not None, asks=asks)
+                       if needs_sessions and active else [])
+        rows = (session_rows(conn, after=after, before=session_before, include_lineage=page is not None, asks=asks)
+                if needs_sessions else [])
         truncated = len(rows) > SESSION_PAGE_SIZE
         if rows or active_rows:
             sessions_total = int((rows or active_rows)[0]["total_sessions"])
@@ -225,6 +233,8 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
         if page is not None:
             page["generations"] = {row["session_handle"]: row["workspace_generation"] for row in read_rows}
         sessions = _project_sessions(conn, read_rows, receipt_deliveries)
+        if asks is not None:
+            _add_session_totals(read_rows, sessions)
     except sqlite3.Error as exc:
         if not no_bridge_monitor_tables(conn, exc):
             errors["sessions"] = type(exc).__name__
@@ -236,7 +246,8 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
     if "usage" in groups:
         output["usage"] = {"status": "ERROR" if "sessions" in errors else "OK", "data": {"sessions": [{"handle": item["handle"], "peer_id": item["peer_id"],
                                                                         "provider": item.get("provider"),
-                                                                        "generation": item["generation"], "telemetry": item["telemetry"]["usage"]}
+                                                                        "generation": item["generation"], "telemetry": item["telemetry"]["usage"],
+                                                                        **({"session_total": item["session_total"]} if "session_total" in item else {})}
                                                                for item in sessions], **sample}}
     if "context" in groups:
         output["context"] = {"status": "ERROR" if "sessions" in errors else "OK", "data": {"sessions": [{"handle": item["handle"], "peer_id": item["peer_id"],
@@ -305,6 +316,48 @@ def _project_sessions(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                          "configured_binding": {key: public_binding_value(binding.get(key)) for key in ("profile", "model", "effort")},
                          "telemetry": telemetry})
     return sessions
+
+
+def _add_session_totals(rows: list[sqlite3.Row], sessions: list[dict[str, Any]]) -> None:
+    """Sum the asks of each session whose usage counts one ask; a session-counting receipt already is the total."""
+    for row, session in zip(rows, sessions, strict=True):
+        provider = session["provider"]
+        if provider not in PER_ASK_KINDS:
+            continue
+        raw: object = row["ask_details"]
+        if not isinstance(raw, str):
+            continue  # this store's deliveries name no session: the latest receipt stands
+        asks = cast(list[object], json.loads(raw))
+        session["session_total"] = _sum_asks([public_telemetry(
+            ask, handle=session["handle"], generation=session["generation"], provider=provider,
+            binding=_safe_object(row["binding_json"]))["usage"] for ask in asks[:SESSION_ASK_CAP]],
+            complete=len(asks) <= SESSION_ASK_CAP)
+
+
+def _sum_asks(receipts: list[dict[str, Any] | None], *, complete: bool) -> dict[str, Any]:
+    """Token, input and cached sums; `complete` is false when an ask adds no token count or nothing was summed."""
+    tokens: list[int] = []
+    cache_pairs: list[tuple[int, int]] = []
+    for receipt in receipts:
+        usage = receipt or {}
+        # read_receipt validated the counters: each present one is a non-negative integer.
+        counts: dict[str, int] = {**usage.get("reported", {}), **usage.get("normalized", {})}
+        inputs = counts.get("provider_input_tokens", counts.get("input_tokens"))
+        outputs = counts.get("output_tokens")
+        total = counts.get("provider_total_tokens", counts.get("total_tokens"))
+        if total is None and inputs is not None and outputs is not None:
+            total = inputs + outputs
+        if total is None:
+            complete = False
+        else:
+            tokens.append(total)
+        cached = counts.get("cached_input_tokens", counts.get("cache_read_input_tokens"))
+        if inputs and cached is not None and cached <= inputs:
+            cache_pairs.append((inputs, cached))
+    return {"tokens": sum(tokens) if tokens else None,
+            "input_tokens": sum(pair[0] for pair in cache_pairs) if cache_pairs else None,
+            "cached_input_tokens": sum(pair[1] for pair in cache_pairs) if cache_pairs else None,
+            "complete": complete and bool(tokens)}
 
 
 def actor_context(context: dict[str, Any], now: float) -> dict[str, Any]:

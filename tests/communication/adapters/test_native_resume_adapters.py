@@ -1041,7 +1041,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     telemetry = actual.pop("provider_telemetry")
     assert actual == expected
     assert telemetry["schema_version"] == 1
-    assert telemetry["scope"] == "session_cumulative"
+    assert telemetry["scope"] == ("delivery" if kind == "cc" else "session_cumulative")
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]

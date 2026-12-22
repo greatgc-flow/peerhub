@@ -232,7 +232,7 @@ def test_monitor_telemetry_projection_is_schema_bound_and_allowlisted():
     from peerhub.extensions.usage_normalization import validate_provider_usage
 
     usage = validate_provider_usage({
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": {"input_tokens": 4, "output_tokens": 2},
         "normalized": {"uncached_input_tokens": 4, "output_tokens": 2},
         "coverage": {"state": "MEASURED", "reason": None},

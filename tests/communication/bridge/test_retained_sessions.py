@@ -577,7 +577,7 @@ def test_terminal_usage_coverage_projection_accepts_only_valid_provider_states(
     h = BridgeHarness(tmp_path / "ws")
     token, delivery_id = _start_telemetry_delivery(h, _ProviderTelemetryRuntime())
     candidate = {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": reported, "normalized": normalized,
         "coverage": {"state": coverage_state, "reason": None if coverage_state == "MEASURED" else
                      "not_reported" if coverage_state == "ABSENT" else "unsupported_cli_version"},
@@ -1164,7 +1164,7 @@ def test_provider_telemetry_is_receipt_only_and_bound_to_fenced_delivery(tmp_pat
     h = BridgeHarness(tmp_path / "ws")
     token, did = _start_telemetry_delivery(h, _ProviderTelemetryRuntime())
     candidate = {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": {"input_tokens": 9, "cache_read_input_tokens": 2,
                      "cache_creation_input_tokens": 1, "output_tokens": 3},
         "normalized": {"provider_input_tokens": 12, "uncached_input_tokens": 9,
@@ -1180,8 +1180,8 @@ def test_provider_telemetry_is_receipt_only_and_bound_to_fenced_delivery(tmp_pat
     telemetry = json.loads(telemetry_json)
     assert "provider_telemetry" not in result_json
     assert "provider_telemetry" not in response_metadata
-    assert telemetry["usage"]["scope"] == "session_cumulative"
-    assert telemetry["usage"]["attribution"] == "unattributed"
+    assert telemetry["usage"]["scope"] == "delivery"
+    assert telemetry["usage"]["attribution"] == "delivery"
     assert telemetry["usage"]["normalized"] == {"provider_input_tokens": 12, "uncached_input_tokens": 9,
                                                   "cache_read_input_tokens": 2, "cache_creation_input_tokens": 1,
                                                   "output_tokens": 3}
@@ -1208,7 +1208,7 @@ def test_provider_telemetry_scope_and_spoofed_delivery_id_fail_closed(tmp_path):
     h = BridgeHarness(tmp_path / "ws")
     token, did = _start_telemetry_delivery(h, _ProviderTelemetryRuntime())
     candidate = {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage", "delivery_id": "spoofed-delivery",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage", "delivery_id": "spoofed-delivery",
         "reported": {"input_tokens": 12, "output_tokens": 3},
         "normalized": {"provider_input_tokens": 12, "uncached_input_tokens": 12, "output_tokens": 3},
         "coverage": {"state": "MEASURED", "reason": None},
@@ -1230,7 +1230,7 @@ def test_provider_usage_persistence_rejects_fabricated_normalization(tmp_path):
     h = BridgeHarness(tmp_path / "ws")
     token, did = _start_telemetry_delivery(h, _ProviderTelemetryRuntime())
     candidate = {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": {"output_tokens": 3}, "normalized": {"output_tokens": 3, "input_tokens": 999999},
         "coverage": {"state": "MEASURED", "reason": None},
     }
@@ -1245,7 +1245,7 @@ def test_provider_usage_persistence_keeps_valid_partial_native_counts(tmp_path):
     h = BridgeHarness(tmp_path / "ws")
     token, did = _start_telemetry_delivery(h, _ProviderTelemetryRuntime())
     candidate = {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": {"input_tokens": 7}, "normalized": {"uncached_input_tokens": 7},
         "coverage": {"state": "MEASURED", "reason": None},
     }

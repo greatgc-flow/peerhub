@@ -58,8 +58,6 @@ def test_counter_reset(db, counts):
 
 
 @pytest.mark.parametrize(("provider", "before", "after"), [
-    ("cc", {"uncached_input_tokens": 50, "cache_read_input_tokens": 40, "cache_creation_input_tokens": 10},
-     {"uncached_input_tokens": 120, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10}),
     ("ag", {"cached_input_tokens": 40}, {"cached_input_tokens": 30}),
 ])
 def test_input_component_reset(db, provider, before, after):
@@ -96,3 +94,17 @@ def test_legacy_unbound(db):
 def test_delivery_scope_does_not_require_baseline(db):
     deliver(db, 1, (60, 15), scope="delivery")
     assert ask_budgets.cohort_delivery_delta(db, "d1", "first") == (60, 15, None)
+
+
+def test_old_and_new_cc_rows_are_both_measured(db):
+    db.execute("UPDATE bridge_session_history SET runtime_kind='cc'")
+    deliver(db, 1, (100, 10), provider="cc")
+    deliver(db, 2, (40, 5), provider="cc", scope="delivery")
+    assert ask_budgets.cohort_delivery_delta(db, "d1", "first") == (100, 10, None)
+    assert ask_budgets.cohort_delivery_delta(db, "d2", "first") == (40, 5, None)
+
+
+def test_stored_delivery_label_is_never_read_again():
+    from peerhub.extensions.usage_normalization import usage_scope
+
+    assert usage_scope("cx", "delivery") == "delivery"

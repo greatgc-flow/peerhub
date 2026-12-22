@@ -8,7 +8,7 @@ from typing import Any, Mapping, cast
 
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.extensions.session_receipts import dumps, snapshot, valid_tick
-from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
+from peerhub.extensions.usage_normalization import read_receipt
 
 
 DDL = (
@@ -274,12 +274,10 @@ def telemetry_coverage_state(conn: sqlite3.Connection, delivery: Mapping[str, An
     usage_raw = detail.get("usage")
     if not isinstance(usage_raw, dict):
         return "UNKNOWN"
-    usage = cast("dict[str, Any]", usage_raw)
-    candidate = usage_candidate_from_receipt(usage)
-    normalized = validate_provider_usage(candidate, provider_kind)
-    if normalized != usage:
+    receipt = read_receipt(cast("dict[str, Any]", usage_raw), provider_kind)
+    if receipt is None:
         return "UNKNOWN"
-    return str(usage["coverage"]["state"])
+    return str(receipt["coverage"]["state"])
 
 
 def record_usage_coverage(conn: sqlite3.Connection, delivery: Mapping[str, Any] | sqlite3.Row, observed_at: float) -> None:

@@ -16,6 +16,7 @@
 - **Active** — [Failures and monitor priority (0.29.2, second part)](failures-and-priority-0.29.2.md) classifies every non-usable ask by root cause (quota at runtime, denied tool, never delivered, prespawn, lost caller or process, provider error) and plans the fixes and the bar-first column priority; ships with 0.29.2.
 - **Active** — [Plan reads and quota history](plan-quota-history-2026-12-22.md) removes the growth of `diag --plan` with stored quota history (#1299).
 - **Draft** — [Monitor view structure (0.30.0)](monitor-view-structure-0.30.md) proposes a view model, column specs on one layout engine, one formatter and theme registry, and fact and property tests instead of hand-pinned strings, so frequent monitor changes touch one declaration.
+- **Active** — [cc usage counts one ask](cc-usage-per-ask-2026-12-22.md) corrects the cc usage scope, reads stored receipts by one rule without rewriting the store, and adds a scope check to the event-shape probe.
 - **Active** — [Retained session contract](../implementation/RETAINED_SESSIONS.md) covers the registry, retention, replay, and the `--session` and `--fresh` selectors.
 
 ## Historical records

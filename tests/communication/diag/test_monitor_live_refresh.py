@@ -1606,7 +1606,7 @@ def seed_real_watch(root: Path) -> Path:
         runtime.runtime_kind = "cc"
         reported = {"input_tokens": 1000 + index, "output_tokens": 250,
                     "cache_read_input_tokens": 500, "cache_creation_input_tokens": 100}
-        telemetry = {"schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        telemetry = {"schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
                      "reported": reported, "normalized": normalize_provider_usage("cc", reported),
                      "coverage": {"state": "MEASURED", "reason": None}}
         runtime.script_deliver(("started", stream), ("terminal", {

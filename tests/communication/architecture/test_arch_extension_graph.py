@@ -21,12 +21,13 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_delivery": {"ask_budgets", "billing_port", "bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger",
                         "bridge_sessions", "dispatch_policy", "runtime_contract", "session_receipts", "usage_normalization"},
     "bridge_ledger": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_errors", "bridge_registry",
-                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "runtime_contract", "schema_guard", "session_receipts", "win_job"},
+                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "runtime_contract", "schema_guard", "session_receipts",
+                      "usage_normalization", "win_job"},
     "bridge_schema": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_registry", "schema_guard"},
     "bridge_sessions": {"bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger", "bridge_registry",
                         "catchup", "runtime_contract", "session_receipts"},
     "bridge_registry": {"delivery_projections", "session_receipts"},
-    "ask_budgets": {"session_receipts"},
+    "ask_budgets": {"session_receipts", "usage_normalization"},
     "stream_health": {"adapters", "ask_budgets", "bridge_delivery", "bridge_recovery", "delivery_reads", "workspace_changes"},
     "run_worker": {"process_tree"},  # capture worker ownership before claiming a run
     # bridge seams for the run worker and the follow-up queue: they compose ask() with their stores

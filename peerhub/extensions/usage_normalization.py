@@ -7,7 +7,7 @@ from typing import Any, TypeGuard, cast
 
 
 PROVIDER_USAGE_CONTRACT = {
-    "cc": ("session_cumulative", "cc.result.usage"),
+    "cc": ("delivery", "cc.result.usage"),
     "cx": ("session_cumulative", "cx.turn.completed.usage"),
     "ag": ("session_cumulative", "ag.result.usage"),
     "ca": ("delivery", "ca.message.usage"),  # the API peers (#378): one call per ask
@@ -40,9 +40,7 @@ class _UsageLayout:
 
 _USAGE_LAYOUTS = {
     "cc": _UsageLayout({"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"},
-                       _TTL_FIELDS, disjoint=("cache_read_input_tokens", "cache_creation_input_tokens"),
-                       cumulative_input_components=("uncached_input_tokens", "cache_read_input_tokens",
-                                                    "cache_creation_input_tokens")),
+                       _TTL_FIELDS, disjoint=("cache_read_input_tokens", "cache_creation_input_tokens")),
     "cx": _UsageLayout({"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
                         "reasoning_output_tokens"}),
     "ag": _UsageLayout({"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"},
@@ -209,6 +207,26 @@ def unknown_usage(reason: str, *, receipt: bool = False) -> dict[str, Any]:
             "coverage": {"state": "UNKNOWN", "reason": reason}}
 
 
+def usage_scope(kind: str, stored: object) -> object:
+    """Today's meaning of a stored scope label: a per-ask provider's older rows say session_cumulative."""
+    if stored == "session_cumulative" and PROVIDER_USAGE_CONTRACT.get(kind, ("",))[0] == "delivery":
+        return "delivery"
+    return stored
+
+
+def scope_attribution(scope: object) -> str:
+    return "delivery" if scope == "delivery" else "unattributed"
+
+
+def read_receipt(usage: dict[str, Any], kind: str) -> dict[str, Any] | None:
+    """A stored receipt in today's terms, or None when it does not validate. Nothing is written back."""
+    if usage.get("attribution") != scope_attribution(usage.get("scope")):
+        return None
+    scope = usage_scope(kind, usage.get("scope"))
+    receipt = {**usage, "scope": scope, "attribution": scope_attribution(scope)}
+    return receipt if validate_provider_usage(usage_candidate_from_receipt(receipt), kind) == receipt else None
+
+
 def validate_provider_usage(candidate: object, provider_kind: str) -> dict[str, Any]:
     """Validate the adapter candidate again at the fenced persistence boundary."""
     if candidate is None:
@@ -263,8 +281,7 @@ def validate_provider_usage(candidate: object, provider_kind: str) -> dict[str, 
         return unknown_usage("incomplete_measured_candidate", receipt=True)
     if state != "MEASURED" and (reported or normalized):
         return unknown_usage("non_measured_candidate_has_counters", receipt=True)
-    attribution = "delivery" if scope == "delivery" else "unattributed"
-    receipt = {"schema_version": 1, "scope": scope, "source": source, "attribution": attribution,
+    receipt = {"schema_version": 1, "scope": scope, "source": source, "attribution": scope_attribution(scope),
                "reported": dict(reported), "normalized": dict(normalized), "field_evidence": {},
                "coverage": {"state": state, "reason": reason}}
     factors = _validated_factors(candidate.get("factors"), provider_kind, reported)

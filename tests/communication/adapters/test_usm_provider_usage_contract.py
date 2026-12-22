@@ -15,7 +15,7 @@ SENTINELS = ("cc-vendor-session-sentinel", "cx-vendor-thread-sentinel", "ag-vend
 
 @pytest.mark.parametrize("kind,filename,expected", [
     ("cc", "cc-result-usage-v1.ndjson", {
-        "schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+        "schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
         "reported": {"input_tokens": 10418, "cache_read_input_tokens": 8113,
                      "cache_creation_input_tokens": 100, "output_tokens": 589},
         "normalized": {"provider_input_tokens": 18631, "uncached_input_tokens": 10418,
