@@ -600,11 +600,10 @@ class CliRuntimeTarget:
             return None
         return observed.version if observed.failure is None else None
 
-    def _exclusive_note(self) -> str:
-        if self._exclusive_store is None:
-            return ""
-        return (f"Write deliverables in {self._workspace}; it is the only folder you can write. The scratch directory "
-                "below it is temporary and deleted after this turn.\n\n")
+    def _delivery_note(self, scratch: Path) -> str:
+        """#1304: an ask with its own temp folder has two writable places, so the turn is told which is for what."""
+        return (f"Files the brief asks for are delivered where it says, otherwise in {Path(self._workspace).resolve()}; "
+                f"the scratch directory {scratch} is only for disposable files, deleted after this ask.\n\n")
 
     def _check_workspace(self, invocation: ExitStack, base: list[str], env: dict[str, str],
                          options: frozenset[str]) -> tuple[AskScratch | None, frozenset[str]]:
@@ -663,7 +662,6 @@ class CliRuntimeTarget:
         prefix = WEB_NOTE if web else ""
         if input_roots := self.read_only_input_roots:
             prefix += "Additional read-only input directories: " + json.dumps(input_roots, ensure_ascii=False) + "\n\n"
-        prefix += self._exclusive_note()
         prompt = prefix + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
@@ -768,6 +766,7 @@ class CliRuntimeTarget:
                     roots = (*roots, str(scratch.path))
             if scratch is not None:
                 scratch_tools = self._spec.brief_tools_for(writable=True)
+                prefix += self._delivery_note(scratch.path)
                 prompt = prefix + common.render_prompt(prompt_record, catch_up, tools=scratch_tools, scratch=scratch.path,
                                                        limit=limit - len(prefix.encode("utf-8")))
                 if len(prompt.encode("utf-8")) > limit:

@@ -442,13 +442,8 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         parser.error("--session-after requires a JSON snapshot with activity and context selected")
     preference = {"status": "OK", "source": "command" if requested else "packaged", "reason": None}
     before = getattr(args, "session_before", None)
-    if before is not None:
-        if not args.snapshot or not args.json or "context" not in selected:
-            parser.error("--session-before requires --snapshot --json with context selected")
-        if "activity" not in selected:
-            if not before.isascii() or not before.isdecimal() or len(before) > 19 or not 0 < int(before) < 2**63:
-                parser.error("--session-before requires a positive integer cursor when activity is omitted")
-            args.session_before = int(before)
+    if before is not None and (not args.snapshot or not args.json or "context" not in selected):
+        parser.error("--session-before requires --snapshot --json with context selected")
     if args.snapshot:
         provided_options = cast(set[str], getattr(args, "_provided_options", set[str]()))
         conflicts = provided_options & {

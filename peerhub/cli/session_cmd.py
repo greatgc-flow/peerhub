@@ -133,8 +133,8 @@ def run_session(args: argparse.Namespace) -> int:
                 print("  ".join("-" * width for width in widths))
                 for row in rows:
                     line = "  ".join(cell(row, key).ljust(widths[i]) for i, key in enumerate(keys))
-                    context = _session_context_text(row)
-                    print(f"{line}  {context}" if context else line)
+                    suffixes = (_session_context_text(row), row.get("resume_estimate"))
+                    print("  ".join([line, *filter(None, suffixes)]))
                 if payload.get("next_cursor"):
                     print(f"next_cursor: {payload['next_cursor']}")
         status = payload.get("status")
@@ -207,8 +207,10 @@ def run_session(args: argparse.Namespace) -> int:
                 next_cursor = _encode_session_cursor({"v": 1, "store": store_id, "lineage": lineage, "filters": filters,
                     "order": "scope-generation-handle-v1", "high_water": high_water,
                     "after": [last["stream_id"], last["peer_id"], last["session_generation"], last["session_handle"]]})
+            items = [_session_public_row(row, now=now) for row in page_rows]
+            _add_resume_estimates(conn, items, now)
             return emit({"schema_version": "1.0", "store_selection": {"path": str(db_path), "source": getattr(args, "db_source", "unknown")},
-                         "items": [_session_public_row(row, now=now) for row in page_rows], "next_cursor": next_cursor})
+                         "items": items, "next_cursor": next_cursor})
     except SchemaVersionError as exc:
         error = {"schema_version": "1.0", "status": "SCHEMA_VERSION_ERROR", "error": str(exc)}
         if use_json:
@@ -227,6 +229,16 @@ def run_session(args: argparse.Namespace) -> int:
             print(json.dumps(error, ensure_ascii=True, indent=2))
         error_line("diag_unavailable", str(error["error"]), "peerhub diag health")
         return 4
+
+
+def _add_resume_estimates(conn: sqlite3.Connection, items: list[dict[str, Any]], now: float) -> None:
+    from peerhub.extensions.cache_estimate import load_layers, session_estimate_text
+
+    layers = load_layers()
+    fresh_sizes: dict[str, float | None] = {}
+    for item in items:
+        item["resume_estimate"] = (session_estimate_text(conn, item["handle"], layers, now, fresh_sizes)
+                                   if item["resumable"] else None)
 
 
 def _session_public_row(row: sqlite3.Row, *, now: float) -> dict[str, Any]:

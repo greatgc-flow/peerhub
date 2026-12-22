@@ -19,25 +19,26 @@ from peerhub.core.shell import format_shell_command
 from peerhub.extensions.ask_budgets import ask_delivery_tokens
 from peerhub.extensions.bridge_delivery import BridgeDelivery
 from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, invocation_stopped, read_abandon_generation
+from peerhub.extensions.cache_estimate import estimate_text, load_layers, session_estimate
 from peerhub.extensions.delivery_reads import running_delivery_rows, running_workspace_generation
 from peerhub.extensions.workspace_changes import working_tree_paths
 
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
 _DOWNSTREAM_SUFFIX = re.compile(r"[1-9][0-9]*")
 REVIEW_RESUME_INPUT_TOKENS = 5_000_000
-RESUME_COSTLY_INPUT_TOKENS = 500_000
 
 
-def resume_cost_threshold() -> int:
-    raw = os.environ.get("PEERHUB_REVIEW_RESUME_INPUT_TOKENS")
+def resume_cost_threshold() -> int | None:
+    """The owner's input-token rule for `resume_costly`; None (unset or invalid) leaves it to the estimate."""
     try:
-        value = int(raw) if raw is not None else RESUME_COSTLY_INPUT_TOKENS
+        value = int(os.environ.get("PEERHUB_REVIEW_RESUME_INPUT_TOKENS", ""))
     except ValueError:
-        return RESUME_COSTLY_INPUT_TOKENS
-    return value if value >= 0 else RESUME_COSTLY_INPUT_TOKENS
+        return None
+    return value if value >= 0 else None
 
 
-def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, Any]:
+def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None,
+                   workspace: str | Path | None = None) -> dict[str, Any]:
     """Keep attributable input totals separate from per-call context evidence."""
     if delivery_id is None:
         detail: dict[str, Any] = {}
@@ -50,10 +51,20 @@ def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None) -> dict[st
     # The receipt writer validates adapter context separately from session usage.
     raw_context = detail.get("last_input_tokens")
     context = raw_context if type(raw_context) is int and raw_context >= 0 else None
+    estimate = (session_estimate(conn, delivery_id, load_layers(workspace), time.time(), {})
+                if delivery_id is not None else None)
+    threshold = resume_cost_threshold()
+    if threshold is None:
+        costly = estimate is not None and estimate["verdict"] == "fresh"
+    else:
+        costly = tokens is not None and tokens > threshold
+        if estimate is not None:
+            estimate["verdict"] = None
     return dict(last_turn_input_tokens=tokens,
                 context_tokens=context, context_source=detail.get("source") if context is not None else None,
                 review_resume_advised=tokens is not None and tokens >= REVIEW_RESUME_INPUT_TOKENS,
-                resume_costly=tokens is not None and tokens > resume_cost_threshold())
+                resume_costly=costly, estimate=estimate,
+                resume_estimate=estimate_text(estimate) if estimate is not None else None)
 
 
 def valid_downstream_name(old: str, child: str) -> bool:
@@ -300,7 +311,8 @@ def _session_health(conn: sqlite3.Connection, db: Path, stream_id: str, *, peer:
     facts: dict[str, Any] = {"peer_id": peer, "session_handle": None, "generation": None, "resumed_turns": None,
                              "turn_budget": budget, "context_tokens": None, "context_source": None,
                              "head_at_last_turn": None, "head_now": None, "last_turn_input_tokens": None,
-                             "review_resume_advised": False, "resume_costly": False, "last_turn_binding": None}
+                             "review_resume_advised": False, "resume_costly": False, "estimate": None,
+                             "resume_estimate": None, "last_turn_binding": None}
     unknown = {"verdict": "UNKNOWN", "reasons": ["no_session"], "action": "-", "facts": facts}
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     lineage = downstream_lineage(conn, stream_id) if "streams" in tables else None
@@ -360,7 +372,7 @@ def _session_health(conn: sqlite3.Connection, db: Path, stream_id: str, *, peer:
                 facts["head_at_last_turn"] = sha
                 now = workspace_head(path)
                 facts["head_now"] = now["head"] if now else None
-            facts.update(last_turn_cost(conn, delivery["delivery_id"]))
+            facts.update(last_turn_cost(conn, delivery["delivery_id"], path if isinstance(path, str) else workspace))
     reasons: list[str] = []
     if session["state"] == "LOST":
         reasons.append("tainted")
@@ -403,7 +415,12 @@ def health_line(health: dict[str, Any]) -> str:
     if facts.get("review_resume_advised"):
         details.append("review resume cost")
     if facts.get("resume_costly"):
-        details.append(f"resume costly ({facts.get('last_turn_input_tokens')} input tokens; consider --fresh)")
+        if _mapping(facts.get("estimate")).get("verdict") == "fresh":
+            details.append(f"resume_costly: {facts['resume_estimate']}; consider --fresh")
+        else:  # the owner's token rule
+            details.append(f"resume costly ({facts.get('last_turn_input_tokens')} input tokens; consider --fresh)")
+            if facts.get("resume_estimate"):
+                details.append(str(facts["resume_estimate"]))
     inner = f" ({'; '.join(details)})" if details else ""
     line = f"health: {health.get('verdict')}{inner} -> {health.get('action')}"
     downstream = _mapping(health.get("downstream"))

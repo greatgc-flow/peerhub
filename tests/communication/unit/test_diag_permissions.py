@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import json
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from peerhub.extensions.diag_permissions import format_permissions, permissions_report
+
+
+@pytest.fixture(autouse=True)
+def _not_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")  # the Windows sandbox checks are selected per test
 
 
 def _write(path: Path, data: object) -> None:
@@ -139,3 +146,81 @@ def test_every_fix_clears_its_finding_and_readers_stay_under_trusted_roots(tmp_p
     assert not re.fullmatch(reader, "cat C:/secret.txt") and not re.fullmatch(reader, "cat notes.txt; echo x")
     pytest_rule = next(r for r in data["permissions"]["allow"] if "pytest" in r)[len("command(regex:"):-1]
     assert re.fullmatch(pytest_rule, "python -m pytest -q") and not re.fullmatch(pytest_rule, "python -m pytest; echo x")
+
+
+@pytest.mark.parametrize(("config", "mode", "status"), [
+    ('[windows]\nsandbox = "elevated"\n', "elevated", "OK"),
+    ('[windows]\nsandbox = "unelevated"\n', "unelevated", "WARN"),
+    ("[sandbox_workspace_write]\nnetwork_access = false\n", "unknown", "UNKNOWN"),
+    ('[windows]\nsandbox = "PRIVATE-MARKER"\n', "unknown", "UNKNOWN"),
+    (None, "unknown", "UNKNOWN"),
+    ("not toml [", "unknown", "UNKNOWN"),
+])
+def test_windows_names_the_sandbox_mode_of_the_cx_home(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None, mode: str, status: str) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "home/.codex").mkdir(parents=True)  # Codex is set up here, with or without config.toml
+    report = _report(tmp_path, cx=config)
+    cx = _peer(report, "cx")
+    home = str(tmp_path / "home" / ".codex")
+    note = "only this home is read; an account-bound ask uses its own"
+    assert cx["status"] == status and cx["windows_sandbox"] == {"home": home, "mode": mode, "note": note}
+    assert f"[windows] sandbox: {mode} ({home}; {note})" in format_permissions(report)
+    assert "PRIVATE-MARKER" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("config", ['[windows]\nsandbox = "unelevated"\n', None])
+def test_windows_finding_gives_the_setting_and_what_stays_true(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "home/.codex").mkdir(parents=True)
+    cx = _peer(_report(tmp_path, cx=config), "cx")
+    (finding,) = cx["findings"]
+    assert "set it to elevated" in finding and "127.0.0.1" in finding
+    assert ("TCP" if config else "unknown") in finding
+    assert cx["fixes"] == [{"set": "[windows] sandbox", "to": "elevated"}]
+    _write(tmp_path / "home/.codex/config.toml", '[windows]\nsandbox = "elevated"\n')  # applying the fix clears it
+    assert _peer(_report(tmp_path), "cx")["findings"] == []
+
+
+def test_windows_keeps_the_writable_network_finding_and_reads_codex_home(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    other = tmp_path / "account"
+    _write(other / "config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n")
+    cx = _peer(permissions_report(env={"CODEX_HOME": str(other)}, home=tmp_path, workspace=tmp_path), "cx")
+    assert cx["status"] == "WARN" and len(cx["findings"]) == 2 and len(cx["fixes"]) == 2
+    assert (cx["windows_sandbox"]["home"], cx["windows_sandbox"]["mode"]) == (str(other), "unknown")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_documented_cx_baseline_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    text = (Path(__file__).resolve().parents[3] / "docs/permissions.md").read_text(encoding="utf-8")
+    block = text.split("## cx (Codex)", 1)[1].split("```toml", 1)[1].split("```", 1)[0]
+    cx = _peer(_report(tmp_path, cx=textwrap.dedent(block)), "cx")
+    assert (cx["status"], cx["findings"]) == ("OK", [])
+    assert "[windows]" in block and "network_access = false" in block
+
+
+def test_windows_without_a_codex_home_is_not_a_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    cx = _peer(_report(tmp_path), "cx")
+    assert cx == {"peer": "cx", "status": "OK", "files": [], "findings": [], "fixes": []}  # as cc without settings
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_config_that_is_not_utf8_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    path = tmp_path / "home/.codex/config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes('[windows]\nsandbox = "elevated"\n'.encode("utf-16"))  # PowerShell 5.1 redirection
+    cx = _peer(_report(tmp_path), "cx")
+    assert (cx["status"], cx["findings"]) == ("UNKNOWN", ["config.toml is unreadable"])
+
+
+def test_other_platforms_have_no_windows_sandbox_text(tmp_path: Path) -> None:
+    report = _report(tmp_path, cx='[windows]\nsandbox = "unelevated"\n')
+    cx = _peer(report, "cx")
+    assert cx["status"] == "OK" and cx["findings"] == [] and "windows_sandbox" not in cx
+    assert "[windows]" not in format_permissions(report)

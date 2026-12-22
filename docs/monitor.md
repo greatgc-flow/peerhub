@@ -42,8 +42,11 @@ for callers that attach a key trace to the input reader; the interactive watch d
 - `--json` emits schema 2.0: one object for a snapshot, or one `initial` frame plus a `complete` frame per watch cycle (NDJSON).
   Context includes public `actors` alongside the legacy session rows. If `groups.context.data.session_page.next_before`
   has a value, pass it to `monitor --snapshot --json --session-before CURSOR` on the same store to continue the retained-session sample.
-  With activity and context selected, this is a scoped cursor shared with `session_evidence.next`.
-  Keep both groups selected when continuing with either `--session-before` or `--session-after`.
+  The sample is the 100 most recently created stored sessions, newest first, whatever groups are selected. With
+  activity selected (the default) the running ones are added. An old session that was used again lately, but is not running, can
+  be on a later page. Each continuation returns the next older sessions (running ones repeat); a session added meanwhile
+  appears only in a fresh snapshot. The cursor is scoped to the store; one from an older version is refused.
+  With activity and context selected, it is shared with `session_evidence.next`, and `--session-after` takes it too.
   The system group includes GPU availability and device readings in MiB, with JSON null for unknown fields.
 - `diag --plan --json --monitor` adds the same monitor projection. With `--observation-db`, quota comes from the observation
   store, and work and sessions come from the selected work store.

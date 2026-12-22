@@ -429,6 +429,8 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
         "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty AND d.certainty='TERMINAL') "
     ) if has_handle else ""
+    # Newest first. History rows are never deleted or replaced, so a later session takes a higher rowid and a
+    # continuation below `before` neither repeats nor skips an older one. `after` pages the retained selection only.
     page_filter = "WHERE rowid < ? " if before is not None else ""
     source = f"SELECT rowid,* FROM bridge_session_history {page_filter}ORDER BY rowid DESC LIMIT {SESSION_PAGE_SIZE + 1}"
     order = "h.rowid DESC"
@@ -445,12 +447,6 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         params += (stream, peer, generation)
         order = "h.stream_id,h.peer_id,h.session_generation"
         total = "(SELECT total FROM totals) AS total_sessions,(SELECT lost FROM totals) AS total_lost"
-    elif after is not None:
-        # The history uniqueness key also serves the continuation seek.
-        source = ("SELECT rowid,* FROM bridge_session_history WHERE (stream_id,peer_id,session_generation)>(?,?,?) "
-                  f"ORDER BY stream_id,peer_id,session_generation LIMIT {SESSION_PAGE_SIZE + 1}")
-        params = (after[0], after[1], after[3])
-        order = "h.stream_id,h.peer_id,h.session_generation"
     if active is not None:
         if not active or not has_handle:
             return []

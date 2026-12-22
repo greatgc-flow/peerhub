@@ -926,8 +926,8 @@ def test_retained_paging_starts_when_the_sample_holds_no_retained_row(tmp_path):
     harness = BridgeHarness(tmp_path / "workspace")
     bseed(harness)
     now = harness.clock.now()
-    sessions = [(f"live-{n:03}", f"external-{n}", n + 1, now - 10) for n in range(120)]
-    sessions += [(f"old-{n:03}", f"external-old-{n}", 200 + n, now - 4000) for n in range(30)]
+    sessions = [(f"old-{n:03}", f"external-old-{n}", 200 + n, now - 4000) for n in range(30)]
+    sessions += [(f"live-{n:03}", f"external-{n}", n + 1, now - 10) for n in range(120)]  # newest: they fill the sample
     with harness.cs.transaction() as conn:
         conn.executemany(
             "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
@@ -1357,12 +1357,12 @@ def _pin_watch_invalidates_populated_retained_pages(tmp_path, monkeypatch, case)
     def append_history(generation, prefix):
         nonlocal generation_batch
         (root / "workspace.generation").write_text(generation, encoding="utf-8", newline="\n")
-        # Use descending positive offsets so the latest batch leads the ASC (stream_id, peer_id, session_generation)
-        # sample for activity+context while every row keeps a globally unique session_generation.
+        # The sample is newest first: insert the idle rows last so it holds none of the retained ones. Offsets keep
+        # every row's session_generation unique.
         offset = (3 - generation_batch) * 1000
         generation_batch += 1
         sessions = [(f"{prefix}-{n}", f"external-{prefix}-{n}", offset + n, now - (10 if n < 200 else 4000))
-                    for n in (*range(1, 121), *range(200, 230))]
+                    for n in (*range(200, 230), *range(1, 121))]
         with harness.cs.transaction() as conn:
             conn.executemany(
                 "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"

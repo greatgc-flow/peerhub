@@ -171,7 +171,10 @@ def test_plan_monitor_and_snapshot_share_frozen_evidence(monkeypatch: pytest.Mon
     assert app.main(["monitor", "--snapshot", "--json", "--session-before", str(cursor)]) == 0
     assert reads[-1][1]["session_before"] == "scoped-cursor"
 
-def test_projection_reads_context_and_quota_from_their_selected_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_projection_reads_context_and_quota_from_their_selected_stores(monkeypatch: pytest.MonkeyPatch,
+                                                                       tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "work.db").touch()  # the page cursor is scoped to the store file
     work = _session_store()
     observation = sqlite3.connect(":memory:")
     work.execute("UPDATE bridge_session_history SET session_handle = 'work-only' WHERE rowid = 101")

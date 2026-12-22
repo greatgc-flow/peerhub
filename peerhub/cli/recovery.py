@@ -836,13 +836,13 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "invalid_session_cursor": GuidanceEntry(
         code="invalid_session_cursor",
         meaning="Monitor could not read the requested session page in the selected scope.",
-        why="The session scope is unavailable or changed, or the cursor does not match the store, groups or session scope.",
+        why="The session scope is unavailable or changed, the cursor does not match the store or session scope, or an older version wrote it.",
         recover=[{
             "argv": ["peerhub", "monitor", "--snapshot", "--json"],
             "purpose": "Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available.",
-            "prereqs": "Keep the intended store and group selection when requesting another page.",
+            "prereqs": "Keep the same store and the context group when requesting another page.",
         }],
-        avoid="Avoid reusing a cursor after the store, group selection or session scope changes.",
+        avoid="Avoid reusing a cursor after the store, the session scope or the PeerHub version changes.",
         docs="docs/monitor.md#commands-and-output",
         exits=[{"code": 2, "context": "Monitor rejected the requested session page."}],
     ),

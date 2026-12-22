@@ -182,6 +182,7 @@ BINDING_KEYS = ("selection_mode", "model", "reasoning_effort")
 CARD_KEYS = ("use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence", "fallback")
 RATE_NUMBERS = ("input", "cached", "output")
 RATE_KEYS = (*RATE_NUMBERS, "unit", "source", "checked")
+CACHE_KEYS = ("ttl_seconds", "write", "after_ttl", "source", "checked")
 BENCH_KEYS = ("checked", "model", "effort", "task", "score", "seconds", "cost", "evidence")
 # 0.25.0 plan D11/A9: optional per-profile fields. They are never inherited from an alias target.
 META_KEYS = ("alias_of", "effort_override", "suggest", "measurement", "top_tier")
@@ -223,6 +224,44 @@ def _rate_source(value: object) -> bool:
         return False
 
 
+def _check_provenance(entry: dict[str, Any], field: str) -> None:
+    if "source" in entry:
+        value = entry["source"]
+        urls = cast(list[object], value) if isinstance(value, list) else [value]
+        if not urls or not all(_rate_source(url) for url in urls):
+            raise CostConfigError(f"{field}.source must contain pricing URLs")
+    if "checked" in entry:
+        entry["checked"] = _checked(entry["checked"], f"{field}.checked")
+
+
+def cache_facts(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Prompt-cache lifetime and write price per runtime kind (#1295); the read price is in [model_rates]."""
+    facts: dict[str, dict[str, Any]] = {}
+    for layer_name, layer in layers:
+        section = layer.get("cache", {})
+        if not isinstance(section, dict):
+            raise CostConfigError(f"{layer_name} [cache] must be a table")
+        for kind, raw in cast(dict[str, object], section).items():
+            field = f"{layer_name} cache.{kind}"
+            if not isinstance(raw, dict):
+                raise CostConfigError(f"{field} must be a table")
+            entry = dict(cast(dict[str, Any], raw))
+            if entry.keys() - set(CACHE_KEYS):
+                raise CostConfigError(f"{field} has unknown cache keys")
+            if "ttl_seconds" in entry and (type(entry["ttl_seconds"]) is not int or entry["ttl_seconds"] <= 0):
+                raise CostConfigError(f"{field}.ttl_seconds must be a positive integer")
+            if "write" in entry and not _nonnegative(entry["write"]):
+                raise CostConfigError(f"{field}.write must be a finite nonnegative number")
+            if "after_ttl" in entry and entry["after_ttl"] not in ("cold", "unknown"):
+                raise CostConfigError(f"{field}.after_ttl must be cold or unknown")
+            _check_provenance(entry, field)
+            facts.setdefault(kind, {}).update(entry)
+    for kind, fact in facts.items():
+        if missing := set(CACHE_KEYS) - fact.keys():
+            raise CostConfigError(f"cache.{kind} missing {', '.join(sorted(missing))}")
+    return facts
+
+
 def _model_rates(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
     rates: dict[str, dict[str, Any]] = {}
     for layer_name, layer in layers:
@@ -241,13 +280,7 @@ def _model_rates(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str
                     raise CostConfigError(f"{field}.{key} must be a finite nonnegative number")
             if "unit" in entry and entry["unit"] not in ("credits", "usd"):
                 raise CostConfigError(f"{field}.unit must be credits or usd")
-            if "source" in entry:
-                value = entry["source"]
-                urls = cast(list[object], value) if isinstance(value, list) else [value]
-                if not urls or not all(_rate_source(url) for url in urls):
-                    raise CostConfigError(f"{field}.source must contain pricing URLs")
-            if "checked" in entry:
-                entry["checked"] = _checked(entry["checked"], f"{field}.checked")
+            _check_provenance(entry, field)
             merged = rates.setdefault(model, {})
             if "unit" in entry and "unit" in merged and entry["unit"] != merged["unit"]:
                 merged.clear()  # A different unit requires its own prices and provenance.

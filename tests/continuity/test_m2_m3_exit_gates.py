@@ -249,7 +249,7 @@ M1_MODULES = frozenset({
     "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
     "caller", "liveness", "lead_sessions", "lead_registry", "monitor_queries",
     "monitor_activity", "monitor_alerts", "monitor_spike", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
-    "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy", "venv_base",
+    "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy", "venv_base", "cache_estimate",
 })
 
 

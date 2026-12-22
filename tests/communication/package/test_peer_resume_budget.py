@@ -28,7 +28,7 @@ def test_peer_resume_budget_uses_last_turn_delta_and_preserves_unknown_context()
 
         assert last_turn_cost(conn, "d1") == {
             "last_turn_input_tokens": 8_000_000, "context_tokens": None, "context_source": None,
-            "review_resume_advised": True, "resume_costly": True,
+            "review_resume_advised": True, "resume_costly": False, "estimate": None, "resume_estimate": None,
         }
         assert last_turn_cost(conn, "d2")["last_turn_input_tokens"] == 100_000
         assert last_turn_cost(conn, "d2")["review_resume_advised"] is False

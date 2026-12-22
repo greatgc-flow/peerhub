@@ -20,13 +20,13 @@ from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.ask_budgets import ask_delivery_tokens
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.monitor_queries import (
-    EMPTY_SESSION_CURSOR, PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
+    PEER_CAP,delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
     session_claim_states,
     session_lead_keys,
 )
 from peerhub.extensions.monitor_sessions import (
     SessionPageError as SessionPageError,
-    actor_context, current_profile, decode_monitor_text, decode_session_cursor, encode_session_cursor, evidence_digest,
+    actor_context, current_profile, decode_monitor_text, decode_page_cursor, encode_page_cursor, evidence_digest,
     monitor_workspace, peer_session_actor, read_session_groups, session_scope_key, workspace_generation,
 )
 from peerhub.extensions.monitor_spike import read_reply_spikes
@@ -74,7 +74,7 @@ def resolve_efficiency_ref(ref: str, index: dict[str, Any]) -> dict[str, Any]:
 
 
 def _session_evidence(activity: dict[str, Any], sessions: list[dict[str, Any]], page: dict[str, Any],
-                      scope: str, now: float) -> dict[str, Any]:
+                      cursor: str | None, now: float) -> dict[str, Any]:
     leads = activity["leads"]
     lead_rows: list[dict[str, Any]] = []
     for lead in leads:
@@ -98,8 +98,6 @@ def _session_evidence(activity: dict[str, Any], sessions: list[dict[str, Any]], 
     rows = sorted(lead_rows + peer_rows, key=lambda row: not row["active"])
     read: dict[str, Any] = activity.get("leads_read") or {}
     total = len(leads) + page.get("total", 0)
-    cursor = (encode_session_cursor(scope, page["last"])
-              if page.get("has_more") and page.get("last") else None)
     return {"items": rows, "total": total, "returned": len(rows),
             "partial": sum(row["context"].get("tokens") is None or row["context"].get("window") is None for row in rows),
             "lead_read": read, "next": cursor}
@@ -456,7 +454,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          lead_reader: monitor_activity.LeadReader | None = None,
                          efficiency: bool = False, inspect_ref: str | None = None,
                          session_after: str | None = None,
-                         sample_system: bool = True, session_before: int | str | None = None,
+                         sample_system: bool = True, session_before: str | None = None,
                          observation_db: str | None = None, load: Mapping[str, object] | None = None,
                          decision_evidence: bool = False,
                          ) -> dict[str, Any]:
@@ -519,19 +517,17 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         if spike_state == "error":
             errors["spikes"] = "DatabaseError"  # disclosed as an a6 store alert and alert_sources.spikes=error
         session_page: dict[str, Any] | None = {} if "context" in groups else None
-        session_scope = session_scope_key(Path(db_path).resolve(), workspace) if {"activity", "context"} <= set(groups) else None
-        cursor = session_before if isinstance(session_before, str) else session_after
-        after = (EMPTY_SESSION_CURSOR if cursor is None else decode_session_cursor(cursor, session_scope)
-                 ) if session_scope is not None else None
-        if cursor is not None and after is None:
-            raise SessionPageError("session page cursor does not match the selected store")
-        if isinstance(session_before, int) and session_scope is not None:
-            raise SessionPageError("session page cursor does not match the selected groups")
+        session_scope = session_scope_key(Path(db_path).resolve(), workspace) if "context" in groups else None
+        cursor = session_before if session_before is not None else session_after
+        before: int | None = None
+        if cursor is not None:
+            before = decode_page_cursor(cursor, session_scope) if session_scope is not None else None
+            if before is None:
+                raise SessionPageError("session page cursor does not match the selected store")
         receipt_deliveries: dict[str, str] | None = {} if inspect_ref is not None and "context" in groups else None
         sessions, truncated = read_session_groups(conn, groups, output, errors, db_path, workspace,
                                                   now=now, receipt_deliveries=receipt_deliveries, active=active,
-                                                  after=after, page=session_page,
-                                                  session_before=session_before if isinstance(session_before, int) else None)
+                                                  page=session_page, session_before=before)
         _read_scope_groups(conn, groups, output, errors, start_day, end_day)
         quota = monitor_quota.read_quota_groups(quota_conn, groups, output, errors, now)
         mapped_pools = (_assemble_peers(conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
@@ -662,9 +658,12 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             if activity_data is None and context_activity is not None:
                 context_data["_lead_tally"] = context_activity["_lead_tally"]
             if session_page is not None and session_scope is not None:
-                evidence = _session_evidence(activity_data or {"leads": []}, sessions, session_page, session_scope, now)
-                context_data["session_evidence"] = evidence
-                context_data["session_page"]["next_before"] = evidence["next"]
+                page_data = context_data["session_page"]
+                if page_data["next_before"] is not None:
+                    page_data["next_before"] = encode_page_cursor(session_scope, page_data["next_before"])
+                if "activity" in groups:
+                    context_data["session_evidence"] = _session_evidence(
+                        activity_data or {"leads": []}, sessions, session_page, page_data["next_before"], now)
             if retained_source != actor_scope or "context" in errors or "sessions" in errors:
                 retained_source = None
         if activity_data is not None:
