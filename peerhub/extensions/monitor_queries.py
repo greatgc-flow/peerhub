@@ -387,9 +387,27 @@ def _retained_source(selection: RetainedSelection, *, has_lineage: bool) -> tupl
     )
 
 
+def _ask_details_column(kinds: tuple[str, ...], limit: int) -> str:
+    """The newest `limit` session receipts of a listed session of these kinds, as one JSON array column.
+
+    One seek of idx_bd_scope_generation per session and one receipt seek per delivery. rowid order, not seq:
+    ORDER BY seq would make SQLite walk every delivery of the stream and peer through idx_bd_scope_seq.
+    """
+    listed = ",".join(f"'{kind}'" for kind in kinds)
+    return (
+        f"CASE WHEN h.runtime_kind IN ({listed}) THEN (SELECT json_group_array(a.detail) FROM ("
+        "SELECT t.detail FROM bridge_deliveries d "
+        "LEFT JOIN bridge_evidence t ON t.delivery_id=d.delivery_id AND t.kind='session_telemetry' "
+        "WHERE d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.session_generation=h.session_generation "
+        f"AND d.session_handle=h.session_handle AND d.certainty<>'NOT_STARTED' ORDER BY d.rowid DESC LIMIT {limit:d}"
+        ") a) END AS ask_details,"
+    )
+
+
 def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
                  after: tuple[str, str, str, int] | None = None, before: int | None = None,
-                 include_lineage: bool = False, retained: RetainedSelection | None = None) -> list[sqlite3.Row]:
+                 include_lineage: bool = False, retained: RetainedSelection | None = None,
+                 asks: tuple[tuple[str, ...], int] | None = None) -> list[sqlite3.Row]:
     # Older delivery tables can still provide scoped receipts. Ask attribution needs a delivery linked to the handle.
     has_handle = any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)"))
     has_lineage = (include_lineage or retained is not None) and any(
@@ -437,6 +455,7 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,h.vendor_session_id,"
         + ("e.delivery_id," if has_handle else "NULL AS delivery_id,") +
         ("h.workspace_generation," if has_lineage else "NULL AS workspace_generation,") +
+        (_ask_details_column(*asks) if asks is not None and has_handle else "NULL AS ask_details,") +
         total + " "
         f"FROM ({source}) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "

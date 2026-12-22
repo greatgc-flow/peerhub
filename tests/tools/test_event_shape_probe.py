@@ -73,6 +73,13 @@ def test_scope_verdict_needs_two_comparable_results(over, expected):
     assert probe.scope_failure("cc", _scope_text(800), "") == "usage_scope: ask failed"
 
 
+@pytest.mark.parametrize("peer, first, second", [("cc", 90, 5), ("cx", 90, 130), ("cx", 299, 900)])
+def test_scope_verdict_needs_a_first_ask_large_enough_to_prove_the_direction(peer, first, second):
+    # The numbers 1 to 300 always take 300 output tokens or more. A shorter first reply proves nothing.
+    assert probe.scope_failure(peer, _scope_text(first), _scope_text(second)) == (
+        "usage_scope: first ask output too small")
+
+
 def test_verdict_line_and_summary():
     rows = [{"peer": "cx", "installed": "0.178.0", "tested": "0.177.4", "failure": "reply_complete=false"},
             {"peer": "cc", "installed": "2.1.348", "tested": "2.1.346", "failure": None}]

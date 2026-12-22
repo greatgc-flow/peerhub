@@ -45,6 +45,7 @@ The store is not rewritten. No reader names cc for this.
 | `ask_budgets.py` | Read every scope through `usage_scope` (factors, `ask_tokens` current and previous, `ask_delivery_tokens`, both cohort checks). |
 | `ask_tokens` cc component branch; cc `cumulative_input_components` | Delete. Dead. ag keeps its own. |
 | `delivery_projections.telemetry_coverage_state`, `monitor_sessions.public_telemetry` | Both re-validate and compare. Use `read_receipt`. Without it, every old cc row turns UNKNOWN. |
+| Monitor USAGE and the sessions `tok` column (`monitor_sessions`, `monitor_sections`) | A receipt is no session total here. For a per-ask peer, sum the receipts of the session's asks (newest 200), read in the session query. A missing receipt or a longer session marks the sum partial. |
 | `repair_latest_telemetry_pointers` (SQL) | Stays. It accepts both scopes. |
 | `billing.py`, `adapters/api.py` | Stay. API peers, source name only. |
 | `ask.py` replay of Record `usage_scope` | Stays. It prints history as written. No number is computed from it. |
@@ -57,6 +58,7 @@ The store is not rewritten. No reader names cc for this.
 |---|---|
 | Ask receipt, `ask --json` phase meter, monitor last ask, profile stats coverage and totals | Missing or too-small values become full values. Up. |
 | `diag health --stream` last-turn input; `peer resume budget` advice (`resume_costly`, `review_resume_advised`) | Up. Advice fires more often. Thresholds and the turn guard stay. |
+| Monitor USAGE per peer tokens, cache share and heaviest sessions (cc and the API peers) | The last ask of each session becomes the sum of its asks. Up. |
 | Cache-read %, tokens per ask, `input_per_usable` (monitor, `diag --plan`) | Either direction: more asks are measured. |
 | `tools/collaboration_score.py` cohorts | Coverage and sums up. Fresh cc asks enter too (they are `no_baseline` today). Per-stream totals may change from null to a number. |
 | Labels in JSON: `scope` and `attribution` of **old** cc rows in `monitor --json` and session inspect; `usage_scope` and `usage_attribution` of new cc asks in `ask --json` and Record metadata | `session_cumulative`/`unattributed` become `delivery`/`delivery`. Old Records still replay the old label. A script that filters on the label sees this. |
@@ -73,6 +75,7 @@ Extend [`tools/event_shape_probe.py`](../../tools/event_shape_probe.py), which a
 - The prompt asks for the numbers 1 to 300 first, then the table.
 - The second ask says `OK`. It uses the same db, `-w`, `--class lookup` and `--stream`, a new `--request-id`, and no `--fresh`.
 - Both results need a successful status and an integer `usage.output_tokens`; the second needs `effective_mode == "resumed"`. A miss is `FAIL usage_scope: ask failed`, `not resumed` or `no output_tokens`.
+- The first `output_tokens` must be at least 300, which the numbers 1 to 300 always take, else `FAIL usage_scope: first ask output too small`.
 - Contract `delivery`: the second `output_tokens` must be lower. `session_cumulative`: higher.
 - The check that the executable did not change covers both asks.
 - A wrong direction is `FAIL usage_scope: counts the ask` or `counts the session`. Cost: one small ask per family.

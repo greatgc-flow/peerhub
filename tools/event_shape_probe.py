@@ -33,6 +33,7 @@ from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT
 FAMILIES = ("cc", "cx", "ag")
 TIMEOUT_S = 600
 VERSION_TIMEOUT_S = 30
+MIN_FIRST_OUTPUT_TOKENS = 300  # the numbers 1 to 300 take at least one output token each
 OK_STATUSES = frozenset({"delivered", "ok"})
 PROMPT = ("Use your file-reading tool to read the two files {first} and {second} in the current directory. "
           "Reply with only the numbers 1 to 300, then a two-row markdown table with columns file and nonce, "
@@ -92,6 +93,8 @@ def scope_failure(peer: str, first: str, second: str) -> str | None:
     large, small = ((result.get("usage") or {}).get("output_tokens") for result in results)
     if type(large) is not int or type(small) is not int:
         return "usage_scope: no output_tokens"
+    if large < MIN_FIRST_OUTPUT_TOKENS:  # a short first reply lets a small second ask look like either meaning
+        return "usage_scope: first ask output too small"
     if PROVIDER_USAGE_CONTRACT[peer][0] == "delivery":
         return None if small < large else "usage_scope: counts the session"
     return None if small > large else "usage_scope: counts the ask"

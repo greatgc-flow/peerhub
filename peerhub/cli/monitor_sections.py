@@ -96,6 +96,20 @@ def _usage_values(telemetry: dict[str, Any], excludes_cache: bool) -> tuple[floa
     return tokens if tokens is not None and tokens >= 0 else None, inputs, cached
 
 
+def _session_usage(item: dict[str, Any], receipt: object
+                   ) -> tuple[float | None, float | None, float | None, bool]:
+    """A session's tokens, input and cached input, and whether the token count covers all of it.
+
+    `session_total` is the sum of a per-ask peer's asks; without it the latest receipt is the session's total.
+    """
+    if "session_total" not in item:
+        tokens, inputs, cached = _usage_values(as_dict(receipt), _input_excludes_cache(item))
+        return tokens, inputs, cached, tokens is not None
+    total = as_dict(item.get("session_total"))
+    return (finite_number(total.get("tokens")), finite_number(total.get("input_tokens")),
+            finite_number(total.get("cached_input_tokens")), total.get("complete") is True)
+
+
 def _estimated_context(context: dict[str, Any], now: float | None, *, meter: bool = False,
                        unicode: bool = True) -> str | None:
     percent = finite_number(context.get("percent"))
@@ -354,10 +368,9 @@ def _sessions_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
                   context_text, f"gen {format_count(session.get('generation'))}",
                   uses, f"{profile} / {model} ({effort})", resume]
         if bounded and expand:
-            tokens, inputs, cached = _usage_values(as_dict(as_dict(session.get("telemetry")).get("usage")),
-                                                   _input_excludes_cache(session))
-            usage_text = f"tok {format_count(tokens)}"
-            if inputs is not None and cached is not None:
+            tokens, inputs, cached, complete = _session_usage(session, as_dict(session.get("telemetry")).get("usage"))
+            usage_text = f"tok {format_count(tokens if complete else None)}"
+            if complete and inputs is not None and cached is not None:
                 usage_text += f"{sep}cache {cached / inputs * 100:.0f}%"
             fields.insert(2, usage_text)
         field_rows.append(fields)
@@ -380,25 +393,26 @@ def _usage_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     sessions = dict_items(data.get("sessions"))
     if sessions and (bounded or expand):
         for peer in sorted({peer_label(item) for item in sessions}):
-            values = [_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item))
-                      for item in sessions if peer_label(item) == peer]
-            measured = [tokens for tokens, _, _ in values if tokens is not None]
-            inputs = sum(inputs or 0 for _, inputs, _ in values)
-            cached = sum(cached or 0 for _, _, cached in values)
+            values = [_session_usage(item, item.get("telemetry")) for item in sessions if peer_label(item) == peer]
+            measured = [tokens for tokens, _, _, _ in values if tokens is not None]
+            whole = sum(complete for _, _, _, complete in values)  # a partial sum counts, its session is "without"
+            inputs = sum(inputs or 0 for _, inputs, _, _ in values)
+            cached = sum(cached or 0 for _, _, cached, _ in values)
             cache_part = f"{sep}cache {cached / inputs * 100:.0f}%" if inputs > 0 else ""
             fields = [f"{peer} provider-reported tokens: {format_count(sum(measured) if measured else None)}",
-                      f"sessions {len(measured)} with/{len(values) - len(measured)} without usage",
+                      f"sessions {whole} with/{len(values) - whole} without usage",
                       *([cache_part.removeprefix(sep)] if cache_part else [])]
             rows.extend(pack_fields(fields, max(1, width - 1), sep))  # whole fields, never cut at 60 columns
         if expand:  # the three heaviest sessions by provider input
-            heavy = sorted(((_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item)), item)
-                            for item in sessions), key=lambda pair: (-(pair[0][1] or 0), clean_text(pair[1].get("handle") or "")))
-            for (_, inputs, cached), item in top_three(heavy, lambda pair: peer_label(pair[1]),
-                                                       lambda a, b: (a[0][1] or 0) == (b[0][1] or 0)):
+            heavy = sorted(((_session_usage(item, item.get("telemetry")), item) for item in sessions),
+                           key=lambda pair: (-(pair[0][1] or 0), clean_text(pair[1].get("handle") or "")))
+            for (_, inputs, cached, complete), item in top_three(heavy, lambda pair: peer_label(pair[1]),
+                                                                 lambda a, b: (a[0][1] or 0) == (b[0][1] or 0)):
                 if inputs:
                     share = f"{sep}cache {(cached or 0) / inputs * 100:.0f}%" if cached is not None else ""
                     rows.extend(pack_fields([f"heaviest {peer_label(item)} {clean_text(item.get('handle') or '?')}:"
-                                             f" input {format_count(inputs)}", *([share.removeprefix(sep)] if share else [])],
+                                             f" input {format_count(inputs)}", *([share.removeprefix(sep)] if share else []),
+                                             *([] if complete else ["some asks without usage"])],
                                             max(1, width - 1), sep))
     elif sessions:  # compact, unbounded: the first two sessions
         for session in sessions[:2]:
@@ -406,6 +420,9 @@ def _usage_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
             if tokens is None and in_tok is not None and out_tok is not None and in_tok >= 0 and out_tok >= 0:
                 tokens = int(in_tok + out_tok)
             in_tok = _prompt_input(in_tok, cached_tok, _input_excludes_cache(session))
+            if "session_total" in session:  # no with/without count here, so a partial sum shows as unknown
+                total_tokens, total_in, total_cached, complete = _session_usage(session, None)
+                tokens, in_tok, cached_tok = (total_tokens, total_in, total_cached) if complete else (None, None, None)
             cache_part = ""
             if cached_tok is not None and in_tok is not None and in_tok > 0 and 0 <= cached_tok <= in_tok:
                 cache_part = f"{sep}cache {cached_tok / in_tok * 100:.0f}%"
