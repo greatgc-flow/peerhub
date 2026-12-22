@@ -77,6 +77,21 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     generated = edit("docs/lessons.md", reference, reference.replace(b"old title", b"new title"))
     assert policy.floor_tier([worded, generated], []) == 1
     assert policy.floor_tier([replace(worded, new_content=lesson.replace(b"Read the guide", b"Skip the guide"))], []) == 3
+    # The `updated` marker is not a content change, whether the fix adds it or replaces a version.
+    marker = b'updated = "unreleased"\n'
+    marked = lesson.replace(b"old title", b"new title") + marker
+    marked_reference = reference.replace(b"- Symptom: An old", b"- Updated: unreleased\n- Symptom: An new")
+    for old_lesson, old_reference in (
+        (lesson, reference),
+        (lesson + b'updated = "0.1.0"\n', reference.replace(b"- Symptom", b"- Updated: 0.1.0\n- Symptom")),
+    ):
+        entries = [edit("peerhub/config_data/lessons.toml", old_lesson, marked),
+                   edit("docs/lessons.md", old_reference, marked_reference)]
+        assert policy.floor_tier(entries, []) == 1
+        skipped = replace(entries[0], new_content=marked.replace(b"Read the guide", b"Skip the guide"))
+        assert policy.floor_tier([skipped, entries[1]], []) == 3
+    assert policy.floor_tier([edit("peerhub/config_data/lessons.toml", lesson, lesson + marker),
+                              edit("docs/lessons.md", reference, reference)], []) == 3
 
     script = b"def test_pin():\n    assert True\n\ndef test_other():\n    assert True\n"
     pins = (

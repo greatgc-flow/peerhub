@@ -211,8 +211,10 @@ def test_every_topic_is_one_short_explain_entry(capsys):
 def test_guide_points_to_batch_validation_and_load_rules(capsys):
     assert "peerhub explain parallel-quota" in _guide(capsys)
     lesson = _explained("parallel-quota")
-    assert "Validation makes no provider calls" in lesson and "Execution spends quota" in lesson
-    assert "active asks from other sessions" in lesson and "load thresholds" in lesson
+    for needle in ("--max-parallel n --dry-run", "Execution spends quota", "peerhub diag --plan --all",
+                   "task and workspace policy", "asks from other sessions",
+                   "docs/batch.md#parallel-work-over-the-least-quota"):
+        assert needle in lesson, needle
 
 
 def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):

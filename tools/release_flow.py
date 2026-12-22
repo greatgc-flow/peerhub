@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -69,6 +70,7 @@ HOST_UPGRADE_BLACKOUT = "08:35-09:30"
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
+LESSON_PATHS = ("peerhub/config_data/lessons.toml", "docs/lessons.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -155,7 +157,51 @@ class UnpreparedCut(FlowError):
     pass
 
 
-def preparation_files(files: dict[str, str], version: str, date: str) -> dict[str, str | None]:
+def lesson_content(source: str) -> dict[str, dict[str, Any]]:
+    """Every catalog field except `updated`, by lesson ID."""
+    return {row["id"]: {key: value for key, value in row.items() if key != "updated"}
+            for row in tomllib.loads(source)["lessons"]}
+
+
+def stamp_lessons(files: dict[str, str], version: str, ids: set[str]) -> dict[str, str]:
+    """Write the release version into these lessons, in the catalog and in its generated reference."""
+    # Per file: block boundary, lesson ID, the line to replace, where to add a missing one, and the new line.
+    layouts = (
+        (r"(?m)^(?=\[\[lessons\]\])", r'(?m)^id = "([^"]+)"', r"(?m)^updated = .*$",
+         r'(?m)^id = "[^"]+"\n', f'updated = "{version}"'),
+        (r"(?m)^(?=## )", r"\A## .*\(`([^`]+)`\)", r"(?m)^- Updated: .*$",
+         r"(?m)^(?=- Keywords: )", f"- Updated: {version}"),
+    )
+
+    def stamp(block: str, line: str, anchor: str, new: str) -> str:
+        text, found = re.subn(line, new, block, count=1)
+        return text if found else re.sub(anchor, lambda match: f"{match[0]}{new}\n", block, count=1)
+
+    stamped: dict[str, str] = {}
+    for path, (boundary, ident, *rewrite) in zip(LESSON_PATHS, layouts):
+        if path in files:
+            stamped[path] = "".join(
+                stamp(block, *rewrite) if (found := re.search(ident, block)) and found[1] in ids else block
+                for block in re.split(boundary, files[path]))
+    catalog = LESSON_PATHS[0]
+    if catalog in files:
+        # The text rewrite is proven by the parsed result: these lessons get the version and nothing else changes.
+        expected = [{**row, "updated": version} if row["id"] in ids else row
+                    for row in tomllib.loads(files[catalog])["lessons"]]
+        try:
+            actual = tomllib.loads(stamped[catalog])["lessons"]
+        except tomllib.TOMLDecodeError:
+            actual = []
+        if actual != expected:
+            bad = next((want["id"] for want, got in zip(expected, actual) if want != got), ", ".join(sorted(ids)))
+            raise FlowError(f'cannot stamp lesson {bad}: write `updated = "..."` on its own line, and keep such a '
+                            "line and [[lessons]] out of multi-line strings")
+    return stamped
+
+
+def preparation_files(files: dict[str, str], version: str, date: str,
+                      lessons: set[str] | None = None) -> dict[str, str | None]:
+    """The cut's changes. `lessons` names the lessons to stamp."""
     version_path, status_path, changelog_path = CUT_PATHS
     current = parse_source_version(files[version_path])
     if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
@@ -203,7 +249,8 @@ def preparation_files(files: dict[str, str], version: str, date: str) -> dict[st
         raise FlowError("could not update the package version pin")
     status = re.sub(r"^## Current source: v[0-9.]+$", f"## Current source: v{version}",
                     status, count=1, flags=re.MULTILINE)
-    updated = {version_path: version_text, status_path: status, changelog_path: changelog}
+    updated = {version_path: version_text, status_path: status, changelog_path: changelog,
+               **stamp_lessons(files, version, lessons or set())}
     return {path: data for path, data in updated.items() if data != files[path]} | dict.fromkeys(fragments)
 
 
@@ -692,10 +739,26 @@ class ReleaseFlow:
         return match[1]
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
-        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--", f"{FRAGMENT_DIR}/").split("\0")
-        fragments = [path for path in names if is_fragment_path(path)]
+        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--",
+                         f"{FRAGMENT_DIR}/", *LESSON_PATHS).split("\0")
+        optional = [path for path in names if path in LESSON_PATHS or is_fragment_path(path)]
         return {path: self.checked(self.run(["git", *release_ci.git_show_args(commit, path)], cwd=self.root)).decode("utf-8")
-                for path in (*CUT_PATHS, *fragments)}
+                for path in (*CUT_PATHS, *optional)}
+
+    def lessons_to_stamp(self, files: dict[str, str]) -> set[str]:
+        """Lessons that are marked unreleased, new, or worded differently from the last release tag."""
+        catalog = LESSON_PATHS[0]
+        if catalog not in files:
+            return set()
+        intake = self.intake()
+        try:
+            raw = self.checked(self.run(["git", *release_ci.git_show_args(intake["base"], catalog)], cwd=self.root))
+            released = lesson_content(raw.decode("utf-8"))
+        except (FlowError, ValueError, KeyError, TypeError) as exc:
+            raise FlowError(f"cannot read the lesson catalog of release {intake['base_tag']}: {exc}") from exc
+        current = lesson_content(files[catalog])
+        marked = {row["id"] for row in tomllib.loads(files[catalog])["lessons"] if row.get("updated") == "unreleased"}
+        return marked | {ident for ident, content in current.items() if released.get(ident) != content}
 
     def post_json(self, endpoint: str, payload: dict[str, Any]) -> Any:
         path = self.state_path.parent / f"release-request-{uuid4().hex}.json"
@@ -723,13 +786,14 @@ class ReleaseFlow:
         base = parent_of(source)
         files = self.cut_files_at(base)
         fragments = {path: data for path, data in files.items() if is_fragment_path(path)}
-        # Apply the original fragment set to each parent so later edits and new fragments carry forward.
+        lessons = self.lessons_to_stamp(files)
+        # Apply the original fragment and lesson sets to each parent so later edits and new ones carry forward.
         for head in dict.fromkeys((source, commit)):
             parent = base if head == source else parent_of(head)
             before = files if parent == base else self.cut_files_at(parent)
             after = tested if head == source else self.cut_files_at(head)
-            cut = {path: before[path] for path in CUT_PATHS}
-            expected = preparation_files(cut | fragments, self.version, match[1])
+            cut = {path: before[path] for path in (*CUT_PATHS, *LESSON_PATHS) if path in before}
+            expected = preparation_files(cut | fragments, self.version, match[1], lessons)
             changed = self.git("diff", "--no-renames", "--name-only", "-z", parent, head, "--").split("\0")
             updated = {path: data for path, data in (before | expected).items() if data is not None}
             if (not expected or set(changed) - {""} != expected.keys() or after != updated
@@ -780,7 +844,8 @@ class ReleaseFlow:
             self.check_main()
             base = self.head
             self.classify_head([], None)
-            changes = preparation_files(self.cut_files_at(base), self.version, date)
+            files = self.cut_files_at(base)
+            changes = preparation_files(files, self.version, date, self.lessons_to_stamp(files))
             if not changes:
                 raise FlowError("release preparation produced no changes")
             tree = self.post_json("git/trees", {

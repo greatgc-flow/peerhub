@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -1946,6 +1947,141 @@ def test_merged_cut_keeps_fragments_added_after_preparation(monkeypatch):
         flow.verify_cut_commit("merged", source="pr")
 
 
+def _lesson_files(monkeypatch, updated, fixes=None):
+    """lessons.toml and the reference the real generator renders from it, for {id: updated or None}."""
+    from peerhub.cli import lessons
+
+    catalog = [{"id": ident, "title": ident, "keywords": [], "symptom": "s", "fix": (fixes or {}).get(ident, "f"),
+                "issue": "#1", **({} if value is None else {"updated": value})} for ident, value in updated.items()]
+    source = "".join("[[lessons]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in row.items()) + "\n"
+                     for row in catalog)
+    with monkeypatch.context() as patch:
+        patch.setattr(lessons, "load_lessons", lambda: catalog)
+        return dict(zip(release_flow.LESSON_PATHS, (source, lessons.render_lessons_reference())))
+
+
+def _released(monkeypatch, flow, catalog):
+    """The last release tag's lessons.toml; None makes git fail to read it."""
+    monkeypatch.setattr(flow, "intake", lambda: {"base_tag": "v1.2.3", "base": OTHER_SHA})
+
+    def run(cmd, **_):
+        assert cmd[:2] == ["git", "show"] and cmd[-1] == f"{OTHER_SHA}^{{commit}}:{release_flow.LESSON_PATHS[0]}"
+        return subprocess.CompletedProcess(cmd, 128 if catalog is None else 0, (catalog or "").encode(), b"")
+
+    monkeypatch.setattr(flow, "run", run)
+
+
+def _cut_at_prepare(monkeypatch, lesson_files, released):
+    """A flow whose main holds these lessons, ready for prepare_cut."""
+    flow = release_flow.ReleaseFlow("1.2.4", Path("not-the-checkout"), Fake(Path("not-the-checkout")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "api", lambda _, *flags: [[]] if flags else [])
+    monkeypatch.setattr(flow, "check_main", lambda: None)
+    monkeypatch.setattr(flow, "classify_head", lambda *_: {})
+    monkeypatch.setattr(flow, "git", lambda *_: "base-tree")
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/cut.md": "- Included.\n",
+    } | lesson_files)
+    _released(monkeypatch, flow, released)
+    monkeypatch.setattr(flow, "post_json", lambda *_: pytest.fail("wrote to GitHub"))
+    return flow
+
+
+def test_preparation_stamps_lessons_that_differ_from_the_last_release(monkeypatch):
+    released = _lesson_files(monkeypatch, {"stale": "1.2.0", "bare": None, "marked": "1.2.0", "same": "1.2.0"})
+    # "stale" is finding 1: new text under the version that an earlier preparation wrote.
+    current = {"stale": "1.2.3", "bare": None, "marked": "unreleased", "same": "1.2.0", "new": "1.2.0"}
+    fixes = {"stale": "reworded", "bare": "reworded"}
+    flow = _cut_at_prepare(monkeypatch, _lesson_files(monkeypatch, current, fixes),
+                           released[release_flow.LESSON_PATHS[0]])
+    trees = []
+
+    class Written(Exception):
+        pass
+
+    def post_json(endpoint, payload):
+        trees.append({row["path"]: row.get("content") for row in payload["tree"]})
+        raise Written
+
+    monkeypatch.setattr(flow, "post_json", post_json)
+    with pytest.raises(Written):
+        flow.prepare_cut()
+    stamped = _lesson_files(monkeypatch, current | dict.fromkeys(["stale", "bare", "marked", "new"], "1.2.4"), fixes)
+    actual = {path: trees[0][path] for path in release_flow.LESSON_PATHS}
+    # A lesson without an `updated` line gets one directly under its id, so compare the parsed catalog.
+    catalog, reference = release_flow.LESSON_PATHS
+    assert tomllib.loads(actual[catalog]) == tomllib.loads(stamped[catalog])
+    assert actual[reference] == stamped[reference]
+
+
+@pytest.mark.parametrize("released", [None, "not toml ["], ids=["unreadable", "unparsable"])
+def test_preparation_refuses_an_unreadable_release_catalog_before_writing(monkeypatch, released):
+    flow = _cut_at_prepare(monkeypatch, _lesson_files(monkeypatch, {"edited": "1.2.0"}), released)
+    with pytest.raises(release_flow.FlowError, match="cannot read the lesson catalog of release v1.2.3"):
+        flow.prepare_cut()
+
+
+@pytest.mark.parametrize("entry", [
+    pytest.param('id = "edited"\nfix = """\nupdated = "x"\n"""\nupdated = "unreleased"\n', id="marker-line-in-text"),
+    pytest.param('id = "edited"\nfix = """\n[[lessons]]\n"""\nupdated = "unreleased"\n', id="table-line-in-text"),
+])
+def test_preparation_refuses_a_lesson_it_cannot_stamp_before_writing(monkeypatch, entry):
+    source = "[[lessons]]\n" + entry
+    flow = _cut_at_prepare(monkeypatch, {release_flow.LESSON_PATHS[0]: source}, source)
+    with pytest.raises(release_flow.FlowError, match="cannot stamp lesson edited"):
+        flow.prepare_cut()
+
+
+def test_every_packaged_lesson_can_be_stamped():
+    """Any lesson can be in a release's set, so this fails in the feature PR when one cannot be stamped."""
+    root = Path(__file__).resolve().parents[3]
+    catalog, reference = release_flow.LESSON_PATHS
+    files = {path: (root / path).read_text(encoding="utf-8") for path in (catalog, reference)}
+    ids = {row["id"] for row in tomllib.loads(files[catalog])["lessons"]}
+    stamped = release_flow.stamp_lessons(files, "999.0.0", ids)
+    assert {row["updated"] for row in tomllib.loads(stamped[catalog])["lessons"]} == {"999.0.0"}
+    assert stamped[reference].count("\n- Updated: 999.0.0\n") == len(ids)
+
+
+def test_merged_cut_keeps_a_lesson_edited_after_preparation(monkeypatch, tmp_path):
+    flow = release_flow.ReleaseFlow("1.2.4", tmp_path, Fake(tmp_path), lambda _: None)
+    original = {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/cut.md": "- Included.\n",
+    } | _lesson_files(monkeypatch, {"edited": "1.2.0"}, {"edited": "reworded"})
+    prepared = {
+        "peerhub/_version.py": '__version__ = "1.2.4"\n',
+        "docs/STATUS.md": "## Current source: v1.2.4\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.4] - 2026-12-05\n\n- Included.\n\n## [1.2.3]\n\n- Old.\n",
+    } | _lesson_files(monkeypatch, {"edited": "1.2.4"}, {"edited": "reworded"})
+    later = {"edited": "1.2.0", "later": "unreleased"}
+    main = original | _lesson_files(monkeypatch, later, {"edited": "reworded"})
+    merged = prepared | _lesson_files(monkeypatch, later | {"edited": "1.2.4"}, {"edited": "reworded"})
+    _released(monkeypatch, flow, _lesson_files(monkeypatch, {"edited": "1.2.0"})[release_flow.LESSON_PATHS[0]])
+    trees = {"base": original, "pr": prepared, "main": main, "merged": merged}
+    monkeypatch.setattr(flow, "cut_files_at", trees.__getitem__)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *_: None)
+
+    def git(*args):
+        if args[0] == "rev-list":
+            return f"{args[-1]} " + {"pr": "base", "merged": "main"}[args[-1]]
+        before, after = (trees[ref] for ref in args[4:6])
+        return "\0".join(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+    monkeypatch.setattr(flow, "git", git)
+    flow.verify_cut_commit("merged", source="pr")
+    trees["merged"] = merged | {path: original[path] for path in release_flow.LESSON_PATHS}
+    with pytest.raises(release_flow.FlowError, match="conflicting edits"):
+        flow.verify_cut_commit("merged", source="pr")
+
+
 def test_release_transports_preserve_runner_contracts(monkeypatch):
     root = Path(".")
     raw = "café\r\n\0\n".encode("utf-8")
@@ -1996,6 +2132,8 @@ def test_cut_files_at_reads_git_tree_with_or_without_fragments(tmp_path):
     flow = release_flow.ReleaseFlow("1.2.4", tmp_path, release_flow.run, lambda _: None)
     assert flow.cut_files_at(base) == files
     assert flow.cut_files_at(head) == files | fragments
+    lessons = dict.fromkeys(release_flow.LESSON_PATHS, "text\n")
+    assert flow.cut_files_at(commit(lessons)) == files | fragments | lessons
 
 
 def test_update_to_prepared_cut_fetches_the_original_pr_head(monkeypatch):

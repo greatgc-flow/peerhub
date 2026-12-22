@@ -167,7 +167,10 @@ def test_review_recipe_links_the_pr_gates_and_runs_snapshot_check():
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
     assert main(["explain", "instruction-diet"]) == 0
-    assert "peerhub diag --plan once per turn" in " ".join(capsys.readouterr().out.split())
+    out = " ".join(capsys.readouterr().out.split())
+    for needle in ("peerhub diag --plan", "peerhub observation refresh --peers PEER",
+                   "docs/collaboration.md#route-by-task-class"):
+        assert needle in out, needle
 
 
 def test_exit_codes_wrap_without_splitting_the_unregistered_peer_mapping(capsys):
@@ -466,13 +469,7 @@ def test_orchestrator_check_lesson_and_upgrade_discovery(capsys):
     assert "peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once." in setup["fix"]
     ids = {"setup", "orchestrator-check"}
     assert ids <= {row["id"] for row in lesson_index("0.30.4")}
-    assert not ids & {row["id"] for row in lesson_index(__version__)}
-
-
-def test_parallel_quota_lesson_names_the_decision_order():
-    (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
-    assert lesson["title"] == "Route eligible parallel work by lowest PACE"
-    assert lesson["updated"] == "0.47.13"
+    assert {row["id"] for row in lesson_index(__version__) if row["updated"] != "unreleased"} == set()
 
 
 def test_monitor_view_explains_guide_trailer_and_matches_reference(capsys):
@@ -500,24 +497,40 @@ def test_monitor_states_uses_canonical_legend_and_drops_removed_states_and_dev_n
         assert stale not in out, stale
 
 
-def test_lessons_since_lists_only_later_releases_and_every_updated_is_a_release(capsys):
+def test_lessons_since_lists_only_later_releases_and_every_updated_is_a_release(capsys, monkeypatch):
     # #518: after an upgrade an AI catches up with only the lessons that changed.
     from peerhub import __version__
-    from peerhub.cli.app import main
-    from peerhub.cli.lessons import load_lessons, version_key
+    from peerhub.cli import lessons as lessons_mod
 
     for lesson in load_lessons():
-        if "updated" in lesson:
-            assert version_key(lesson["updated"]) <= version_key(__version__), lesson["id"]
-    assert main(["explain", "lessons", "--since", "0.28.3", "--json"]) == 0
-    changed = json.loads(capsys.readouterr().out)["lessons"]
-    expected = sorted(l["id"] for l in load_lessons() if "updated" in l and version_key(l["updated"]) > (0, 28, 3))
-    assert [item["id"] for item in changed] == expected and "setup" in expected
-    assert main(["explain", "lessons", "--since", __version__]) == 0
-    assert capsys.readouterr().out.startswith("No lesson changed after")
+        if lesson.get("updated", "unreleased") != "unreleased":
+            assert lessons_mod.version_key(lesson["updated"]) <= lessons_mod.version_key(__version__), lesson["id"]
     assert main(["explain", "lessons", "--since", "latest"]) == 2
     assert main(["explain", "ag-recipe", "--since", "0.28.3"]) == 2
     assert main(["explain", "ask_uncertain", "--since", "0.28.3"]) == 2  # a guidance code never ignores --since
+    capsys.readouterr()
+    # Listing is checked on a made-up catalog, so editing a real lesson never breaks it.
+    catalog = [{"id": "never", "title": "Never"}, {"id": "old", "title": "Old", "updated": "0.1.0"},
+               {"id": "newer", "title": "Newer", "updated": "0.2.0"}]
+    monkeypatch.setattr(lessons_mod, "load_lessons", lambda: catalog)
+    assert main(["explain", "lessons", "--since", "0.1.0", "--json"]) == 0
+    assert [item["id"] for item in json.loads(capsys.readouterr().out)["lessons"]] == ["newer"]
+    assert main(["explain", "lessons", "--since", "0.2.0"]) == 0
+    assert capsys.readouterr().out.startswith("No lesson changed after")
+
+
+def test_lessons_since_lists_an_unreleased_lesson_after_the_installed_version(capsys, monkeypatch):
+    """#1287: a lesson edited since the last release is newer than every installed version."""
+    from peerhub import __version__
+    from peerhub.cli import lessons as lessons_mod
+
+    catalog = load_lessons()
+    for lesson in catalog:
+        lesson["updated"] = "unreleased" if lesson["id"] == "ask-basics" else __version__
+    monkeypatch.setattr(lessons_mod, "load_lessons", lambda: catalog)
+    assert main(["explain", "lessons", "--since", __version__, "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["lessons"]
+    assert (row["id"], row["updated"]) == ("ask-basics", "unreleased")
 
 
 def test_onboarding_is_the_first_guide_topic(capsys):

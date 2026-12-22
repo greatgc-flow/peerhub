@@ -1,0 +1,2 @@
+- `peerhub explain lessons --since VERSION` now also lists lessons changed since the last release, marked `unreleased`.
+- Release preparation writes the release version into those lessons.
