@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -111,6 +112,11 @@ def _estimate(store: Store, layers: list[tuple[str, dict[str, Any]]], delivery: 
     return session_estimate(store.conn, delivery, layers, now, {})
 
 
+def _any_minute(text: str) -> str:
+    """The printed text without its minute: the product reads the clock, and a slow host takes minutes for one test."""
+    return re.sub(r"idle \d+m", "idle 0m", text)
+
+
 def test_warm_large_context_advises_fresh(tmp_path: Path) -> None:
     estimate = _estimate(_scenario(600_000, 9_600_000), _layers(tmp_path))
     assert estimate is not None
@@ -125,7 +131,7 @@ def test_under_2x_gives_no_verdict(tmp_path: Path) -> None:
     assert estimate["resume_low"] == pytest.approx(0.64)
     cost = last_turn_cost(store.conn, "d2", workspace=tmp_path)
     assert cost["last_turn_input_tokens"] == 3_200_000 and cost["resume_costly"] is False
-    assert cost["estimate"] is not None and cost["resume_estimate"].startswith("resume ~$0.64 (warm, idle 1m)")
+    assert cost["estimate"] is not None and _any_minute(cost["resume_estimate"]).startswith("resume ~$0.64 (warm, idle 0m)")
 
 
 def test_cold_flips_to_fresh(tmp_path: Path) -> None:
@@ -352,9 +358,9 @@ def test_prints_only_when_costly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     result, options, _ = _asks(tmp_path / "large", 600_000, 9_600_000)
     text = "resume ~$1.92 (warm, idle 0m) | fresh ~$0.53"
-    assert result["peer_resume_budget"]["resume_estimate"] == text
-    assert f"Advisory: resume_costly: {text}; consider --fresh." in stderr_of(result, options["db_path"])
-    assert f"resume_costly: {text}; consider --fresh" in _health_text(options["db_path"], capsys)
+    assert _any_minute(result["peer_resume_budget"]["resume_estimate"]) == text
+    assert f"Advisory: resume_costly: {text}; consider --fresh." in _any_minute(stderr_of(result, options["db_path"]))
+    assert f"resume_costly: {text}; consider --fresh" in _any_minute(_health_text(options["db_path"], capsys))
 
     result, options, _ = _asks(tmp_path / "small", 10_000, 600_000)  # over the old 500k rule
     assert "peer_resume_budget" not in result
@@ -379,7 +385,7 @@ def test_dry_run_and_session_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     _, options, _ = _asks(tmp_path, 600_000, 9_600_000)
     text = "resume ~$1.92 (warm, idle 0m) | fresh ~$0.53"
     preview = ask(prompt="next", dry_run=True, **options)  # an unscripted delivery would fail
-    assert preview["peer_resume_budget"]["resume_estimate"] == text
+    assert _any_minute(preview["peer_resume_budget"]["resume_estimate"]) == text
     assert preview["peer_resume_budget"]["estimate"]["verdict"] == "fresh"
 
     monkeypatch.chdir(options["workspace"])
@@ -387,10 +393,10 @@ def test_dry_run_and_session_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     command = ["--db", str(options["db_path"]), "session"]
     assert main([*command, "list", "--format", "json"]) == 0
     items = json.loads(capsys.readouterr().out)["items"]
-    assert sum(item["resume_estimate"] == text for item in items) == 1
+    assert sum(_any_minute(item["resume_estimate"] or "") == text for item in items) == 1
     assert all("resume_estimate" in item for item in items)
     assert main([*command, "list"]) == 0
-    assert f"  {text}" in capsys.readouterr().out
+    assert f"  {text}" in _any_minute(capsys.readouterr().out)
     assert main([*command, "show", preview["session_handle"], "--format", "json"]) == 0
     assert "resume_estimate" not in json.loads(capsys.readouterr().out)["session"]
     from tools.cache_backtest import main as backtest
