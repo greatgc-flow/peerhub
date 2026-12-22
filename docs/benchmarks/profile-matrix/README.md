@@ -46,6 +46,8 @@ so repeat the same command to resume.
    not only the line. Repeat a task on which two candidates differ three times.
 9. **Choose** with the seat table below, then change `model-defaults.toml` with the
    [profile checklist](../../model-profiles/README.md#profile-change-checklist).
+   After step 10, copy the `bench` cards that `python docs/benchmarks/profile-matrix/bench_cards.py DATE` prints into the
+   profiles: `diag --plan` and the monitor pick the cheapest profile that passed every code case.
 10. **Record** a dated page next to the latest one: CLI versions, rates with sources, results, decisions with the
     reason, quota drawn, limits. Then export every run, failed and quota-blocked ones included:
     `python docs/benchmarks/profile-matrix/export_results.py DATE OUT/ping.jsonl OUT/cx OUT/cc OUT/ag`. The number of

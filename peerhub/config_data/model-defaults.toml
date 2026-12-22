@@ -71,6 +71,7 @@ use_for = "cheap triage, text edits, simple checks"
 avoid_for = "code writing (code task 111, 0, 61 of 115); arithmetic or exact computed output"
 traits = ["1/20 of the Sol rate", "code 111, 0, 61 of 115 at medium", "hard 51, 95, 95 of 100"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "gpt-6-luna", effort = "medium", task = "code: top x3 + hard x3", score = "413/645", seconds = 50, cost = 0.04, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22: medium costs the same as low; owner range medium to high"
 
@@ -86,6 +87,7 @@ use_for = "multi-file edits and diff review requiring workspace reads and author
 avoid_for = "out-of-grant work, installers, hooks (Windows sandbox: git clone fails, #547)"
 traits = ["code 115/115 x3, hard 100/100 x3", "2.0 credits per code task; Astra 6.0", "Win sandbox: git clone fails (#547)"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "gpt-6.2-sol", effort = "medium", task = "code: top x3 + hard x3", score = "645/645", seconds = 145, cost = 2.04, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22 (3 rounds): high cost 1.8x and found nothing more"
 
@@ -106,6 +108,7 @@ use_for = "hard review and debugging after a verified miss at medium"
 avoid_for = "a first attempt, quick questions, routine escalation to xhigh"
 traits = ["no gain over medium on 2026-12-22", "1.8x the cost of medium", "xhigh only after a verified miss at high"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "gpt-6.2-sol", effort = "high", task = "code: top x3 + hard x3", score = "642/645", seconds = 272, cost = 3.66, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22: same defects as medium, one code round 112/115"
 
@@ -124,6 +127,7 @@ use_for = "opt-in, one seat for hard analysis, design or review beyond the stage
 avoid_for = "routine work; tight deadlines at ultra"
 traits = ["code 115/115 x3, hard 100/100 x3", "code task cost: 3x Sol medium", "same review defects as Sol medium"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "gpt-6.3-astra", effort = "medium", task = "code: top x3 + hard x3", score = "645/645", seconds = 143, cost = 6.02, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22 (3 rounds): high cost 2.1x and found nothing more"
 
@@ -139,6 +143,7 @@ use_for = "cheap triage, short summaries and reviews, simple lookups, small code
 avoid_for = "design decisions, hard or large-diff review"
 traits = ["code 115/115 x3, hard 98/100/100", "$0.017 per code task, slow (134 s)", "5x price above a 100K-token prompt"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "claude-haiku-5-5", effort = "medium", task = "code: top x3 + hard x3", score = "643/645", seconds = 134, cost = 0.0169, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22: medium passed 3 code rounds; owner range medium to high"
 
@@ -154,6 +159,7 @@ use_for = "daily implementation, multi-file edits in the -w workspace"
 avoid_for = "final design arbitration (use deepthink)"
 traits = ["no gh/git or reads outside -w", "Bash allow rules match exact strings", "code 115/115 x3, hard 100/100 x2"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "cc-allow-rules", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "claude-sonnet-5-6", effort = "medium", task = "code: top x3 + hard x2", score = "545/545", seconds = 63, cost = 0.102, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22 (3 rounds): high cost 1.7x with the same code scores"
 
@@ -169,6 +175,7 @@ use_for = "design review, hard debugging"
 avoid_for = "routine edits (use effort)"
 traits = ["review defect 4 of 4; medium 2 of 4", "review cost: 35% under Opus medium", "code 115/115 x3, hard 100/100 x2"]
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "claude-sonnet-5-6", effort = "high", task = "code: top x3 + hard x2", score = "545/545", seconds = 113, cost = 0.174, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "measured 2026-12-22: high found a real defect in 4 of 4 runs, medium in 2 of 4"
 
@@ -187,6 +194,7 @@ use_for = "opt-in, one seat for hard analysis, design or review beyond the usual
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+bench = { checked = "2026-12-22", model = "claude-fable-5-2", effort = "medium", task = "code: top x1", score = "115/115", seconds = 239, cost = 0.911, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 card_checked = "2026-12-22"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 
