@@ -330,6 +330,64 @@ def test_expanded_system_and_pools_keep_the_full_hint_when_it_fits():
     ]
 
 
+def test_bounded_expand_cuts_running_at_whole_asks():
+    """A frame cut to the terminal height shows each RUNNING ask whole or not at all."""
+    payload = doc_payload(running=3)
+    entries: list[list[str]] = []
+    for row in document(payload, layout="expand"):
+        if row.group == "running" and row.id.removeprefix("line:running:").isdigit():
+            if row.text.lstrip().startswith("- ID "):
+                entries.append([])
+            entries[-1].append(row.id)
+    assert [len(entry) for entry in entries] == [4, 4, 4]
+
+    partial = {}
+    for height in range(8, 40):
+        shown = {row.id for row in document(payload, layout="expand", height=height, bounded=True)}
+        cut = [entry for entry in entries if 0 < len(shown.intersection(entry)) < len(entry)]
+        if cut:
+            partial[height] = len(shown.intersection(cut[0]))
+
+    assert partial == {}, f"height -> lines shown of a 4-line ask: {partial}"
+
+
+def test_bounded_expand_drops_the_coverage_line_before_any_detail_row():
+    payload = doc_payload(running=1)
+    full = [row.id for row in document(payload, layout="expand")]
+    assert full[-1] == "line:coverage"
+    wanted = full[:-1]
+
+    rows = document(payload, layout="expand", height=len(wanted) + FRAME_TRAILING_ROWS, bounded=True)
+
+    assert [row.id for row in rows] == wanted
+
+
+def test_bounded_expand_keeps_recent_folded_when_the_user_folded_it():
+    """API only: no CLI path passes both `folds` and `bounded=True` today."""
+    payload = doc_payload(running=1, ended=4)
+    top = len(document(payload, layout="expand")) + FRAME_TRAILING_ROWS
+
+    opened = []
+    for height in range(8, top):
+        rows = document(payload, layout="expand", height=height, bounded=True, folds={"recent": False})
+        if any(row.group == "recent" and row.kind == "row" for row in rows):
+            opened.append(height)
+
+    assert opened == [], f"RECENT asks shown despite its fold at heights {opened}"
+
+
+def test_compact_link_stripping_keeps_row_details():
+    """API only: the printed compact frame reads `Row.text` alone."""
+    from peerhub.cli.monitor_document import Row, _fit_compact  # pyright: ignore[reportPrivateUsage]
+    linked = "\x1b]8;;file:///" + "a" * 9000 + "\x1b\\name\x1b]8;;\x1b\\"
+    header = [Row("head:attn", "header", "heading", linked, details=("alert detail",), page_pending=True)]
+
+    (row,) = _fit_compact([], header, 24, unicode=True)
+
+    assert row.text == "name"
+    assert (row.details, row.page_pending) == (("alert detail",), True)
+
+
 def test_recent_and_retained_shrink_first():
     """Dense history starts folded before the adaptive layout shrinks sessions and runs."""
     payload = doc_payload(pools=(2, 2, 2), running=5, ended=5,

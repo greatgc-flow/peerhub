@@ -25,22 +25,6 @@ from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
 
-def _group_has_uncertain_measurement(value: object, *, depth: int) -> bool:
-    if depth >= 4:
-        return False
-    if isinstance(value, Mapping):
-        for key, child in list(cast(Mapping[str, Any], value).items())[:100]:
-            if str(key).lower() in {"status", "state"} and isinstance(child, str):
-                if child.upper() in {"ERROR", "FAILED", "UNAVAILABLE", "STALE", "PARTIAL", "UNKNOWN"}:
-                    return True
-            if _group_has_uncertain_measurement(child, depth=depth + 1):
-                return True
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return any(_group_has_uncertain_measurement(item, depth=depth + 1)
-                   for item in cast(Sequence[Any], value)[:100])
-    return False
-
-
 @dataclass(frozen=True)
 class DetailSections:
     selected: list[str]
@@ -58,11 +42,13 @@ def detail_sections(payload: dict[str, Any], facts: FrameFacts) -> DetailSection
     if not any(item.get("_efficiency_ref") or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
                for item in context_sessions):
         selected = [g for g in selected if g != "context"]
+    # How much was read, not how certain the values are: an UNKNOWN or STALE value is marked on its own row.
     coverage_partial = any(as_dict(group).get("status") not in {"OK", None}
-                           or _group_has_uncertain_measurement(as_dict(group).get("data"), depth=0)
                            or as_dict(as_dict(group).get("data")).get("truncated")
                            or as_dict(as_dict(group).get("coverage")).get("read") == "partial"
                            for group in groups.values())
+    lead_read = as_dict(group_data(groups, "context").get("lead_coverage")).get("state")
+    coverage_partial = coverage_partial or lead_read in {"partial", "error"}
     coverage_data = group_data(groups, "coverage")
     scope_note = "No scope evidence" if "scopes" in coverage_data and not coverage_data["scopes"] else ""
     footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))

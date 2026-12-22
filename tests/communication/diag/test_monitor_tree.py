@@ -405,7 +405,11 @@ def test_expanded_table_is_dense_at_and_below_exact_full_fit(width: int, unicode
     exact_height = len(data_lines) + monitor_layout.FRAME_TRAILING_ROWS
     exact = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=exact_height, expand=True)
     assert exact.splitlines() == data_lines
-    for height in range(exact_height - 2, exact_height):  # below it the bottom goes, with a count (#412)
+    assert data_lines[-1].startswith("Coverage:")  # one row short, only this line gives way
+    short = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=exact_height - 1,
+                                    expand=True)
+    assert short.splitlines() == data_lines[:-1]
+    for height in range(exact_height - 3, exact_height - 1):  # below it the bottom goes, with a count (#412)
         screen = mv.render_grouped_frame(frame, view="plain", unicode=unicode, width=width, height=height, expand=True)
         assert len(screen.splitlines()) < height and "rows hidden" in screen
         assert "\n\n" not in screen

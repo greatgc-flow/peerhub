@@ -237,6 +237,43 @@ def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame)
     assert "Coverage: partial" in rendered
 
 
+def test_coverage_footer_ignores_unknown_values_and_reports_a_partial_lead_read(frame):
+    from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
+
+    def footer() -> str:
+        rendered = render_grouped_frame(frame, view="plain", unicode=False, width=100)
+        return next(line for line in rendered.splitlines() if line.startswith("Coverage:"))
+
+    context = frame["groups"]["context"]["data"]
+    context["sessions"][0]["context"].update(percent=None, state="UNKNOWN", reason="no_context_measurement")
+    frame["groups"]["capacity"]["data"]["observations"][0]["state"] = "STALE"
+    assert footer() == "Coverage: complete"
+
+    context["lead_coverage"] = {"state": "partial", "unreadable": 1, "not_read": 0}
+    assert footer() == "Coverage: partial"
+
+
+@pytest.mark.parametrize("profile", ["cx.standard", "cx.no_such_profile"])
+def test_expanded_runtime_shows_the_current_config_of_the_saved_profile(frame, profile, tmp_path, monkeypatch):
+    from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
+    from peerhub.extensions.monitor_sessions import current_profile
+
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    current = current_profile(profile, tmp_path)
+    frame["groups"]["runtime"]["data"]["sessions"] = [
+        {"peer_id": "cx", "configured_binding": {"profile": profile}, "current_profile": current}]
+
+    rendered = render_grouped_frame(frame, view="plain", unicode=False, width=160, expand=True)
+    line = next(line for line in rendered.splitlines() if line.startswith("cx profile "))
+
+    if current["fields"] is None:
+        assert line == f"cx profile {profile} | current unknown: {current['reason']}"
+    else:
+        model, effort = current["fields"]["model"], current["fields"]["effort"]
+        assert line == (f"cx profile {profile} | current model {model['value']} ({model['source']})"
+                        f" | effort {effort['value']} ({effort['source']})")
+
+
 def test_coverage_group_does_not_call_empty_scope_set_complete(frame):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 

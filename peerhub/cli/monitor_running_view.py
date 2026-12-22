@@ -22,6 +22,7 @@ from peerhub.cli.monitor_layout import (
     paint_role,
     rich_entry,
     rich_section,
+    rich_section_entries,
     table_columns,
     timestamp_text,
     wrap_text,
@@ -173,7 +174,8 @@ def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str |
 
 
 def expanded_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None, *,
-                     rich: bool, paint: bool, links: bool) -> list[str]:
+                     rich: bool, paint: bool, links: bool, sizes: list[int] | None = None) -> list[str]:
+    """`sizes` receives the line count of each ask, in the order printed."""
     glyphs = RICH_GLYPHS[unicode]
     sep = view_separator(unicode, rich)
     inner = max(1, width - 3)
@@ -185,8 +187,11 @@ def expanded_running(data: dict[str, Any], width: int, unicode: bool, keep: str 
             glyph, word, colour = _RUN_MARKS[_flag(row)]
             mark = glyphs.get(glyph) or word.strip()[:1]
             entry = _ask_lines(row, inner, inner, unicode, keep, sep, links=links)
-            rows.extend(rich_entry(paint_role(mark, colour) if paint else mark, entry))
+            entry = rich_entry(paint_role(mark, colour) if paint else mark, entry)
         else:
             first, *rest = _ask_lines(row, width - 2, width, unicode, keep)
-            rows.extend(["- " + first, *rest])
+            entry = ["- " + first, *rest]
+        rows.extend(entry)
+        if sizes is not None:
+            sizes.append(sum(map(len, rich_section_entries(head, entry, width, unicode, paint)[1])) if rich else len(entry))
     return rich_section(head, rows, width, unicode, paint) if rich else [head, *rows]

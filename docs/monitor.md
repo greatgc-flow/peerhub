@@ -479,7 +479,13 @@ unavailable measurements.
 | CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
 
 The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. PEERS says
-`showing N of M peers` when capped. The footer reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
+`showing N of M peers` when capped. The footer says how much was read: `Coverage: partial` when a section failed or was
+only partly read (a capped sample, or unreadable or unread lead transcripts), `Coverage: complete` otherwise, and
+`Coverage: No scope evidence` when the coverage group holds no scope. An `UNKNOWN` or `STALE` value is marked on its own
+row and does not change the footer.
+
+A frame printed at a terminal height without a viewport drops the footer before any detail row, and shows each RUNNING
+ask whole or not at all.
 
 Enter on a pool opens its evidence age, capture and expiry, own and effective quota, dependency, and reset time. Enter on POOLS opens shared notes, including accounts, plan omissions, refresh guidance and reset credits when available. With `--expand`, pool details appear under the corresponding rows in the same table.
 

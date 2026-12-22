@@ -267,6 +267,14 @@ def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, 
             ids = [f"ask:{row['_ask_id']}" for row in asks if row.get("_ask_id")]
             units = ([[Row(ask_id, group, "row", line)] for ask_id, line in zip(ids, body)]
                      if not expand and len(ids) == len(asks) == len(body) else [[row] for row in _lines(group, body)])
+            if key == "running" and expand and frame.running_sizes:
+                parts = _lines(group, body)
+                end = len(parts) - sum(frame.running_sizes)  # a wrapped heading stays with the first ask
+                units, start = list[list[Row]](), 0
+                for size in frame.running_sizes:
+                    end += size
+                    units.append(parts[start:end])
+                    start = end
             block = _Block(group, head, units, noun=key, fold_text=counted("more" if key == "running" else key))
             block.top = _lines(group, [fit(line) for line in lines[1:1 + notes]], "note", "usable")
             block.counted = not (compact and key == "recent")
@@ -526,9 +534,11 @@ def _fit_height(blocks: list[_Block], header: list[Row], fits: Callable[[], bool
         if block is None or block.user is not None or block not in blocks:
             continue
         floor = block.floor if block.floor is not None else FLOORS.get(group, 0)
-        while not fits() and block.shown > (1 if group in COMPACT_TAIL else floor):
+        # only the compact frame drops a tail block whole; a viewport keeps its heading to reopen it
+        droppable = group in COMPACT_TAIL and order == COMPACT_SHRINK_ORDER
+        while not fits() and block.shown > (1 if droppable else floor):
             block.shown -= 1
-        if group in COMPACT_TAIL and not fits():
+        if droppable and not fits():
             blocks.remove(block)
         if fits():
             return True
@@ -579,7 +589,7 @@ def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, unicode
         budget = max(0, COMPACT_MAX_BYTES // 2 - 1)
         found = [replace(row, text=fit_bytes(row.text, budget, unicode)) for row in found[:2]]
     if frame_bytes([row.text for row in found]) > COMPACT_MAX_BYTES:
-        found = [Row(row.id, row.group, row.kind, FILE_HYPERLINK.sub(r"\1", row.text), row.fold) for row in found]
+        found = [replace(row, text=FILE_HYPERLINK.sub(r"\1", row.text)) for row in found]
     return found
 
 
@@ -598,7 +608,7 @@ def _shorten_recent(blocks: list[_Block], frame: CompactFrame, facts: FrameFacts
         ids = [f"ask:{row['_ask_id']}" for row in asks if row.get("_ask_id")][:len(body)]
         block.units = ([[Row(ask_id, "recent", "row", line)] for ask_id, line in zip(ids, body)]
                        if len(ids) == len(body) else [[row] for row in _lines("recent", body, name="short")])
-        block.shown = len(block.units)
+        block.shown = 0 if block.user is False else len(block.units)
 
     return shorten
 
@@ -717,7 +727,7 @@ def _cut(header: list[Row], blocks: list[_Block], details: list[Row], tail: list
                               if any(row.kind == "row" for row in pieces[count - 1])
                               and len(prefix([], count)) <= limit), least)
         # The coverage line gives way before the detail rows do, and is gone once the blocks give way.
-        order = [(footer, count) for footer in (tail, []) for count in range(len(pieces), least - 1, -1)
+        order = [(footer, count) for count in range(len(pieces), least - 1, -1) for footer in (tail, [])
                  if not footer or count >= blocks_end]
         for footer, count in order:
             kept = prefix(kept_notes, count)
