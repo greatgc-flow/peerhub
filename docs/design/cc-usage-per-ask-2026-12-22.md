@@ -1,4 +1,4 @@
-# cc usage counts one ask (Draft, 2026-12-22)
+# cc usage counts one ask (2026-12-22, scored 95)
 
 ## Finding
 
@@ -39,7 +39,7 @@ The store is not rewritten. No reader names cc for this.
 |---|---|
 | `usage_normalization.py` contract; `adapters/telemetry.py` | Flip cc. The parser already follows the contract. |
 | `validate_provider_usage` | Stays strict. A new cc candidate that says session is a mismatch. |
-| `bridge_ledger.py` `_commit_native_terminal` | Second writer, hardcoded. Scope is `usage_scope(kind, "session_cumulative")` for every kind, also one outside the contract (the fake runtime); attribution follows from it. This replaces both branches and the default. |
+| `bridge_ledger.py` `_commit_native_terminal` | Second writer, hardcoded. Scope is `usage_scope(kind, "session_cumulative")` for every kind, also one outside the contract (the fake runtime); attribution follows from it. Keep today's conditions for attaching usage; only the two labels change to come from `usage_scope`. |
 | `ask_budgets.py` | Read every scope through `usage_scope` (factors, `ask_tokens` current and previous, `ask_delivery_tokens`, both cohort checks). |
 | `ask_tokens` cc component branch; cc `cumulative_input_components` | Delete. Dead. ag keeps its own. |
 | `delivery_projections.telemetry_coverage_state`, `monitor_sessions.public_telemetry` | Both re-validate and compare. Use `read_receipt`. Without it, every old cc row turns UNKNOWN. |
@@ -91,7 +91,9 @@ All paths are under `tests/`.
 | `communication/bridge/test_native_resume.py`: cc response metadata says `delivery` | session |
 | `tools/test_event_shape_probe.py`: scope verdict, both directions | missing |
 
-Guards that pass today and must still pass: `usage_scope("cx", "delivery")` stays `delivery` (new, with the function); a terminal commit for a kind outside the contract succeeds; the existing cx rows with a `delivery` label in `test_meter_delta.py`, `test_collaboration_score.py` and `test_wait_job_views.py`.
+New guard, written with the function: `usage_scope("cx", "delivery")` stays `delivery`.
+
+Guards that pass today and must still pass: a terminal commit for a kind outside the contract succeeds; the existing cx rows with a `delivery` label in `test_meter_delta.py`, `test_collaboration_score.py` and `test_wait_job_views.py`.
 
 Existing tests to edit:
 
