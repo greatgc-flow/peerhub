@@ -149,6 +149,16 @@
           "takes_value": true
         },
         {
+          "default": false,
+          "dest": "capabilities",
+          "flags": [
+            "--capabilities"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "task_class",
           "flags": [
@@ -183,6 +193,16 @@
           "dest": "effort",
           "flags": [
             "--effort"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "exclusive_writable_root",
+          "flags": [
+            "--exclusive-writable-root"
           ],
           "positional": false,
           "required": false,

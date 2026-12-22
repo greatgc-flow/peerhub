@@ -146,12 +146,16 @@ def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
     if args.subcommand == "batch" and args.chain:
         args.chain_store_input = args.db if explicit_db else os.environ.get("PEERHUB_DB")
     workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None
-    offline = args.subcommand == "ask" and args.dry_run
+    if getattr(args, "exclusive_writable_root", None) is not None:
+        workspace = None  # #1301: that folder may hold no store, so discovery starts where the caller is
+    offline = args.subcommand == "ask" and (args.dry_run or args.capabilities)
     selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace, allow_process=not offline)
     args.db, args.db_source = selection.path, selection.source
 
 
 def _report_command_missing_store(args: argparse.Namespace) -> bool:
+    if args.subcommand == "ask" and args.capabilities:
+        return False  # a built-in peer needs no store to answer
     monitor_action = getattr(args, "monitor_action", None)
     check_selected_store = args.subcommand in {"show", "result", "followup"} or (
         args.subcommand == "monitor" and monitor_action == "orphan-override"
@@ -234,8 +238,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             args.batch_timeout_payload = batch_timeout_payload
             args.chain_binding_payload = chain_binding_payload
             ask_cmd.validate_ask_args(args, parser)
-            args.prompt = ask_cmd.read_ask_prompt(args)
-            if args.prompt is None:
+            args.prompt = None if args.capabilities else ask_cmd.read_ask_prompt(args)
+            if args.prompt is None and not args.capabilities:
                 ask_cmd.mark_ask_terminal(args, INVALID_ARGUMENTS_EXIT, "invalid_arguments")
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
@@ -255,7 +259,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         if getattr(args, "obs_db", None):
             args.obs_db = select_store(args.obs_db, use_env=False, discover=False).path
         rc = _dispatch_command(args, parser)
-        if args.subcommand == "ask" and rc == 0 and not getattr(args, "dry_run", False):
+        if args.subcommand == "ask" and rc == 0 and not (args.dry_run or args.capabilities):
             _record_lead_dir()  # only a completed ask; batch workers are asks, and every other command writes nothing
         return rc
 

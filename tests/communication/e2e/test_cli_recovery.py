@@ -16,6 +16,7 @@ from typing import Any
 
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
+from peerhub.extensions.adapters.exclusive_root import ExclusiveRootRefusal
 from peerhub.extensions.quota_refusal import QuotaBlockedError
 from peerhub.extensions.stream_health import StreamHeavyError
 from peerhub.extensions.bridge_errors import (
@@ -463,6 +464,9 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
         (PrespawnError(PROMPT_LIMIT_ERROR), "ask_prompt_too_large"),
         (PrespawnError("executable not found on PATH"), "ask_launch_failed"),
         (PrespawnError("ag execution requires --writable"), "ask_delivery_failed"),
+    ],
+    "ExclusiveRootRefusal": [
+        (ExclusiveRootRefusal("git", "DIR is inside a Git checkout"), "exclusive_root_refused"),  # #1301
     ],
     "StorageReadOnlyError": [
         (StorageReadOnlyError("read only"), "ask_delivery_failed"),

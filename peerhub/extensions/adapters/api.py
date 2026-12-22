@@ -256,6 +256,7 @@ class ApiRuntimeTarget:
     runtime_kind: str
     workspace_access: ClassVar[WorkspaceAccess] = "none"  # one API call: no tools, no workspace
     read_only_isolation: ClassVar[ReadOnlyIsolation] = "none"
+    exclusive_root_platforms: ClassVar[tuple[str, ...]] = ()
     billing_signed = True  # the billing request carries a signature; a subclass whose API takes none sets False
     max_output_tokens = 16_000  # sent in the request and named by the truncation message; a class may set another limit
     profile_tiers: tuple[str, ...] = ("standard", "effort", "deepthink")  # the packaged profiles, for the refusal message

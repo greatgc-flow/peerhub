@@ -250,6 +250,32 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/adapters/cx.md",
         exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
                {"code": 0, "context": "The reply was delivered; host_check carries the check outcome."}]),
+    "exclusive_root_refused": GuidanceEntry(
+        code="exclusive_root_refused",
+        meaning="An ask with --exclusive-writable-root DIR could not promise that the peer writes only in DIR. Reasons: "
+                "unsupported_peer (only Windows cx), not_writable, workspace_differs, add_dir, keep_rules "
+                "(PEERHUB_CX_KEEP_RULES=1), checks_unavailable (--expect-paths, --host-check), path (not a folder on a "
+                "local drive with access control lists, a drive root, holds the temp folder, or has a link), git (DIR "
+                "is a checkout or inside one), protected_path (the store, config, peer home, PeerHub or peer program), "
+                "local_settings (DIR/.peerhub or DIR/.codex), system_config (ProgramData/OpenAI/Codex), hard_link, "
+                "scan, and at delivery proof_failed.",
+        why="Stated limits of a turn that is accepted: a folder that grants Everyone write access, and likely a volume "
+            "without ACLs, stay writable; the peer writes its own state in its home; there is no workspace_changes "
+            "report; your config.toml does not apply (only the login), so choose -p, --model or --effort and no custom "
+            "provider, and instructions in the peer home are expected to load still (not measured); a command can open "
+            "a TCP connection; two asks on one DIR can change each other's "
+            "files.",
+        recover=[{"argv": ["peerhub", "ask", "cx", "--writable", "--exclusive-writable-root", "DIR", "--dry-run",
+                           "--query-file", "BRIEF.md"],
+                  "purpose": "Fix what the message names, then run every static check without starting anything",
+                  "prereqs": "DIR is an existing folder outside Git checkouts, not an owner-only one."},
+                 {"argv": ["peerhub", "ask", "cx", "--capabilities", "--json"],
+                  "purpose": "Read whether a peer has the option on this platform",
+                  "prereqs": "Use the intended peer and selected store."}],
+        avoid="Do not drop the option to get past a refusal when the caller relies on the single writable folder.",
+        docs="docs/adapters/cx.md",
+        exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
+               {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
     "invalid_manifest": GuidanceEntry(
         code="invalid_manifest",
         meaning="Batch validation failed before any worker was launched.",

@@ -22,7 +22,7 @@ from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.cli.terminal_marker import emit_terminal_marker
 from peerhub.core import load_limits
-from peerhub.core.peer_kinds import BUILTIN_PEER_LABELS, TASK_CLASSES
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, BUILTIN_PEER_LABELS, TASK_CLASSES
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -64,6 +64,11 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
     ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default %(default)s)")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
+    ask_parser.add_argument("--exclusive-writable-root", metavar="DIR",
+                            help="Windows, writable cx: DIR is the workspace and the only folder the peer can write; "
+                                 "the user's Codex config and hooks do not apply (peerhub explain exclusive_root_refused)")
+    ask_parser.add_argument("--capabilities", action="store_true",
+                            help="With --json and no prompt: report what PEER supports, starting and writing nothing")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
                             help="Add an existing workspace directory (repeatable; cc, cx or ag). "
                                  "Under --writable, eligible roots enter the provider's writable scope "
@@ -132,6 +137,15 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
     InvalidWebGrant.check_mode(web=args.web, writable=args.writable)
     validate_downstream_options(args.downstream_of, args.stream_id, args.request_id, fresh=args.fresh, session=args.session)
     normalize_session_selector(fresh=args.fresh, session=args.session)
+    if getattr(args, "capabilities", False):
+        if not args.json or args.prompt is not None or args.query_file is not None:
+            parser.error("ask --capabilities needs --json and takes no prompt")
+        return
+    if (root := getattr(args, "exclusive_writable_root", None)) is not None:
+        from peerhub.extensions.adapters.exclusive_root import same_folder
+
+        if args.workspace is None or same_folder(args.workspace, root):
+            args.workspace = root  # #1301: before profiles, timeouts and replay metadata; another folder is refused
     if (args.prompt is None) == (args.query_file is None):
         opts = "--query-file or --prompt-file"
         hint = f'peerhub ask {args.peer} "prompt" (or --query-file PATH)'
@@ -285,6 +299,8 @@ def report_ask_error(
         _print_final_result({"status": "error", "session": session})
     elif args.json:
         payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
+        if reason := facts.get("reason"):
+            payload["error"]["reason"] = reason
         if downstream is not None:
             payload["downstream"] = downstream
         if guidance_code:
@@ -393,10 +409,13 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     from peerhub.extensions.bridge_claims import ClaimHeldError
     from peerhub.extensions.quota_refusal import QuotaBlockedError, reset_in_seconds
     from peerhub.extensions.adapters.common import reset_match
+    from peerhub.extensions.adapters.exclusive_root import ExclusiveRootRefusal
     from peerhub.extensions.runtime_contract import InvalidWebGrant, ReadOnlyWorkspaceStoreError
 
     if isinstance(exception, (InvalidWebGrant, ReadOnlyWorkspaceStoreError)):
         return {"class": exception.code}
+    if isinstance(exception, ExclusiveRootRefusal):
+        return {"class": exception.code, "cause": exception.reason, "reason": exception.reason}
     if isinstance(exception, QuotaBlockedError):
         return {"class": "quota", "reset_in": exception.reset_in, "pool": exception.pool}
     if isinstance(exception, ClaimHeldError):
@@ -707,7 +726,27 @@ def _direct_ask[AskFn: Callable[..., dict[str, Any]]](ask: AskFn) -> AskFn:
     return cast(AskFn, routed)
 
 
+def run_capabilities(args: argparse.Namespace) -> int:
+    """#1301: what this peer supports, from the store as --dry-run reads it; nothing starts and nothing is written."""
+    from peerhub.extensions.adapters.exclusive_root import supported
+    from peerhub.extensions.adapters.profiles import qualified_profile, resolve_profile
+    from peerhub.extensions.ask import provider_traits
+
+    kind = resolve_peer_kind(args.db, args.peer, offline=True, require_read=True)
+    if kind is None:
+        raise ValueError(f"unknown peer {args.peer!r}: register it with --adapter {BUILTIN_PEER_CHOICES}")
+    profile = None
+    if args.profile:
+        profile = qualified_profile(kind, args.profile)
+        resolve_profile(kind, profile, args.workspace or Path.cwd())
+    emit({"schema_version": 1, "peer": args.peer, "profile": profile,
+          "exclusive_writable_root": supported(provider_traits(kind))}, True)
+    return 0
+
+
 def run_ask(args: argparse.Namespace) -> int:
+    if getattr(args, "capabilities", False):
+        return run_capabilities(args)
     from peerhub.cli.monitor_refresh import refresh_dispatch_quota
     from peerhub.extensions.adapters.profiles import DispatchConfigError, qualified_profile
     from peerhub.extensions.ask import ask, open_ask_snapshot
@@ -817,6 +856,8 @@ def run_ask(args: argparse.Namespace) -> int:
             worker_options["downstream_of"] = args.downstream_of
         if getattr(args, "host_check", None) is not None:
             worker_options.update(host_check=args.host_check, host_check_args=args.host_check_arg)
+        if getattr(args, "exclusive_writable_root", None) is not None:
+            worker_options["exclusive_writable_root"] = args.exclusive_writable_root
         result = _direct_ask(ask)(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,

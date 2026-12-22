@@ -23,6 +23,7 @@ from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.adapters.structured import STRUCTURED_CLASSES
+from peerhub.extensions.runtime_contract import PrespawnError
 from peerhub._reply_completeness import projected_reply_omission
 
 MAX_PROMPT_BYTES = 1_000_000
@@ -309,6 +310,24 @@ class ProviderSpec:
     supports_web = False
     contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
     supports_host_check = False  # #1213: writable asks may take `--host-check` and register with the host-wide lock
+
+    # #1301: where `--exclusive-writable-root` is enforced, and the facts its refusals and launch proof ask.
+    exclusive_root_platforms: tuple[str, ...] = ()
+    exclusive_root_settings: tuple[str, ...] = ()  # settings folders that must not exist in that folder
+
+    def exclusive_root_rules_kept(self, env: Mapping[str, str]) -> bool:
+        return False
+
+    def exclusive_root_homes(self, env: Mapping[str, str], folder: Path) -> tuple[Path, ...]:
+        return ()
+
+    def exclusive_root_system_config(self, env: Mapping[str, str]) -> tuple[Path, ...]:
+        return ()
+
+    def prove_exclusive_root(self, *, base: list[str], root: str, env: dict[str, str],
+                             probe: Callable[..., ProcessResult] | None = None) -> None:
+        """Refuse the ask unless a run under its own sandbox settings writes in `root` and not outside it."""
+        raise PrespawnError(f"{self.kind} has no launch proof for an exclusive writable folder", reason="proof_failed")
 
     def brief_tools_for(self, *, writable: bool) -> str | None:
         return self.brief_tools

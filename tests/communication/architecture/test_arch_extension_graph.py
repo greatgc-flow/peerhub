@@ -158,9 +158,10 @@ def test_cli_adapter_layers_import_only_their_dependencies():
         "cc": {"cc_instructions", "common", "event_parser", "gate_snapshot", "process", "python_grant", "structured",
                "telemetry"},
         "cc_instructions": {"cc_instruction_hook", "common"},
-        "cli_runtime": {"ag", "ag_bypass", "ag_transport", "ask_scratch", "cc", "common", "event_parser", "live_output", "process",
-                        "profiles", "registry", "sanitize", "structured", "telemetry"},
-        "cx": {"ask_scratch", "common", "cx_rules", "event_parser", "process", "structured"},
+        "cli_runtime": {"ag", "ag_bypass", "ag_transport", "ask_scratch", "cc", "common", "event_parser", "exclusive_root",
+                        "live_output", "process", "profiles", "registry", "sanitize", "structured", "telemetry"},
+        "cx": {"ask_scratch", "common", "cx_rules", "event_parser", "exclusive_root", "process", "structured"},
+        "exclusive_root": {"ask_scratch", "common"},  # provider facts are ProviderSpec methods (#1301)
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
         "live_output": {"common", "telemetry"},
         "registry": {"ag", "cc", "common", "cx"},

@@ -32,8 +32,9 @@ def _literal_path(path: Path) -> Path:
 
 
 @contextmanager
-def _pin_entry(path: Path, *, delete: bool = False) -> Generator[tuple[ctypes.CDLL, int]]:
-    """Open the entry itself and deny rename/replacement while inspecting its name."""
+def _pin_entry(path: Path, *, delete: bool = False, share_write: bool = False) -> Generator[tuple[ctypes.CDLL, int]]:
+    """Open the entry itself and deny rename/replacement while inspecting its name. `share_write` keeps a folder's
+    content writable: without it nothing inside can be renamed."""
     kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     open_entry = kernel.CreateFileW
     open_entry.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
@@ -44,8 +45,8 @@ def _pin_entry(path: Path, *, delete: bool = False) -> Generator[tuple[ctypes.CD
     close.restype = wintypes.BOOL
     # Metadata-only opens do not participate in Windows share checks.
     access = 0x80 | (0x10000 if delete else 1)  # READ_ATTRIBUTES | DELETE or LIST_DIRECTORY
-    # FILE_SHARE_READ, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
-    handle = open_entry(str(path), access, 1, None, 3, 0x02200000, None)
+    # FILE_SHARE_READ (| FILE_SHARE_WRITE), OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    handle = open_entry(str(path), access, 3 if share_write else 1, None, 3, 0x02200000, None)
     if handle is None or handle == ctypes.c_void_p(-1).value:
         raise OSError("cannot pin scratch entry")
     try:
@@ -244,6 +245,22 @@ def allocate_ask_scratch(
         stack.enter_context(child_pin.pop_all())  # Release the pin before reopening the child for deletion.
         note("scratch_allocated", allocation=child.name)
         return scratch
+
+
+def allocate_root_scratch(stack: ExitStack, root: Path, note: Callable[..., None]) -> AskScratch:
+    """#1301: an exclusive ask's temp folder, directly below its folder (Windows). A plain mkdir inherits the folder's
+    ACL; an owner-only `tempfile` folder would be closed to the sandbox."""
+    child = root / f"peerhub-ask-{uuid4().hex}"
+    child.mkdir()
+    with ExitStack() as child_pin:
+        identity = _identity(_directory_info(child, child_pin.enter_context(_pin_entry(child))))
+        if not identity[1]:
+            raise OSError("scratch filesystem did not supply a stable file ID")
+        scratch = AskScratch(child, identity)
+        stack.callback(scratch.cleanup, note)
+        stack.enter_context(child_pin.pop_all())  # Release the pin before reopening the child for deletion.
+    note("scratch_allocated", allocation=child.name)
+    return scratch
 
 
 def _remove_posix_scratch(parent_fd: int, name: str, expected: tuple[int, int, int]) -> None:

@@ -1,7 +1,8 @@
 usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_ID]
                    [--request-id REQUEST_ID] [--fresh] [--session HANDLE] [--downstream-of OLD]
                    [--author-peer AUTHOR] [-w WORKSPACE] [--model MODEL] [--effort EFFORT]
-                   [-p PROFILE] [--web] [--writable] [--add-dir DIR]
+                   [-p PROFILE] [--web] [--writable] [--exclusive-writable-root DIR]
+                   [--capabilities] [--add-dir DIR]
                    [--class {vote,review,lookup,plan,implement,other}]
                    [--usage-phase {readiness,work}] [--expect-paths GLOB] [--host-check ID]
                    [--host-check-arg NAME=VALUE] [--host-check-retries N] [--allow-heavy]
@@ -46,6 +47,12 @@ options:
                         Explicit Runtime Target profile; model/effort override its defaults
   --web                 Grant web tools to a read-only CLI peer (default False)
   --writable            Let the peer write files in the workspace (default: read-only)
+  --exclusive-writable-root DIR
+                        Windows, writable cx: DIR is the workspace and the only folder the peer
+                        can write; the user's Codex config and hooks do not apply (peerhub explain
+                        exclusive_root_refused)
+  --capabilities        With --json and no prompt: report what PEER supports, starting and writing
+                        nothing
   --add-dir DIR         Add an existing workspace directory (repeatable; cc, cx or ag). Under
                         --writable, eligible roots enter the provider's writable scope (cc
                         --permission-mode acceptEdits, ag --mode accept-edits, cx --add-dir or

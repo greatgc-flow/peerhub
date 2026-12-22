@@ -23,6 +23,7 @@ compares every cell with the code, so change the code first.
 | `read_only_isolation` | os_sandbox | provider_policy | provider_policy | none | What keeps a read-only ask from writing |
 | `can_resume` | yes | yes | yes | no | A later ask continues the provider's own session |
 | `supports_web` | yes | yes | yes | no | `--web` |
+| `exclusive_root_platforms` | yes | no | no | no | `--exclusive-writable-root`: writes limited to one folder, on Windows. cc and ag need a write sandbox that denies the write itself |
 | `supports_host_check` | yes | no | no | no | `--host-check` after a writable turn; needed where the sandbox cannot run a suite |
 | `contains_read_only_checks` | no | yes | yes | no | Read-only asks run granted tests and Git in a prepared environment |
 | `structured_option` | yes | yes | no | no | Schema-validated verdict for `vote` and `review` |
@@ -37,8 +38,7 @@ compares every cell with the code, so change the code first.
 | Extra folders, `--add-dir` | yes | yes | yes | n/a | API peers have no workspace |
 | Report of writes outside expected paths, `--expect-paths` | yes | yes | yes | n/a | Runs after the turn and prevents nothing |
 | Effort per ask, `--effort` | yes | yes | partial | no | An agy model slug carries its effort ([ag](ag.md#effort-selection)); API asks take none |
-| Writes limited to one folder, `--exclusive-writable-root` | planned #1301 | no | no | n/a | cx first, through its OS sandbox. cc and ag need a write sandbox that denies the write itself |
-| Capability query, `--capabilities --json` | planned #1301 | planned #1301 | planned #1301 | planned #1301 | Reports the facts of this page; a peer without a feature answers `false` |
+| Capability query, `--capabilities --json` | yes | yes | yes | yes | Reports whether a peer has `--exclusive-writable-root` here; a peer without it answers `false` |
 
 ## Spread a feature
 
