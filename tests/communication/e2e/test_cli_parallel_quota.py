@@ -155,6 +155,7 @@ def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(ca
     help_text = " ".join(capsys.readouterr().out.split())
     for text in (guide, help_text, lesson_by_id("instruction-diet")[0]["fix"], _text()):
         assert "diag --plan" in text
+        assert "Refresh and reread" in text and "stale quota" in text
     for text in (lesson_by_id("instruction-diet")[0]["fix"], _text()):
         assert "peerhub observation refresh --peers PEER" in text
     assert "writes-and-uncertain" in guide and "diag running" in lesson_by_id("writes-and-uncertain")[0]["fix"]

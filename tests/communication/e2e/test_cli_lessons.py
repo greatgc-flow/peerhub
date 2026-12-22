@@ -502,22 +502,21 @@ def test_lessons_since_lists_only_later_releases_and_every_updated_is_a_release(
     from peerhub import __version__
     from peerhub.cli import lessons as lessons_mod
 
-    catalog = load_lessons()
-    for lesson in catalog:
+    for lesson in load_lessons():
         if lesson.get("updated", "unreleased") != "unreleased":
             assert lessons_mod.version_key(lesson["updated"]) <= lessons_mod.version_key(__version__), lesson["id"]
-    assert main(["explain", "lessons", "--since", "0.28.3", "--json"]) == 0
-    changed = [item["id"] for item in json.loads(capsys.readouterr().out)["lessons"]]
-    assert "setup" in changed and "ag-recipe" in changed and "caller-ownership" not in changed
-    for lesson in catalog:
-        if "updated" in lesson:
-            lesson["updated"] = __version__
-    monkeypatch.setattr(lessons_mod, "load_lessons", lambda: catalog)
-    assert main(["explain", "lessons", "--since", __version__]) == 0
-    assert capsys.readouterr().out.startswith("No lesson changed after")
     assert main(["explain", "lessons", "--since", "latest"]) == 2
     assert main(["explain", "ag-recipe", "--since", "0.28.3"]) == 2
     assert main(["explain", "ask_uncertain", "--since", "0.28.3"]) == 2  # a guidance code never ignores --since
+    capsys.readouterr()
+    # Listing is checked on a made-up catalog, so editing a real lesson never breaks it.
+    catalog = [{"id": "never", "title": "Never"}, {"id": "old", "title": "Old", "updated": "0.1.0"},
+               {"id": "newer", "title": "Newer", "updated": "0.2.0"}]
+    monkeypatch.setattr(lessons_mod, "load_lessons", lambda: catalog)
+    assert main(["explain", "lessons", "--since", "0.1.0", "--json"]) == 0
+    assert [item["id"] for item in json.loads(capsys.readouterr().out)["lessons"]] == ["newer"]
+    assert main(["explain", "lessons", "--since", "0.2.0"]) == 0
+    assert capsys.readouterr().out.startswith("No lesson changed after")
 
 
 def test_lessons_since_lists_an_unreleased_lesson_after_the_installed_version(capsys, monkeypatch):

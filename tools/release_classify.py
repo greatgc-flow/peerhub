@@ -495,23 +495,25 @@ def _lesson_wording(entries: Sequence[DiffEntry]) -> bool:
             return False
         changes: dict[str, tuple[str, str]] = {}
         for before, after in zip(old["lessons"], new["lessons"], strict=True):
-            if before == after:
+            changed = _changed_keys(before, after) - {"updated"}  # the release marker is not content
+            if not changed:
                 continue
             prior, current = before.get("symptom"), after.get("symptom")
-            if (_changed_keys(before, after) != {"symptom"} or not isinstance(prior, str)
+            if (changed != {"symptom"} or not isinstance(prior, str)
                     or not isinstance(current, str) or not current or "\n" in prior or "\n" in current):
                 return False
             changes[before["id"]] = (prior, current)
         view = by_path.get(_LESSONS_VIEW)
         if view is None or view.old_content is None or view.new_content is None:
             return False
-        expected = view.old_content.decode("utf-8").replace("\r\n", "\n")
+        expected, actual = (re.sub(r"(?m)^- Updated: [^\n]*\n", "", raw.decode("utf-8").replace("\r\n", "\n"))
+                            for raw in (view.old_content, view.new_content))
         for lesson_id, (prior, current) in changes.items():
             pattern = rf"(?m)(^## [^\n]+ \(`{re.escape(lesson_id)}`\)\n(?:(?!## )[^\n]*\n)*?^- Symptom: ){re.escape(prior)}$"
             expected, count = re.subn(pattern, lambda match: match[1] + current, expected)
             if count != 1:
                 return False
-        return bool(changes) and expected == view.new_content.decode("utf-8").replace("\r\n", "\n")
+        return bool(changes) and expected == actual
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
 

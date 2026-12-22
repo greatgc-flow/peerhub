@@ -212,6 +212,7 @@ def test_guide_points_to_batch_validation_and_load_rules(capsys):
     assert "peerhub explain parallel-quota" in _guide(capsys)
     lesson = _explained("parallel-quota")
     for needle in ("--max-parallel n --dry-run", "Execution spends quota", "peerhub diag --plan --all",
+                   "task and workspace policy", "asks from other sessions",
                    "docs/batch.md#parallel-work-over-the-least-quota"):
         assert needle in lesson, needle
 

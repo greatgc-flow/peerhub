@@ -176,6 +176,14 @@ def stamp_lessons(files: dict[str, str], version: str, ids: set[str]) -> dict[st
             stamped[path] = "".join(
                 re.sub(pattern, replacement, block) if (found := re.search(ident, block)) and found[1] in ids else block
                 for block in re.split(boundary, files[path]))
+    catalog = LESSON_PATHS[0]
+    if catalog in files:
+        # The text rewrite is proven by the parsed result: these markers become the version and nothing else changes.
+        for old, new in zip(*(tomllib.loads(data[catalog])["lessons"] for data in (files, stamped))):
+            marked = old["id"] in ids and old.get("updated") == "unreleased"
+            if new != ({**old, "updated": version} if marked else old):
+                raise FlowError(f"cannot stamp lesson {old['id']}: write its marker on its own line as "
+                                'updated = "unreleased", and keep that text and [[lessons]] out of multi-line strings')
     return stamped
 
 

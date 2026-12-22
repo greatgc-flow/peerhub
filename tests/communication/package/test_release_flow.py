@@ -1974,6 +1974,41 @@ def test_release_preparation_stamps_unreleased_lessons(monkeypatch):
     assert release_flow.preparation_files(prepared | later, "1.2.4", "2026-12-06") == {}
 
 
+@pytest.mark.parametrize("entry", [
+    pytest.param("""id = "edited"\nupdated = 'unreleased'\n""", id="single-quoted-marker"),
+    pytest.param('id = "edited"\nupdated = "unreleased"\nfix = """\nupdated = "unreleased"\n"""\n',
+                 id="marker-line-in-text"),
+    pytest.param('id = "edited"\nfix = """\n[[lessons]]\n"""\nupdated = "unreleased"\n', id="table-line-in-text"),
+])
+def test_preparation_refuses_a_lesson_it_cannot_stamp_before_writing(monkeypatch, entry):
+    flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "api", lambda _, *flags: [[]] if flags else [])
+    monkeypatch.setattr(flow, "check_main", lambda: None)
+    monkeypatch.setattr(flow, "classify_head", lambda *_: {})
+    monkeypatch.setattr(flow, "git", lambda *_: "base-tree")
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/cut.md": "- Included.\n",
+        release_flow.LESSON_PATHS[0]: "[[lessons]]\n" + entry,
+    })
+    monkeypatch.setattr(flow, "post_json", lambda *_: pytest.fail("wrote to GitHub"))
+    with pytest.raises(release_flow.FlowError, match="cannot stamp lesson edited"):
+        flow.prepare_cut()
+
+
+def test_every_packaged_unreleased_lesson_can_be_stamped():
+    """Fails in the feature PR when release preparation could not stamp a lesson's marker."""
+    root = Path(__file__).resolve().parents[3]
+    files = {path: (root / path).read_text(encoding="utf-8") for path in release_flow.LESSON_PATHS}
+    stamped = release_flow.stamp_lessons(files, "999.0.0", release_flow.unreleased_lessons(files))
+    assert release_flow.unreleased_lessons(stamped) == set()
+
+
 def test_merged_cut_keeps_a_lesson_edited_after_preparation(monkeypatch, tmp_path):
     flow = release_flow.ReleaseFlow("1.2.4", tmp_path, Fake(tmp_path), lambda _: None)
     original = {

@@ -167,7 +167,9 @@ A lesson added or changed since the last release carries `updated = "unreleased"
 in `lessons.toml`, and `explain lessons --since` lists it for every version. The
 preparation PR writes the release version into `lessons.toml` and
 `docs/lessons.md`. A lesson first marked while that PR is open keeps the mark
-until the next cut.
+until the next cut. Preparation refuses, before it writes anything, a marker it
+cannot stamp without changing other text; a release test reports this in the
+feature PR. Write the marker on its own line with double quotes.
 
 ## Release cross-check
 
