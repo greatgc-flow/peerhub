@@ -102,7 +102,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     add_pace_options(diag_parser)
     diag_parser.add_argument("--by", dest="pick_by", choices=("pace", "value"),
                              help="With --plan --pick, use pure pace order or require a measured score for value "
-                                  "(default: the plan's value recommendation)")
+                                  "(without it: the plan's value recommendation)")
     diag_parser.add_argument("--min-score", type=float, metavar="PCT",
                              help=f"With --by value, require this benchmark percentage (default: {DEFAULT_MIN_SCORE:g})")
     diag_parser.add_argument("--tier", choices=("top",), help="With --plan, also consider top-tier profiles for PICK")
