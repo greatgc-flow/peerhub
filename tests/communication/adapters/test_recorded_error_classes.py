@@ -18,6 +18,7 @@ from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag, ag_transpor
 from peerhub.extensions.adapters.common import classify_refusal_text
 from peerhub.extensions.adapters.process import decode_stderr
 from peerhub.extensions.ask import ask
+from peerhub.extensions.quota_refusal import reset_in_seconds
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_TOOL, REAL_DETECT, Kit, Probes, _events, _nd,
                                                                 _quota_in_step_only, _with_status)
@@ -379,3 +380,18 @@ def test_a_cx_launch_in_a_missing_workspace_says_what_to_check(tmp_path):
     result, detail = _cycle(tmp_path, target)
     assert result.status == "failed_not_started"
     assert _error(detail) == common.WORKSPACE_NOT_A_DIRECTORY
+
+
+@pytest.mark.parametrize("text,reset,seconds", [
+    ("Resets in 3h59m26s.", "3h59m26s", 14366), ("resets in 1h 30m", "1h 30m", 5400),
+    ("try again in 1d 2h 3m.", "1d 2h 3m", 93780), ("Resets in 2h 5 requests left", "2h", 7200),
+    ("Resets in 1h\n30m of use", "1h", 3600)])
+def test_a_reset_duration_with_spaces_is_read_whole(text, reset, seconds):
+    """`1h 30m` was read as one hour, so the reset looked half an hour nearer than the provider said."""
+    assert common.extract_reset_time(text) == reset
+    assert reset_in_seconds(text) == seconds
+
+
+def test_an_ag_refusal_keeps_a_reset_duration_with_spaces():
+    match = ag.stderr_quota(b"error: Individual quota reached. Resets in 1h 30m.\n")
+    assert match is not None and ag._quota_refusal(match, common.Sanitizer())["reset_time"] == "1h 30m"

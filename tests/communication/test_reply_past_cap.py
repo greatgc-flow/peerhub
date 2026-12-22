@@ -8,7 +8,7 @@ import pytest
 
 from peerhub._reply_completeness import reply_evidence
 from peerhub.extensions.adapters import CliRuntimeTarget
-from peerhub.extensions.adapters.event_parser import MAX_EVENT_BYTES, MAX_OPEN_REPLY_ITEMS, IncrementalEventParser
+from peerhub.extensions.adapters.event_parser import MAX_EVENT_BYTES, MAX_OPEN_REPLY_ITEMS, IncrementalEventParser, parse_provider_events
 from peerhub.extensions.adapters.registry import CX_SPEC
 from tests.communication.helpers import drain_stdin
 
@@ -66,6 +66,22 @@ def test_reply_larger_than_cap_fails_closed(tmp_path, monkeypatch, capsys):
     payload = _ask(tmp_path, monkeypatch, capsys, data, cap=1_000)
     assert payload["reply_complete"] is False and payload["response"] is None
     assert payload["class"] == "response_output_failed"
+
+
+@pytest.mark.parametrize("phase", [{}, {"phase": "final"}], ids=["no_phase", "final"])
+@pytest.mark.parametrize("texts", [("a", "B" * 5_000, "c"), ("B" * 5_000,), ("a", *("BCD"[i] * 230_000 for i in range(3)), "e")],
+                         ids=["long_middle", "one_long", "most_of_the_cap"])
+def test_reply_below_cap_keeps_every_message(tmp_path, monkeypatch, capsys, phase, texts):
+    """Messages past half of the limit were evicted by later ones, although the limit itself was not reached."""
+    lines = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}]
+    lines += [_item(f"m{i}", "agent_message", text=text, **phase) for i, text in enumerate(texts)]
+    lines.append({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
+    data = b"\n".join(json.dumps(e).encode() for e in lines) + b"\n"
+    replay = parse_provider_events(CX_SPEC, data.decode())
+    assert replay.parse() == "\n".join(texts) and not replay.truncated and not replay.answer_loss
+    payload = _ask(tmp_path, monkeypatch, capsys, data, cap=1_000_000)
+    assert payload["response"] == "\n".join(texts) and payload["reply_complete"] is True
+    assert "output_truncated" not in payload
 
 
 def test_settled_item_id_reuse_after_retirement_stays_a_gap():

@@ -1162,22 +1162,31 @@ def test_display_queue_bounded_and_drops_without_blocking_evidence(tmp_path):
 
 
 def test_cx_message_order_head_stops_accepting_after_tail_retention():
-    """P2 base.py:172: CX message order: cap 1000, A(400) B(300) C(100) -> A,B,C (head stops after tail retention starts)."""
+    """P2 base.py:172: messages stay in order. Cap 1000: A(400) B(300) C(100) fit; D(400) goes over it and drops B, the
+    oldest after the first half."""
     parser = IncrementalEventParser("cx", max_bytes=1000)
     a = "A" * 400
     b = "B" * 300
     c = "C" * 100
+    d = "D" * 400
 
-    for text in (a, b, c):
+    def feed(text):
         ev = {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
         parser.feed((json.dumps(ev) + "\n").encode("utf-8"))
+
+    for text in (a, b, c):
+        feed(text)
+    # Must preserve chronological order [A, B, C], NEVER [A, C, B]
+    assert parser.cx_agent_messages == [a, b, c]
+    assert parser.truncated is False
+
+    feed(d)
 
     parser.feed(b'{"type": "turn.completed"}\n')
     parser.close()
 
-    assert parser.truncated is True
-    # Must preserve chronological order [A, B, C], NEVER [A, C, B]
-    assert parser.cx_agent_messages == [a, b, c]
+    assert parser.truncated is True and parser.answer_loss is True
+    assert parser.cx_agent_messages == [a, c, d]
 
 
 # =====================================================================

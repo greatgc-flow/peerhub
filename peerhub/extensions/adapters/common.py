@@ -496,7 +496,7 @@ def json_lines(text: str) -> list[dict[str, Any]]:
     return out
 
 
-_RESET_IN_RE = re.compile(r"(?:resets?\s+in|try\s+again\s+in)\s+([0-9]+[hdwms][0-9hdwms]*)", re.IGNORECASE)
+_RESET_IN_RE = re.compile(r"(?:resets?\s+in|try\s+again\s+in)\s+([0-9]+[hdwms][0-9hdwms]*(?:[ \t]+(?:[0-9]+[hdwms])+(?![A-Za-z0-9]))*)", re.IGNORECASE)
 _RESET_AT_TIME_RE = re.compile(r"(?:try\s+again\s+at|resets?(?:\s+at)?)\s+([0-9]{1,2}(?::[0-9]{2}(?::[0-9]{2})?\s*(?:AM|PM)?|\s*(?:AM|PM)))\b", re.IGNORECASE)
 _RESET_AT_ISO_RE = re.compile(
     r"(?:resets?\s+at|try\s+again\s+at)\s+"

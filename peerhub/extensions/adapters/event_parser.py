@@ -26,6 +26,39 @@ def _cc_model_id(value: object) -> str | None:
     return value if isinstance(value, str) and _CC_MODEL_ID.fullmatch(value) else None
 
 
+class _ReplyMessages:
+    """The messages of one reply, at most `max_bytes` in total.
+
+    Nothing is dropped before the total is over the limit. Past it, the oldest messages after the first half go first,
+    so the start and the end of the reply stay. The first and the newest message are always kept.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._head: list[str] = []
+        self._tail: deque[tuple[str, int]] = deque()
+        self._bytes = 0
+        self.truncated = False
+        self.evicted = False
+
+    @property
+    def texts(self) -> list[str]:
+        return [*self._head, *(text for text, _ in self._tail)]
+
+    def add(self, text: str) -> None:
+        size = max(1, len(text.encode("utf-8", "replace")))
+        self._bytes += size
+        if not self._head or (not self._tail and self._bytes <= self._max_bytes // 2):
+            self._head.append(text)
+        else:
+            self._tail.append((text, size))
+        if self._bytes > self._max_bytes:
+            self.truncated = True
+            while self._bytes > self._max_bytes and len(self._tail) > 1:
+                self._bytes -= self._tail.popleft()[1]
+                self.evicted = True
+
+
 class IncrementalEventParser:
     """Bounded incremental JSONL event parser for adapter stdout draining.
 
@@ -45,7 +78,6 @@ class IncrementalEventParser:
         self._tool_items = spec.tool_item_types if spec is not None else frozenset[str]()
         self._discarded: bytearray | None = None
         self._classified_oversized = 0  # discarded records that name only a tool item
-        self.truncated = False
         self.parser_failed = False
         self._answer_gap = False
         self._unknown_event_types: set[str] = set()
@@ -65,11 +97,7 @@ class IncrementalEventParser:
         self._cx_scope: dict[str, str] = {}
         self._cx_thread_conflict = False
         self._cx_oversized_unresolved = False
-        self._cx_agent_messages_head: list[str] = []
-        self._cx_agent_messages_tail: deque[str] = deque()
-        self._cx_head_bytes: int = 0
-        self._cx_tail_bytes: int = 0
-        self._cx_agent_evicted = False
+        self._cx_agent_messages = _ReplyMessages(max_bytes)
         self.cx_turn_completed: dict[str, Any] | None = None
         self._cx_has_completed_item = False
         self._cx_saw_progress = False
@@ -79,15 +107,9 @@ class IncrementalEventParser:
         self._cx_phases: dict[str, str] = {}
         self._cx_completions: dict[str, tuple[str, bytes]] = {}
         self._cx_retired: set[bytes] = set()
-        self._cx_final_messages_head: list[str] = []
-        self._cx_final_messages_tail: deque[str] = deque()
-        self._cx_final_head_bytes: int = 0
-        self._cx_final_tail_bytes: int = 0
-        self._cx_final_tail_started = False
-        self._cx_final_evicted = False
+        self._cx_final_messages = _ReplyMessages(max_bytes)
         self.cx_errors: deque[str] = deque(maxlen=10)
         self.cx_denials: deque[str] = deque(maxlen=10)
-        self._cx_tail_started = False
 
         # ag state (bounded)
         self.ag_results: deque[dict[str, Any]] = deque(maxlen=10)
@@ -121,7 +143,7 @@ class IncrementalEventParser:
 
     @property
     def cx_agent_messages(self) -> list[str]:
-        return self._cx_agent_messages_head + list(self._cx_agent_messages_tail)
+        return self._cx_agent_messages.texts
 
     @property
     def cc_session_ids(self) -> list[str]:
@@ -138,7 +160,7 @@ class IncrementalEventParser:
     @property
     def answer_loss(self) -> bool:
         """Whether the selected reply may have lost fragments during capture."""
-        evicted = self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted
+        evicted = (self._cx_final_messages if self._cx_has_final_reply else self._cx_agent_messages).evicted
         progress_only = self._cx_saw_progress and not (self._cx_has_final_reply or self.cx_agent_messages)
         return bool(not self._closed or self.parser_failed or self._answer_gap or self._ag_invalid_top_level
                     or self._cc_oversized_unresolved or self._cc_session_id_conflict or evicted or progress_only or self._cx_thread_conflict
@@ -146,63 +168,16 @@ class IncrementalEventParser:
 
     @property
     def _cx_has_final_reply(self) -> bool:
-        return bool(self._cx_final_messages_head or self._cx_final_tail_started)
-
-    def _add_cx_agent_message(self, text: str) -> None:
-        text_bytes = max(1, len(text.encode("utf-8", "replace")))
-        head_limit = max(0, self.max_bytes // 2)
-        tail_limit = max(0, self.max_bytes - head_limit)
-        if not self._cx_tail_started and self._cx_head_bytes + text_bytes <= head_limit:
-            self._cx_agent_messages_head.append(text)
-            self._cx_head_bytes += text_bytes
-        elif not self._cx_tail_started and not self._cx_agent_messages_head and head_limit > 0:
-            self._cx_agent_messages_head.append(text)
-            self._cx_head_bytes += text_bytes
-            if self._cx_head_bytes > head_limit:
-                self.truncated = True
-                self._cx_tail_started = True
-        else:
-            self.truncated = True
-            self._cx_tail_started = True
-            if tail_limit > 0:
-                self._cx_agent_messages_tail.append(text)
-                self._cx_tail_bytes += text_bytes
-                while self._cx_tail_bytes > tail_limit and len(self._cx_agent_messages_tail) > 1:
-                    popped = self._cx_agent_messages_tail.popleft()
-                    self._cx_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
-                    self._cx_agent_evicted = True
-            else:
-                self._cx_agent_evicted = True
+        return bool(self._cx_final_messages.texts)
 
     @property
     def cx_final_messages(self) -> list[str]:
-        return self._cx_final_messages_head + list(self._cx_final_messages_tail)
+        return self._cx_final_messages.texts
 
-    def _add_cx_final_message(self, text: str) -> None:
-        text_bytes = max(1, len(text.encode("utf-8", "replace")))
-        head_limit = max(0, self.max_bytes // 2)
-        tail_limit = max(0, self.max_bytes - head_limit)
-        if not self._cx_final_tail_started and self._cx_final_head_bytes + text_bytes <= head_limit:
-            self._cx_final_messages_head.append(text)
-            self._cx_final_head_bytes += text_bytes
-        elif not self._cx_final_tail_started and not self._cx_final_messages_head and head_limit > 0:
-            self._cx_final_messages_head.append(text)
-            self._cx_final_head_bytes += text_bytes
-            if self._cx_final_head_bytes > head_limit:
-                self.truncated = True
-                self._cx_final_tail_started = True
-        else:
-            self.truncated = True
-            self._cx_final_tail_started = True
-            if tail_limit > 0:
-                self._cx_final_messages_tail.append(text)
-                self._cx_final_tail_bytes += text_bytes
-                while self._cx_final_tail_bytes > tail_limit and len(self._cx_final_messages_tail) > 1:
-                    popped = self._cx_final_messages_tail.popleft()
-                    self._cx_final_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
-                    self._cx_final_evicted = True
-            else:
-                self._cx_final_evicted = True
+    @property
+    def truncated(self) -> bool:
+        """Whether the reply messages went over max_bytes."""
+        return self._cx_agent_messages.truncated or self._cx_final_messages.truncated
 
     def _begin_oversized(self, part: bytes) -> None:
         self.oversized_count += 1
@@ -638,9 +613,9 @@ class IncrementalEventParser:
         if phase != "progress":
             self._cx_oversized_unresolved = False
             if phase == "final":
-                self._add_cx_final_message(text)
+                self._cx_final_messages.add(text)
             else:
-                self._add_cx_agent_message(text)
+                self._cx_agent_messages.add(text)
 
     @staticmethod
     def _retired_key(item_id: str) -> bytes:
@@ -777,8 +752,9 @@ class IncrementalEventParser:
         return None
 
 
-def parse_provider_events(spec: common.ProviderSpec, stdout: str) -> IncrementalEventParser:
-    raw = stdout.encode("utf-8", "surrogatepass")
+def parse_provider_events(spec: common.ProviderSpec, stdout: str | bytes) -> IncrementalEventParser:
+    """Parse output that was captured whole: a reply is never longer than the events that carry it."""
+    raw = stdout.encode("utf-8", "surrogatepass") if isinstance(stdout, str) else stdout
     parser = IncrementalEventParser(spec.kind, max_bytes=len(raw), spec=spec)
     parser.feed(raw)
     parser.close()
