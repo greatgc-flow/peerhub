@@ -116,6 +116,10 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--response-out", metavar="FILE", help="Write the final reply as UTF-8 and suppress its text on stdout")
     ask_parser.add_argument("--probe-quota", action="store_true", help="Bypass the cached quota gate for an explicit probe")
     ask_parser.add_argument("--json", action="store_true")
+    ask_parser.add_argument("--deliver-followups", action="store_true",
+                            help="After a successful turn, send this caller's queued follow-ups for this stream as one "
+                                 "more turn, with the same options and within the same total limit. Spends quota only "
+                                 "when something is queued.")
 
 
 def register_outcome_parser(subparsers: Subparsers) -> None:
@@ -156,6 +160,10 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         parser.error(f"ask requires exactly one of prompt or {opts}")
     if args.role_file is not None and not args.query_file:
         parser.error("ask --role-file requires query files")
+    if getattr(args, "deliver_followups", False) and (args.json or args.final_only or args.receipt_only or args.quiet
+                                                      or args.dry_run or args.host_check is not None):
+        parser.error("ask --deliver-followups cannot be combined with --json, --final-only, --receipt-only, --quiet, "
+                     "--dry-run or --host-check")
     if args.receipt_only and (args.dry_run or args.final_only or args.json or args.quiet or args.response_out):
         parser.error("ask --receipt-only requires execution and cannot be combined with other output options")
     if args.dry_run and (args.quiet or args.response_out):
@@ -263,10 +271,12 @@ def report_ask_error(
     *,
     action: str | None = None,
     provider_kind: str | None = None,
+    own_code: bool = False,
 ) -> None:
     from peerhub.cli.recovery_render import make_guidance_payload, render_exception_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
-    guidance_code = select_guidance_code(exception=exception)
+    # own_code: a refusal with no exception reports `code` itself, not the unexpected-failure guidance.
+    guidance_code = "" if own_code else select_guidance_code(exception=exception)
     db_arg = getattr(args, "db", None)
     sid = getattr(args, "stream_id", None)
     downstream = getattr(exception, "downstream", None)
@@ -490,16 +500,30 @@ def _bypass_notices(result: dict[str, Any]) -> list[str]:
     return lines
 
 
+def quote_result_value(raw: object) -> str:
+    """One value of an ASK-RESULT or FOLLOWUP-RESULT line."""
+    from peerhub.core.text import clean_text
+
+    cleaned = clean_text(raw)
+    return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
+
+
+def result_safety_fields(result: dict[str, Any], expect_paths: list[str]) -> dict[str, Any]:
+    """The facts of a turn the caller must act on, for the FOLLOWUP-RESULT line; None where there is nothing."""
+    breach: dict[str, Any] = result.get("scope_breach") or {}
+    count = breach.get("count")
+    observed = expect_paths and breach.get("status") == "observed" and type(count) is int and count > 0
+    return {"breach": count if observed else None,
+            "denied": ",".join(result.get("denied_actions") or []) or None,
+            "cc_local_settings": result.get("cc_local_settings"), "ag_command_denial": result.get("ag_command_denial"),
+            "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result)}
+
+
 def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: dict[str, Any],
                       rc: int, hint: str | None = None, *, reply_chars: int = 0,
                       metrics: dict[str, Any] | None = None,
                       prespawn_reason: str | None = None) -> None:
-    from peerhub.core.text import clean_text
-
-    def value(raw: object) -> str:
-        cleaned = clean_text(raw)
-        return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
-
+    value = quote_result_value
     if prespawn_reason is None:
         prespawn_reason = _prespawn_reason(result)
     metrics = metrics or {}
@@ -762,6 +786,22 @@ def run_ask(args: argparse.Namespace) -> int:
     output_has_newline = False
     streamed_digest = hashlib.sha256()
     args.ask_started_at = time.monotonic()
+    deliver_followups = bool(getattr(args, "deliver_followups", False))
+    if deliver_followups:  # both refusals come before any provider call
+        from peerhub.cli.run_scope import run_caller_id
+        from peerhub.extensions import caller
+
+        try:
+            import peerhub.extensions.followup_queue as _available  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        except ImportError:
+            report_ask_error(args, "followup_unavailable", "the follow-up queue extension is unavailable", None, None, 5,
+                             action="peerhub guide", own_code=True)
+            return 5
+        if not run_caller_id(caller.detect_caller()):
+            report_ask_error(args, "followup_caller_unidentified",
+                             "no session or owner token; a label is not an identity", None, None, 2,
+                             action="peerhub explain caller-ownership", own_code=True)
+            return 2
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
@@ -856,21 +896,28 @@ def run_ask(args: argparse.Namespace) -> int:
             worker_options["downstream_of"] = args.downstream_of
         if getattr(args, "host_check", None) is not None:
             worker_options.update(host_check=args.host_check, host_check_args=args.host_check_arg)
+        def wait_for_resources(acquire: Callable[[bool], ClaimToken | None]) -> ClaimToken:
+            return _wait_for_ask_resources(acquire, notice=notice)
+
+        def checkpoint_notice(remaining: float) -> None:
+            notice(f"Ask checkpoint: {remaining:.0f}s until the total limit. Keep the request ID for recovery.",
+                   checkpoint=True)
+
+        # The options a queued follow-up repeats, so it resumes this ask's session with this ask's grant.
+        turn_options: dict[str, Any] = dict(
+            author=args.author, workspace=args.workspace, model=args.model, effort=args.effort, profile=args.profile,
+            silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,
+            task_class=args.task_class, usage_phase=args.usage_phase, expect_paths=args.expect_paths,
+            max_bytes=args.max_output_bytes, launch_gate=wait_for_resources, before_dispatch=refresh_dispatch_quota,
+            on_timeout_checkpoint=checkpoint_notice, orphan_receipts=True)
         if getattr(args, "exclusive_writable_root", None) is not None:
-            worker_options["exclusive_writable_root"] = args.exclusive_writable_root
+            turn_options["exclusive_writable_root"] = args.exclusive_writable_root
         result = _direct_ask(ask)(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
-                     author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
-                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,
-                     task_class=args.task_class, usage_phase=args.usage_phase, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
-                     timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
+                     allow_heavy=args.allow_heavy, timeout_s=args.timeout_seconds,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=None,
-                     launch_gate=lambda acquire: _wait_for_ask_resources(acquire, notice=notice),
-                     before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices, probe_quota=args.probe_quota,
-                     on_timeout_checkpoint=lambda remaining: notice(
-                         f"Ask checkpoint: {remaining:.0f}s until the total limit. Keep the request ID for recovery.",
-                         checkpoint=True),
-                     dry_run=bool(args.dry_run), orphan_receipts=True, **worker_options)
+                     notice_alias=terminal_notices, probe_quota=args.probe_quota,
+                     dry_run=bool(args.dry_run), **turn_options, **worker_options)
         if getattr(args, "host_check_retries", 0) and not args.dry_run:
             def retry_ask(prompt: str, **options: Any) -> dict[str, Any]:
                 return _direct_ask(ask)(
@@ -1021,6 +1068,12 @@ def run_ask(args: argparse.Namespace) -> int:
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
 
+    def deliver_queued() -> None:
+        if deliver_followups:
+            from peerhub.cli.followup_cmd import deliver_after_ask
+
+            deliver_after_ask(args, result, rc, turn_options, show_budget_warning)
+
     if compact:
         hint = action_hint or ("retry with the same request ID and a writable --response-out path"
                 if facts["class"] == "response_output_failed" and settled_response is not None
@@ -1031,6 +1084,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if output is None and settled_response:
             print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
+        deliver_queued()
         mark_ask_terminal(args, rc, terminal_reason)
         return rc
     if args.receipt_only:
@@ -1145,6 +1199,7 @@ def run_ask(args: argparse.Namespace) -> int:
         print(_session_trailer(session))
     show_receipt(result)
     sys.stdout.flush()  # a closed pipe after settlement is an output failure, not a delivery failure
+    deliver_queued()
     mark_ask_terminal(args, rc, terminal_reason)
     return rc
 

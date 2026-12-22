@@ -169,6 +169,16 @@
           "takes_value": true
         },
         {
+          "default": false,
+          "dest": "deliver_followups",
+          "flags": [
+            "--deliver-followups"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "downstream_of",
           "flags": [

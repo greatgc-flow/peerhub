@@ -772,6 +772,21 @@ _FOLLOWUP_KEYS = {
 EFFECT.update({key: _followup_effect(name) for name, keys in _FOLLOWUP_KEYS.items() for key in keys})
 
 
+def _deliver_followups_effect(e):
+    from peerhub.extensions import run_worker
+    from tests.communication.e2e import test_cli_followup as followup
+
+    with pytest.MonkeyPatch.context() as patch:
+        e.n += 1
+        tmp = e.tmp / f"deliver{e.n}"
+        tmp.mkdir()
+        patch.setenv(run_worker.ENABLE_ENV, "1")
+        followup.test_a_follow_up_queued_during_a_running_ask_is_delivered(followup.Flagged(tmp, e.capsys, patch))
+
+
+EFFECT["ask --deliver-followups"] = _deliver_followups_effect
+
+
 def _sandbox_effect(capsys, key):
     from tests.communication.adapters.test_cx_read_grants import mock_windows_acl
 

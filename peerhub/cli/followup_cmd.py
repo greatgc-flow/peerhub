@@ -1,8 +1,9 @@
-"""peerhub followup: queue prompts behind a stream's newest turn, and drain them in the foreground.
+"""peerhub followup: queue prompts behind a stream's newest turn, and deliver them in the foreground.
 
 Staging, listing, revising, cancelling and importing touch only the follow-up tables in the
 selected store and never start a provider. No detached worker runs: a pending entry reports
-queued_worker_unavailable until `peerhub run work` (behind PEERHUB_RUN_WORKER) delivers it.
+queued_worker_unavailable until `peerhub ask --deliver-followups` on its stream (with that ask's
+options) or `peerhub run work` (behind PEERHUB_RUN_WORKER, with default options) delivers it.
 Every command resolves the same caller and workspace generation as `peerhub run`; an
 unknown queue ID and another caller's queue ID fail with the same error.
 """
@@ -10,13 +11,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Generator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.cli.run_scope import read_run_generation, run_caller_id
 from peerhub.cli.support import error_line
@@ -29,6 +32,7 @@ ACTIONS = ("enqueue", "list", "show", "revise", "cancel", "import")
 WORKER_UNAVAILABLE = "queued_worker_unavailable"
 DRAIN = "PEERHUB_RUN_WORKER=1 peerhub run work"
 DRAIN_BATCH_LIMIT = 100  # batches per stream in one foreground drain; each batch consumes its entries
+FOLLOWUP_MIN_SECONDS = 600.0  # `ask --deliver-followups` needs this much of its total left, or half a shorter one
 NOT_FOUND = "no such follow-up in this caller and workspace generation"
 
 
@@ -66,7 +70,9 @@ def register_followup_parser(subparsers: Subparsers) -> None:
         usage=f"%(prog)s {action_choices} ...\n"
               "       %(prog)s STREAM --prompt-file F --request-id ID",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Queue and inspect in the same caller and store:\n"
+        epilog="An ask on the stream with --deliver-followups sends queued entries with its own options.\n"
+               "The drain below uses default options: read-only, default model, current directory.\n"
+               "Queue and inspect in the same caller and store:\n"
                "  peerhub followup s1 --prompt-file next.md --request-id f1\n"
                "  peerhub followup list s1\n"
                "Then deliver in PowerShell:\n"
@@ -252,9 +258,7 @@ def _enqueue(args: argparse.Namespace, scope: FollowupScope) -> dict[str, Any]:
                                f"peerhub followup list {args.stream}")
             turn = latest_turn(conn, args.stream, peer)
             anchor, receipt = (NO_TURN, None) if turn is None else (turn.record_id, f"bridge:{turn.seq}")
-            row = conn.execute("SELECT json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, "
-                               "'$.binding') FROM records WHERE record_id = ?", (anchor,)).fetchone()
-            binding, lineage = (None if row is None else row[0]), str(Path(args.db).resolve())
+            binding, lineage = _recorded_binding(conn, anchor), str(Path(args.db).resolve())
         submission = Submission(store_lineage=lineage, anchor_receipt=receipt, peer_id=peer, binding=binding)
         try:
             queue_id = stage_sql(conn, scope, args.request_id, args.stream, str(stream_generation), str(anchor), prompt,
@@ -270,6 +274,158 @@ def _refusal(error: ValueError) -> _Refused:
     if "exceeds" in str(error):
         return _Refused("followup_prompt_too_large", str(error), 2, "peerhub explain prompt_too_large")
     return _Refused("followup_conflict", str(error), 2, "peerhub followup list STREAM --all")
+
+
+def deliver_after_ask(args: argparse.Namespace, result: dict[str, Any], rc: int, options: dict[str, Any],
+                      budget_warning: Callable[[dict[str, Any]], None]) -> None:
+    """`ask --deliver-followups` (#681): after the first reply is out, send this caller's queued follow-ups for the
+    stream as one more turn with the ask's own options, and report it on one line. Never changes the exit code."""
+    try:
+        line = _follow_up(args, result, rc, options, budget_warning)
+    except Exception as error:
+        line = {"status": "error", "reason": type(error).__name__}
+    if line is not None:
+        _print_follow_up(args, result, line)
+
+
+def _print_follow_up(args: argparse.Namespace, result: dict[str, Any], line: dict[str, Any]) -> None:
+    from peerhub.cli.ask_cmd import quote_result_value
+    from peerhub.core.shell import format_shell_command
+
+    db = ["--db", str(args.db)] if getattr(args, "db_source", None) == "explicit" else []
+    target = (["result", str(line["id"]), "--full"] if line["status"] == "delivered" and line.get("id")
+              else ["followup", "list", str(result.get("stream_id"))])
+    order = ("status", "reason", "entries", "id", "request", "reply", "breach", "denied", "cc_local_settings",
+             "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check", "ms")
+    fields = [f"reply={quote_result_value(line[key][0])}@{line[key][1]}" if key == "reply"  # quoted as in ASK-RESULT
+              else f"{key}={quote_result_value(line[key])}" for key in order if line.get(key) is not None]
+    fields.append(f"next={quote_result_value(format_shell_command(['peerhub', *db, *target]))}")
+    try:
+        print(f'FOLLOWUP-RESULT {" ".join(fields)}', flush=True)
+    except OSError:  # a closed pipe: later flushes of stdout must not change the exit code either
+        _discard_stdout()
+
+
+def _discard_stdout() -> None:
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, sys.stdout.fileno())
+    except (OSError, ValueError):
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    finally:
+        os.close(devnull)
+
+
+def _open_entries(db: str, scope: FollowupScope, stream: str) -> list[tuple[str, str | None, str | None, str]]:
+    """(state, peer, hold reason, anchor) of this caller's open entries on the stream, oldest first. Read-only."""
+    with _reader(db) as conn:
+        if conn is None:
+            return []
+        return conn.execute("SELECT state, peer_id, hold_reason, predecessor FROM followups WHERE caller = ? "
+                            "AND generation = ? AND stream = ? AND state IN ('pending', 'held', 'claimed') ORDER BY seq",
+                            (scope.caller, scope.generation, stream)).fetchall()
+
+
+def _other_binding(db: str, anchors: list[str], record_id: str) -> bool:
+    """True when an anchor turn does not record the same binding as this ask's prompt; a missing one differs."""
+    with closing(sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as conn:
+        mine = _recorded_binding(conn, record_id)
+        theirs = [_recorded_binding(conn, anchor) for anchor in anchors]
+    return any(binding is None or binding != mine for binding in theirs)
+
+
+def _recorded_binding(conn: sqlite3.Connection, record_id: str) -> str | None:
+    row = conn.execute("SELECT json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.binding') "
+                       "FROM records WHERE record_id = ?", (record_id,)).fetchone()
+    return None if row is None else row[0]
+
+
+def _follow_up(args: argparse.Namespace, result: dict[str, Any], rc: int, options: dict[str, Any],
+               budget_warning: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    """The fields of the FOLLOWUP-RESULT line, or None when there is nothing to report."""
+    from peerhub._model_config import ASK_ADMISSION_SECONDS, UNSET
+    from peerhub.extensions import ask as ask_module, followup_delivery
+    from peerhub.extensions.run_launcher import owner_alive
+
+    stream = str(result["stream_id"])
+    scope = resolve_scope(args.db)
+    entries = _open_entries(args.db, scope, stream)
+    if not entries:
+        return None
+    state, peer, reason, _anchor = entries[0]
+    if state == "held":
+        return {"status": "held", "reason": reason}
+    if peer != args.peer:
+        return {"status": "skipped", "reason": "other_peer"}
+    followup_delivery.recover_stream(args.db, scope, stream, args.peer, owner_alive=owner_alive)
+    skip = None
+    if rc != 0:
+        skip = "ask_not_ok"
+    elif args.task_class == "review" and any(
+            text.strip().casefold() == "read-only. no tools; answer in chat." for text in args.prompt.splitlines()):
+        skip = "no_tools_brief"  # the batch prompt lacks the line, so cc would resume the session with more tools
+    elif args.task_class == "vote":
+        skip = "vote"
+    else:
+        anchors = [str(anchor) for state, _peer_id, _reason, anchor in _open_entries(args.db, scope, stream)
+                   if state == "pending" and anchor]
+        if anchors and _other_binding(args.db, anchors, str(result["requested_record_id"])):
+            skip = "binding_changed"
+    if skip is not None:
+        return {"status": "skipped", "reason": skip}
+    total: object = args.timeout_seconds
+    if total is UNSET:  # on a replay this is the stored policy of the original ask
+        total = cast("dict[str, object]", result.get("timeout_policy") or {}).get("total_seconds")
+    if not isinstance(total, (int, float)):
+        return {"status": "skipped", "reason": "time_limit"}
+    remaining = total - (time.monotonic() - float(args.ask_started_at))
+    if remaining < min(FOLLOWUP_MIN_SECONDS, total / 2):
+        return {"status": "skipped", "reason": "time_limit"}
+    with _reader(args.db) as conn:
+        generation = None if conn is None else _stream_generation(conn, stream)
+    sent: dict[str, Any] = {}
+
+    def send(db: str | Path, peer_id: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        request = str(kwargs["request_id"])
+        with closing(sqlite3.connect(db)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM followups WHERE batch_id = ?",
+                                 (request.removeprefix(followup_delivery.REQUEST_PREFIX),)).fetchone()[0]
+        sent.update(entries=count, request=request, started=time.monotonic())
+        with suppress(OSError):  # printed directly: the ask's notice hides checkpoint-like lines in the default mode
+            print(f"Delivering {count} queued follow-up(s) on stream {stream} (request {request}). "
+                  "Keep this ID for recovery.", file=sys.stderr, flush=True)
+        try:
+            reply = ask_module.ask(db, peer_id, prompt, **kwargs)
+        finally:
+            sent["ms"] = round((time.monotonic() - sent["started"]) * 1000)
+        sent["result"] = reply
+        if isinstance(reply.get("stream_budget"), dict):
+            with suppress(OSError):
+                budget_warning(reply["stream_budget"])
+        return reply
+
+    outcome = followup_delivery.deliver_next(
+        args.db, scope, stream, args.peer, stream_generation=str(generation), ask_fn=send,
+        lease_sec=ASK_ADMISSION_SECONDS + followup_delivery.WORKER_LEASE_SECONDS, timeout_s=remaining, **options)
+    if outcome.status == "idle":
+        return None
+    return _outcome_line(outcome.status, outcome.reason, sent, args.expect_paths)
+
+
+def _outcome_line(status: str, reason: str | None, sent: dict[str, Any], expect_paths: list[str]) -> dict[str, Any]:
+    from peerhub.cli.ask_cmd import result_safety_fields
+
+    reply: dict[str, Any] = sent.get("result") or {}
+    line: dict[str, Any] = {"status": status, "reason": reason, "entries": sent.get("entries"),
+                            "request": sent.get("request"), "ms": sent.get("ms"),
+                            "id": reply.get("requested_record_id"), **result_safety_fields(reply, expect_paths)}
+    if status == "delivered":
+        if reply.get("error") is not None or reply.get("status") not in ("delivered", "recovered_terminal"):
+            line["reason"] = reply.get("status")  # a clean turn can still be a failed ask, for example denied_empty
+        position = reply.get("response_position")
+        if type(position) is int and position > 0:
+            line["reply"] = (str(reply.get("stream_id")), position)
+    return line
 
 
 def entry_view(entry: Entry) -> dict[str, Any]:

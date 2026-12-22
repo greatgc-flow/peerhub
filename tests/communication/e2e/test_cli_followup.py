@@ -5,19 +5,27 @@ are the start count. Staging, listing, revising, cancelling and importing start 
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import json
+import os
+import re
 import sqlite3
+import sys
+import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from peerhub.cli import followup_cmd
 from peerhub.cli.app import main
 from peerhub.core.models import utc_now_iso
 from peerhub.core.store import CoreStore
 from peerhub.core.workspace import Workspace
-from peerhub.extensions import ask as ask_module, caller, run_worker
+from peerhub.extensions import ask as ask_module, caller, followup_delivery, run_worker
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_claims import ClaimStore
 from tests.communication.fakes import FakeRuntimeTarget
@@ -281,6 +289,402 @@ def test_ask_routes_through_direct_ask_and_wakes_the_run_worker_only_when_entrie
     assert world.run("ask", PEER, "off", "--stream", STREAM, "--request-id", "d3", "--json")[0] == 0
     assert wake.mark() == 3  # detached runs off: no hint; the committed entry stays pending for the next scan
     assert [e["state"] for e in world.json("followup", "list", STREAM)["entries"]] == ["pending"]
+
+
+# --- `ask --deliver-followups` (#681, docs/design/followup-delivery-2026-12-22.md)
+
+FLAG = "--deliver-followups"
+# Options an injected runtime refuses; the recorder turns them into the fake's binding instead.
+REFUSED_WITH_RUNTIME = ("profile", "add_dirs", "writable", "web", "silence_timeout_s",
+                        "exclusive_writable_root")
+BOUND = ("model", "effort", "profile", "writable", "add_dirs", "web", "workspace")
+PER_CALL = {"stream_id", "request_id", "timeout_s", "allow_heavy", "fresh", "session", "query_file", "probe_quota",
+            "dry_run", "on_output", "on_stream_budget", "notice_alias", "claim_owner", "before_append", "on_invocation",
+            "on_settled"}
+
+
+class Flagged(World):
+    """World whose asks record their options and bind the fake session to them, so a dropped option shows."""
+
+    def __init__(self, tmp: Path, capsys: pytest.CaptureFixture[str], patch: pytest.MonkeyPatch) -> None:
+        super().__init__(tmp, capsys, patch)
+        self.options: list[dict[str, Any]] = []
+        self.entering: list[Callable[[], None] | None] = []  # per recorded call: a hook run before ask()
+        self.changing: list[Callable[[dict[str, Any]], None] | None] = []  # per recorded call: edits its result
+        self.turns = 0
+        patch.setattr(ask_module, "ask", self._record)
+
+    def _record(self, db: Any, peer: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        index = len(self.options)
+        self.options.append(dict(kwargs))
+        self.runtime.set_binding("|".join(str(kwargs.get(name)) for name in BOUND))
+        if kwargs.get("writable"):
+            kwargs.pop("expect_paths", None)
+        for name in REFUSED_WITH_RUNTIME:
+            kwargs.pop(name, None)
+        if index < len(self.entering) and (hook := self.entering[index]):
+            hook()
+        result = self._ask(db, peer, prompt, **kwargs)
+        if index < len(self.changing) and (edit := self.changing[index]):
+            edit(result)
+        return result
+
+    def deliver(self, hook: Callable[[], object] | None = None, *end: tuple[Any, ...]) -> None:
+        """Script the next provider turn: run `hook` in the middle of it, then end it."""
+        self.turns += 1
+        self.runtime.script_deliver(("started", f"t{self.turns}"), *([("call", hook)] if hook else []),
+                                    *(end or (("terminal", {"response": "ok"}),)))
+
+    def stage(self, text: str, key: str, stream: str = STREAM, peer: str | None = None) -> str:
+        """Queue without the CLI, so a hook inside a running ask does not consume the captured output."""
+        args = argparse.Namespace(db=str(self.db), stream=stream, prompt_file=self.prompt(text), request_id=key,
+                                  peer=peer, allow_heavy=False)
+        return followup_cmd._enqueue(args, followup_cmd.resolve_scope(str(self.db)))["queue_id"]
+
+    def during(self, *keys: str) -> None:
+        """Queue these entries while the next provider turn runs."""
+        self.deliver(lambda: [self.stage(f"text {key}", key) for key in keys])
+
+    def ask(self, *extra: str, stream: str = STREAM, prompt: str = "go", flag: bool = True) -> tuple[int, str, str]:
+        return self.run("ask", PEER, prompt, "--stream", stream, *([FLAG] if flag else []), *extra)
+
+    def states(self, stream: str = STREAM) -> list[str]:
+        return [str(row[0]) for row in self.sql("SELECT state FROM followups WHERE stream = ? ORDER BY seq", stream)]
+
+
+@pytest.fixture
+def flagged(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Flagged:
+    monkeypatch.setenv(run_worker.ENABLE_ENV, "1")
+    return Flagged(tmp_path, capsys, monkeypatch)
+
+
+def followup_line(out: str) -> str:
+    (line,) = [line for line in out.splitlines() if line.startswith("FOLLOWUP-RESULT ")]
+    return line
+
+
+def test_a_follow_up_queued_during_a_running_ask_is_delivered(flagged: Flagged) -> None:
+    flagged.during("k1")
+    code, out, err = flagged.ask()
+    assert code == 0, err
+    first, second = out.splitlines()
+    assert first.startswith("ASK-RESULT ") and second.startswith("FOLLOWUP-RESULT status=delivered entries=1 id=")
+    (batch, locator), = flagged.sql("SELECT batch_id, locator FROM followups")
+    assert f" request=followup-{batch} reply={STREAM}@" in second and " ms=" in second
+    command = json.loads(second.split(" next=", 1)[1])  # quoted as in ASK-RESULT
+    assert command.startswith("peerhub --db ") and command.endswith(" --full")  # this run named --db explicitly
+    assert f"Delivering 1 queued follow-up(s) on stream {STREAM} (request followup-{batch}). Keep this ID" in err
+    assert (flagged.starts(), flagged.states()) == (3, ["delivered"]) and locator
+
+
+def test_the_follow_up_keeps_the_ask_options_and_session(flagged: Flagged) -> None:
+    writable = ("--writable", "--add-dir", str(flagged.tmp), "--model", "m", "--effort", "high", "--profile", "x",
+                "--class", "implement", "--usage-phase", "work", "--expect-paths", "*.txt", "--max-output-bytes", "5000",
+                "--timeout-seconds", "3600", "--author-peer", "lead", "--workspace", str(flagged.tmp))
+    one_folder = ("--writable", "--exclusive-writable-root", str(flagged.tmp))
+    for number, extra in enumerate((writable, ("--web",), one_folder)):
+        stream = f"opt{number}"
+        flagged.options.clear()
+        flagged.runtime.calls.clear()
+        flagged.deliver(lambda stream=stream: flagged.stage("next", stream, stream))
+        code, out, err = flagged.ask(*extra, stream=stream)
+        assert code == 0 and "status=delivered" in followup_line(out), (out, err)
+        first, second = ({k: v for k, v in call.items() if k not in PER_CALL} for call in flagged.options)
+        assert first == second
+        assert ("exclusive_writable_root" in second) == (extra is one_folder)  # never a wider grant than the ask had
+        sessions = [call[1] for call in flagged.runtime.calls if call[0] == "deliver"]
+        assert len(sessions) == 2 and sessions[0] == sessions[1]
+
+
+def test_delivery_under_another_binding_than_an_earlier_one(flagged: Flagged) -> None:
+    for number, model in enumerate(("m1", "m2")):
+        flagged.during(f"k{number}")
+        code, out, err = flagged.ask("--model", model)
+        assert code == 0 and "status=delivered" in followup_line(out), (out, err)
+    assert flagged.states() == ["delivered", "delivered"]
+
+
+def test_one_batch_per_ask(flagged: Flagged) -> None:
+    flagged.during("k1", "k2")
+    flagged.during("k3")
+    code, out, _ = flagged.ask()
+    assert code == 0 and "status=delivered entries=2 " in followup_line(out)
+    assert (flagged.starts(), flagged.states()) == (3, ["delivered", "delivered", "pending"])
+
+
+def test_an_uncertain_ask_sends_nothing(flagged: Flagged) -> None:
+    flagged.deliver(lambda: flagged.stage("next", "k1"), ("disconnect",))
+    code, out, _ = flagged.ask()
+    assert code == 1 and followup_line(out).startswith("FOLLOWUP-RESULT status=skipped reason=ask_not_ok next=")
+    assert (flagged.starts(), flagged.states()) == (2, ["pending"])
+    assert "held\\tpredecessor_uncertain" in repr(flagged.run("run", "work")[1])
+
+
+def test_replaying_an_old_uncertain_request_leaves_newer_entries_pending(flagged: Flagged) -> None:
+    flagged.deliver(None, ("timeout", 1, True))  # stranded with its process gone, so an operator may close it
+    assert flagged.ask("--request-id", "old")[0] == 1
+    (record,), = flagged.sql("SELECT record_id FROM records WHERE stream_id = ? AND idempotency_key LIKE '%old'", STREAM)
+    abandon = ("monitor", "abandon", "--stream", STREAM, "--ask", str(record), "--apply", "--queue", "keep", "--cause", "x")
+    closed = flagged.run(*abandon)
+    assert closed[0] == 0, closed
+    assert flagged.ask("--model", "newer", flag=False)[0] == 0
+    flagged.stage("next", "k1")
+    starts = flagged.starts()
+    code, out, _ = flagged.ask("--request-id", "old")
+    assert code == 1 and "status=skipped reason=ask_not_ok" in followup_line(out)
+    assert (flagged.starts(), flagged.states()) == (starts, ["pending"])
+
+
+def test_a_claim_held_by_another_owner_is_busy(flagged: Flagged) -> None:
+    real = followup_delivery.deliver_next
+
+    def claimed_elsewhere(*args: Any, **kwargs: Any) -> Any:
+        ClaimStore(flagged.db, generation=Workspace(flagged.tmp).generation).acquire(PEER, STREAM, "other", 60)
+        return real(*args, **kwargs)
+
+    flagged.patch.setattr(followup_delivery, "deliver_next", claimed_elsewhere)
+    flagged.during("k1")
+    code, out, _ = flagged.ask()
+    assert code == 0 and followup_line(out).startswith("FOLLOWUP-RESULT status=busy reason=stream_claimed next=")
+    assert (flagged.starts(), flagged.states()) == (2, ["pending"])
+
+
+def test_the_first_reply_is_out_before_the_follow_up_starts(flagged: Flagged) -> None:
+    reply = flagged.tmp / "reply.txt"
+    seen: list[tuple[str, str, bool]] = []
+
+    def look() -> None:
+        captured = flagged.capsys.readouterr()
+        seen.append((captured.out, captured.err, reply.is_file()))
+
+    flagged.entering = [None, look]
+    flagged.during("k1")
+    assert flagged.ask("--response-out", str(reply))[0] == 0
+    ((out, err, written),) = seen
+    assert out.startswith("ASK-RESULT ") and "Delivering 1 queued follow-up(s)" in err and written
+
+
+def test_the_follow_up_claim_lasts_for_admission_and_the_worker_lease(flagged: Flagged) -> None:
+    left: list[float] = []
+
+    def look() -> None:
+        (expires,), = flagged.sql("SELECT expires_at FROM bridge_claims WHERE stream_id = ? AND peer_id = ?", STREAM, PEER)
+        left.append(float(expires) - time.time())
+
+    flagged.entering = [None, look]
+    flagged.during("k1")
+    assert flagged.ask()[0] == 0
+    assert len(left) == 1 and 170 < left[0] <= 180
+
+
+def test_an_already_held_head_is_reported_and_starts_nothing(flagged: Flagged) -> None:
+    flagged.stage("next", "k1")
+    flagged.sql("UPDATE followups SET state = 'held', hold_reason = 'predecessor_unproven'")
+    code, out, _ = flagged.ask()
+    assert code == 0 and followup_line(out).startswith("FOLLOWUP-RESULT status=held reason=predecessor_unproven next=")
+    assert flagged.starts() == 2
+
+
+def test_another_peers_head_is_left_alone(flagged: Flagged) -> None:
+    for argv in (("peer", "register", "--peer", "b"), ("stream", "create", "--stream", "pair", "--members", "user", PEER, "b")):
+        assert flagged.run(*argv)[0] == 0
+    flagged.stage("for b", "k1", "pair", "b")
+    code, out, _ = flagged.ask(stream="pair")
+    assert code == 0 and "status=skipped reason=other_peer" in followup_line(out)
+    assert (flagged.starts(), flagged.states("pair")) == (2, ["pending"])
+
+
+@pytest.mark.parametrize(("task_class", "prompt", "reason"), [
+    ("review", "Read-only. No tools; answer in chat.", "no_tools_brief"), ("vote", "pick one", "vote")])
+def test_a_no_tools_review_and_a_vote_send_nothing(flagged: Flagged, task_class: str, prompt: str, reason: str) -> None:
+    flagged.during("k1")
+    code, out, _ = flagged.ask("--class", task_class, prompt=prompt)
+    assert code == 0 and f"status=skipped reason={reason}" in followup_line(out)
+    assert (flagged.starts(), flagged.states()) == (2, ["pending"])
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_an_entry_behind_another_binding_does_not_get_this_asks_grant(flagged: Flagged, recorded: bool) -> None:
+    if not recorded:  # a clean turn made outside ask() records no binding
+        store = CoreStore(flagged.db)
+        store.append_record(stream_id=STREAM, author_peer_id="user", kind="prompt", body="raw", targets=[PEER],
+                            idempotency_key="raw-1", metadata={"session_selector": "latest"}, created_at=utc_now_iso())
+        bridge = Bridge(store, ClaimStore(flagged.db, generation=Workspace(flagged.tmp).generation), owner_id="raw")
+        assert bridge.delivery_cycle(PEER, STREAM, flagged.runtime).status == "delivered"
+        flagged.sql("UPDATE bridge_claims SET expires_at = 0")
+    flagged.stage("next", "k1")
+    starts = flagged.starts()
+    code, out, err = flagged.ask("--writable")
+    assert code == 0 and "status=skipped reason=binding_changed" in followup_line(out), (out, err)
+    assert (flagged.starts(), flagged.states()) == (starts + 1, ["pending"])
+
+
+def test_a_denied_empty_follow_up_is_delivered_with_its_reason(flagged: Flagged) -> None:
+    flagged.during("k1")
+    flagged.deliver(None, ("terminal", {"response": "", "denied_actions": ["command"]}))
+    code, out, _ = flagged.ask()
+    line = followup_line(out)
+    assert code == 0 and line.startswith("FOLLOWUP-RESULT status=delivered reason=denied_empty entries=1 ")
+    assert " denied=command " in line and flagged.states() == ["delivered"]
+
+
+@pytest.mark.parametrize("end", [("disconnect",), ("timeout",)])
+def test_an_unsettled_follow_up_holds_its_entries(flagged: Flagged, end: tuple[str, ...]) -> None:
+    flagged.patch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+    reply = flagged.tmp / "reply.txt"
+    flagged.during("k1")
+    flagged.deliver(None, end)
+    code, out, err = flagged.ask("--response-out", str(reply))
+    assert code == 0 and "status=unsettled reason=" in followup_line(out), (out, err)
+    assert err.splitlines()[-1] == "DONE" and reply.read_text(encoding="utf-8") == "ok"
+    (queue_id, state, invocation), = flagged.sql("SELECT queue_id, state, invocation_id FROM followups")
+    assert state == "held" and invocation is not None
+    assert flagged.run("followup", "cancel", str(queue_id), "--expected-revision", "0")[0] == 3
+
+
+@pytest.mark.parametrize(("spent", "sent"), [(700, False), (100, True)])
+def test_the_follow_up_gets_only_the_time_left(flagged: Flagged, spent: int, sent: bool) -> None:
+    offset, real = [0.0], time.monotonic
+    flagged.patch.setattr(time, "monotonic", lambda: real() + offset[0])
+    flagged.deliver(lambda: (flagged.stage("next", "k1"), offset.__setitem__(0, float(spent))))
+    code, out, _ = flagged.ask("--timeout-seconds", "1200")
+    assert code == 0
+    if not sent:
+        assert "status=skipped reason=time_limit" in followup_line(out) and flagged.starts() == 2
+    else:
+        assert "status=delivered" in followup_line(out)
+        assert 1200 - spent - 30 < flagged.options[1]["timeout_s"] <= 1200 - spent
+
+
+def test_an_empty_queue_changes_nothing(flagged: Flagged) -> None:
+    def shape(text: str) -> str:
+        return re.sub(r"(id=|ms=|@)\S+", r"\1_", text)
+
+    plain = flagged.ask(stream="a", flag=False)
+    opted = flagged.ask(stream="b")
+    assert (plain[0], opted[0]) == (0, 0)
+    assert shape(plain[1]).replace("=a@", "=b@") == shape(opted[1])
+    assert flagged.sql("SELECT name FROM sqlite_master WHERE name = 'followups'") == []
+
+
+CONFLICT = ("ask --deliver-followups cannot be combined with --json, --final-only, --receipt-only, --quiet, --dry-run "
+            "or --host-check")
+
+
+@pytest.mark.parametrize("extra", [("--json",), ("--final-only",), ("--receipt-only",), ("--quiet",), ("--dry-run",),
+                                   ("--host-check", "h")])
+def test_machine_outputs_are_refused_before_any_call(flagged: Flagged, extra: tuple[str, ...]) -> None:
+    code, out, err = flagged.ask(*extra)
+    assert code == 2 and CONFLICT in out + err
+    assert flagged.starts() == 1 and flagged.options == []
+
+
+def test_an_unidentified_caller_is_refused_before_any_call(flagged: Flagged) -> None:
+    flagged.as_caller(None)
+    code, out, err = flagged.ask()
+    assert code == 2 and out.startswith("ASK-RESULT ") and "class=followup_caller_unidentified" in out
+    assert "[followup_caller_unidentified] no session or owner token; a label is not an identity" in err
+    assert "peerhub explain caller-ownership" in err
+    assert flagged.starts() == 1 and flagged.options == []
+
+
+def test_a_refused_follow_up_keeps_the_first_reply(flagged: Flagged) -> None:
+    reply = flagged.tmp / "reply.txt"
+
+    def refuse() -> None:
+        raise RuntimeError("refused")
+
+    flagged.entering = [None, refuse]
+    flagged.during("k1")
+    code, out, _ = flagged.ask("--response-out", str(reply))
+    assert code == 0 and "status=refused reason=RuntimeError entries=1 request=followup-" in followup_line(out)
+    assert reply.read_text(encoding="utf-8") == "ok" and flagged.states() == ["pending"]
+
+
+def test_the_marker_follows_both_lines(flagged: Flagged) -> None:
+    flagged.patch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+    flagged.patch.setattr(sys, "stderr", sys.stdout)
+    flagged.during("k1")
+    code, out, _ = flagged.ask("--response-out", str(flagged.tmp / "reply.txt"))
+    lines = [line.split(" ", 1)[0] for line in out.splitlines()]
+    assert code == 0 and [line for line in lines if line in ("ASK-RESULT", "FOLLOWUP-RESULT", "DONE")] == [
+        "ASK-RESULT", "FOLLOWUP-RESULT", "DONE"]
+
+
+def test_an_error_after_a_good_ask_is_one_line(flagged: Flagged) -> None:
+    flagged.patch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+
+    def broken(_db: str) -> Any:
+        raise RuntimeError("queue unreadable")
+
+    flagged.deliver(lambda: (flagged.stage("next", "k1"), flagged.patch.setattr(followup_cmd, "resolve_scope", broken)))
+    code, out, err = flagged.ask()
+    assert code == 0 and followup_line(out).startswith("FOLLOWUP-RESULT status=error reason=RuntimeError next=")
+    assert err.splitlines()[-1] == "DONE"
+
+
+def test_a_closed_stdout_after_the_first_reply_keeps_the_exit_code(flagged: Flagged) -> None:
+    flagged.patch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+    read, write = os.pipe()
+    os.close(read)
+    closed = os.fdopen(write, "w", encoding="utf-8")
+    flagged.entering = [None, lambda: flagged.patch.setattr(sys, "stdout", closed)]
+    flagged.during("k1")
+    try:
+        code, out, err = flagged.ask()
+    finally:
+        with contextlib.suppress(OSError):
+            closed.close()
+    assert code == 0 and out.startswith("ASK-RESULT ") and err.splitlines()[-1] == "DONE"
+    assert flagged.states() == ["delivered"]
+
+
+def test_a_follow_up_reports_its_safety_fields(flagged: Flagged) -> None:
+    facts = {"cc_local_settings": "absent", "ag_command_denial": "denied", "ag_sandbox_bypass": ["curl x"],
+             "ag_bypass_check": {"status": "unverified"}}
+    flagged.changing = [None, lambda result: result.update(facts)]
+    flagged.during("k1")
+    code, out, _ = flagged.ask()
+    assert code == 0
+    assert (' cc_local_settings=absent ag_command_denial=denied ag_sandbox_bypass="curl x" '
+            "ag_bypass_check=unverified ms=") in followup_line(out)
+
+
+def test_replaying_a_delivered_request_sends_the_queued_entry(flagged: Flagged) -> None:
+    assert flagged.ask("--request-id", "r1")[0] == 0
+    flagged.stage("next", "k1")
+    code, out, err = flagged.ask("--request-id", "r1")
+    assert code == 0 and "status=delivered" in followup_line(out), (out, err)
+    assert (flagged.starts(), flagged.states()) == (3, ["delivered"])
+
+
+def test_a_dead_owners_batch_is_recovered_then_delivered(flagged: Flagged) -> None:
+    class Killed(BaseException):
+        pass
+
+    def die(point: str) -> None:
+        if point == "acquired":
+            raise Killed
+
+    assert flagged.ask()[0] == 0
+    flagged.stage("next", "k1")
+    scope = followup_cmd.resolve_scope(str(flagged.db))
+    (generation,), = flagged.sql("SELECT created_at FROM streams WHERE stream_id = ?", STREAM)
+    with pytest.raises(Killed):
+        followup_delivery.deliver_next(flagged.db, scope, STREAM, PEER, stream_generation=str(generation), _fault=die)
+    flagged.sql("UPDATE followup_batches SET evidence = json_set(evidence, '$.pid', 999999999)")
+    flagged.sql("UPDATE bridge_claims SET expires_at = 0")
+    assert flagged.states() == ["claimed"]
+    code, out, err = flagged.ask()
+    assert code == 0 and "status=delivered" in followup_line(out), (out, err)
+    assert flagged.states() == ["delivered"]
+
+
+def test_without_the_flag_a_queued_entry_stays_pending(flagged: Flagged) -> None:
+    flagged.during("k1")
+    code, out, _ = flagged.ask(flag=False)
+    assert code == 0 and "FOLLOWUP" not in out
+    assert (flagged.starts(), flagged.states()) == (2, ["pending"])
 
 
 def test_enqueue_wakes_the_run_worker_once_and_a_failed_wake_keeps_the_entry(world: World) -> None:

@@ -1,13 +1,13 @@
 # Queued follow-ups delivered by the running ask
 
-Status: **PROPOSED** 2026-12-22, revised 2026-12-23 after review. Package P3 of `PLAN.md`, issue #681. Written from the code. Nothing was run.
+Status: **IMPLEMENTED** on its branch 2026-12-23, not merged; proposed 2026-12-22 and approved at 92/100 with the review's points folded in. Package P3 of `PLAN.md`, issue #681. Tested with the fake runtime only: order-of-work steps 6 and 7 are open. Line numbers cite the code before the change.
 
 ## Problem
 
 A lead queues a follow-up while a peer works. Nothing sends it when the turn ends.
 
 - Only `run work` delivers, behind `PEERHUB_RUN_WORKER=1` (`run_cmd.py:58`, `:118-137`).
-- `ask` signals a wake file (`followup_delivery.py:261-263`, `run_scope.py:17-26`). No process reads it.
+- With the run worker enabled and entries waiting, `ask` signals a wake file (`followup_delivery.py:257-264`, `run_scope.py:17-26`). No process reads it.
 - `run work` loses the ask's options. An entry keeps no usable model, write mode or directory (`followup_cmd.py:258`), and the drain passes none (`:436-437`). The turn is read-only, in the default model and the current directory.
 - A session is reused only when its binding is equal: profile, model, effort, workspace, write mode, added directories, account, `--web` (`cli_runtime.py:407-420`, `bridge_sessions.py:184-186`). After a writable or non-default ask, `run work` starts a new session. The context that #681 wants to keep is lost.
 
@@ -39,7 +39,7 @@ Not in scope: a background worker, steering a running turn, moving entries to a 
 | D8 | No JSON field. The flag is refused with machine outputs. | One JSON object cannot be both early and complete. | A second JSON object breaks parsers. Delaying the first risks losing it. |
 | D9 | In `followup_delivery._scan`, when the head entry's anchor is the newest turn on (stream, peer), that turn is clean, and the stored frontier is absent or different from it, do not walk from that frontier. Write a new `followup_frontier_base` row (anchor = frontier = newest, with its binding) and compare-and-swap the frontier to it. `_base` reads the newest row (`:103`). | Today the first delivery pins a binding (`:221-226`, `:315-320`). A later ask in another mode, profile, model or effort, or after a turn without lineage, holds `frontier_unrelated`. The entry was queued behind exactly this turn, the same proof that creates a first frontier. | Rebasing for any anchor: sends entries queued before the change. |
 
-**D3 options passed on:** `workspace`, `model`, `effort`, `profile`, `writable`, `add_dirs`, `web`, `task_class`, `usage_phase`, `expect_paths`, `max_bytes`, `silence_timeout_s`, `author`, `launch_gate`, `before_dispatch`, `on_timeout_checkpoint`, `orphan_receipts=True`, `timeout_s` = time left.
+**D3 options passed on:** `workspace`, `model`, `effort`, `profile`, `writable`, `exclusive_writable_root` (when set; without it the follow-up could write outside that folder), `add_dirs`, `web`, `task_class`, `usage_phase`, `expect_paths`, `max_bytes`, `silence_timeout_s`, `author`, `launch_gate`, `before_dispatch`, `on_timeout_checkpoint`, `orphan_receipts=True`, `timeout_s` = time left.
 
 Not passed: `fresh`, `session`, `downstream_of`, `request_id`, `probe_quota`, `host_check`, the role text. `allow_heavy` comes from the entry, as today.
 
@@ -53,7 +53,7 @@ Queuing is already a deliberate command, so a default is defensible later. All o
 
 ## Flow
 
-In a new function in `followup_cmd.py`, called by `run_ask` after the first result is printed and before the `DONE` marker (`ask_cmd.py:993` and `:1106`). Flush stdout first. Any exception in the function prints `error` with its name; exit code and marker stay as they were. Printing either line swallows `OSError` and then points stdout at `os.devnull`, so a later flush of a closed pipe (`ask_cmd.py:378`, interpreter exit) cannot change the exit code.
+In a new function in `followup_cmd.py`, called by `run_ask` after the first result is printed and before the `DONE` marker (`ask_cmd.py:993` and `:1106`). Flush stdout first. Any exception in the function prints `error` with its name; exit code and marker stay as they were. Printing `FOLLOWUP-RESULT`, in its normal or `error` form, swallows `OSError` and then points stdout at `os.devnull`, so a later flush of a closed pipe (`ask_cmd.py:378`, interpreter exit) cannot change the exit code.
 
 Inputs:
 
@@ -70,11 +70,13 @@ Steps:
 4. `recover_stream` for this scope and stream. It only touches batches whose owner is gone.
 5. The ask's exit code is not 0: `skipped ask_not_ok`. Write nothing; the next delivery's scan applies the hold rules.
 6. The ask was a no-tools review (the test at `ask.py:1511-1513`): `skipped no_tools_brief`. The batch prompt lacks that line and the binding ignores it, so cc would resume the session with more tools (`cc.py:310-311`). The ask's `task_class` is `vote`: `skipped vote`. A vote is independent, and cc and cx may not keep its session (`common.py:331-332`, `cli_runtime.py:309-310`).
-7. A `pending` entry's anchor turn has another recorded binding (`_prompt`, `followup_delivery.py:188-192`) than this ask's prompt (`requested_record_id`): `skipped binding_changed`. A `NO_TURN` anchor passes. Needed because without a verified frontier the walk never reads the anchor's own link (`:141-159`): an entry queued behind a read-only turn would get a later writable grant, and a replay would give its old options to entries queued behind newer turns.
+7. A `pending` entry's anchor turn does not record the same binding (`_prompt`, `followup_delivery.py:188-192`) as this ask's prompt (`requested_record_id`); a missing binding counts as different: `skipped binding_changed`. A `NO_TURN` anchor passes. Needed because without a verified frontier the walk never reads the anchor's own link (`:141-159`): an entry queued behind a read-only turn would get a later writable grant, and a replay would give its old options to entries queued behind newer turns.
 8. No total, or time left below the D6 floor: `skipped time_limit`.
 9. `deliver_next` with the D3 options, `ask_fn=ask_module.ask` and `lease_sec=ASK_ADMISSION_SECONDS + WORKER_LEASE_SECONDS` (180 s). `ask` renews the claim with its own lease. Outcome `idle`: print nothing, also when step 4 just repaired the only batch (this call sent nothing).
 
 Steps 1 and 3 are required: `deliver_next` creates the queue tables even when nothing is queued (`followup_delivery.py:290-291`), and can hold peer B's entries because peer A's turn was uncertain (`:298-301`).
+
+The wrapper counts the batch's rows by `batch_id` before it calls `ask` (for `entries` and the notice). `ms` is the duration of the follow-up call.
 
 The `ask_fn` wrapper keeps the result for the output line. If it has `stream_budget`, print `run_ask`'s warning (`ask_cmd.py:739-744`, `:1039-1040`). The wrapper also writes this notice to stderr in every allowed mode, `--response-out` included. It prints directly, because `run_ask`'s `notice` hides checkpoint notices in the default mode (`ask_cmd.py:727-730`):
 
@@ -107,7 +109,7 @@ Field order: `status reason entries id request reply breach denied cc_local_sett
 | `unsettled` | the turn's status | `held`, never replayed; `pending` if the prompt was never stored (`ask.py:1862-1877`); `delivered` if the queue repaired the batch from its receipt |
 | `held` | the stored hold reason | `held` |
 | `busy` | `stream_claimed`, `batch_in_flight`, `pending_earlier_record`, `peer_changes`, `frontier_changed` | unchanged |
-| `refused` | exception name, for example `QuotaBlockedError`, `StreamHeavyError` | `pending` if the prompt was not stored, else `held` |
+| `refused` | exception name, for example `QuotaBlockedError`, `StreamHeavyError` | `pending` if the prompt was not stored, else `held`; `delivered` if the queue repaired the batch from its receipt (check `followup list STREAM --all` before queuing the text again) |
 | `skipped` | `other_peer`, `ask_not_ok`, `no_tools_brief`, `vote`, `binding_changed`, `time_limit` | `pending` |
 | `error` | exception name | as the queue left them |
 
@@ -122,7 +124,7 @@ The follow-up's reply text is not printed. Read it with the `next` command.
 - `ask --deliver-followups cannot be combined with --json, --final-only, --receipt-only, --quiet, --dry-run or --host-check`
 - `followup_caller_unidentified`: `no session or owner token; a label is not an identity` (next: `peerhub explain caller-ownership`)
 
-The first is a `parser.error` in `validate_ask_args`: no `ASK-RESULT`, and with `--json` a JSON error object (`app.py:293-296`). The second is checked in `run_ask` before dispatch and reported with `report_ask_error(..., action="peerhub explain caller-ownership")`, which prints `ASK-RESULT` except with `--verbose`. `STOP:` lines need `PEERHUB_TERMINAL_MARKER=1` and never appear in machine or dry-run modes (`ask_cmd.py:373-379`). Check only `run_caller_id` there. `resolve_scope` also requires `workspace.generation` (`followup_cmd.py:163-166`), which a fresh store may lack before its first ask.
+The first is a `parser.error` in `validate_ask_args`: no `ASK-RESULT`, and with `--json` a JSON error object (`app.py:293-296`). The second is checked in `run_ask` before dispatch and reported with `report_ask_error(..., action="peerhub explain caller-ownership", own_code=True)`, which prints `ASK-RESULT` except with `--verbose`. `own_code` is needed: without an exception that function labels the refusal `ask_unexpected_failure`. `STOP:` lines need `PEERHUB_TERMINAL_MARKER=1` and never appear in machine or dry-run modes (`ask_cmd.py:373-379`). Check only `run_caller_id` there. `resolve_scope` also requires `workspace.generation` (`followup_cmd.py:163-166`), which a fresh store may lack before its first ask.
 
 `--quiet` is refused because a line after the reply would look like part of it. `--host-check` is refused because the second turn's writes would not be checked. Without the queue extension the flag fails with the existing `followup_unavailable` (exit 5).
 
@@ -137,24 +139,24 @@ The first is a `parser.error` in `validate_ask_args`: no `ASK-RESULT`, and with 
 | Follow-up cut by the time limit, or refused by the provider | `unsettled`. See "Entries that stay held". |
 | Another ask or `run work` at the same moment | Same claim: one wins. The loser reports `busy stream_claimed`. |
 | Queued during the follow-up | Stays `pending` for the next ask or drain. |
-| Queued before this ask stored its turn | Sent after this ask's turn if it passes step 7; else it stays `pending`, to be cancelled or drained. Held if an earlier delivery left a frontier with another binding. |
+| Queued before this ask stored its turn | Sent after this ask's turn if it passes step 7; else it stays `pending`, to be cancelled or drained. Held `frontier_unrelated` if an earlier delivery left a frontier and the turns from it to the newest one do not all have lineage and one binding. |
 | Stateless peer (ca, oa, ga) | The second ask on a stream is refused (`ask.py:82-91`): `refused`, entry stays `pending`. |
 
 **Cancellation.**
 
 - Before the claim: `followup cancel` works. This is the whole first turn.
 - After the claim: cancel is refused (`followup_revision_conflict`), as today.
-- Ctrl-C or a kill during the follow-up: the first reply is already out. The command's exit code is the kill's, not 0. The next opted-in ask on the stream, or `run work`, recovers the batch once the claim is free; a kill before `ask` renews it leaves it until the 180 s lease ends. A reserved batch is held. An unreserved one returns to `pending`, or is held if its prompt was stored. Ctrl-C leaves no `DONE` marker (printed only with `PEERHUB_TERMINAL_MARKER=1`): a successful `ASK-RESULT` without it must not be rerun as new work.
+- Ctrl-C or a kill during the follow-up: the first reply is already out. The command's exit code is the kill's, not 0. The next opted-in ask on the stream, or `run work`, recovers the batch once the claim is free; a kill before `ask` renews it leaves it until the 180 s lease ends. A reserved batch is held, or marked delivered if its turn had settled cleanly. An unreserved one returns to `pending`, or is held if its prompt was stored. Ctrl-C leaves no `DONE` marker (printed only with `PEERHUB_TERMINAL_MARKER=1`): a successful `ASK-RESULT` without it must not be rerun as new work.
 
 **Entries that stay held.** A follow-up that reserved an invocation and did not settle cleanly leaves `held` entries with it, even if the provider then failed to spawn. These entries cannot be cancelled (`followup_queue.py:425-429`) and block this caller's queue on this stream (`:515-521`). Queue further work on a new stream. Uncertain-turn recovery frees the stream, not the queue.
 
 ## Existing users
 
 - Without the flag: same output and quota.
-- `batch` and `consensus`: unchanged.
+- `batch`: unchanged.
 - `run work`: with D9 it delivers an entry queued behind the newest turn in cases it held before, with default options (`followup_cmd.py:436-437`), so in a new session unless that turn used the same ones.
 - With the flag: an ask may take longer and cost one more turn. Admission can add up to 120 s per turn outside the total limit, so 240 s for the command. Set the tool's own time limit with that in mind.
-- One guidance text changes (`queued_worker_unavailable`).
+- `explain queued_worker_unavailable`, `stream_claimed` and `peer_changes` change.
 
 New guidance text:
 
@@ -182,7 +184,9 @@ All in `tests/communication/e2e/test_cli_followup.py`, with the fake runtime. To
 | already-held head | `held` with its reason, no follow-up start |
 | other peer's head is left alone | `skipped other_peer`, entry still `pending` |
 | no-tools review; vote ask | `skipped no_tools_brief`, `skipped vote`, entry still `pending` |
-| queued behind a read-only turn, then a flagged writable ask | `skipped binding_changed`, no follow-up start |
+| queued behind a read-only turn, then a flagged writable ask; queued behind a turn with no recorded binding | `skipped binding_changed`, no follow-up start |
+| stdout closed after the first reply | exit code unchanged |
+| follow-up claim | on entry to the second `ask_fn` call, the stream claim expires 180 s ahead |
 | follow-up turn is `denied_empty` | `delivered`, `reason=denied_empty`, exit 0, entry `delivered` |
 | follow-up turn ends uncertain or times out | exit 0, `unsettled`, entries `held` with an invocation, `cancel` refused, `DONE` marker, first `--response-out` file intact |
 | short time left | fake clock; `skipped time_limit`; with enough time, `timeout_s` equals the time left |

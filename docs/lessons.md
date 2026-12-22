@@ -35,12 +35,12 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Ask basics: stream reuse, long asks, tiers, transport (`ask-basics`)
 
-- Updated: 0.28.4
+- Updated: unreleased
 - Keywords: ask, basics, example, request-id, foreground, tiers, transport, blocks, image, images, pages, contact, sheet, hook, hooks, PEERHUB_PEER, PEERHUB_STREAM, SessionStart
 - Symptom: A caller needs the reuse pattern, the tier choice, the long-ask behaviour or the transport options that the short guide states only as decisions.
-- Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn. Start a new stream for each new task or independent vote. Use --query-file for file prompts and --dry-run to preview the ask. For tier choice, see peerhub explain parallel-quota and peerhub profile show PROFILE. For long asks, see peerhub explain ask-timeouts. See [docs/commands.md#ask](commands.md#ask) for flags, transport and timeouts.
+- Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn. Start a new stream for each new task or independent vote. Use --query-file for file prompts and --dry-run to preview the ask. For tier choice, see peerhub explain parallel-quota and peerhub profile show PROFILE. For long asks, see peerhub explain ask-timeouts. To have an ask send follow-ups you queue for its stream while it runs, pass --deliver-followups at launch (opt-in; one more turn only when something is queued). See [docs/commands.md#ask](commands.md#ask) for flags, transport and timeouts.
   - Image asks: one fresh stream per brief, at most 20 images, each output named after its image ID; a resumed image stream loses the image-to-output pairing (40/40 on the first brief, about 5/40 later). For bulk images, read numbered 3x3 contact sheets first. Peer processes get PEERHUB_PEER (cc, cx or ag) and PEERHUB_STREAM, so project hooks can skip lead-only output: `[ -n "$PEERHUB_PEER" ] && exit 0`.
-- Issue: 0.25.0 plan D5, #513, #514
+- Issue: 0.25.0 plan D5, #513, #514, #681
 
 ## Ask receipts, outcomes, and profile measurements (`ask-metrics`)
 

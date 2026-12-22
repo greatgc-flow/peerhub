@@ -10,7 +10,7 @@ usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_
                    [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS]
                    [--max-output-bytes MAX_OUTPUT_BYTES] [--dry-run] [--final-only]
                    [--receipt-only] [--quiet] [--verbose] [--response-out FILE] [--probe-quota]
-                   [--json]
+                   [--json] [--deliver-followups]
                    peer [prompt]
 
 Reuse the latest compatible retained session of this peer/stream; otherwise start fresh with
@@ -100,3 +100,6 @@ options:
   --response-out FILE   Write the final reply as UTF-8 and suppress its text on stdout
   --probe-quota         Bypass the cached quota gate for an explicit probe
   --json                Machine-readable JSON output
+  --deliver-followups   After a successful turn, send this caller's queued follow-ups for this
+                        stream as one more turn, with the same options and within the same total
+                        limit. Spends quota only when something is queued.

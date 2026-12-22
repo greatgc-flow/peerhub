@@ -9,6 +9,7 @@ Recovery Steps:
      Purpose: Check whether the stream's newest turn already carries the batch prompt or reply
      Prereqs: Inspect the stream before queueing the same text again.
   2. Command: peerhub run work
-     Purpose: Deliver the queue in the foreground once the stream is free
+     Purpose: Deliver in the foreground once the stream is free, with the default model, read-only,
+              in the current directory
      Prereqs: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.
 Documentation: docs/commands.md

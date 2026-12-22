@@ -84,7 +84,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unproven` | 0 | An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Do not edit imported rows; owner reconciliation keeps the original auditable. |
 | `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Copy the actor reference from the expanded snapshot for monitor inspect-efficiency) | Reusing a reference from a different store or an older snapshot. |
-| `peer_changes` | 0 | Queued follow-ups for this peer wait behind an earlier entry queued for another peer. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not cancel the other peer's entry to jump the queue; run the drain again. |
+| `peer_changes` | 0 | Queued follow-ups for this peer wait behind an earlier entry queued for another peer. | `peerhub run work` (Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory) | Do not cancel the other peer's entry to jump the queue; run the drain again. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
@@ -93,7 +93,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `prompt_appended_unreserved` | 0 | A claimed follow-up batch holds: its prompt was stored but no invocation was reserved. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `prompt_too_large` | 0 | A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Split the text into smaller follow-ups; do not raise the limit locally. |
-| `queued_worker_unavailable` | 0 | The follow-up is durably queued, but no worker is running to deliver it. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not resend the prompt with ask; the queued entry is delivered by the drain. |
+| `queued_worker_unavailable` | 0 | The follow-up is durably queued and has not been delivered. | `peerhub run work` (Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory) | Do not resend the prompt with ask while the entry is open; cancel it first. |
 | `quota_blocked` | 2 | The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call. | `peerhub diag --plan` (Pick a profile on a pool that is not blocked, or read when this one resets) | Do not retry the same profile before the reset; it spends nothing but delays the work. |
 | `quota_exhausted` | 1 | The provider reported that the ask's quota or credits were exhausted. | `peerhub diag quota` (Check recorded quota and resets. For API peers, check credits and spending limits in the provider account.) | Wait for quota or credits to become available before retrying against the same limit. |
 | `read_only_workspace_contains_store` | 2 | A read-only ask was refused because its workspace contains the active PeerHub store. | `peerhub --db OUTSIDE_STORE ask PEER_ID -w WORKSPACE --query-file BRIEF.md` (Select a store outside the workspace with global --db / PEERHUB_DB) | Do not run a read-only ask with the active store inside its workspace. |
@@ -572,7 +572,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Meaning**: Queued follow-ups for this peer wait behind an earlier entry queued for another peer.
 - **Why**: FIFO order is per stream, so a batch stops at an entry for a different peer; that peer's drain delivers it first.
 - **Safe Recovery Actions**:
-  1. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+  1. `peerhub run work`: Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
   2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
 - **Avoid**: Do not cancel the other peer's entry to jump the queue; run the drain again.
 - **Documentation**: [docs/commands.md](commands.md)
@@ -665,12 +665,12 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 #### `queued_worker_unavailable`
 
 - **Exit Code**: 0
-- **Meaning**: The follow-up is durably queued, but no worker is running to deliver it.
-- **Why**: Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.
+- **Meaning**: The follow-up is durably queued and has not been delivered.
+- **Why**: No detached worker runs. An ask with --deliver-followups on the same stream, or a foreground drain, delivers it.
 - **Safe Recovery Actions**:
-  1. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+  1. `peerhub run work`: Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
   2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-- **Avoid**: Do not resend the prompt with ask; the queued entry is delivered by the drain.
+- **Avoid**: Do not resend the prompt with ask while the entry is open; cancel it first.
 - **Documentation**: [docs/commands.md](commands.md)
 
 #### `quota_blocked`
@@ -883,7 +883,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: A live claim means the newest turn is still running; it is not treated as a failed predecessor.
 - **Safe Recovery Actions**:
   1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
-  2. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+  2. `peerhub run work`: Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
 - **Avoid**: Do not bypass the claim or queue duplicates; run the drain after the turn ends.
 - **Documentation**: [docs/commands.md](commands.md)
 
