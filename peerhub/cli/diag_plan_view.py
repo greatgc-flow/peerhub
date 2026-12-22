@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -16,7 +16,7 @@ from peerhub.cli.monitor_format import ordered_pools
 from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE, RATE_NOTE, cost_label
 from peerhub.core.load_limits import CPU_BUSY_WARN_PCT, MIN_FREE_RAM_GB
 from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
-from peerhub.core.quota_policy import PaceValue, format_left_percent, format_pace
+from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PaceValue, format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions.diag import REFRESH_OMITTED_KEY
@@ -24,6 +24,7 @@ from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
 from peerhub.extensions.monitor_alerts import FACT_ALERT_FIELDS
 from peerhub.extensions.observation_model import NOT_REPORTED_REASON, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL
+from peerhub.extensions.quota_projection import THREAT_PROJECTED_PERCENT, exact_used_share
 from peerhub.extensions.quota_windows import pool_family
 
 PLAN_DO = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
@@ -88,6 +89,22 @@ def _routing_pace(row: Mapping[str, Any]) -> float | None:
     return row.get("routing_pace_pt", row.get("pace_pt"))
 
 
+def _pace_source(readings: Sequence[dict[str, Any]], by_ref: Mapping[str, list[dict[str, Any]]]
+                 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The reading whose PACE a profile is routed (and held to a ceiling) by, and the pool that PACE belongs to."""
+    pace_row = max((row for row in readings if _routing_pace(row) is not None),
+                   key=lambda row: cast(float, _routing_pace(row)), default=None)
+    if pace_row is None:
+        return None, None
+    return pace_row, next(iter(by_ref.get(str(pace_row.get("_routing_pool_ref")), [])), pace_row)
+
+
+def _above(pace: object, limit: float | None) -> bool:
+    if pace is None or limit is None:
+        return False
+    return pace.exact > Decimal(str(limit)) if isinstance(pace, PaceValue) else cast(float, pace) > limit
+
+
 def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
                include_top: bool, ceiling: PaceCeiling | None = None
                ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, dict[str, Any]]]:
@@ -104,12 +121,10 @@ def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
         refs = _profile_refs(peer, facts)
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
         unready = [row for row in readings if not _pick_ready(row)]
-        pace_row = max((row for row in readings if _routing_pace(row) is not None),
-                       key=lambda row: cast(float, _routing_pace(row)), default=None)
+        pace_row, pace_source = _pace_source(readings, by_ref)
         pace = None if pace_row is None else _routing_pace(pace_row)
         limit = None if ceiling is None else ceiling.limit(peer, cast(float, data["read_at"]))
-        above_ceiling = (pace is not None and limit is not None
-                         and (pace.exact > Decimal(str(limit)) if isinstance(pace, PaceValue) else pace > limit))
+        above_ceiling = _above(pace, limit)
         exhausted = next((row for row in unready
                           if row.get("effective_left_pct", row.get("left_pct")) == 0), None)
         profile_reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top)
@@ -126,9 +141,6 @@ def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
         limiting = min(readings, key=lambda row: (
             row.get("effective_left_pct", row.get("left_pct")) is None,
             row.get("effective_left_pct", row.get("left_pct")) or 0, row["resource_pool_ref"]), default=empty)
-        pace_source: dict[str, Any] | None = None
-        if pace_row is not None:
-            pace_source = next(iter(by_ref.get(str(pace_row.get("_routing_pool_ref")), [])), pace_row)
         pace_health = cast(dict[str, Any], (pace_source or empty).get("health") or {})
         over_pace = pace_health.get("state") == "fast"
         pace_limits = above_ceiling or (pool_reason == "quota pace calls for rest" and over_pace)
@@ -514,8 +526,10 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
                   include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
                   pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None,
-                  ceiling: PaceCeiling | None = None) -> dict[str, Any]:
-    """The design 08 decision fields, with optional (total, per-peer kind) workspace pact caps."""
+                  ceiling: PaceCeiling | None = None,
+                  later: Callable[[float], Mapping[str, object]] | None = None) -> dict[str, Any]:
+    """The design 08 decision fields, with optional (total, per-peer kind) workspace pact caps. `later` builds the
+    plan data of an instant; with it, a plan with nothing to pick names the earliest time that would have a pick."""
     read_at = float(cast(float, data["read_at"]))
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
@@ -555,6 +569,9 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     pick = None if best is None else {"profile": best["profile"], "pool": best["pool"],
                                      "reason": best.get("reason", "eligible"), "aged": best["aged"]}
     empty_reason = None if candidates else no_pick_reason(skipped)
+    not_before = (_not_before(data, later, pools, deferred_kinds=deferred_kinds, include_top=include_top,
+                              ceiling=ceiling)
+                  if later is not None and reset_profiles else None)  # empty when something is pickable
     return {
         "read_at": read_at,
         "host": _host(frame, version),
@@ -577,7 +594,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
-        "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason),
+        "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason, not_before),
         "candidates": candidates,
         "pick_candidate": best,
         "usable": [entry["profile"] for entry in candidates],
@@ -739,6 +756,90 @@ def _cap_alerts(rows: list[dict[str, Any]], candidates: list[dict[str, Any]]) ->
              "severity": "high", "action": action} for row in full]
 
 
+def _blockers_of(ref: str, pool: Mapping[str, Any]) -> set[str]:
+    """What a pool that is not pick-ready waits for."""
+    return {pool["binding_ref"], ref} if pool["own_blocked"] else {pool["binding_ref"]}
+
+
+def _later_instants(rows: Sequence[Mapping[str, Any]], read_at: float,
+                    ceiling: PaceCeiling | None) -> list[tuple[float, set[str]]]:
+    """The future instants at which a rule can change its answer with no more use, each with the pools it is from."""
+    instants: dict[float, set[str]] = {}
+    if ceiling is not None and ceiling.until is not None:
+        instants[ceiling.until] = set()
+    limits = [] if ceiling is None else list(ceiling.limits.values())
+    for row in rows:
+        own = row["pace_inputs"]["own"]
+        if row["stale"] or own is None:
+            continue
+        ref, start, reset = row["resource_pool_ref"], own["window_started_at"], own["resets_at"]
+        instants.setdefault(reset, set()).add(ref)
+        used = exact_used_share(0.0, own["remaining_fraction"])
+        shares = [used - Decimal(repr(PLAN_REST_PACE_PT)) / 100,  # PACE no longer calls for rest
+                  used * 100 / Decimal(repr(THREAT_PROJECTED_PERCENT)),  # the forecast no longer exhausts early
+                  *(used - Decimal(repr(limit)) / 100 for limit in limits)]  # PACE is under a ceiling
+        for share in shares:
+            crossing = Decimal(repr(start)) + Decimal(repr(reset - start)) * share
+            minute = float((floor(crossing / 60) + 1) * 60)  # the first whole minute strictly after
+            if minute < reset:
+                instants.setdefault(minute, set()).add(ref)
+    return sorted((at, refs) for at, refs in instants.items() if at > read_at)
+
+
+def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str, object]],
+                pools: list[dict[str, Any]], *, deferred_kinds: frozenset[str], include_top: bool,
+                ceiling: PaceCeiling | None) -> dict[str, Any] | None:
+    """#1283: the `next` step at the earliest instant the PICK rules would choose a profile if a fresh reading then
+    showed the same use. The rules are run again at each instant; none is written a second time here."""
+    read_at = float(cast(float, data["read_at"]))
+    rows = cast(list[dict[str, Any]], data["pools"])
+    for at, instant_refs in _later_instants(rows, read_at, ceiling):
+        candidates, _ = plan_pick_scan({**later(at), "read_at": at}, deferred_kinds=deferred_kinds,
+                                       include_top=include_top, ceiling=ceiling)
+        winner = next((entry for entry in candidates if not entry["aged"]), None)
+        if winner is not None:
+            break
+    else:
+        return None
+    name = winner["profile"]
+    peer = name.partition(".")[0]
+    refs = _profile_refs(peer, cast(dict[str, dict[str, Any]], data["profiles"])[name])
+    by_ref = {pool["ref"]: pool for pool in pools}
+    blockers: set[str] = set()
+    for ref in refs:
+        if (pool := by_ref.get(ref)) is not None and not pool["pick_ready"]:
+            blockers |= _blockers_of(ref, pool)
+    raw: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        raw.setdefault(row["resource_pool_ref"], []).append(row)
+    pace_row, source = _pace_source([row for ref in refs for row in raw.get(ref, []) if row["group"] != "n/a"], raw)
+    if pace_row is not None and source is not None and _above(
+            _routing_pace(pace_row), None if ceiling is None else ceiling.limit(peer, read_at)):
+        blockers.add(source["resource_pool_ref"])
+    blockers &= by_ref.keys()
+
+    def reset_of(ref: str) -> float | None:
+        own = raw[ref][0]["pace_inputs"]["own"]
+        if own is not None:
+            return own["resets_at"]
+        seconds = by_ref[ref]["resets_in_s"]
+        return None if seconds is None else read_at + seconds
+
+    def has_reset(ref: str) -> bool:
+        reset = reset_of(ref)
+        return reset is not None and reset <= at
+
+    pending = {ref for ref in blockers if not has_reset(ref)}
+    named = min(instant_refs & blockers or pending or blockers or {winner["pool"]})
+    wait = at - read_at
+    if reset_of(named) == at and all(map(has_reset, blockers - {named})):
+        reason = f"resets {_reset_text(read_at, wait)}"
+    else:
+        clock = datetime.fromtimestamp(at, timezone.utc).strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")
+        reason = f"not before {clock} (in {format_duration(wait)}) if nothing more is used"
+    return {"action": "wait", "pool": named, "reason": reason, "not_before": _utc(at)}
+
+
 def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dict[str, Any] | None:
     blockers: set[str] = set()
     for ref in refs:
@@ -749,9 +850,7 @@ def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dic
             continue
         if pool["group"] not in {"blocked", "rest"}:
             return None
-        blockers.add(pool["binding_ref"])
-        if pool["own_blocked"]:
-            blockers.add(ref)
+        blockers |= _blockers_of(ref, pool)
     timed = [by_ref[ref] for ref in blockers if ref in by_ref and by_ref[ref]["resets_in_s"] is not None
              and by_ref[ref]["group"] in {"blocked", "rest"}]
     if len(timed) != len(blockers):
@@ -763,7 +862,8 @@ _AGED_REASON = "all pool readings aged"
 
 
 def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pick: dict[str, Any] | None,
-               read_at: float, empty_reason: str | None) -> dict[str, Any]:
+               read_at: float, empty_reason: str | None,
+               not_before: dict[str, Any] | None = None) -> dict[str, Any]:
     if pick is not None:
         return {"action": "use", "pool": pick["pool"], "reason": pick["reason"]}
     if pools and all(pool["state"] == "aged" and pool["group"] == "stale" and pool["pick_ready"]
@@ -778,8 +878,10 @@ def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pic
                and pool.get(REFRESH_OMITTED_KEY) is None]  # #1201: a refresh just left it out
     if elapsed:
         best = min(elapsed, key=lambda pool: (pool["ref"] not in applicable, pool["ref"]))
-        if best["ref"] in applicable or not timed:
+        if best["ref"] in applicable or not (timed or not_before):
             return {"action": "refresh", "pool": best["ref"], "reason": "quota reset elapsed"}
+    if not_before is not None:
+        return not_before
     if not timed:
         return {"action": "unknown", "pool": None, "reason": empty_reason}
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
@@ -798,8 +900,10 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
     pool = next(pool for pool in pools if pool["ref"] == step["pool"])
     label = f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
     reason = step["reason"]
-    if step["action"] == "wait":
-        return f"{count}; next: {label} {reason}"
+    if step["action"] == "wait":  # diag reads stored readings, so a threshold time still needs a refresh then
+        refresh = (f"; then peerhub observation refresh --peers {clean_text(pool['peer'])}"
+                   if reason.startswith("not before ") else "")
+        return f"{count}; next: {label} {reason}{refresh}"
     peers = sorted({clean_text(p["peer"]) for p in pools}) if reason == _AGED_REASON else [clean_text(pool["peer"])]
     return f"{count} confirmed; {reason}; next: refresh {label} | peerhub observation refresh --peers {' '.join(peers)}"
 

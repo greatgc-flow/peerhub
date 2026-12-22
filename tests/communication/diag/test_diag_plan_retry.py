@@ -1,0 +1,201 @@
+"""#1283: when nothing is pickable, `diag --plan` says the earliest time PICK would choose a profile."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from peerhub.cli import diag_cmd
+from peerhub.cli.app import main
+from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+from peerhub.extensions.dispatch_policy import PACT_PATH_ENV
+from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, NOW, _report
+
+pytestmark = [pytest.mark.unit]
+
+WEEK, SHORT = 7 * DAY, 5 * HOUR
+AGE = 240.0
+DB = str(Path(__file__))
+
+
+def _at(clock: str, day: int = 8) -> float:
+    return datetime.fromisoformat(f"2026-11-{day:02d}T{clock}+00:00").timestamp()
+
+
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _window(peer, pool, left, *, elapsed=None, reset=None, start=None, observed=NOW - AGE, age=AGE, state="MEASURED"):
+    """One reading; give the window by the share elapsed at the reading, its reset or its start."""
+    span = SHORT if pool.endswith("5H") else WEEK
+    if start is None:
+        start = observed - elapsed * span if reset is None else reset - span
+    payload = {"remaining_fraction": left, "window_started_at": start, "resets_at": start + span}
+    return {"kind": "quota", "subject_ref": peer, "resource_pool_ref": f"quota:{peer}:{pool}", "state": state,
+            "age_seconds": age, "ttl_seconds": QUOTA_TTL_SECONDS, "observed_at": _iso(observed),
+            "payload": payload if state == "MEASURED" else {}}
+
+
+def _five(left=.8, reset=_at("13:00:00"), **kwargs):
+    return _window("ag", "G-5H", left, reset=reset, **kwargs)
+
+
+def _seven(left=.8, elapsed=.08, **kwargs):
+    return _window("ag", "G-7D", left, elapsed=elapsed, **kwargs)
+
+
+def _plus22(**kwargs):
+    return _seven(.77, .01, **kwargs)
+
+
+def _issue_1283():
+    return _seven(.72, .1683)
+
+
+AG = {"ag.default": ["G-5H", "G-7D"]}
+CEILING = ("--max-pace-pp", "10")
+
+
+def _run(monkeypatch, capsys, items, *argv, profiles=AG, tiers=(), aliases=(), read_at=NOW) -> str:
+    def diagnostic_profiles(catalog=None, **_kwargs):
+        by_pool: dict[str, list[str]] = {}
+        for name, pools in profiles.items():
+            for pool in pools:
+                by_pool.setdefault(pool, []).append(name)
+            if catalog is not None:
+                catalog.append({"profile": name, "card": None, "mapped_pools": pools, "mapping": "verified",
+                                "fields": {"alias_of": {"value": "cc.fable"}} if name in aliases else {},
+                                "tier": "top" if name in tiers else "standard"})
+        return dict(profiles), {pool: sorted(names) for pool, names in by_pool.items()}
+
+    def snapshot(*_args, **_kwargs):
+        report = _report(*items)
+        return type(report)(report.status, read_at, report.snapshot, report.sections)
+
+    monkeypatch.delenv(PACT_PATH_ENV, raising=False)
+    monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **k: False)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", snapshot)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.plan_history", lambda *_: {})
+    monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: {})
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda *a, **k: {})
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", diagnostic_profiles)
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **k: {})
+    monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [])
+    assert main(["--db", DB, "diag", "--plan", *argv]) == 0
+    return capsys.readouterr().out
+
+
+def _data(monkeypatch, capsys, items, *argv, **kwargs):
+    return json.loads(_run(monkeypatch, capsys, items, "--json", *argv, **kwargs))
+
+
+def _next(monkeypatch, capsys, items, *argv, **kwargs):
+    return _data(monkeypatch, capsys, items, *argv, **kwargs)["next"]
+
+
+def _assert_wait(step, ref, at, words="not before "):
+    assert (step["action"], step["pool"], step.get("not_before")) == ("wait", f"quota:{ref}", _iso(at)), step
+    assert step["reason"].startswith(words), step
+
+
+@pytest.mark.parametrize("items,argv,ref,at", [
+    pytest.param([_five(), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="ceiling"),
+    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:08:00"),
+                 id="moved-window-reads-reset"),
+    pytest.param([_five(0, _at("14:48:00")), _seven()], CEILING, "ag:G-5H", _at("14:48:00"), id="empty-short-later"),
+    pytest.param([_five(0, _at("11:48:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="empty-short-sooner"),
+    pytest.param([_five(), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-by-pace"),
+    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:08:00"), id="rest-gates-short"),
+    pytest.param([_five(), _issue_1283()], CEILING, "ag:G-7D", _at("03:16:00", 9), id="1283-ceiling"),
+    pytest.param([_five(), _issue_1283()], (), "ag:G-7D", _at("03:16:00", 9), id="1283-forecast"),
+    pytest.param([_five(), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"), "ag:G-7D",
+                 _at("11:48:00"), id="pace-until"),
+    pytest.param([_five(0, _at("11:00:00")), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"),
+                 "ag:G-7D", _at("11:48:00"), id="fallback-skips-a-reset-blocker"),
+    pytest.param([_five(), _seven(), _window("ag", "3P-5H", .5, reset=NOW - 60)], CEILING, "ag:G-7D",
+                 _at("14:06:00"), id="elapsed-pool-no-profile-uses"),
+])
+def test_next_waits_for_the_earliest_pickable_time(monkeypatch, capsys, items, argv, ref, at):
+    _assert_wait(_next(monkeypatch, capsys, items, *argv), ref, at)
+
+
+def test_text_and_json_name_the_time_and_the_refresh(monkeypatch, capsys):
+    items = [_five(), _issue_1283()]
+    reason = "not before 03:16Z (in 16h28m) if nothing more is used"
+    assert _next(monkeypatch, capsys, items, *CEILING)["reason"] == reason
+    assert _run(monkeypatch, capsys, items, *CEILING).splitlines()[-1] == (
+        f"USABLE 0/1 profiles; next: ag G-7D {reason}; then peerhub observation refresh --peers ag")
+
+
+def test_a_reset_that_is_enough_keeps_the_reset_words(monkeypatch, capsys):
+    items = [_five(0, _at("11:48:30")), _seven(.5, .5)]
+    step = _next(monkeypatch, capsys, items)
+    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 1h00m (11:48Z)",
+                    "not_before": "2026-11-08T11:48:30Z"}
+    assert _run(monkeypatch, capsys, items).splitlines()[-1] == (
+        "USABLE 0/1 profiles; next: ag G-5H resets in 1h00m (11:48Z)")
+
+
+def test_top_tier_names_the_parent_window(monkeypatch, capsys):
+    items = [_window("cc", "F-7D", .9, elapsed=.5), _window("cc", "C-7D", .8, elapsed=.08),
+             _window("cc", "C-5H", .8, reset=_at("13:00:00"))]
+    step = _next(monkeypatch, capsys, items, *CEILING, "--tier", "top", tiers=("cc.fable",), aliases=("cc.deepthink",),
+                 profiles={"cc.fable": ["C-5H", "F-7D", "C-7D"], "cc.deepthink": ["C-5H", "C-7D"]})
+    _assert_wait(step, "cc:C-7D", _at("14:06:00"))
+
+
+def test_the_earliest_profile_wins_over_an_earlier_reset(monkeypatch, capsys):
+    items = [_window("cx", "X-7D", .8, elapsed=.08), _window("cx", "X-5H", .8, reset=_at("13:00:00")),
+             _five(), _issue_1283()]
+    step = _next(monkeypatch, capsys, items, *CEILING, profiles={**AG, "cx.default": ["X-5H", "X-7D"]})
+    _assert_wait(step, "cx:X-7D", _at("14:06:00"))
+
+
+def test_a_reading_without_pace_is_named_when_the_ceiling_expires(monkeypatch, capsys):
+    items = [_seven(start=NOW - AGE + 60)]
+    step = _next(monkeypatch, capsys, items, *CEILING, "--pace-until", "2026-11-08T11:48:00+00:00",
+                 profiles={"ag.default": ["G-7D"]})
+    _assert_wait(step, "ag:G-7D", _at("11:48:00"))
+
+
+@pytest.mark.parametrize("seven", [pytest.param(_seven, id="ceiling"), pytest.param(_issue_1283, id="1283")])
+def test_pick_has_a_profile_at_the_time_and_none_before(monkeypatch, capsys, seven):
+    items = [_five(), seven()]
+    step = _next(monkeypatch, capsys, items, *CEILING)
+    assert "not_before" in step, step
+    at = datetime.fromisoformat(step["not_before"]).timestamp()
+    weekly = items[1]["payload"]
+
+    def later(observed):
+        same = _window("ag", "G-7D", weekly["remaining_fraction"], start=weekly["window_started_at"],
+                       observed=observed)
+        return _data(monkeypatch, capsys, [_five(reset=observed + 2 * HOUR, observed=observed), same], *CEILING,
+                     read_at=observed + AGE)["pick"]
+
+    assert later(at) is not None
+    assert later(at - 120) is None
+
+
+def test_summary_and_brief_json_carry_the_same_next(monkeypatch, capsys):
+    items = [_five(), _seven()]
+    full = _next(monkeypatch, capsys, items, *CEILING)
+    _assert_wait(full, "ag:G-7D", _at("14:06:00"))
+    for argv, limit in ((("--monitor", "summary"), 2000), (("--brief",), 6000)):
+        out = _run(monkeypatch, capsys, items, "--json", *argv, *CEILING)
+        assert len(out.encode()) <= limit and json.loads(out)["next"] == full
+
+
+@pytest.mark.parametrize("items,argv", [
+    pytest.param([_five(), _seven(age=2000.0, observed=NOW - 2000)], CEILING, id="aged-over-ceiling"),
+    pytest.param([_five(0, _at("11:48:00")), _seven(.5, .5, age=2000.0, observed=NOW - 2000)], (), id="aged-weekly"),
+    pytest.param([_five(0, _at("11:48:00")), _seven(state="UNKNOWN")], (), id="unknown-pool"),
+    pytest.param([_five(), _seven(.01, .5)], ("--max-pace-pp=-6",), id="ceiling-not-reachable"),
+    pytest.param([_five(), _seven(1.0, 0)], ("--max-pace-pp=-6",), id="unused-window-is-not-moved"),
+    pytest.param([_five(), _seven(.95, start=NOW - AGE + 60)], CEILING, id="late-start-is-not-moved"),
+])
+def test_no_time_is_given_without_evidence_for_it(monkeypatch, capsys, items, argv):
+    step = _next(monkeypatch, capsys, items, *argv)
+    assert "not_before" not in step and step["action"] != "use", step

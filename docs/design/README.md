@@ -8,6 +8,7 @@
 
 - **Active** — [Read-only baseline on a busy host](baseline-time-limit-2026-12-22.md) names the cause of a refused baseline, speeds up the walk and gives busy hosts more time (#1298).
 - **Active** — [One exclusive writable folder for an ask](exclusive-writable-root-2026-12-22.md) limits a cx ask to one folder and reports whether a peer enforces it (#1301).
+- **Active** — [Retry time for blocked pools](retry-time-for-blocked-pools-2026-12-22.md) gives `diag --plan` the earliest time PICK would choose a profile when nothing is pickable (#1283).
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
 - **Deferred** — Per-peer prompt-cache TTL has [start triggers](../STATUS.md#deferred-backlog-start-triggers) and an [archived measurement plan](../history/design/backlog-cache-ttl-2026-11-20.md).

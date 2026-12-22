@@ -1,6 +1,6 @@
 # Retry time for blocked pools (package P2, #1283, #1278)
 
-Status: proposed, not implemented. Written from code reading; nothing was run.
+Status: implemented. Line references and "Today" describe the code before this change.
 
 ## Problem
 When `diag --plan` can pick nothing, its `next` step does not say when to try again.
@@ -36,14 +36,15 @@ Do not write a second formula for the rules. Ask the existing rules about later 
    - For each, `shift = at − observed_at`. It writes `window_started_at` and `resets_at` as absolute values, moved back by `shift`. PACE at `observed_at` then equals PACE at `at`. Reading age, order and `report.read_at` stay the same.
    - If the original reset is ≤ `at`, the window becomes full: `remaining_fraction` 1, start = `report.read_at`, same length.
    - A window with `remaining_fraction` 1 is not moved, only replaced after its reset: a provisional start counts as nothing elapsed (`diag_read_model.py:459-460`, `quota_projection.py:183-186`). A running unused window then gives no threshold under a negative ceiling.
+   - A used window whose start is later than the reading has no PACE and is not moved: moving it back would give it one. It too is only replaced after its reset.
 2. `_not_before` in `diag_plan_view.py` collects instants from each row that is not stale and has `pace_inputs.own`. There `used` = 1 − `remaining_fraction`, `start` = `window_started_at`, `length` = `resets_at` − `start`. The instants are:
    - the reset;
    - the first whole minute strictly after `start + length × share`, for share = `used − 0.20`, `used / 1.05`, and `used − ceiling/100` for every ceiling value. Keep it only if it is before the reset;
-   - the `--pace-until` time.
+   - the `--pace-until` time, added once, whatever the rows hold.
 3. It tries each distinct future instant once, in time order. Each try is `plan_data` on the moved report, with the data's `read_at` set to the instant for the ceiling check, then `plan_pick_scan`. The first instant with a candidate whose `aged` is false wins, and the first such candidate is the winning profile. Stale rows are candidates too (`diag_plan_view.py:61-67`). This also skips a moved window that reads as `reset` because its reset is nearer than the reading's age. A ceiling that has expired by then is ignored by the existing check.
 4. `plan_decision` takes an optional callable that builds the data for an instant. `diag_cmd.py` passes it. It runs only when there is no candidate and some profile passes the profile filters.
 
-Named pool: the winning profile's blockers today are what `_profile_reset` collects (`diag_plan_view.py:742-754`: each not-ready row's `binding_ref`, and the row itself if `own_blocked`), plus, when over the ceiling, the pool whose PACE the ceiling tests (`:129-131`). Name the first by ref of the winning instant's pools that is a blocker; if none is, the first blocker by ref. "Not pick-ready" alone is no test: a resting weekly pool makes its healthy sibling not ready. The constants 0.20 and 1.05 come from `PLAN_REST_PACE_PT` and `THREAT_PROJECTED_PERCENT`.
+Named pool: the winning profile's blockers today are what `_profile_reset` collects (`diag_plan_view.py:742-754`: each not-ready row's `binding_ref`, and the row itself if `own_blocked`), plus, when over the ceiling, the pool whose PACE the ceiling tests (`:129-131`). Name the first by ref of the winning instant's pools that is a blocker; if none is, the first by ref of the blockers that have not reset by the winning instant (if all have, the first blocker by ref). With no blocker, name the winning candidate's `pool`. "Not pick-ready" alone is no test: a resting weekly pool makes its healthy sibling not ready. The constants 0.20 and 1.05 come from `PLAN_REST_PACE_PT` and `THREAT_PROJECTED_PERCENT`.
 
 Order in `_plan_next`: use; aged refresh; elapsed refresh, when the pool is applicable or there is neither a timed reset nor a `not_before`; this time; today's reset answer; `none known`.
 
@@ -112,6 +113,7 @@ Read 2026-11-08 10:48Z; reading 240 s old (10:44Z); 7 d = 10080 min. Threshold =
 - With nothing pickable, `next` can change from `unknown` with `pool: null` to `wait` with a pool.
 - `refresh` for an elapsed pool that no profile uses can become `wait`.
 - A `rest` pool now shows an earlier time than its reset, in different words.
+- With an empty short window and the weekly pool over the ceiling, `next` can show a later time and name the weekly pool.
 - `next.reason` then holds the time, not the skip counts. The `PICK` line keeps the counts, and full JSON keeps a reason per profile in `decision.families`. Summary and brief JSON no longer carry them.
 - When something is pickable, output is byte for byte the same.
 - The monitor, `--pick` and `--by value` (scripts parse that line), `--brief` text, `--all` text and ask refusals do not change.
@@ -136,6 +138,10 @@ New file `tests/communication/diag/test_diag_plan_retry.py`. Every reading in it
 | A and the #1283 case, then the same use observed at `not_before` and two minutes earlier, each read 240 s later | no field | `PICK` has a profile; earlier it has none |
 | A with one elapsed pool that no profile uses | refresh of that pool | 14:06Z |
 | A in `--monitor summary` and `--brief --json`, with byte limits | no field | same `next`, inside the limits |
+| A, G-5H empty, resets 11:00Z, `--pace-until` 11:48Z | `resets in` 12 min | G-7D (not the reset G-5H), `not before` 11:48Z |
+| Only G-7D, its window start after the reading, ceiling 10, `--pace-until` one hour ahead | `none known` | G-7D, `not before` 11:48Z |
+| G-7D unused, start at the reading's time, ceiling −6 | no field | no `not_before` (passes before the code) |
+| G-7D 5% used, its window start after the reading, ceiling 10; G-5H resets 13:00Z | no field | no `not_before` (passes before the code) |
 
 Guards that pass today and must still pass: aged G-7D over the ceiling gives no `not_before`; so does a fresh empty G-5H (reset in 1 h) with aged G-7D 50% left and no ceiling; an unknown pool gives none; 1% left with ceiling −6 gives none; the `resets in` text at `test_diag_plan_budget.py:436`, which runs the search.
 
@@ -149,7 +155,7 @@ Guards that pass today and must still pass: aged G-7D over the ceiling gives no 
 Start after the POOL table change of #1278 (both edit `diag_plan_view.py` and the `USABLE` line) and the lesson `updated` stamp of #1287. Then: failing tests; `plan_report_after`; `_not_before`, `_plan_next`, `_usable_line` and the call in `diag_cmd.py`; documents and goldens. `decision_options.py` and `quota_windows.py` do not change.
 
 ## Not known
-- Cost of the search: one plan build per distinct instant, so up to three per window, one more per window for each ceiling value, and one for `--pace-until`. Each build also resolves account scopes from local files (`diag_read_model.py:582`, `peer_kinds.py:132-156`). Not measured. Pass before merge: the no-pick call at `test_diag_plan_budget.py:433-435` takes at most 500 ms more with the search than without (a chosen limit).
+- Cost of the search: one plan build per distinct instant, so up to three per window, one more per window for each ceiling value, and one for `--pace-until`. Each build also resolves account scopes from local files (`diag_read_model.py:582`, `peer_kinds.py:132-156`). Measured on that fixture (stored report in memory, not a SQLite store; best of 4): 48 ms without and 115 ms with the search for 10 tries, and 63 ms and 141 ms for 13 tries under `--max-pace-pp=-999`. Pass before merge: the no-pick call at `test_diag_plan_budget.py:433-435` takes at most 500 ms more with the search than without (a chosen limit).
 - Current byte size of the no-pick outputs.
 - Providers report whole percents on some pools. Half a percent moves a 7-day forecast threshold by about 48 minutes (0.005 / 1.05 × 10080).
 - Whether every provider starts a full window at reset. `docs/monitor.md:174-178` records one restart at the use of a reset credit and one unexplained restart.

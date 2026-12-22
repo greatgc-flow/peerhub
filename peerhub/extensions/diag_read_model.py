@@ -5,6 +5,7 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import clean_text, strip_controls
@@ -862,6 +863,45 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
     if row["action"] in ("rest", "blocked"):
         return str(row["action"])
     return "eligible"
+
+
+def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
+    """One reading of `plan_report_after`; anything but a fresh measured window with a start and a reset is unchanged."""
+    from peerhub.extensions.pool_health import pool_health
+
+    if item.get("kind") != "quota":
+        return item
+    facts = pool_health(item, None, read_at)
+    remaining = facts["remaining_fraction"]
+    payload = as_object(item.get("payload"))
+    start = report_number(payload.get("window_started_at"))
+    reset = quota_reset_at(item, payload, read_at)
+    if remaining is None or facts["stale"] or start is None or reset is None:
+        return item
+    observed = instant_us(str(item["observed_at"])) / 1_000_000
+    if reset <= at:
+        remaining, start, reset = 1, read_at, read_at + (reset - start)
+    elif remaining != 1 and start <= observed:  # an unused or later-starting window has no elapsed share to move
+        start, reset = start - (at - observed), reset - (at - observed)
+    else:
+        return item
+    moved = {**payload, "remaining_fraction": remaining, "window_started_at": start, "resets_at": reset}
+    return {**{key: value for key, value in item.items() if key != "resets_at"}, "payload": moved}
+
+
+def plan_report_after(report: DiagnosticReport, at: float) -> DiagnosticReport:
+    """#1283: the stored report as a fresh reading at `at` with the same use would show it to the plan rules.
+
+    Each window moves back by `at - observed_at`, so PACE at the reading's time equals PACE at `at`; reading age,
+    order and `read_at` stay. A window whose reset has passed by `at` is full again."""
+    section = report.sections.get("observations")
+    if section is None:
+        return report
+    data = dict(section.data)
+    for key in ("items", "conclusive_priors"):
+        if key in data:
+            data[key] = [_reading_after(item, at, report.read_at) for item in object_items(data[key])]
+    return replace(report, sections={**report.sections, "observations": replace(section, data=data)})
 
 
 def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],

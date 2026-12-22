@@ -223,6 +223,16 @@ to expire all supplied ceilings at that time. Both pace and value PICK honor the
 ceiling until expiry. Unknown routing pace blocks the profile while the ceiling
 is active. A seat at the ceiling remains eligible under the usual rules.
 
+When `diag --plan` can pick nothing, `next` can say when to try again. `next.not_before`
+is the earliest time PeerHub's `PICK` rules would choose a profile if a fresh reading
+then shows the same use. It is not a promise: more use makes the real time later.
+`next.pool` names the pool waited for. The reason reads `resets ...` when that pool's
+reset is enough, and `not before ... if nothing more is used` otherwise. `diag` reads
+stored readings, so at that time run `peerhub observation refresh --peers PEER` and read
+the plan again. No time is given from aged, unknown or missing readings. `not_before` is
+about PeerHub's `PICK`; a caller's own limit can clear earlier. For example, a pace
+ceiling can clear in two hours while the forecast still calls for rest for 16 hours.
+
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 The [monitor field catalog](monitor-fields.md) lists the plan's top-level keys and every `monitor --json` path.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
