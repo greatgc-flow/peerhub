@@ -63,6 +63,21 @@ All paths are `peerhub/...`; `wc` is `extensions/workspace_changes.py`.
    - `WORKSPACE_BASELINE_SECONDS = 2 * (WORKSPACE_BUSY_SNAPSHOT_SECONDS + WORKSPACE_SNAPSHOT_SECONDS) + 1` (181; snapshot plus head check, twice; 1 s covers pauses and CPU samples).
    - In `ASK_LEASE_MARGIN_SECONDS`, the exit term becomes the busy value. The margin grows by 90 s, and so does the batch margin (`_model_config.py:53`).
 
+### Gate result (2026-12-22): fired, decision 5 is built
+The lead ran the gate on the new walk: 5,982 entries, CPU 100%, other test suites running, snapshots in a row in one process: 30.0 s (partial, `time_limit`, as in #1298), 15.8, 7.7, 9.3, 7.9, 6.9, 7.1, 7.6, 7.6 s (complete).
+
+Cause of the slow start, profiled in a fresh process on the same worktree (host load not recorded):
+
+| Snapshot | Wall | CPU | In file digests | of which `open` | `lstat` | `scandir` open |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 (partial, `time_limit`) | 30.0 s | 4.8 s | 25.7 s | 2.7 s | 2.6 s | 0.3 s |
+| 2 | 15.1 s | 4.9 s | 12.4 s | 1.2 s | 1.7 s | 0.1 s |
+| 3 | 8.8 s | 4.7 s | 7.4 s | 1.0 s | 0.3 s | 0.0 s |
+
+- The extra time is waiting on file reads (about 5,600 files), not computing. `snapshot()` calls no Git, and the 2 s of Git calls in `discover` are outside its limit.
+- OS file cache and antivirus scanning on read are the likely reasons; the profile does not tell them apart. A copy written by the same run does not reproduce it (5.4, 5.5, 3.8 s for 2,787 entries).
+- No cold-path change: the wait is in the reads the check needs. Parallel reads stay left out, and no tree unread by anyone was available to prove a gain.
+
 ## Failure and race cases
 - Every partial snapshot still refuses the launch (`ask.py:1075`). No cause becomes retryable, and no limit is skipped.
 - Ignored paths must not change. A wrong prefix could hide a write. Test sibling names (`refs-old`), exact roots, head refs, ref parents, `refs/worktree` and, on Windows, other letter case.

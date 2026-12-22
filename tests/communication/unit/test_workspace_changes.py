@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zlib
 from contextlib import ExitStack, closing, nullcontext
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
@@ -30,6 +30,11 @@ REAL_SETTINGS_VERSION = CliRuntimeTarget._settings_cli_version
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture(autouse=True)
+def _idle_host(monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "probe_timeout_factor", lambda: 1.0)
 
 
 @pytest.fixture
@@ -656,10 +661,13 @@ _S = _model_config.WORKSPACE_SNAPSHOT_SECONDS
 
 
 @pytest.mark.parametrize("snapshot_cost, head_cost", [
-    (_S, _S), (_S / 2 - 0.01, _S / 2 - 0.01), (_S / 3, 0), (_S - 0.01, 0.001)])
+    (_S, _S), (_S / 2 - 0.01, _S / 2 - 0.01), (_S / 3, 0), (_S - 0.01, 0.001), (2 * _S, _S)])
 def test_lease_margin_covers_the_read_only_baseline_worst_case(monkeypatch, snapshot_cost, head_cost) -> None:
     """R-ask-timeout-detection"""
     clock = [0.0]
+    busy_snapshot = _S * 2
+    if snapshot_cost > _S:
+        monkeypatch.setattr(workspace_changes, "probe_timeout_factor", lambda: 2.0)
 
     def sleep(seconds):
         clock[0] += seconds
@@ -684,7 +692,56 @@ def test_lease_margin_covers_the_read_only_baseline_worst_case(monkeypatch, snap
     fixed = (_model_config.QUOTA_HEAD_START_SECONDS + _model_config.COLD_PROVIDER_SETUP_SECONDS
              + _model_config.NATIVE_TEARDOWN_SECONDS + _model_config.STORAGE_ADMISSION_SECONDS)
     assert (_model_config.ASK_LEASE_MARGIN_SECONDS - fixed
-            >= _model_config.WORKSPACE_BASELINE_SECONDS + _model_config.WORKSPACE_SNAPSHOT_SECONDS)
+            >= _model_config.WORKSPACE_BASELINE_SECONDS + busy_snapshot)
+
+
+def _walk_taking(monkeypatch, tmp_path: Path, seconds: float) -> dict:
+    (tmp_path / "f.txt").write_text("x")
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    real_scandir = os.scandir
+
+    def scandir(path):
+        clock[0] += seconds
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return workspace_changes.ReadOnlyWorkspace((("", tmp_path),)).snapshot()
+
+
+@pytest.mark.parametrize("factor, causes", [(2.0, []), (1.0, ["time_limit"])])
+def test_busy_host_snapshot_gets_longer_limit(tmp_path: Path, monkeypatch, factor, causes) -> None:
+    """R-ro-baseline-load-limit"""
+    monkeypatch.setattr(workspace_changes, "probe_timeout_factor", lambda: factor)
+    assert _walk_taking(monkeypatch, tmp_path, 1.5 * _S)["partial_causes"] == causes
+
+
+def _busy_baseline(monkeypatch, samples: list[dict]) -> tuple[dict, list[int]]:
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
+    monkeypatch.setattr(workspace_changes, "probe_timeout_factor", lambda: 2.0)
+    calls: list[int] = []
+
+    def snapshot(_):
+        calls.append(1)
+        clock[0] += 2 * _S / 3
+        return dict(samples[len(calls) - 1])
+
+    monkeypatch.setattr(workspace_changes.ReadOnlyWorkspace, "snapshot", snapshot)
+    return workspace_changes.ReadOnlyWorkspace(()).baseline_snapshot(), calls
+
+
+def test_busy_baseline_retries_to_60_s(monkeypatch) -> None:
+    """R-ro-baseline-load-limit"""
+    result, calls = _busy_baseline(monkeypatch, [_sample("1"), _sample("2"), _sample("2")])
+    assert not result["partial"] and len(calls) == 3
+
+
+def test_busy_baseline_never_settles_is_partial(monkeypatch) -> None:
+    """R-ro-baseline-load-limit"""
+    result, calls = _busy_baseline(monkeypatch, [_sample(str(n)) for n in range(10)])
+    assert len(calls) == 3 and result["partial"] and not result["paths_complete"]
+    assert result["partial_causes"] == ["baseline_deadline"]
 
 
 @pytest.mark.parametrize("cause", ["alternates", "entry_limit", "venv_entry_limit", "time_limit", "alias_path",
@@ -745,6 +802,126 @@ def test_read_only_begin_raises_prespawn_with_partial_causes(monkeypatch) -> Non
     assert raised.value.evidence_detail == {"reason": "read_only_baseline_partial",
                                             "partial_causes": ["alternates", "unstable_after_retries"]}
     assert "docs/permissions.md#read-only-reviews-of-a-checkout" in str(raised.value)
+    assert "refused: alternates (" in str(raised.value) and "Also: unstable_after_retries." in str(raised.value)
+
+
+def _linked_tree(repo: Path) -> tuple[workspace_changes.ReadOnlyWorkspace, Path, Path]:
+    asked = repo.parent / "asked"
+    _git(repo, "worktree", "add", "-qb", "asked", str(asked))
+    tree = workspace_changes.ReadOnlyWorkspace.discover(asked)
+    assert tree is not None and tree.ignored is not None
+    return tree, asked.resolve(), (repo / ".git").resolve()
+
+
+def test_ignored_skips_parent_walk_outside_ignored_roots(repo: Path, monkeypatch) -> None:
+    """R-ro-ignored-prefix"""
+    tree, root, common = _linked_tree(repo)
+
+    def parent_walk(*_):
+        raise AssertionError("parent walk")
+
+    monkeypatch.setattr(PurePath, "is_relative_to", parent_walk)
+    for path in (root, root / "kept.txt", common, common / "config", common / "refs-old"):
+        assert tree.ignored(path) is False
+
+
+def test_ignored_matches_pathlib_rule(repo: Path) -> None:
+    """R-ro-ignored-prefix"""
+    tree, root, common = _linked_tree(repo)
+    refs, windows = common / "refs", os.name == "nt"
+    expected = {
+        # exact ignored roots; `refs` itself is a parent of the head ref
+        common / "worktrees": True, common / "logs": True, common / "FETCH_HEAD": True, common / "ORIG_HEAD": True,
+        refs: False,
+        common / "worktrees" / "asked" / "index": True, common / "logs" / "HEAD": True,
+        refs / "tags": True, refs / "heads" / "other": True,
+        # head ref, its parents, and refs/worktree
+        refs / "heads" / "asked": False, refs / "heads": False,
+        refs / "worktree": False, refs / "worktree" / "x": False, refs / "worktree-old": True,
+        # siblings that share a name prefix
+        common / "refs-old": False, common / "refs-old" / "x": False, common / "worktrees-old": False,
+        common / "logs2": False, common / "FETCH_HEAD.lock": False,
+        common: False, common / "config": False, root / "kept.txt": False,
+        # pathlib compares without case on Windows only
+        common / "LOGS" / "HEAD": windows, Path(str(refs / "tags").upper()): windows,
+        common / "Refs" / "Heads" / "asked": False, common / "REFS" / "Worktree" / "x": False,
+    }
+    assert {path: tree.ignored(path) for path in expected} == expected
+
+
+def test_deadline_during_listing_is_time_limit(tmp_path: Path, monkeypatch) -> None:
+    """R-ro-baseline-partial-causes"""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "f.txt").write_text("x")
+    clock = [0.0]
+    monkeypatch.setattr(workspace_changes, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if Path(path) == sub:
+            clock[0] += workspace_changes.WORKSPACE_SNAPSHOT_SECONDS + 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    result = workspace_changes.ReadOnlyWorkspace((("", tmp_path),)).snapshot()
+    assert result["partial_causes"] == ["time_limit"]
+
+
+def test_deadline_in_venv_layout_is_time_limit(tmp_path: Path) -> None:
+    """R-ro-baseline-partial-causes"""
+    marker = tmp_path / "pyvenv.cfg"
+    marker.write_text("home = python\n", encoding="utf-8")
+    (tmp_path / "lib" / "x").mkdir(parents=True)
+    with pytest.raises(TimeoutError, match="read-only workspace snapshot limit"):
+        workspace_changes._venv_site_packages(marker, float("-inf"))
+
+
+@pytest.mark.parametrize("causes, named, limit, advice", [
+    (["hash_budget"], "hash_budget", "8 MiB a file, 256 MiB total", "Export only the files to review."),
+    (["pack_hash_budget"], "pack_hash_budget", "1 GiB of packs", "Export only the files to review."),
+    (["entry_limit"], "entry_limit", "10000 entries", "Export only the files to review."),
+    (["venv_entry_limit"], "venv_entry_limit", "200000 virtualenv entries", "Export without the virtualenv."),
+    (["alias_path"], "alias_path", "no links or junctions", "Remove them or export the files."),
+    (["special_file"], "special_file", "regular files only", "Remove them or export the files."),
+    (["alternates"], "alternates", "no alternate object stores", "Export the files."),
+    (["time_limit"], "time_limit", "30 s a snapshot, 60 s on a busy host",
+     "Retry when load drops; if it repeats, export."),
+    (["head_unstable"], "head_unstable", "HEAD refs must read the same twice",
+     "Retry when load and Git work drop, or export."),
+    (["unreadable"], "unreadable", "every entry must be read", "Retry; if it repeats, export."),
+    (["baseline_deadline"], "baseline_deadline", "30 s for retries, 60 s busy",
+     "Retry when load and Git work drop, or export."),
+    (["unstable_after_retries"], "unstable_after_retries", "4 attempts", "Retry when writes stop, or export."),
+    ([], "unknown", "every entry must be read", "Retry; if it repeats, export."),
+])
+def test_baseline_refusal_names_cause_limit_and_next_step(causes, named, limit, advice) -> None:
+    """R-ro-baseline-export-hint"""
+    text = workspace_changes.baseline_refusal(causes)
+    assert text == (f"Read-only baseline refused: {named} ({limit}). {advice}"
+                    " See docs/permissions.md#read-only-reviews-of-a-checkout.")
+    assert len(text) <= 200
+
+
+def test_baseline_refusal_orders_causes() -> None:
+    """R-ro-baseline-export-hint"""
+    text = workspace_changes.baseline_refusal(["time_limit", "hash_budget"])
+    assert text.startswith("Read-only baseline refused: hash_budget (")
+    assert "Export only the files to review." in text and text.endswith(" Also: time_limit.")
+    text = workspace_changes.baseline_refusal(["baseline_deadline", "time_limit", "unreadable"])
+    assert text.startswith("Read-only baseline refused: time_limit (")
+    assert text.endswith(" Also: unreadable, baseline_deadline.")
+
+
+def test_persistent_unreadable_is_named(tmp_path: Path, monkeypatch) -> None:
+    """R-ro-baseline-export-hint"""
+    (tmp_path / "f.txt").write_text("x")
+    monkeypatch.setattr(workspace_changes, "BASELINE_RETRY_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(workspace_changes, "_bounded_digest", lambda *_, **__: (None, 0))
+    result = workspace_changes.ReadOnlyWorkspace((("", tmp_path),)).baseline_snapshot()
+    text = workspace_changes.baseline_refusal(result["partial_causes"])
+    assert text.startswith("Read-only baseline refused: unreadable (")
+    assert text.endswith(" Also: unstable_after_retries.")
 
 
 @READ_ONLY_HOST
@@ -1637,7 +1814,8 @@ def test_read_only_venv_entry_budget_and_ag_preflight(repo: Path, monkeypatch, l
         assert not after["partial"]
         assert workspace_changes.changed_paths(snapshot, after)[added.relative_to(repo).as_posix()] == "added"
     else:
-        with pytest.raises(PrespawnError, match="baseline exceeds its limits"):
+        cause = "venv_entry_limit" if limit == "venv" else "entry_limit"
+        with pytest.raises(PrespawnError, match=f"baseline refused: {cause} "):
             collector.begin("delivery", 1)
         assert snapshot["partial"] and not snapshot["paths_complete"]
 

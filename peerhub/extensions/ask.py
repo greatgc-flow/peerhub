@@ -1073,12 +1073,10 @@ class _WorkspaceEvidence:
                     # Bridge writes launch and start receipts before release, then settles after the exit snapshot.
                     self.target.workspace_before_release = self.before_release
             if self.before["partial"]:
+                causes = sorted(set(self.before.get("partial_causes", ())))
                 raise PrespawnError(
-                    "The read-only workspace baseline exceeds its limits or could not be verified. For a large checkout"
-                    " or a linked Git worktree, point -w at a Git-free export of the files to review"
-                    " (docs/permissions.md#read-only-reviews-of-a-checkout).",
-                    evidence_detail={"reason": "read_only_baseline_partial",
-                                     "partial_causes": sorted(set(self.before.get("partial_causes", ())))})
+                    workspace_changes.baseline_refusal(causes),
+                    evidence_detail={"reason": "read_only_baseline_partial", "partial_causes": causes})
             self.receipt = None
             self.target.read_only_workspace_paths = tuple(path for tree in self.read_only_trees for _, path in tree.paths)
             self.target.workspace_contain_tree = True
