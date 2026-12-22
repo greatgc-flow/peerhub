@@ -55,11 +55,11 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
         "ag.helium": ("gemini-helium-high", None),
         "ag.sonnet": ("claude-sonnet-5-5-medium", None),
         "ag.opus": ("claude-opus-5-5-medium", None),
-        "cc.standard": ("claude-haiku-5-5", "low"),
-        "cc.effort": ("claude-sonnet-5-5", "medium"),
-        "cc.deepthink": ("claude-opus-5-5", "medium"),
+        "cc.standard": ("claude-haiku-5-5", "medium"),
+        "cc.effort": ("claude-sonnet-5-6", "medium"),
+        "cc.deepthink": ("claude-sonnet-5-6", "high"),
         "cc.fable": ("claude-fable-5-2", "medium"),
-        "cx.standard": ("gpt-6-luna", "low"),
+        "cx.standard": ("gpt-6-luna", "medium"),
         "cx.effort": ("gpt-6.2-sol", "medium"),
         "cx.deepthink": ("gpt-6.2-sol", "high"),
         "cx.astra": ("gpt-6.3-astra", "medium"),
@@ -68,8 +68,11 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
                 if row["profile"].partition(".")[0] in PEERS}
     assert {name: (row["fields"]["model"]["value"], row["fields"]["effort"]["value"])
             for name, row in profiles.items()} == expected
+    # Measured in the 2026-12-22 matrix (docs/benchmarks/profile-matrix-2026-12-22.md).
+    measured = {"cc.standard", "cc.effort", "cc.deepthink", "cx.standard", "cx.effort", "cx.deepthink", "cx.astra"}
+    assert all(profiles[name]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-22") for name in measured)
     assert all(row["card"]["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
-               for name, row in profiles.items() if name not in {"ag.effort", "ag.helium"})
+               for name, row in profiles.items() if name not in {"ag.effort", "ag.helium", *measured})
     # The Helium bindings (agy 1.6.1) rest on the 2026-12-19 paired rounds, not a 2026-12-02 owner effort decision.
     assert all(profiles[name]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-19 ")
                for name in ("ag.effort", "ag.helium"))
@@ -79,7 +82,7 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
     model, effort = expected["cc.standard"]
     argv = SPECS["cc"].argv(model, effort, "Question")
     assert argv[argv.index("--model") + 1] == model
-    assert argv[argv.index("--effort") + 1] == "low"
+    assert argv[argv.index("--effort") + 1] == "medium"
 
 
 def test_every_profile_id_names_a_peer_and_has_required_fields():

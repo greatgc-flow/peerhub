@@ -17,7 +17,6 @@ REPO = Path(__file__).resolve().parents[3]
 TOML = tomllib.loads((REPO / "peerhub" / "config_data" / "model-defaults.toml").read_text(encoding="utf-8"))
 PACKAGED = TOML["profiles"]
 API_KINDS = ("ca", "oa", "ga")
-UNBENCHMARKED = ("cx.astra",)  # gpt-6.3-astra replaced the benchmarked gpt-6-astra (#994)
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +56,7 @@ def test_meta_fields_are_left_out_unless_asked_for(tmp_path):
 def test_packaged_flags():
     for pid, entry in PACKAGED.items():
         kind = pid.split(".", 1)[0]
-        assert entry.get("measurement") == ("unmeasured" if kind in API_KINDS or pid in UNBENCHMARKED else None), pid
+        assert entry.get("measurement") == ("unmeasured" if kind in API_KINDS else None), pid
         assert "suggest" not in entry, pid  # #994: the legacy key is ignored, so no packaged profile carries it
     assert PACKAGED["cx.deepthink"]["alias_of"] == "cx.effort" and PACKAGED["cx.deepthink"]["effort_override"] == "high"
     assert not {"alias_of", "effort_override"} & set(PACKAGED["cx.effort"])
@@ -69,7 +68,7 @@ def test_packaged_flags_resolve_through_the_loader(tmp_path):
     for pid, fields in seen.items():
         assert fields["suggest"]["value"] is True, pid
         assert fields["measurement"]["value"] == (
-            "unmeasured" if pid.split(".", 1)[0] in API_KINDS or pid in UNBENCHMARKED else "measured"), pid
+            "unmeasured" if pid.split(".", 1)[0] in API_KINDS else "measured"), pid
     assert seen["cc.deepthink"]["suggest"] == {"value": True, "source": "default"}
     assert seen["oa.standard"]["measurement"] == {"value": "unmeasured", "source": "packaged"}
 
@@ -84,16 +83,13 @@ def test_cx_deepthink_profile_defaults_to_high():
     assert resolve_profile("cx", "deepthink", workspace) == binding
 
 
-def test_cc_deepthink_defaults_to_medium_with_qualitative_review_evidence():
+def test_cc_deepthink_runs_the_effort_model_at_high_on_measured_evidence():
     workspace = REPO / "docs"
-    assert resolve_profile("cc", "cc.deepthink", workspace) == ("claude-opus-5-5", "medium")
+    model, effort = resolve_profile("cc", "cc.deepthink", workspace)
+    assert (model, effort) == (resolve_profile("cc", "cc.effort", workspace)[0], "high")
     card = inspect_profile("cc.deepthink", workspace, include_meta=True)["card"]
-    assert card["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
-    benchmark = "docs/benchmarks/effort-review-2026-12-02/README.md"
-    assert benchmark in card["evidence"]["value"]
-    assert "](https://arxiv.org/abs/2611.33639)" in (REPO / benchmark).read_text(encoding="utf-8")
-    assert "stage 1 medium/high: 93.0/93.3" in card["traits"]["value"]
-    assert "1.52k / 1.85k output tokens per run" in card["traits"]["value"]
+    assert card["effort_evidence"]["value"].startswith("measured 2026-12-22")
+    assert "docs/benchmarks/profile-matrix-2026-12-22.md" in card["evidence"]["value"]
 
 
 def test_alias_inspection_reports_resolved_fields_and_the_alias(tmp_path):

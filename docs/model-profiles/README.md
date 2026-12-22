@@ -16,6 +16,9 @@ Mark the one packaged top-tier profile per CLI family with `top_tier = true`. Th
 one seat when the stage's usual tier falls short on hard analysis, design or review. [Choosing profiles](../batch.md#choosing-profiles-and-concurrency-manual)
 For a deletion, remove the profile table and add its qualified ID to `retired_profiles`. Keep files LF.
 
+To decide which model and effort a profile should pin, follow the [profile matrix procedure](../benchmarks/profile-matrix/README.md):
+ping, look up the rates, measure, and take the cheapest setting that meets the seat's quality bar.
+
 ## Profile change checklist
 
 - Run `python -m peerhub profile check` where provider CLI probes are allowed. Resolve missing models and unsupported
@@ -53,7 +56,7 @@ All five are optional; the loader checks their format in every layer (an invalid
 | `alias_of` | `<peer>.<name>` of a profile of the same peer | unset | The profile takes its target's binding (`selection_mode`, `model`, `reasoning_effort`, `pools`) as defaults. Aliases resolve one level. The card is the alias's own. A text `ask` on a stderr terminal prints one notice per alias and process unless `PEERHUB_NO_RECEIPT=1`. |
 | `effort_override` | nonempty string | unset | Effort for an alias. Higher layers win across this key and `reasoning_effort`. |
 | `suggest` | `true` / `false` | `true` | Legacy key. Either boolean is accepted and ignored for planning. |
-| `measurement` | `measured` / `unmeasured` | `measured` | `unmeasured` = no recorded measurement for the model id (the API peers `ca`, `oa` and `ga` until each has one, and `cx.astra` on gpt-6.3-astra). |
+| `measurement` | `measured` / `unmeasured` | `measured` | `unmeasured` = no recorded measurement for the model id (the API peers `ca`, `oa` and `ga` until each has one). |
 | `top_tier` | `true` / `false` | `false` | Opt-in top tier. `diag --plan --pick` skips it without `--tier top`. Read from the effective layers; an alias keeps its own value. |
 
 Every `ca.*`, `oa.*` and `ga.*` profile has `measurement = "unmeasured"`. The API peers have no quota pool, so
@@ -161,7 +164,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-19.3`.
+Defaults revision `2026-12-22.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -176,14 +179,14 @@ Defaults revision `2026-12-19.3`.
 | ca.deepthink | claude-opus-5-5 | default | - | - | - | - |
 | ca.effort | claude-sonnet-5-5 | default | - | - | - | - |
 | ca.standard | claude-haiku-5-5 | default | - | - | - | - |
-| cc.deepthink | claude-opus-5-5 | medium | C-5H, C-7D | - | - | - |
-| cc.effort | claude-sonnet-5-5 | medium | C-5H, C-7D | - | - | - |
+| cc.deepthink | claude-sonnet-5-6 | high | C-5H, C-7D | - | - | - |
+| cc.effort | claude-sonnet-5-6 | medium | C-5H, C-7D | - | - | - |
 | cc.fable | claude-fable-5-2 | medium | F-7D, C-5H, C-7D | - | - | Yes |
-| cc.standard | claude-haiku-5-5 | low | C-5H, C-7D | - | - | - |
+| cc.standard | claude-haiku-5-5 | medium | C-5H, C-7D | - | - | - |
 | cx.astra | gpt-6.3-astra | medium | X-7D | - | - | Yes |
 | cx.deepthink | gpt-6.2-sol | high | X-7D | cx.effort | - | - |
 | cx.effort | gpt-6.2-sol | medium | X-7D | - | - | - |
-| cx.standard | gpt-6-luna | low | X-7D | - | - | - |
+| cx.standard | gpt-6-luna | medium | X-7D | - | - | - |
 | ga.effort | gemini-3.6-flash | default | - | - | - | - |
 | ga.standard | gemini-3.5-flash-lite | default | - | - | - | - |
 | oa.deepthink | gpt-6-astra | default | - | - | - | - |
@@ -212,14 +215,14 @@ details recorded at the time. A dash means the source has no value for that fiel
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-19 | 2.1.353 | claude-opus-5-5 | PONG | - | ee991a608903 |
-| cc.effort | 2026-12-19 | 2.1.353 | claude-sonnet-5-5 | PONG | - | b0227899dc3e |
-| cc.fable | 2026-12-19 | 2.1.353 | claude-fable-5-2 | PONG | - | a12aa343ee49 |
-| cc.standard | 2026-12-19 | 2.1.353 | claude-haiku-5-5 | PONG | - | a34a181efd09 |
+| cc.deepthink | 2026-12-22 | 2.1.354 | claude-sonnet-5-6 | PONG | - | 21130f8f4485 |
+| cc.effort | 2026-12-22 | 2.1.354 | claude-sonnet-5-6 | PONG | - | 7cb50fd0f4e3 |
+| cc.fable | 2026-12-22 | 2.1.354 | claude-fable-5-2 | PONG | - | 1747610a706c |
+| cc.standard | 2026-12-22 | 2.1.354 | claude-haiku-5-5 | PONG | - | 0e735ae671a4 |
 | cx.astra | 2026-12-18 | 0.179.0 | gpt-6.3-astra/medium | PONG | - | 3ec4b30b9e15 |
 | cx.deepthink | 2026-12-18 | 0.179.0 | gpt-6.2-sol/high | PONG | - | 21ac9a10b686 |
 | cx.effort | 2026-12-18 | 0.179.0 | gpt-6.2-sol/medium | PONG | - | 1e4b29fc4521 |
-| cx.standard | 2026-12-18 | 0.179.0 | gpt-6-luna/low | PONG | - | 6c552c93f586 |
+| cx.standard | 2026-12-22 | 0.179.0 | gpt-6-luna/medium | PONG | - | 3c72be949819 |
 | ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
 | oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
