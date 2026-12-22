@@ -204,7 +204,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: 0.47.14
+- Updated: unreleased
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
 - Fix: Read peerhub diag --plan once per turn, and again after a refresh. Among profiles that qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower use than even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
