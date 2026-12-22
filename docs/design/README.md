@@ -7,6 +7,7 @@
 - **Active** — [December residual design](roadmap-2026-12/README.md) is the current entry for all open issues/PRs, source/document differences, contracts, red-first tests and independent scoring at main `5b80943f`. Earlier phase snapshots remain dated evidence. [Monitor TUI design 08](roadmap-2026-12/08-monitor-tui.md) owns the detailed current monitor work.
 
 - **Active** — [Queued follow-ups delivered by the running ask](followup-delivery-2026-12-22.md) records the opt-in `ask --deliver-followups` path, its rules and what is still unproven (#681).
+- **Draft** — [An ask runs only its own prompt](prelaunch-failure-record-2026-12-23.md) closes a never-started prompt left on a stream in place of running it for the next ask (#1308).
 - **Active** — [Read-only baseline on a busy host](baseline-time-limit-2026-12-22.md) names the cause of a refused baseline, speeds up the walk and gives busy hosts more time (#1298).
 - **Active** — [One exclusive writable folder for an ask](exclusive-writable-root-2026-12-22.md) limits a cx ask to one folder and reports whether a peer enforces it (#1301).
 - **Active** — [Retry time for blocked pools](retry-time-for-blocked-pools-2026-12-22.md) gives `diag --plan` the earliest time PICK would choose a profile when nothing is pickable (#1283).
