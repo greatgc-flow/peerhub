@@ -38,6 +38,9 @@ ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_ag_grant_link_effects.py::test_link_escape_commands_are_outside_the_grant": (
         "requires ripgrep on PATH"
     ),
+    "tests/communication/adapters/test_exclusive_root_codex.py::test_the_measured_table_holds_for_the_installed_codex": (
+        "#1301 test 7 is Windows only and needs an installed codex"
+    ),
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
         "needs a Korean OEM code page host"
     ),

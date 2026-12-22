@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, S
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.git_program import GitUnavailable, git_program
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
-from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
+from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, exclusive_root, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser, parse_provider_events
 from peerhub.extensions.adapters.live_output import LiveOutput
@@ -149,10 +149,15 @@ class CliRuntimeTarget:
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
                  on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
-                 add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False) -> None:
+                 add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False,
+                 exclusive_root_store: str | Path | None = None) -> None:
+        """`exclusive_root_store`: the ask's store, given when `workspace` is its one writable folder (#1301)."""
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
         self._spec = registry.SPECS[kind]
+        self._exclusive_store = None if exclusive_root_store is None else Path(exclusive_root_store).resolve()
+        if self._exclusive_store is not None and (not writable or tuple(add_dirs)):
+            raise ValueError("an exclusive writable folder needs a writable target without --add-dir")
         InvalidWebGrant.check_mode(web=web, writable=writable)
         if web and not self._spec.supports_web:
             raise InvalidWebGrant(f"{kind} does not support --web. Remove --web or use a web-capable CLI peer.")
@@ -417,6 +422,8 @@ class CliRuntimeTarget:
             # #1209: the read-only tool set, web tools included, is fixed when a conversation starts, so a conversation
             # begun with --web must not be resumed by an ask without it.
             scope += f"|{self._spec.read_only_binding_revision}" + ("|web" if self._web else "")
+        if self._exclusive_store is not None:  # #1301: what this session may write differs
+            scope += "|xroot"
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
 
     def session_binding(self) -> dict[str, Any]:
@@ -593,6 +600,34 @@ class CliRuntimeTarget:
             return None
         return observed.version if observed.failure is None else None
 
+    def _exclusive_note(self) -> str:
+        if self._exclusive_store is None:
+            return ""
+        return (f"Write deliverables in {self._workspace}; it is the only folder you can write. The scratch directory "
+                "below it is temporary and deleted after this turn.\n\n")
+
+    def _check_workspace(self, invocation: ExitStack, base: list[str], env: dict[str, str],
+                         options: frozenset[str]) -> tuple[AskScratch | None, frozenset[str]]:
+        """What must hold before the turn starts in the workspace (PrespawnError). An exclusive ask (#1301) first runs
+        its refusals and gets its one temp folder there, its only scratch, and ends with the launch proof."""
+        preflight = getattr(self._spec, "workspace_preflight", None)  # R-cx-workspace-cwd: the cwd is confirmed
+        probe = self._probe_workspace if self.workspace_probe_scope is not None else None
+        scratch: AskScratch | None = None
+        exclusive: dict[str, bool] = {}
+        try:
+            if self._exclusive_store is not None:
+                scratch = exclusive_root.prepare(invocation, self._workspace, spec=self._spec, env=env,
+                                                 db=self._exclusive_store, program=base, note=self._note)
+                exclusive, options = {"exclusive": True}, options | {exclusive_root.OPTION}
+            if preflight is not None:
+                preflight(base=base, workspace=self._workspace, env=env, writable=self._writable, note=self._note,
+                          probe=probe, **exclusive)
+            if exclusive:
+                self._spec.prove_exclusive_root(base=base, root=self._workspace, env=env, probe=probe)
+        except exclusive_root.ExclusiveRootRefusal as e:
+            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
+        return scratch, options
+
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
                 publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Iterable[RuntimeEvent]:
         with ExitStack() as ask_resources:
@@ -627,6 +662,7 @@ class CliRuntimeTarget:
         prefix = WEB_NOTE if web else ""
         if input_roots := self.read_only_input_roots:
             prefix += "Additional read-only input directories: " + json.dumps(input_roots, ensure_ascii=False) + "\n\n"
+        prefix += self._exclusive_note()
         prompt = prefix + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
@@ -693,16 +729,11 @@ class CliRuntimeTarget:
         expected_agent: str | None = None
         try:
             roots = self.add_dirs
-            scratch: AskScratch | None = None
             scratch_reason: str | None = None
             allocation: str | None = None
-            workspace_preflight = getattr(self._spec, "workspace_preflight", None)
-            if workspace_preflight is not None:  # R-cx-workspace-cwd: PrespawnError unless the cwd is confirmed
-                workspace_preflight(base=base, workspace=self._workspace, env=peer_env, writable=self._writable,
-                                    note=self._note,
-                                    probe=self._probe_workspace if self.workspace_probe_scope is not None else None)
+            scratch, turn_options = self._check_workspace(invocation, base, peer_env, turn_options)
             prepare_scratch = getattr(self._spec, "prepare_test_scratch", None)
-            if prepare_scratch is not None:
+            if prepare_scratch is not None and scratch is None:
                 roots, scratch, scratch_reason, allocation = prepare_scratch(
                     invocation, base=base, workspace=self._workspace, env=peer_env, roots=roots,
                     writable=self._writable, allow_add_dir=self._allow_add_dir, note=self._note,

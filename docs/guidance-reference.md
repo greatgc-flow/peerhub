@@ -69,6 +69,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `delivery_failed` | 1 | The command failed before returning a usable result. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `diag_unavailable` | 4 or 5 (context-dependent) | Diagnostic evidence is unavailable or incomplete. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `dispatch_excluded` | 2 | Owner policy excluded the resolved adapter kind before dispatch. | `peerhub diag --plan` (Choose an eligible peer) | Retrying another profile of the excluded peer applies the same exclusion. |
+| `exclusive_root_refused` | 1 or 2 (context-dependent) | An ask with --exclusive-writable-root DIR could not promise that the peer writes only in DIR. Reasons: unsupported_peer (only Windows cx), not_writable, workspace_differs, add_dir, keep_rules (PEERHUB_CX_KEEP_RULES=1), checks_unavailable (--expect-paths, --host-check), path (not a folder on a local drive with access control lists, a drive root, holds the temp folder, or has a link), git (DIR is a checkout or inside one), protected_path (the store, config, peer home, PeerHub or peer program), local_settings (DIR/.peerhub or DIR/.codex), system_config (ProgramData/OpenAI/Codex), hard_link, scan, and at delivery proof_failed. | `peerhub ask cx --writable --exclusive-writable-root DIR --dry-run --query-file BRIEF.md` (Fix what the message names, then run every static check without starting anything) | Do not drop the option to get past a refusal when the caller relies on the single writable folder. |
 | `followup_unavailable` | 5 | The follow-up command could not load the queue extension. | `peerhub --version` (Identify the active installation and use one with the follow-up queue extension.) | Changing the run worker switch cannot fix a missing queue extension. |
 | `frontier_unrelated` | 0 | The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `generation_changed` | 0 | A queued follow-up holds: a turn since its anchor ran in another workspace generation. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
@@ -403,6 +404,19 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub diag --plan`: Choose an eligible peer (Prerequisites: Use the calling workspace and the intended store.)
 - **Avoid**: Retrying another profile of the excluded peer applies the same exclusion.
 - **Documentation**: [docs/config-hierarchy.md#dispatch-exclusions](config-hierarchy.md#dispatch-exclusions)
+
+#### `exclusive_root_refused`
+
+- **Exit Codes** (context-dependent):
+  - `2`: The ask was refused before the prompt was stored.
+  - `1`: A refusal found at delivery ended the ask failed_not_started with its reason.
+- **Meaning**: An ask with --exclusive-writable-root DIR could not promise that the peer writes only in DIR. Reasons: unsupported_peer (only Windows cx), not_writable, workspace_differs, add_dir, keep_rules (PEERHUB_CX_KEEP_RULES=1), checks_unavailable (--expect-paths, --host-check), path (not a folder on a local drive with access control lists, a drive root, holds the temp folder, or has a link), git (DIR is a checkout or inside one), protected_path (the store, config, peer home, PeerHub or peer program), local_settings (DIR/.peerhub or DIR/.codex), system_config (ProgramData/OpenAI/Codex), hard_link, scan, and at delivery proof_failed.
+- **Why**: Stated limits of a turn that is accepted: a folder that grants Everyone write access, and likely a volume without ACLs, stay writable; the peer writes its own state in its home; there is no workspace_changes report; your config.toml does not apply (only the login), so choose -p, --model or --effort and no custom provider, and instructions in the peer home are expected to load still (not measured); --web still lets the model search and a command can open a TCP connection; two asks on one DIR can change each other's files.
+- **Safe Recovery Actions**:
+  1. `peerhub ask cx --writable --exclusive-writable-root DIR --dry-run --query-file BRIEF.md`: Fix what the message names, then run every static check without starting anything (Prerequisites: DIR is an existing folder outside Git checkouts, not an owner-only one.)
+  2. `peerhub ask cx --capabilities --json`: Read whether a peer has the option on this platform (Prerequisites: Use the intended peer and selected store.)
+- **Avoid**: Do not drop the option to get past a refusal when the caller relies on the single writable folder.
+- **Documentation**: [docs/adapters/cx.md](adapters/cx.md)
 
 #### `followup_unavailable`
 

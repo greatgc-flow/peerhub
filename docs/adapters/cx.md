@@ -213,6 +213,38 @@ Start a query file with the actual task. Tell an implementer to do the work dire
 tests using an existing development venv; the moderator creates branches,
 commits, pushes, and runs the full suite. Keep the sandbox restrictions in place.
 
+## One writable folder
+
+`peerhub ask cx --writable --exclusive-writable-root DIR "prompt"` (Windows) gives the turn one folder. DIR is the
+workspace (`-w` may be left out), the ask's temp folder `DIR/peerhub-ask-HEX` is removed after the turn, and the prompt
+names DIR as the delivery folder ([design](../design/exclusive-writable-root-2026-12-22.md), #1301). The store is found
+from the current folder, not from DIR, which may not hold it.
+
+The turn runs with `--ignore-user-config --ignore-rules --disable hooks` and `-c` values for a workspace-write sandbox
+with no other writable root, no temp roots, no approvals and the unelevated Windows sandbox. Before it starts, one
+`codex sandbox` run must write in DIR and be denied under the temp folder, or the ask ends `failed_not_started`.
+
+PeerHub refuses with `exclusive_root_refused` and a `reason` what cannot keep the promise, for example a DIR inside a
+Git checkout or holding a hard link to a file outside it (`peerhub explain exclusive_root_refused` lists every reason).
+`--dry-run` shows these refusals but cannot run the sandbox check. A launcher asks
+`peerhub ask PEER --capabilities --json` whether a peer has the option. Sessions with and without it are never mixed.
+
+Limits:
+
+- A folder that grants Everyone write access stays writable. PeerHub does not search the disk for them.
+- Files on a volume without ACLs (FAT, exFAT, such as a USB stick) are likely writable. Not measured.
+- Codex writes its own state in CODEX_HOME, outside the sandbox.
+- There is no `workspace_changes` report, because DIR is not a Git worktree.
+- Your `config.toml` does not apply; only the login is kept. Choose model and effort with `-p`, `--model` or `--effort`.
+  A custom provider cannot be used. Instructions in CODEX_HOME are expected to load still; not measured.
+- The network is not isolated: `--web` still lets the model search, and a command can open a plain TCP connection.
+- DIR must be a folder the Codex sandbox can enter. An owner-only folder, such as one from Python's
+  `tempfile.mkdtemp`, is refused before the turn.
+- Two asks may use one DIR at a time only if the launcher accepts that each can change the other's files.
+
+`tests/communication/adapters/test_exclusive_root_codex.py` repeats the sandbox measurements with the installed Codex
+against a local fake model server, without quota. Run it after a Codex update.
+
 ## Host checks
 
 Some test suites cannot pass inside the Codex Windows sandbox: a test that checks that its storage folder is private

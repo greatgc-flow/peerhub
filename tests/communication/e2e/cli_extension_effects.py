@@ -3,6 +3,7 @@ import json
 import io
 import os
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -981,6 +982,23 @@ def ask_web_effect(e):
     assert granted["web"] is granted_prompt.metadata["web"] is True
 
 
+def ask_exclusive_root_effect(e):
+    # #1301: the option is a promise about writes, so without --writable (or off Windows) nothing is stored.
+    db = e.fresh(False)
+    refused = e.j(db, "ask", "cx", "prompt", "--exclusive-writable-root", str(e.tmp), code=2)["error"]
+    assert (refused["code"], refused["reason"]) == (
+        "exclusive_root_refused", "not_writable" if sys.platform == "win32" else "unsupported_peer")
+    assert not db.exists()
+
+
+def ask_capabilities_effect(e):
+    # #1301: answered without a prompt, a store or a provider.
+    db = e.fresh(False)
+    assert e.j(db, "ask", "cx", "--capabilities") == {
+        "schema_version": 1, "peer": "cx", "profile": None, "exclusive_writable_root": sys.platform == "win32"}
+    assert not db.exists()
+
+
 def ask_expect_paths_effect(e, option):
     # peer efficiency: the globs are stored, and the result carries scope_breach for the observed changes.
     _, result, prompt = _ask_with_options(e, "--writable", option, "docs/*")
@@ -1100,6 +1118,8 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
                                        ("show", ("--peer", "--json", "--show-root"))) for option in options})
 EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --web"] = ask_web_effect
+EFFECT["ask --exclusive-writable-root"] = ask_exclusive_root_effect
+EFFECT["ask --capabilities"] = ask_capabilities_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect
 EFFECT["ask --usage-phase"] = ask_usage_phase_effect

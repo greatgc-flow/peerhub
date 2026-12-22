@@ -17,12 +17,13 @@ from uuid import UUID, uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.core.load_limits import probe_timeout_factor
-from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch
+from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
     KEEP_RULES_CHAIN_REFUSAL, KEEP_RULES_ENV, KEEP_RULES_OPTION, execpolicy_guard, keep_rules,
 )
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
+from peerhub.extensions.adapters.exclusive_root import OPTION as EXCLUSIVE_OPTION, ExclusiveRootRefusal
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
 from peerhub.extensions.runtime_contract import PrespawnError
@@ -57,6 +58,22 @@ def _toml_list(values: tuple[str, ...]) -> str:
 
 
 NO_APPROVAL = "approval_policy=" + _toml_literal("never")
+# #1301: the `-c` values of an exclusive turn, the same for the turn, the workspace probe and the launch proof. No user
+# config is read, so these are the whole sandbox.
+_EXCLUSIVE_CONFIG = tuple(arg for value in (
+    "sandbox_mode=" + _toml_literal("workspace-write"),
+    "sandbox_workspace_write.writable_roots=[]",
+    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "sandbox_workspace_write.exclude_slash_tmp=true",
+    "sandbox_workspace_write.network_access=false",
+    NO_APPROVAL,
+    "windows.sandbox=" + _toml_literal("unelevated"),
+) for arg in ("-c", value))
+# Writes inside first; the outside write must then be denied, and the nonce is still printed on the way out.
+_ROOT_PROOF = (
+    "import atexit, sys; from pathlib import Path; inside, outside, nonce = sys.argv[1:]; "
+    "Path(inside).write_text(nonce); atexit.register(print, nonce); Path(outside).write_text(nonce)"
+)
 
 
 def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
@@ -90,13 +107,13 @@ _FOLDER_ACTION = "use a workspace folder the Codex sandbox can read whose access
 _PROBE_SECONDS = 15
 
 
-def _probe_failure(result: ProcessResult) -> str | None:
-    """Why a sandbox cwd probe gave no complete answer, or None when it did."""
+def _probe_failure(result: ProcessResult, *, any_exit: bool = False) -> str | None:
+    """Why a sandbox probe gave no complete answer, or None when it did. `any_exit`: the probed run is meant to fail."""
     if result.aborted:
         return "aborted"
     if result.timed_out or result.drain_timed_out:
         return "timeout" if result.tree_exited else "timeout_tree_alive"  # a live tree is never relaunched over
-    if result.returncode != 0:
+    if result.returncode != 0 and not any_exit:
         return f"exit_code_{result.returncode}"
     if not result.tree_exited:
         return "tree_alive"
@@ -106,32 +123,39 @@ def _probe_failure(result: ProcessResult) -> str | None:
     return None
 
 
+def _contained(base: list[str], args: list[str], workspace: str, env: dict[str, str], timeout_s: float,
+               probe: Callable[..., ProcessResult] | None) -> ProcessResult:
+    """One sandbox run through the runtime's contained probe, or contained here; either way the tree must have exited."""
+    if probe is not None:
+        return probe(base, args, env=env, cwd=workspace, timeout_s=timeout_s, max_bytes=8192)
+    proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=timeout_s, max_bytes=8192)
+    proc.start(suspended=True, contain_tree=True)
+    try:
+        proc.release_launch()
+        return proc.wait()
+    except BaseException:
+        proc.abort()
+        raise
+
+
 def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
-                 probe: Callable[..., ProcessResult] | None = None, cause: list[str] | None = None) -> str | None:
+                 probe: Callable[..., ProcessResult] | None = None, cause: list[str] | None = None,
+                 exclusive: bool = False) -> str | None:
     """The directory a command starts in under the ask's Codex sandbox when launched in `workspace`, or None without
     a complete answer. `cmd /u /c cd` needs no interpreter grant and prints the directory as UTF-16LE. `probe` is the
     runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited.
     The timeout scales with machine load (#1247). The probe only reads, so one timeout is retried once with the load
     read again; any other failure stays final (fail closed). `cause` receives why no answer was complete."""
     mode = "workspace-write" if writable else "read-only"
-    args = ["-c", "sandbox_mode=" + _toml_literal(mode), "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+    settings = _EXCLUSIVE_CONFIG if exclusive else ("-c", "sandbox_mode=" + _toml_literal(mode))
+    args = [*settings, "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
     factor = 1.0
     reason: str | None = None
     result: ProcessResult | None = None
     for attempt in range(2):
         factor = max(factor, probe_timeout_factor())
         timeout_s = _PROBE_SECONDS * factor
-        if probe is not None:
-            result = probe(base, args, env=env, cwd=workspace, timeout_s=timeout_s, max_bytes=8192)
-        else:
-            proc = BoundedProcess([*base, *args], stdin=None, cwd=workspace, env=env, timeout_s=timeout_s, max_bytes=8192)
-            proc.start(suspended=True, contain_tree=True)
-            try:
-                proc.release_launch()
-                result = proc.wait()
-            except BaseException:
-                proc.abort()
-                raise
+        result = _contained(base, args, workspace, env, timeout_s, probe)
         reason = _probe_failure(result)
         if reason is None:
             break
@@ -340,8 +364,58 @@ class CxSpec(ProviderSpec):
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
         return options if writable else options - {"disable_workspace_network"}
 
+    exclusive_root_platforms = ("win32",)
+    exclusive_root_settings = (".codex",)  # a turn could write hooks, rules or config for the next one there
+
+    def exclusive_root_rules_kept(self, env: Mapping[str, str]) -> bool:
+        return keep_rules(env)
+
+    def exclusive_root_homes(self, env: Mapping[str, str], folder: Path) -> tuple[Path, ...]:
+        names = {name.upper(): value for name, value in env.items() if value}
+        if home := names.get("CODEX_HOME"):
+            return (folder / home,)
+        profiles = (_windows_profile(), Path(names["USERPROFILE"]) if "USERPROFILE" in names else None)
+        return tuple(profile / ".codex" for profile in profiles if profile is not None)
+
+    def exclusive_root_system_config(self, env: Mapping[str, str]) -> tuple[Path, ...]:
+        data = next((value for name, value in env.items() if name.upper() == "PROGRAMDATA" and value), r"C:\ProgramData")
+        return (Path(data) / "OpenAI" / "Codex",)
+
+    def prove_exclusive_root(self, *, base: list[str], root: str, env: dict[str, str],
+                             probe: Callable[..., ProcessResult] | None = None) -> None:
+        """One run under the turn's own values writes a marker in `root` and tries one in a folder under the original
+        temp folder. Only the first may exist (R-cx-exclusive-root)."""
+        nonce = uuid4().hex
+        inside = Path(root) / f"peerhub-proof-{nonce}"
+        outside = temp_parent_without_probe() / f"peerhub-proof-{nonce}" / "outside"
+        # The run starts in `root`, so that marker goes by name: the .cmd shim refuses a path with `&`, `%` or `!`.
+        args = [*_EXCLUSIVE_CONFIG, "sandbox", "--", isolated_base_interpreter(), "-B", "-I", "-S", "-c", _ROOT_PROOF,
+                inside.name, str(outside), nonce]
+        why: str | None = None
+        try:
+            outside.parent.mkdir()  # A plain mkdir: only the sandbox may deny the write.
+            try:
+                result = _contained(base, args, root, env, _PROBE_SECONDS * probe_timeout_factor(), probe)
+                why = _probe_failure(result, any_exit=True)
+                if why is None and nonce.encode("ascii") not in result.stdout.splitlines():
+                    why = "no_answer"
+                if os.path.lexists(outside):
+                    why = "wrote_outside"
+                elif why is None and not (inside.is_file() and inside.read_text(encoding="utf-8") == nonce):
+                    why = "no_write_inside"
+            finally:
+                for marker in (inside, outside):
+                    marker.unlink(missing_ok=True)
+                outside.parent.rmdir()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
+            why = why or f"probe_error_{type(e).__name__}"
+        if why is not None:
+            raise ExclusiveRootRefusal("proof_failed", f"the Codex sandbox did not show that it confines writes to {root} "
+                                                       f"(cause: {why})")
+
     def workspace_preflight(self, *, base: list[str], workspace: str, env: dict[str, str], writable: bool,
-                            note: Callable[..., None], probe: Callable[..., ProcessResult] | None = None) -> None:
+                            note: Callable[..., None], probe: Callable[..., ProcessResult] | None = None,
+                            exclusive: bool = False) -> None:
         """Dispatch a Windows cx ask only on affirmative evidence that its sandbox starts commands in the workspace
         (R-cx-workspace-cwd). A sandbox identity that cannot enter the folder (for example an owner-only ACL) starts
         them elsewhere, such as the pwsh install folder, and the reply would describe that folder. A confirmed other
@@ -352,7 +426,7 @@ class CxSpec(ProviderSpec):
         same = False
         cause: list[str] = []
         try:
-            observed = _sandbox_cwd(base, workspace, env, writable, probe, cause)
+            observed = _sandbox_cwd(base, workspace, env, writable, probe, cause, exclusive)
             same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
             cause.append(f"probe_error_{type(e).__name__}")
@@ -549,18 +623,26 @@ class CxSpec(ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
-        if vendor_session_id is not None:
+        exclusive = EXCLUSIVE_OPTION in options
+        if exclusive:
+            # #1301: the same list on a first and a resumed turn. `--add-dir` and config roots never join it.
+            head = ["exec", "resume", vendor_session_id] if vendor_session_id is not None else ["exec"]
+            a = [*head, "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--disable", "hooks",
+                 *_EXCLUSIVE_CONFIG]
+            add_dirs, options = (), options - {"disable_workspace_network"}  # the list holds that value already
+        elif vendor_session_id is not None:
             # exec resume does not accept -s; sandbox is configured via -c sandbox_mode=...
             sandbox = "workspace-write" if writable else "read-only"
             a = ["exec", "resume", vendor_session_id, "--skip-git-repo-check", "-c", "sandbox_mode=" + _toml_literal(sandbox)]
         else:
             a = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
-        # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them unless
-        # the owner opted out (execpolicy_options refuses the ask when ignoring them would drop a deny rule).
-        if KEEP_RULES_OPTION not in options:
-            a.append("--ignore-rules")
-        # An approved request runs outside the sandbox, and the user's config may name an automatic reviewer.
-        a += ["-c", NO_APPROVAL]
+        if not exclusive:
+            # #978: execpolicy `.rules` allow entries run matching commands outside the sandbox; never load them unless
+            # the owner opted out (execpolicy_options refuses the ask when ignoring them would drop a deny rule).
+            if KEEP_RULES_OPTION not in options:
+                a.append("--ignore-rules")
+            # An approved request runs outside the sandbox, and the user's config may name an automatic reviewer.
+            a += ["-c", NO_APPROVAL]
         if model:
             a += ["-m", model]
         if effort:

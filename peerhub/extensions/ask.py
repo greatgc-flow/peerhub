@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
 from peerhub.extensions import adapters, workspace_changes
-from peerhub.extensions.adapters import CliRuntimeTarget
+from peerhub.extensions.adapters import CliRuntimeTarget, exclusive_root, registry
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
@@ -1389,7 +1389,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
         profile: str | None = None, silence_timeout_s: SilenceInput = UNSET, writable: bool = False,
-        add_dirs: Sequence[str | Path] = (), web: bool = False,
+        add_dirs: Sequence[str | Path] = (), web: bool = False, exclusive_writable_root: str | Path | None = None,
         task_class: str | None = None, usage_phase: str | None = None,
         expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         host_check: str | None = None, host_check_args: Sequence[str] = (), _host_check_base: str | None = None,
@@ -1416,7 +1416,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     ``before_append(conn)`` runs in the prompt-append transaction under the claim and may raise to store nothing.
     ``host_check`` (#1213) names an owner-approved entry of the user's host-checks.toml, planned before the claim and
     run after the peer's turn; ``_host_check_base`` keeps a retry's trusted base at the first attempt's launch HEAD.
+    ``exclusive_writable_root`` (#1301) is the one folder the turn may write; it becomes the workspace, and what
+    cannot be promised raises ``ExclusiveRootRefusal`` before any store write.
     """
+    given_workspace = workspace
+    if exclusive_writable_root is not None:
+        if runtime is not None:
+            raise ValueError("--exclusive-writable-root requires a built-in CLI runtime. Remove the injected runtime.")
+        workspace = workspace or exclusive_writable_root
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     InvalidWebGrant.check_mode(web=web, writable=writable)
@@ -1485,6 +1492,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         from peerhub.extensions.dispatch_policy import WorkspacePact, check_dispatch
 
         kind = peer_kind(adapter_ref, peer_id)
+        if exclusive_writable_root is not None:
+            exclusive_root.check_options(provider_traits(kind), exclusive_writable_root, workspace=given_workspace,
+                                         writable=writable, add_dirs=add_dirs, expect_paths=expect_paths,
+                                         host_check=host_check)
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
@@ -1514,6 +1525,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                       task_class=task_class, file_only=file_only, web=web,
                                       on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
+                                      **({"exclusive_root_store": db} if exclusive_writable_root is not None else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
@@ -1662,6 +1674,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                         request_id=rid, stream_id=sid, peer_id=peer_id, web=web)
         elif downstream_of is not None:
             raise DownstreamReservationError(f"stream {downstream_of!r} has no blocked or tainted evidence")
+        if exclusive_writable_root is not None and settled is None:  # a stored receipt needs no check of today's folder
+            assert kind is not None  # an unknown peer was refused above, and no runtime is injected
+            peer_env = ({**os.environ, "CODEX_HOME": account_binding.config_root} if account_binding is not None
+                        else cast(CliRuntimeTarget, target).env)
+            exclusive_root.check(str(exclusive_writable_root), spec=SPECS[kind], env=peer_env, db=db,
+                                 program=registry.resolve_binary(SPECS[kind]) or ())
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()

@@ -26,6 +26,7 @@ class ProviderTraits(Protocol):
     do (not a sandbox: a tool the policy misses could still write); `none` = nothing enforces it."""
     workspace_access: WorkspaceAccess
     read_only_isolation: ReadOnlyIsolation
+    exclusive_root_platforms: tuple[str, ...]  # #1301: where `--exclusive-writable-root` is enforced
     @property
     def silence_mode(self) -> SilenceMode: ...
 
