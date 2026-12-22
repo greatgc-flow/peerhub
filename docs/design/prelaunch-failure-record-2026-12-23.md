@@ -1,6 +1,6 @@
 # An ask runs only its own prompt (#1308)
 
-Status: design, no code. The defect was reproduced: see "Not known". File lines are those of `54597c20`. Paths without a folder are in `peerhub/extensions/`.
+Status: built. The defect was reproduced: see "Not known". File lines are those of `54597c20`, before the change. Paths without a folder are in `peerhub/extensions/`.
 
 ## Problem
 
@@ -33,11 +33,11 @@ A prompt can be left queued with nothing started in three states: stored with no
 
 ## Decisions
 
-**D1. One close step in one fenced transaction.** `ask()` passes its own record id to `run_cycle`. After controls are applied (`bridge_delivery.py:122`), and unless the stream is paused, the cycle walks the prompts ahead of that record in position order, before it chooses a delivery:
+**D1. One close step in one fenced transaction.** `ask()` passes its own record id to `run_cycle`. After controls are applied (`bridge_delivery.py:122`), and unless the stream is paused, the cycle walks every record from the peer's offset up to that record, in position order, before it chooses a delivery:
 
-- A cancel applies (`_cancel_applies`, `bridge_control.py:260-272`, or stored cancel evidence): settle that attempt as cancelled, with what `_cancel_attempt` writes.
+- The newest attempt is `NOT_STARTED` with no open marker and a cancel applies (`_cancel_applies`, `bridge_control.py:260-272`, or stored cancel evidence): settle that attempt as cancelled, with what `_cancel_attempt` writes. `_cancel_applies` does not look at certainty, so the walk must.
 - Never started (D2): close it, inserting the attempt first if there is none, as operator close does.
-- Anything else: stop.
+- Anything else: stop. A hand-appended record of any non-control kind (`note`, say) is deliverable (`bridge_delivery.py:279-302`), so the walk stops at it.
 
 Records that selection already passes over (controls, the peer's own, operator-closed, omitted replies) are passed over. There is no claim renewal between records, no kill between creating an attempt and closing it, and no workspace check run on another ask's delivery.
 
@@ -47,13 +47,17 @@ This departs from expected behaviour 1 on one point: the record is closed when a
 
 **D3. What a close writes.** A result with `error.code=delivery_failed` and "Not started. A later ask on this stream closed it. Send it again with a new request id. Cause: ...", evidence `request_superseded` (closing record, first cause), saved probe edits, the acknowledgement and the offset. No schema change: evidence kinds are free text.
 
-**D4. No ask runs another ask's attempt.** With its own record, the cycle never creates or starts an attempt for another `ask:` prompt. If one is still open ahead, it returns `blocked_uncertain` naming the newest uncertain attempt; the caller reads `pending_earlier_record`. This covers a retry that failed before start (attempt 2 `NOT_STARTED`, attempt 1 uncertain) and an unused `reconcile.retry`. The same request id still runs it. The other exit is an existing command, after which the next ask with another id settles it as cancelled:
+**D4. No ask runs another ask's attempt.** With its own record, the cycle never creates or starts an attempt for another `ask:` prompt. If one is still open ahead, it returns `blocked_uncertain` naming the newest uncertain attempt; the caller reads `pending_earlier_record`. This covers a retry that failed before start (attempt 2 `NOT_STARTED`, attempt 1 uncertain) and an unused `reconcile.retry`. The same request id still runs it. A failed retry has one more exit, an existing command, after which the next ask with another id settles it as cancelled:
 
 `peerhub record append --stream S --author-peer X --kind control.cancel --body {} --targets PEER --idempotency-key K`
 
-Reconcile and abandon both refuse the retry state (`bridge_ledger.py:1401`, `bridge_recovery.py:37-44`). The blocked message must name both exits and say this prompt is queued, not "Nothing was stored" (`ask.py:636-639`). `--dry-run` still reports these two states clear, because `preview_gate` reads only the newest attempt.
+Reconcile and abandon both refuse that state (`bridge_ledger.py:1401`, `bridge_recovery.py:37-44`).
 
-**D5. A settled own record runs nothing.** `ask()` returns the stored receipt for any own delivery that is acknowledged `NOT_STARTED` (`ask.py:1950-1964` returns only operator-closed or cancelled). The cycle chooses no record once its own is settled.
+**Limit: an unused `reconcile.retry`** has only the uncertain attempt, so no cancel may close it, and `monitor abandon` takes only `STARTED`. The user retries with the blocked record's own request id, prompt, binding and selector, or puts new work on a new stream. A `control.cancel` appended there closes nothing and blocks the same id too (`bridge_control.py:274-282`). No command creates this state; only the library's `reconcile_uncertain` does.
+
+The blocked message must name the exits that exist and say this prompt is queued, not "Nothing was stored" (`ask.py:636-639`). `--dry-run` still reports these two states clear, because `preview_gate` reads only the newest attempt.
+
+**D5. A settled own record runs nothing.** `ask()` returns the stored receipt for any own delivery that is acknowledged `NOT_STARTED` (`ask.py:1950-1964` returns only operator-closed or cancelled). It reads that under the same claim as the cycle, so the cycle needs no check of its own.
 
 **D6. Not in history.** The reader of operator-closed records (`bridge_ledger.py:924-927`) also returns `request_superseded` records, so selection and all catch-up paths leave them out. The text stays in the store.
 
@@ -72,9 +76,9 @@ Follow-up and run-worker asks never close anything: they refuse first (`followup
 
 A caller told `paused`, `deferred`, `session_unavailable` or `pending_earlier_record` was not told its prompt is dead. Its guidance must say: the prompt is kept only until another ask arrives on the stream.
 
-**D10. Stats and monitor.** A closed record is refused, not a provider failure: `request_superseded` classifies as `refused`/`prespawn` (`profile_stats.py:148`, `178`) and joins `_ERROR_KINDS` (`monitor_activity.py:42`).
+**D10. Stats and monitor.** A closed record is refused, not a provider failure: `request_superseded` classifies as `refused`/`prespawn` (`profile_stats.py:148`, `178`). The monitor needs no change: it reads the stored result first and shows `delivery_failed`.
 
-**Known limit: the run worker** (off unless `PEERHUB_RUN_WORKER=1`). A run whose stored prompt a direct ask closed is launched again on every drain (`run_launcher.py:137-143`). Each launch replays the failure, so nothing starts and the run never settles. Today the direct ask runs the prompt and the run adopts it. A hold needs `done_seq` (`run_worker.py:137`), a `completion()` without an invocation id (`:118`) and a way for the launcher to say "hold" (`:368-383`). Proposed as a separate issue.
+**The run worker** (off unless `PEERHUB_RUN_WORKER=1`). A run whose stored prompt a direct ask closed would be launched on every drain, each launch replaying the failure. The launcher instead reserves invocation `0`, which no bridge marker has, so the next drain holds the run as it holds any run that failed before start. Not changed: a run whose never-invoked prompt was cancelled is still launched again on each drain.
 
 Rejected:
 
@@ -100,7 +104,7 @@ Rejected:
 | `MAY_HAVE_STARTED` with unused `reconcile.retry` | neither runs nor closes | runs it |
 | Unresolved marker, `MAY_HAVE_STARTED`, `STARTED` | neither; `blocked_uncertain` | unchanged |
 | Terminal or refused, unacknowledged | settles it; own prompt stays queued | unchanged |
-| Stream paused | `paused`; nothing closed | `paused` |
+| Stream paused | `processed_status: paused`; nothing closed | the same |
 | Hand-appended, no `ask:` key | walk stops; delivers it, unchanged | not applicable |
 
 ## Error cases
@@ -124,7 +128,8 @@ Rejected:
 |---|---|
 | A fails in preparation, B sends other text | provider receives A |
 | Same with A at `session_unavailable`, at pact `deferred`, killed after append, killed after delivery row | A is delivered |
-| Two old records, a hand-appended one, a third: first two closed, hand one delivered, third stays | the first is delivered |
+| Two old records, a hand-appended one (`prompt`, and `note`), a third: first two closed, hand one delivered, third stays | the first is delivered |
+| A killed after the marker, `control.cancel`, B: A is not settled, B does not run (guard) | passes today |
 | Catch-up after a close: native fresh, native resumed, local session (`bridge_sessions.py:481-505`) | A is delivered, not closed |
 | A retried by id before B (guard, passes), then replayed after B | the replay delivers A's text |
 | Retry of A fails before start, B asks: no provider call. Then `control.cancel`, C runs | B runs A; C stays `blocked_by_cancel` |
@@ -132,13 +137,13 @@ Rejected:
 | A killed after its delivery row, `control.cancel`, B: A is cancelled, not `delivery_failed` | B does not run |
 | Clean P, cancelled A, entry anchored on P stays held | passes today; guards D7 |
 | Entry staged before A has a delivery: A fails, B runs, the entry delivers | B does not run |
-| Entry staged after A has a delivery: same steps, held `predecessor_uncertain` | B does not run |
+| Entry staged after A has a delivery: same steps, held `predecessor_unrelated` (B's lineage skips A, `followup_delivery.py:148-149`) | B does not run |
 | Retry of A; its `launch_gate` first runs a changed-binding B (closes A today), plus a later hand-appended record | the retry runs the later record |
 | Closed A without `prespawn_failure` is `refused` in stats and an error in the monitor | A is never closed |
 | Stderr line under `--json`, `--quiet`, `--final-only`, and when the closing ask then raises | A is never closed |
-| Run prompt stored unreserved, direct ask, two drains: A never reaches the provider (pins the limit) | the direct ask runs it |
+| Run prompt stored unreserved, direct ask, two drains: the run is held and A never reaches the provider | the direct ask runs it |
 
-Tests that pin the old behaviour and change: `test_older_work_progress_reported_without_uncertain_label` (give its earlier prompt a key without `ask:`), `test_a_stored_batch_prompt_delivered_by_another_ask_is_adopted_not_redispatched`, `test_adopting_a_batch_prompt_another_ask_still_runs_waits_for_its_settlement`, `test_a_run_prompt_delivered_by_another_ask_is_adopted_not_relaunched`. To keep adoption covered, build the old state with `delivery_cycle`.
+Tests that pin the old behaviour and change: `test_older_work_progress_reported_without_uncertain_label` (give its earlier prompt a key without `ask:`), `test_a_stored_batch_prompt_delivered_by_another_ask_is_adopted_not_redispatched`, `test_adopting_a_batch_prompt_another_ask_still_runs_waits_for_its_settlement`, `test_a_run_prompt_delivered_by_another_ask_is_adopted_not_relaunched`, `test_compact_ask_preserves_queued_reply_ownership`. To keep these paths covered, build the old state with `delivery_cycle`.
 
 ## Documents to update
 
@@ -157,6 +162,6 @@ Tests that pin the old behaviour and change: `test_older_work_progress_reported_
 ## Not known
 
 - **Reproduced on 2026-12-23** with the fake runtime on `54597c20`: ask A fails with a prespawn error (`failed_not_started`), ask B on the same stream then ends `pending_earlier_record`, and the delivered record is A's. No other row of the state table was run.
-- Whether tests other than the four named depend on another ask delivering an ask prompt.
+- Whether tests other than the five named depend on another ask delivering an ask prompt. The full suite has not run.
 - Whether every adapter raises `PrespawnError` only when nothing started. D2 relies on it, as same-id retry does today.
 - Whether any released version left a `NOT_STARTED` delivery while a provider ran without a marker.

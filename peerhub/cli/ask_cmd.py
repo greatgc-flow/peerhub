@@ -808,6 +808,18 @@ def run_ask(args: argparse.Namespace) -> int:
         if not json_output and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
+    closed_unstarted: list[dict[str, str]] = []
+
+    def report_closed(rows: list[dict[str, str]]) -> None:
+        from peerhub.core.text import clean_text
+
+        closed_unstarted.extend(rows)
+        for row in rows:  # #1308: not through notice(), which drops it under --quiet, --response-out and --json
+            message = (f"Closed an earlier ask that never started: record {row['record_id']}, request ID "
+                       f"{clean_text(row['request_id'])}. Send it again with a new request ID.")
+            args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
+            print(message, file=sys.stderr, flush=True)
+
     def show_output(text: str) -> None:
         nonlocal has_streamed, output_has_newline
         has_streamed = True
@@ -917,7 +929,7 @@ def run_ask(args: argparse.Namespace) -> int:
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=None,
                      notice_alias=terminal_notices, probe_quota=args.probe_quota,
-                     dry_run=bool(args.dry_run), **turn_options, **worker_options)
+                     dry_run=bool(args.dry_run), on_closed=report_closed, **turn_options, **worker_options)
         if getattr(args, "host_check_retries", 0) and not args.dry_run:
             def retry_ask(prompt: str, **options: Any) -> dict[str, Any]:
                 return _direct_ask(ask)(
@@ -928,8 +940,10 @@ def run_ask(args: argparse.Namespace) -> int:
                     on_output=show_output if text_output else None,
                     launch_gate=lambda acquire: _wait_for_ask_resources(acquire, notice=notice),
                     before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices, orphan_receipts=True,
-                    host_check=args.host_check, host_check_args=args.host_check_arg, **options)
+                    host_check=args.host_check, host_check_args=args.host_check_arg, on_closed=report_closed, **options)
             result = _retry_host_check(args, result, retry_ask, notice)
+        if closed_unstarted:  # a host-check retry replaces the result of the ask that closed them
+            result["closed_unstarted"] = closed_unstarted
     except (DispatchConfigError, DispatchExcluded) as exc:
         if compact or summary:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")

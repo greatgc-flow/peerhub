@@ -581,7 +581,35 @@ def _stored_cause_text(detail: str | None) -> str:
     return texts[-1] if texts else ""
 
 
-def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipts: bool = False) -> dict[str, Any]:
+def _queued_way_on(db: Path, sid: str, peer: str, blocked: CycleResult) -> str:
+    """#1308: the way past an earlier turn for a prompt that is stored and queued behind it."""
+    fresh = "put new independent work on a new, unique --stream (with a valid model if the cause names one)"
+    try:
+        with closing(open_ask_snapshot(db)) as conn:
+            key, author = conn.execute("SELECT idempotency_key,author_peer_id FROM records WHERE record_id=?",
+                                       (blocked.record_id,)).fetchone()
+            newest = conn.execute("SELECT certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+                                  "ORDER BY attempt DESC LIMIT 1", (sid, peer, blocked.record_id)).fetchone()[0]
+            authorized = conn.execute("SELECT 1 FROM bridge_reconciliations WHERE delivery_id=? AND consumed_attempt IS NULL",
+                                      (blocked.delivery_id,)).fetchone() is not None
+    except (OSError, sqlite3.Error, TypeError):
+        return f"This prompt is queued behind it; {fresh}."
+    request = str(key).removeprefix(_ASK_KEY_PREFIX)
+    if newest == NOT_STARTED:  # a retry that failed before start: an operator cancel may close it
+        cancel = format_shell_command(["peerhub", "--db", os.path.abspath(db), "record", "append",
+                                       *stream_option("--stream", sid), "--author-peer", str(author), "--kind",
+                                       "control.cancel", "--body", "{}", "--targets", peer, "--idempotency-key",
+                                       f"cancel-{blocked.record_id}"])
+        return (f"This prompt is queued behind it. Retry request ID {request} to run that record, or cancel it with "
+                f"`{cancel}` and then retry this request.")
+    if authorized:
+        return (f"This prompt is queued behind it. Only request ID {request}, with the same prompt, binding and "
+                f"selector, can run that record; otherwise {fresh}.")
+    return f"This prompt is queued behind it; {fresh}."
+
+
+def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipts: bool = False,
+                     queued_peer: str | None = None) -> dict[str, Any]:
     """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on."""
     rows: list[Any] = []
     candidate = None
@@ -633,10 +661,12 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     event = _runtime_timeout(timeout_detail) if timeout_detail is not None else None
     blocker = dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id, certainty=blocked.certainty,
                    cause=cause if rows else None, timeout_event=event)
+    way_on = (f"Nothing was stored or launched for this prompt. Inspect it with `{health}` and the "
+              "workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."
+              if queued_peer is None else
+              f"{_queued_way_on(db, sid, queued_peer, blocked)} Inspect it with `{health}` and the workspace.")
     error = dict(code="delivery_failed", message=(
-        f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. "
-        f"Nothing was stored or launched for this prompt. Inspect it with `{health}` and the "
-        f"workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."))
+        f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. {way_on}"))
     result: dict[str, Any] = dict(error=error, blocked_by=blocker)
     if candidate is not None:
         result["downstream"] = candidate
@@ -1406,7 +1436,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         _chain_binding: str | None = None, orphan_receipts: bool = False, claim_owner: str | None = None,
         on_invocation: InvocationReservation | None = None,
         on_settled: Callable[[sqlite3.Connection, Turn, str | None], None] | None = None,
-        before_append: Callable[[sqlite3.Connection], None] | None = None) -> dict[str, Any]:
+        before_append: Callable[[sqlite3.Connection], None] | None = None,
+        on_closed: Callable[[list[dict[str, str]]], None] | None = None) -> dict[str, Any]:
     """Ask one peer over the Session Bridge.
 
     Integration seams (no default caller): ``claim_owner`` renews a stream claim the caller already holds under that
@@ -1414,6 +1445,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     (see ``InvocationReservation``); ``on_settled(conn, turn, predecessor)`` runs in the fenced settlement transaction
     of this ask's own verified clean terminal turn, after its expected predecessor was recorded as turn lineage;
     ``before_append(conn)`` runs in the prompt-append transaction under the claim and may raise to store nothing.
+    ``on_closed(rows)`` hears, as soon as the close commits, of the never-started earlier prompts this ask closed
+    (#1308); the result lists them as ``closed_unstarted``.
     ``host_check`` (#1213) names an owner-approved entry of the user's host-checks.toml, planned before the claim and
     run after the peer's turn; ``_host_check_base`` keeps a retry's trusted base at the first attempt's launch HEAD.
     ``exclusive_writable_root`` (#1301) is the one folder the turn may write; it becomes the workspace, and what
@@ -1947,10 +1980,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         finish_storage_admission()
         ev = bridge.execution_evidence(rec.record_id, peer_id)
         latest = ev["deliveries"][-1] if ev["deliveries"] else None
-        # Cancellation or closure can commit between the read-only replay check and acquiring this claim.
+        # Cancellation or closure (by an operator, or by a later ask: #1308) can commit between the read-only replay
+        # check and acquiring this claim. A settled own record runs nothing.
         operator_closed = any(BridgeLedger.operator_closed(d) for d in ev["deliveries"])
-        if operator_closed or any(d["acked"] and d["certainty"] == NOT_STARTED and d["result_json"] is None
-                                  for d in ev["deliveries"]):
+        if operator_closed or any(d["acked"] and d["certainty"] == NOT_STARTED for d in ev["deliveries"]):
             with read_snapshot(db) as conn:
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
                 if (latest is not None and latest["acked"] and latest["certainty"] == NOT_STARTED
@@ -1959,9 +1992,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     raise StorageCorruptError(f"Acknowledged delivery {latest['delivery_id']!r} has no result or matching cancellation evidence.")
                 assert closed is not None or not operator_closed
                 if closed is not None:
-                    disposition = replay_receipt(conn, closed, rec.record_id)
-                    if operator_closed or disposition["status"] == "cancelled":
-                        return disposition
+                    return replay_receipt(conn, closed, rec.record_id)
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)
@@ -1994,9 +2025,21 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:
                 cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
+            closed_unstarted: list[dict[str, str]] = []
+
+            def record_closed(found: list[dict[str, str]]) -> None:
+                closed_unstarted.extend(found)
+                with read_snapshot(db) as conn:  # a closed prompt was never a turn: read the predecessor again
+                    follows["predecessor"] = latest_turn(conn, sid, peer_id, exclude_record=rec.record_id)
+                if on_closed is not None:
+                    on_closed(found)
+
             try:
                 result = asdict(bridge.run_cycle(token, target, pact=WorkspacePact.configured(),
-                                                before_dispatch=refresh_before_dispatch))
+                                                before_dispatch=refresh_before_dispatch,
+                                                own_record=rec.record_id, on_closed=record_closed))
+                if closed_unstarted:
+                    result["closed_unstarted"] = closed_unstarted
                 if observe:
                     result["workspace_changes"] = (collector.finish(result.get("delivery_id")) if collector is not None
                                                    else {"status": "unavailable", "reason": workspace_changes.COMPARISON_UNKNOWN})
@@ -2044,7 +2087,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result["status"] == "blocked_uncertain":
             result.update(_blocked_receipt(db, sid, CycleResult("blocked_uncertain", result.get("record_id"),
                                                                 result.get("delivery_id"), result.get("certainty")),
-                                           orphan_receipts=orphan_receipts))
+                                           orphan_receipts=orphan_receipts,
+                                           queued_peer=None if result.get("record_id") == rec.record_id else peer_id))
         for name, value in lineage_receipt.items():
             result.setdefault(name, value)
         if result["status"] in ("blocked_uncertain", "uncertain"):

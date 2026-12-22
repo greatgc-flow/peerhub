@@ -17,7 +17,10 @@ import pytest
 
 from peerhub.core.models import utc_now_iso
 from peerhub.core.store import CoreStore
+from peerhub.core.workspace import Workspace
 from peerhub.extensions.ask import ask
+from peerhub.extensions.bridge import Bridge
+from peerhub.extensions.bridge_claims import ClaimStore
 from peerhub.extensions.process_tree import process_created
 from peerhub.extensions.run_launcher import BridgeLauncher, bridge_receipt, owner_alive
 from peerhub.extensions.run_worker import Claim, RunScope, RunStore, Wake, owner_identity, run_pending
@@ -202,11 +205,34 @@ def test_a_run_prompt_delivered_by_another_ask_is_adopted_not_relaunched(env):
         drain(env, BridgeLauncher(db, ask_fn=crash_before_reserve, runtime=runtime, workspace=db.parent))
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE bridge_claims SET expires_at = 0")
-    other = ask(db, "p", "direct", stream_id="s", request_id="later", workspace=db.parent, runtime=runtime)
-    assert other["status"] == "pending_earlier_record"  # the stored run prompt went first, outside any reservation
+    # An ask before #1308 delivered the stored run prompt as an earlier record, outside any reservation.
+    claims = ClaimStore(db, generation=Workspace(db.parent).generation)
+    assert Bridge(CoreStore(db), claims, owner_id="older").delivery_cycle("p", "s", runtime).status == "delivered"
     assert drain(env, alive=dead) == 1  # back to pending, relaunched, and the delivered invocation adopted
     assert store.lookup_run(SCOPE, run_id).state == "completed"
     assert starts(runtime.counter) == 1
+
+
+def test_a_run_whose_prompt_another_ask_closed_is_held_not_relaunched_for_ever(env):
+    db, store, runtime, _ = env
+    run_id = store.submit(SCOPE, "k", "s", ASK)
+
+    def crash_before_reserve(*args: Any, on_invocation: Any, **kwargs: Any) -> dict[str, Any]:
+        def hook(*_hook_args: Any) -> bool:
+            raise CrashInjected("before_reserve")
+        return ask(*args, on_invocation=hook, **kwargs)
+
+    with pytest.raises(CrashInjected):
+        drain(env, BridgeLauncher(db, ask_fn=crash_before_reserve, runtime=runtime, workspace=db.parent))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE bridge_claims SET expires_at = 0")
+    other = ask(db, "p", "direct", stream_id="s", request_id="later", workspace=db.parent, runtime=runtime)
+    assert other["status"] == "delivered"  # #1308: the run's never-started prompt was closed, not delivered
+    assert drain(env, alive=dead) == 0  # back to pending, relaunched once: nothing can start
+    assert drain(env, alive=dead) == 1
+    assert store.lookup_run(SCOPE, run_id).state == "held"
+    assert [row.outcome for row in store.inbox(SCOPE)] == ["held"]
+    assert drain(env, alive=dead) == 0 and starts(runtime.counter) == 1
 
 
 def test_a_record_after_the_stored_run_prompt_does_not_block_its_continuation(env):

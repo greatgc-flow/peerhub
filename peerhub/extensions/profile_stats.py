@@ -145,7 +145,8 @@ def _timestamp(value: object) -> datetime | None:
     return None
 
 
-_CAUSE_EVIDENCE = ("refusal_detected", "prespawn_failure", "runtime_error", "runtime_timeout", "processes_dead")
+_CAUSE_EVIDENCE = ("refusal_detected", "prespawn_failure", "request_superseded", "runtime_error", "runtime_timeout",
+                   "processes_dead")
 REFUSED_CAUSES = ("no_delivery", "prespawn", "quota", "limit", "cancelled")  # no reply was spent
 FAILED_CAUSES = ("denied", "empty", "error", "incomplete", "unverified", "quota", "config", "provider", "timeout", "process_lost", "no_result")
 _LIMIT_CAUSES = {"quota_exhausted": "quota", "usage_limit": "quota", "invalid_model": "config", "auth_failure": "config"}
@@ -175,7 +176,8 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     if row["ev_refusal_detected"] is not None:
         reason = json_object(row["ev_refusal_detected"]).get("reason")
         return "refused", "quota" if _LIMIT_CAUSES.get(str(reason)) == "quota" else "limit"
-    if row["ev_prespawn_failure"] is not None and row["certainty"] == "NOT_STARTED":
+    if row["certainty"] == "NOT_STARTED" and (row["ev_prespawn_failure"] is not None
+                                              or row["ev_request_superseded"] is not None):  # #1308: closed, never started
         return "refused", "prespawn"
     if row["terminal_at"] is not None:
         reply = stored.get("response")

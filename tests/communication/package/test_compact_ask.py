@@ -228,7 +228,9 @@ def test_compact_ask_preserves_queued_reply_ownership(tmp_path, monkeypatch, cap
     from peerhub.core.models import Peer, Stream
     from peerhub.core.store import CoreStore, utc_now_iso
     from peerhub.core.workspace import Workspace
-    from tests.communication.fakes import FakeRuntimeTarget
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+    from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
 
     db, reply_file = tmp_path / "core.db", tmp_path / "reply.txt"
     reply_file.write_bytes(b"keep this file")
@@ -243,6 +245,13 @@ def test_compact_ask_preserves_queued_reply_ownership(tmp_path, monkeypatch, cap
                                   "session_selector": "latest", "adapter_fingerprint": runtime.fingerprint(),
                                   "workspace_generation": Workspace(tmp_path).generation()})
     runtime.script_deliver(("started", "exec-earlier"), ("terminal", {"response": "earlier answer"}))
+    # The earlier turn finished but its ask died before the acknowledgement. (A never-started prompt is closed, #1308.)
+    claims = ClaimStore(db, generation=Workspace(tmp_path).generation)
+    crash = CrashInjector("bridge.after_terminal_evidence_before_offset_ack")
+    with pytest.raises(CrashInjected):
+        Bridge(store, claims, owner_id="older", fault_hook=crash).delivery_cycle("cx", "queued", runtime)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE bridge_claims SET expires_at = 0")
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *args, **kwargs: runtime)
     argv = ["--db", str(db), "ask", "cx"]
     output_flags = [*flags[:1], str(reply_file), *flags[1:]] if flags[0] == "--response-out" else flags

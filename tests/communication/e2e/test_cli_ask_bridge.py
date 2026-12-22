@@ -412,7 +412,7 @@ def test_older_work_progress_reported_without_uncertain_label(tmp_path):
         kind="prompt",
         body="earlier prompt",
         targets=["cx"],
-        idempotency_key="ask:earlier-1",
+        idempotency_key="earlier-1",  # by hand: a never-started `ask:` prompt is closed, not delivered (#1308)
         metadata={
             "runtime_kind": rt.runtime_kind,
             "binding": rt.binding(),

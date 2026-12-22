@@ -20,8 +20,8 @@ DONE = "2026-11-30T00:00:00Z"
 
 def _row(**facts: Any) -> dict[str, Any]:
     row: dict[str, Any] = dict(terminal_at=None, result=None, live=0, stream_live=0, delivery_id="d1", certainty="STARTED",
-                               terminal=None, ev_refusal_detected=None, ev_prespawn_failure=None, ev_runtime_error=None,
-                               ev_runtime_timeout=None, ev_processes_dead=None)
+                               terminal=None, ev_refusal_detected=None, ev_prespawn_failure=None, ev_request_superseded=None,
+                               ev_runtime_error=None, ev_runtime_timeout=None, ev_processes_dead=None)
     row.update(facts)
     return row
 
@@ -52,6 +52,7 @@ CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-
     (_row(delivery_id=None, stream_live=1), ("open", None)),  # appended, its claim still about to create the delivery
     (_row(delivery_id=None), ("refused", "no_delivery")),  # C: queued behind an uncertain turn, never claimed
     (_row(certainty="NOT_STARTED", ev_prespawn_failure=_error("cannot determine agy stdin support")), ("refused", "prespawn")),
+    (_row(certainty="NOT_STARTED", ev_request_superseded=json.dumps({"cause": "busy"})), ("refused", "prespawn")),  # #1308
     (_row(ev_refusal_detected=json.dumps({"reason": "quota_exhausted"})), ("refused", "quota")),
     (_row(ev_refusal_detected=json.dumps({"reason": "auth_failure"})), ("refused", "limit")),
     (_row(terminal_at=DONE, result=json.dumps({"response": "", "error": None}),

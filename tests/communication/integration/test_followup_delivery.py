@@ -464,6 +464,52 @@ def crash_before_reserve(*args: Any, on_invocation: Any, **kwargs: Any) -> dict[
     return ask(*args, on_invocation=hook, **kwargs)
 
 
+def fail_before_start(env, request: str = "a") -> str:
+    db, runtime, _, _ = env
+    runtime.script_deliver(("prespawn_error", "missing executable"))
+    result = ask(db, PEER, "never starts", stream_id=STREAM, request_id=request, workspace=db.parent, runtime=runtime)
+    assert result["status"] == "failed_not_started"
+    return result["record_id"]
+
+
+def next_ask(env) -> None:
+    db, runtime, _, _ = env
+    result = ask(db, PEER, "next", stream_id=STREAM, request_id="b", workspace=db.parent, runtime=runtime)
+    assert result["status"] == "delivered"  # #1308: its own prompt, not the failed one
+
+
+def test_an_entry_staged_before_a_closed_prompt_still_delivers(env):
+    db, _runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)  # #1308: staged before the failing ask had a delivery
+    fail_before_start(env)
+    next_ask(env)
+    assert deliver(env).status == "delivered"  # the closing ask's lineage names the turn before the closed one
+    assert states(db) == ["delivered"]
+
+
+def test_an_entry_staged_to_follow_a_closed_prompt_is_held(env):
+    db, _runtime, scope, _ = env
+    failed = fail_before_start(env)
+    stage(db, scope, ["queued"], failed)
+    next_ask(env)
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("held", "predecessor_unrelated")
+
+
+def test_a_cancelled_turn_still_holds_an_entry_staged_before_it(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    options = dict(stream_id=STREAM, request_id="a", workspace=db.parent, runtime=runtime, fresh=True)
+    runtime.script_create(CrashInjected("after_delivery"))
+    with pytest.raises(CrashInjected):
+        ask(db, PEER, "cancelled", **options)
+    CoreStore(db).append_record(stream_id=STREAM, author_peer_id="user", kind="control.cancel", body={}, targets=[PEER],
+                                idempotency_key="cancel-a", metadata={}, created_at=utc_now_iso())
+    assert ask(db, PEER, "cancelled", **options)["status"] == "cancelled"
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("held", "predecessor_uncertain")
+
+
 def test_append_then_crash_before_reservation_holds_the_stored_prompt(env):
     db, runtime, scope, anchor = env
     stage(db, scope, ["queued"], anchor)
@@ -476,14 +522,20 @@ def test_append_then_crash_before_reservation_holds_the_stored_prompt(env):
     assert starts(runtime.counter) == 1
 
 
+def deliver_as_an_older_ask(env) -> str:
+    """Deliver the oldest queued record as an ask did before #1308, whoever had stored it."""
+    db, runtime, _, _ = env
+    claims = ClaimStore(db, generation=Workspace(db.parent).generation)
+    return Bridge(CoreStore(db), claims, owner_id="older").delivery_cycle(PEER, STREAM, runtime).status
+
+
 def test_a_stored_batch_prompt_delivered_by_another_ask_is_adopted_not_redispatched(env):
     db, runtime, scope, anchor = env
     stage(db, scope, ["queued"], anchor)
     with pytest.raises(CrashInjected):
         deliver(env, ask_fn=crash_before_reserve)
     expire_claims(db)
-    other = ask(db, PEER, "direct", stream_id=STREAM, request_id="later", workspace=db.parent, runtime=runtime)
-    assert other["status"] == "pending_earlier_record"  # the bridge delivered the stored batch prompt first
+    assert deliver_as_an_older_ask(env) == "delivered"
     assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"repaired": 1}
     assert states(db) == ["delivered"]
     assert deliver(env).status == "idle"
@@ -581,12 +633,11 @@ def test_adopting_a_batch_prompt_another_ask_still_runs_waits_for_its_settlement
     runtime.hold = threading.Event()
     runtime.entered.clear()
     with ThreadPoolExecutor(1) as pool:
-        running = pool.submit(ask, db, PEER, "direct", stream_id=STREAM, request_id="later", workspace=db.parent,
-                              runtime=runtime)
+        running = pool.submit(deliver_as_an_older_ask, env)
         assert runtime.entered.wait(GUARD)
         assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"deferred": 1}
         assert states(db) == ["claimed"]
         runtime.hold.set()
-        assert running.result(GUARD)["status"] == "pending_earlier_record"
+        assert running.result(GUARD) == "delivered"
     assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"repaired": 1}
     assert states(db) == ["delivered"] and starts(runtime.counter) == 2
