@@ -219,7 +219,7 @@ Check the effective profile card with `peerhub profile show ID` or `peerhub expl
 | cc | `cc.effort`, `cc.deepthink`, `cc.fable` | Unknown |
 | cx | `cx.effort`, `cx.deepthink` | 475,000 tokens |
 | cx | `cx.standard`, `cx.astra` | Unknown |
-| ag | `ag.standard`, `ag.effort`, `ag.deepthink`, `ag.neon`, `ag.sonnet`, `ag.opus`, `ag.hydrogen`, `ag.helium` | Unknown |
+| ag | `ag.standard`, `ag.effort`, `ag.deepthink`, `ag.neon`, `ag.sonnet`, `ag.opus` | Unknown |
 | ca | `ca.standard`, `ca.effort`, `ca.deepthink` | Unknown |
 | oa | `oa.standard`, `oa.effort`, `oa.deepthink` | Unknown |
 | ga | `ga.standard`, `ga.effort` | Unknown |

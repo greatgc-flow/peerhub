@@ -1,8 +1,8 @@
 Profile: cx.deepthink (gpt-6.2-sol / high)
-use_for:         hard review and debugging  [packaged]
-avoid_for:       quick questions, routine escalation to xhigh  [packaged]
-traits:          medium/high/xhigh: 40/40 defects each; 1.4k / 3.0k / 5.5k output tokens per run; xhigh only after a verified miss at high  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+use_for:         hard review and debugging after a verified miss at medium  [packaged]
+avoid_for:       a first attempt, quick questions, routine escalation to xhigh  [packaged]
+traits:          no gain over medium on <DATE>; 1.8x the cost of medium; xhigh only after a verified miss at high  [packaged]
+evidence:        docs/model-profiles/README.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
-effort_evidence: owner decision <DATE> (qualitative): high kept for hard review  [packaged]
+effort_evidence: measured <DATE>: same defects as medium, one code round 112/115  [packaged]
 context_window:  475,000 tokens  [packaged]

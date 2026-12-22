@@ -123,7 +123,7 @@ def test_profile_composition_994():
     profiles = PACKAGED["profiles"]
     assert all("X-5H" not in p.get("pools", ()) for pid, p in profiles.items() if pid.startswith("cx."))
     assert "C-5H" in profiles["cc.fable"]["pools"]
-    assert profiles["ag.neon"].get("top_tier") is True and "top_tier" not in profiles["ag.hydrogen"]
+    assert profiles["ag.neon"].get("top_tier") is True
     assert "measurement" not in profiles["cx.astra"]  # measured on 2026-12-22
     assert profiles["ag.sonnet"]["fallback"] == "ag.effort"
     assert "code review" not in profiles["cc.standard"]["avoid_for"]
@@ -171,13 +171,15 @@ def test_retired_profile_ids_do_not_leak_into_active_files():
         "docs/benchmarks/profiles-2026-11-08/results.txt",
         "docs/benchmarks/profiles-2026-11-08/rerun-2026-11-09/bindings.json",
     }
+    # A record with a date in its path states what was true then, and the evidence log and changelog notes are records too.
+    dated = re.compile(r"^(?:docs/.*20\d\d-\d\d|changelog\.d/|docs/model-profiles/probe-evidence\.json$)")
     findings = []
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8", errors="replace").split("\0")
     for relative in tracked:
         if not relative:
             continue
         path = ROOT / relative
-        if (relative in history or relative.startswith(("docs/history/", "docs/m1_spec/"))
+        if (relative in history or dated.match(relative) or relative.startswith(("docs/history/", "docs/m1_spec/"))
                 or path.is_symlink() or not path.is_file() or path.suffix not in {
                     ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
                 }):

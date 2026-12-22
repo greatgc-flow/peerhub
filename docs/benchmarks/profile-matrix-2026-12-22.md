@@ -73,6 +73,31 @@ Terra refused one of three code tasks at each effort.
 | claude-opus-5-6 medium | 115/115/115 | 271 s | 0.61 | 100/100 | 0.16 |
 | claude-fable-5-2 medium | 115 | 239 s | 0.91 | - | 0.62 |
 
+## Gemini (USD at list price per run)
+
+`H2` is the suite-v1 task, scored out of 10. Settings with one code round are weak evidence; only the low settings of
+Helium and Carbon had more, because the weekly pool was short.
+
+| Setting | Code task /115 | Time | Cost | Hard /100 | H2 /10 |
+| --- | --- | --- | --- | --- | --- |
+| **gemini-helium-low** | 111/115/115 | 26 s | **0.049** | 98/98 | 10 |
+| **gemini-helium-medium** | 115 | 73 s | **0.15** | - | 10 |
+| gemini-helium-high | 21 | 237 s | 0.46 | - | 10 |
+| gemini-helium-xhigh | 21 | 879 s | 1.7 | - | 10 |
+| gemini-4-hydrogen-low | 18 | 40 s | 0.072 | - | 10 |
+| gemini-4-hydrogen-medium | 21 | 112 s | 0.22 | - | 10 |
+| gemini-4-hydrogen-high | 115 | 212 s | 0.40 | - | 10 |
+| gemini-4-hydrogen-xhigh | 115 | 585 s | 1.0 | - | no reply |
+| gemini-4-carbon-low | 115/115/115 | 52 s | 0.12 | 100/100 | 10 |
+| gemini-4-carbon-medium | 115 | 780 s | 1.5 | - | 10 |
+| gemini-4-carbon-high | 21 | 994 s | 2.1 | - | 10 |
+| gemini-4-neon-low | 115 | 96 s | 0.22 | - | 10 |
+| **gemini-4-neon-medium** | 115 | 274 s | **0.61** | - | 10 |
+| gemini-4-neon-high | 115 | 641 s | 1.5 | - | 10 |
+| gemini-4-neon-xhigh | 115 | 1040 s | 2.4 | - | 10 |
+
+Two orchestrator agents gave no graded reply. Helium Low failed the same two hard cases in both rounds.
+
 ## Real defects
 
 Five merged fixes, each shown as the module before the fix. All 17 settings missed three (`fix_scratch`, `fix_cache`,
@@ -103,6 +128,11 @@ The lead judged the replies by reading them. One defect decides most of this tab
 | cc.effort | claude-sonnet-5-5 medium | claude-sonnet-5-6 medium | cheaper per review and found the defect 5.5 missed; the code task cost 1.75x |
 | cc.deepthink | claude-opus-5-5 medium | claude-sonnet-5-6 high | found both defects every time at the lowest cost |
 | cc.fable | claude-fable-5-2 medium | unchanged | top tier, opt-in |
+| ag.standard | gemini-4-hydrogen-low | gemini-helium-low | Hydrogen failed the code task; Helium passed at 0.7x the cost |
+| ag.effort | gemini-helium-medium | unchanged | three code rounds and 18/18 in review on 2026-12-19 |
+| ag.deepthink, ag.neon | gemini-4-neon-medium, -high | unchanged | one code round here; the pool allowed no more |
+| ag.helium | gemini-helium-high | retired | 21/115 here; 3x the cost of medium |
+| ag.hydrogen | gemini-4-hydrogen-high | retired | 18/115 in 2 of 5 earlier runs; 2.7x the cost of Helium Medium |
 
 Haiku high is cheaper than either Sonnet seat and passed every code round. It missed `fix_probe` once, was 3 to 4 times
 slower, and was not tested on multi-file edits, where a prompt above 100K tokens costs 5x. Use
@@ -110,6 +140,9 @@ slower, and was not tested on multi-file edits, where a prompt above 100K tokens
 
 ## Limits
 
+- Carbon Low passed every code round at 0.8x the cost of Helium Medium. It has no review round, so it is the first
+  candidate for `ag.effort` in the next matrix.
+- The real-defect tasks were not run on Gemini.
 - The code tasks are single-file and saturated: they show which settings fail, not which is best. Multi-file edits were
   not measured.
 - Fable had one code round. Orchestrator agents were left out for their quota use.

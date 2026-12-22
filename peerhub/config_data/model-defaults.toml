@@ -7,9 +7,9 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-22.1"
+defaults_revision = "2026-12-22.2"
 observed_at = "2026-12-22"
-retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
+retired_profiles = ["ag.argon", "ag.carbon", "ag.helium", "ag.hydrogen", "ag.pro", "cc.pro", "cx.pro"]
 
 # Quota pools PeerHub knows (agy, claude and codex probes) that no packaged profile maps, with the reason.
 # tests/communication/package/test_profile_checklist.py fails for any other known pool without a packaged profile.
@@ -198,19 +198,22 @@ bench = { checked = "2026-12-22", model = "claude-fable-5-2", effort = "medium",
 card_checked = "2026-12-22"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 
+# ag.standard moved from Hydrogen Low to Helium Low on 2026-12-22: Hydrogen Low failed the code task (18/115), and Helium
+# Low passed it at a lower cost (docs/benchmarks/profile-matrix-2026-12-22.md).
 [profiles."ag.standard"]
 selection_mode = "pinned"
-model = "gemini-4-hydrogen-low"
+model = "gemini-helium-low"
 source = "cli:agy.exe models@1.6.1 2026-12-19"
-checked = "2026-12-19"
+checked = "2026-12-22"
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
+pools_source = "agy /usage: Gemini Models group, and pool data 2026-12-19 (#1201): 3P-5H/3P-7D flat over 17 gemini-helium runs while G-5H fell"
 use_for = "short read-only reviews, votes and lookups"
 avoid_for = "operations outside the qualified grant or writes in plan mode"
-traits = ["Hydrogen Low PONG 2026-12-16","pool mapping unverified"]
-evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-19"
-effort_evidence = "owner decision 2026-12-02 (qualitative): low for short read-only tasks"
+traits = ["top regex 111, 115, 115; mean 26 s", "hard 98/100 (2 rounds)", "bills to G (pool data 2026-12-19)"]
+evidence = ["docs/model-profiles/README.md", "docs/benchmarks/profile-matrix-2026-12-22.md", "docs/model-profiles/live-check-2026-12-22.md", "ag-recipe"]
+card_checked = "2026-12-22"
+effort_evidence = "measured 2026-12-22: cheapest ag setting without a crash on the code tasks"
+bench = { checked = "2026-12-22", model = "gemini-helium-low", effort = "low", task = "code: top x3 + hard x2", score = "537/545", seconds = 26, cost = 0.0494, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 
 # ag.effort moved from Hydrogen Medium to Helium Medium on 2026-12-19 after three paired rounds: Helium found every case
 # and defect Hydrogen found in every task and round, in less time (docs/benchmarks/helium-paired-2026-12-19.md).
@@ -227,6 +230,7 @@ traits = ["top regex 115/115 in 3 of 3, mean 76 s", "hard 98-100, review 18/18 (
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe"]
 card_checked = "2026-12-19"
 effort_evidence = "measured 2026-12-19 (3 paired rounds): kept every Hydrogen Medium find"
+bench = { checked = "2026-12-22", model = "gemini-helium-medium", effort = "medium", task = "code: top x1", score = "115/115", seconds = 73, cost = 0.146, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
@@ -241,6 +245,7 @@ traits = ["stage 1: 18/18 defects, score 100", "Neon High used 2.2x the output t
 evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-19"
 effort_evidence = "owner decision 2026-12-02 (qualitative): 18/18, score 100 at medium (stage 1)"
+bench = { checked = "2026-12-22", model = "gemini-4-neon-medium", effort = "medium", task = "code: top x1", score = "115/115", seconds = 274, cost = 0.609, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 
 # Top tier (opt-in, never a default): Neon High is the escalation of ag.deepthink (Neon Medium) with the best Gemini
 # evidence (hard 100/100, 237 asks OK 94%). Hydrogen High crashed at 18/115 in 2 of 5 regex benchmark runs, so it is not a top seat.
@@ -258,6 +263,7 @@ traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)"]
 evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-19"
 effort_evidence = "owner decision 2026-12-02 (qualitative): selective high despite 2.2x output"
+bench = { checked = "2026-12-22", model = "gemini-4-neon-high", effort = "high", task = "code: top x1", score = "115/115", seconds = 641, cost = 1.45, evidence = "docs/benchmarks/profile-matrix-2026-12-22.md" }
 
 # The 3P pool (Claude through agy). Both seats passed PONG on 2026-12-03 (agy 1.5.22), 2026-12-10 (agy 1.5.27)
 # 2026-12-12 (agy 1.5.29), 2026-12-13 (agy 1.5.30) and 2026-12-17 (agy 1.5.32); on 2026-12-06 (agy 1.5.25) and
@@ -291,37 +297,6 @@ evidence = ["docs/model-profiles/README.md", "docs/model-profiles/live-check-202
 card_checked = "2026-12-19"
 effort_evidence = "owner decision 2026-12-02 (qualitative): medium to reduce token use"
 fallback = "ag.deepthink"
-
-[profiles."ag.hydrogen"]
-selection_mode = "pinned"
-model = "gemini-4-hydrogen-high"
-source = "cli:agy.exe models@1.6.1 2026-12-19"
-checked = "2026-12-19"
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-use_for = "read-only analysis with Hydrogen High (not a top tier)"
-avoid_for = "hard regex tasks (18/115 in 2 of 5 runs), routine work, ops outside the grant"
-traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 115 x3, 18/115 crash x2", "pool mapping unverified"]
-evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/model-profiles/live-check-2026-12-18.md", "docs/model-profiles/live-check-2026-12-16.md", "docs/model-profiles/live-check-2026-12-13.md", "docs/model-profiles/live-check-2026-12-12.md", "docs/model-profiles/live-check-2026-12-10.md", "docs/model-profiles/live-check-2026-12-06.md", "docs/model-profiles/live-check-2026-12-03.md", "docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-19"
-effort_evidence = "owner decision 2026-12-02 (qualitative): high scored 100/100 on hard task"
-
-# Gemini Helium is new in agy 1.6.1 (its slug has no `4`). Helium Medium became ag.effort on 2026-12-19 (defaults
-# 2026-12-19.3), so ag.helium now pins Helium High: opt-in, never a default and not a top tier. In three paired rounds it
-# scored hard 100/100 and review 18/18 each round and top regex 115/115 in 2 of 3 (docs/benchmarks/helium-paired-2026-12-19.md).
-[profiles."ag.helium"]
-selection_mode = "pinned"
-model = "gemini-helium-high"
-source = "cli:agy.exe models@1.6.1 2026-12-19"
-checked = "2026-12-19"
-pools = ["G-5H", "G-7D"]
-pools_source = "agy /usage: Gemini Models group, and pool data 2026-12-19 (#1201): 3P-5H/3P-7D flat over 17 gemini-helium runs while G-5H fell"
-use_for = "opt-in read-only analysis and review with Helium High (not a top tier)"
-avoid_for = "short lookups and votes, a seat beside ag.effort, ops outside the grant"
-traits = ["hard 100, review 18/18 (3 rounds)", "top regex 115, 113, 115; 3x medium time", "bills to G (pool data 2026-12-19)"]
-evidence = ["docs/model-profiles/README.md", "docs/benchmarks/helium-paired-2026-12-19.md", "docs/model-profiles/live-check-2026-12-19.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md", "ag-recipe"]
-card_checked = "2026-12-19"
-effort_evidence = "measured 2026-12-19 (3 paired rounds): high passed 2 hard cases medium missed"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in
 # [observed_versions]. `--model` must match the pattern of its peer:

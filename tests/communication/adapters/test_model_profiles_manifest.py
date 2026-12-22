@@ -47,12 +47,10 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
     workspace = REPO / "docs"
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
     expected = {
-        "ag.standard": ("gemini-4-hydrogen-low", None),
+        "ag.standard": ("gemini-helium-low", None),
         "ag.effort": ("gemini-helium-medium", None),
         "ag.deepthink": ("gemini-4-neon-medium", None),
         "ag.neon": ("gemini-4-neon-high", None),
-        "ag.hydrogen": ("gemini-4-hydrogen-high", None),
-        "ag.helium": ("gemini-helium-high", None),
         "ag.sonnet": ("claude-sonnet-5-5-medium", None),
         "ag.opus": ("claude-opus-5-5-medium", None),
         "cc.standard": ("claude-haiku-5-5", "medium"),
@@ -69,13 +67,13 @@ def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
     assert {name: (row["fields"]["model"]["value"], row["fields"]["effort"]["value"])
             for name, row in profiles.items()} == expected
     # Measured in the 2026-12-22 matrix (docs/benchmarks/profile-matrix-2026-12-22.md).
-    measured = {"cc.standard", "cc.effort", "cc.deepthink", "cx.standard", "cx.effort", "cx.deepthink", "cx.astra"}
+    measured = {"cc.standard", "cc.effort", "cc.deepthink", "cx.standard", "cx.effort", "cx.deepthink", "cx.astra",
+                "ag.standard"}
     assert all(profiles[name]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-22") for name in measured)
     assert all(row["card"]["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
-               for name, row in profiles.items() if name not in {"ag.effort", "ag.helium", *measured})
-    # The Helium bindings (agy 1.6.1) rest on the 2026-12-19 paired rounds, not a 2026-12-02 owner effort decision.
-    assert all(profiles[name]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-19 ")
-               for name in ("ag.effort", "ag.helium"))
+               for name, row in profiles.items() if name not in {"ag.effort", *measured})
+    # ag.effort (Helium Medium, agy 1.6.1) rests on the 2026-12-19 paired rounds, not a 2026-12-02 owner effort decision.
+    assert profiles["ag.effort"]["card"]["effort_evidence"]["value"].startswith("measured 2026-12-19 ")
     assert "ag.neon" not in TOML["retired_profiles"]
     assert resolve_model_pools("gemini-4-hydrogen-low", workspace) == ["G-5H", "G-7D"]
     assert resolve_model_pools("claude-opus-5-5-medium", workspace) == ["3P-5H", "3P-7D"]

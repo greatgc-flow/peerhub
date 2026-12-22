@@ -20,25 +20,21 @@ def _reset_profile_stats_state() -> Iterator[None]:
     profile_stats.catalog_failures.clear()
 
 
-def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence():
+def test_hydrogen_and_helium_high_are_retired_with_their_benchmark_evidence(capsys):
     profiles = PACKAGED["profiles"]
-    hydrogen = profiles["ag.hydrogen"]
-    assert hydrogen["selection_mode"] == "pinned"
-    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] != hydrogen["model"]
-    assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
-    assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
-    assert "top_tier" not in hydrogen and "not a top tier" in hydrogen["use_for"]  # #994: Neon High is the ag top seat
+    retired = [f"ag.{seat}" for seat in ("hydrogen", "helium")]
+    assert set(retired) <= set(PACKAGED["retired_profiles"])
+    assert not {"gemini-4-hydrogen-high", "gemini-helium-high"} & {profile.get("model") for profile in profiles.values()}
+    # The model ids stay usable through --model, so their pool mapping stays.
+    assert PACKAGED["exact_model_pools"]["gemini-4-hydrogen-high"]["pools_source"] == "unverified"
+    assert main(["profile", "show", retired[0]]) != 0
+    assert retired[0] in capsys.readouterr().err
     assert profiles["ag.neon"]["top_tier"] is True and "one seat" in profiles["ag.neon"]["use_for"]
-    assert "routine work" in hydrogen["avoid_for"] and "18/115" in hydrogen["avoid_for"]
-    assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
-    assert "top regex 115 x3, 18/115 crash x2" in hydrogen["traits"]  # the card names its adverse evidence too
-    assert "docs/benchmarks/helium-paired-2026-12-19.md" in hydrogen["evidence"]
-    assert main(["profile", "show", "ag.hydrogen"]) == 0
     assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
-    benchmark_note = "docs/model-profiles/live-check-2026-12-02.md"
-    assert benchmark_note in hydrogen["evidence"]
-    evidence = Path(benchmark_note).read_text(encoding="utf-8")
-    assert all(f"`{model}`" in evidence for model in (hydrogen["model"], "gemini-pro-orchestrator-argon"))
+    matrix = Path("docs/benchmarks/profile-matrix-2026-12-22.md").read_text(encoding="utf-8")
+    assert all(f"| {name} |" in matrix for name in retired)
+    evidence = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
+    assert all(f"`{model}`" in evidence for model in ("gemini-4-hydrogen-high", "gemini-pro-orchestrator-argon"))
     assert evidence.count("100/100") == 2 and "Each candidate ran once" in evidence
 
 
@@ -123,14 +119,15 @@ def test_3p_profiles_record_a_ping_and_cite_the_catalog_note():
     assert "pairing with a cc Opus seat" in profiles["ag.opus"]["avoid_for"]
 
 
-def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():
+def test_codex_cards_cite_the_matrix_that_measured_their_binding():
     astra = PACKAGED["profiles"]["cx.astra"]
     deepthink = PACKAGED["profiles"]["cx.deepthink"]
-    assert any("gpt-6-astra" in trait and "45/45" in trait for trait in astra["traits"])
-    assert any("gpt-6.2-astra ultra" in trait and "one PONG timeout" in trait for trait in astra["traits"])
-    assert "medium/high/xhigh: 40/40 defects each" in deepthink["traits"]
+    matrix = "docs/benchmarks/profile-matrix-2026-12-22.md"
+    measured = Path(matrix).read_text(encoding="utf-8")
+    for profile in (astra, deepthink):
+        assert matrix in profile["evidence"] and profile["bench"]["evidence"] == matrix
+        assert f"{profile['bench']['model']} {profile['bench']['effort']}" in measured
     assert "xhigh only after a verified miss at high" in deepthink["traits"]
-    assert "docs/benchmarks/effort-review-2026-12-02/README.md" in deepthink["evidence"]
     doc = Path("docs/adapters/cx.md").read_text(encoding="utf-8")
     assert all(f"`{model}`" in doc for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol"))
 

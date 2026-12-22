@@ -3367,6 +3367,29 @@
         "model": "claude-fable-5-2"
       },
       "started_at": "2026-12-22T08:17:26.499144+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "v2:c6297038560ba39743db8271f6c22b75f55771ed985e3f68931e316be901975d",
+        "version": "1.6.1"
+      },
+      "digest": "c0696a53b905dc900cad7eb0606b07c6aabb689bd5f4d3b12c91267549be9d10",
+      "finished_at": "2026-12-22T11:16:27.095952+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-helium-low"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-helium-low"
+      },
+      "started_at": "2026-12-22T11:16:19.643890+00:00"
     }
   ],
   "schema_version": 1

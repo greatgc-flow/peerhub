@@ -164,18 +164,16 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-22.1`.
+Defaults revision `2026-12-22.2`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D | - | - | - |
 | ag.effort | gemini-helium-medium | medium | G-5H, G-7D | - | - | - |
-| ag.helium | gemini-helium-high | high | G-5H, G-7D | - | - | - |
-| ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | - |
 | ag.neon | gemini-4-neon-high | high | G-5H, G-7D | - | - | Yes |
 | ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.deepthink | - |
 | ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D | - | ag.effort | - |
-| ag.standard | gemini-4-hydrogen-low | low | G-5H, G-7D (unverified) | - | - | - |
+| ag.standard | gemini-helium-low | low | G-5H, G-7D | - | - | - |
 | ca.deepthink | claude-opus-5-5 | default | - | - | - | - |
 | ca.effort | claude-sonnet-5-5 | default | - | - | - | - |
 | ca.standard | claude-haiku-5-5 | default | - | - | - | - |
@@ -206,12 +204,10 @@ details recorded at the time. A dash means the source has no value for that fiel
 | --- | --- | --- | --- | --- | --- | --- |
 | ag.deepthink | 2026-12-19 | 1.6.1 | gemini-4-neon-medium | PONG | - | 246f8ef08e5b |
 | ag.effort | 2026-12-19 | 1.6.1 | gemini-helium-medium | PONG | - | 28a279008f4d |
-| ag.helium | 2026-12-19 | 1.6.1 | gemini-helium-high | PONG | - | dc44658a1942 |
-| ag.hydrogen | 2026-12-19 | 1.6.1 | gemini-4-hydrogen-high | PONG | - | a96d2e833c7a |
 | ag.neon | 2026-12-19 | 1.6.1 | gemini-4-neon-high | PONG | - | 0343afb5beae |
 | ag.opus | 2026-12-19 | 1.6.1 | claude-opus-5-5-medium | PONG | - | fea16b5cff21 |
 | ag.sonnet | 2026-12-19 | 1.6.1 | claude-sonnet-5-5-medium | PONG | - | ef25df8d9d00 |
-| ag.standard | 2026-12-19 | 1.6.1 | gemini-4-hydrogen-low | PONG | - | 3416d50d52fa |
+| ag.standard | 2026-12-22 | 1.6.1 | gemini-helium-low | PONG | - | c0696a53b905 |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |

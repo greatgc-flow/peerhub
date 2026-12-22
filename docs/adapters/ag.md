@@ -30,10 +30,11 @@ agy also keeps its own CLI logs under `~/.gemini/antigravity-cli/log/`. Each pro
 available via `peerhub explain ag.<profile>`.
 
 Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
-`ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review; `ag.hydrogen` is a regular Hydrogen High seat.
-`ag.effort` uses Gemini Helium Medium (new in agy 1.6.1) since defaults `2026-12-19.3`, after three paired rounds
-against Hydrogen Medium ([benchmark](../benchmarks/helium-paired-2026-12-19.md)). `ag.helium` (Helium High) is an
-opt-in seat for read-only analysis and review; it is not a default and not a top tier.
+`ag.deepthink` for deep read-only review. `ag.neon` (Neon High) is the opt-in top seat for hard review.
+`ag.standard` uses Gemini Helium Low since defaults `2026-12-22.2` ([matrix](../benchmarks/profile-matrix-2026-12-22.md));
+`ag.effort` uses Gemini Helium Medium since defaults `2026-12-19.3`, after three paired rounds against Hydrogen Medium
+([benchmark](../benchmarks/helium-paired-2026-12-19.md)). The former Hydrogen High and Helium High seats are retired:
+each lost whole code tasks. Their models still run with `--model`.
 `ag.opus` (Claude Opus 5.5 Medium) and `ag.sonnet` (Claude Sonnet 5.5 Medium) spend the third-party pools `3P-5H`
 and `3P-7D`, which run out much sooner than the Gemini pools. One `ag.opus` review with about 300–450k input tokens
 (cache reads included) used about 30 pp of `3P-5H` and 15 pp of `3P-7D`. Run 3P asks one at a time and check
@@ -118,7 +119,7 @@ runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low an
 Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
 pool evidence.
 
-Gemini Helium (`gemini-helium-*`, `ag.helium`) bills to the Gemini pools. On 2026-12-19, 17 Helium runs over two hours
+Gemini Helium (`gemini-helium-*`, `ag.standard`, `ag.effort`) bills to the Gemini pools. On 2026-12-19, 17 Helium runs over two hours
 left `3P-5H` and `3P-7D` flat while `G-5H` fell (#1201).
 
 <a id="third-party-cost"></a>
