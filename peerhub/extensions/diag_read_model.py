@@ -691,20 +691,15 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 def plan_pools(report: DiagnosticReport, *,
                 profiles_by_pool: Mapping[str, list[str]] | None = None,
                 current_only: bool = False) -> list[_PlanPool]:
-    items = _scoped_plan_observations(report, current_only=current_only)
-    pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
-    return plan_pool_rows(items, report.read_at, pools=pools, profiles_by_pool=profiles_by_pool)
-
-
-def plan_pool_rows(items: list[Obj], read_at: float, *, pools: list[Obj] | None = None,
-                   profiles_by_pool: Mapping[str, list[str]] | None = None) -> list[_PlanPool]:
-    """Project routing rows from quota evidence already scoped by the caller."""
     from peerhub.extensions.diag import REFRESH_OMITTED_KEY
     from peerhub.extensions.diag_quota import last_quota_reading
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    rows = _select_quota_rows(items, pools or [])
+    items = _scoped_plan_observations(report, current_only=current_only)
+    pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
+    read_at = report.read_at
+    rows = _select_quota_rows(items, pools)
     consumers = _quota_consumers(rows, items, profiles_by_pool)
     projected = _project_quota_rows(rows, read_at, consumers, require_consumers=profiles_by_pool is not None)
     healths = {r.ref: row.own_health for r, row in zip(rows, projected)}

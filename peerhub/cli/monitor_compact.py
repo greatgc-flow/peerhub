@@ -259,6 +259,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     pool_notices = [alert_note] if alert_note else []
     if policy := payload.get("_dispatch_policy"):
         pool_notices.append(clean_text(policy))
+    if cost_error := payload.get("_profile_cost_error"):
+        pool_notices.append(f"Profile costs unavailable ({clean_text(cost_error)})")
     if "peers" in selected_ids:
         peers = dict_items(group_data(groups, "peers").get("peers"))
         pool_notices.extend(f"{clean_text(peer['peer_id'])} {summary}"

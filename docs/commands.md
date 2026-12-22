@@ -187,6 +187,8 @@ order, then chooses the lowest measured cost per task, breaking ties by measured
 seconds and profile ID. It reports skipped counts and reasons. An empty result
 shows the best score among eligible profiles with a benchmark. Add `--json` for
 the same facts as fields. `--by pace` gives the default PICK output.
+Pact deferrals include the workspace admission reason. Invalid rate or benchmark
+configuration produces a `profile_config_error` for value PICK.
 
 Quota collection and diagnostics match Codex and Claude readings by the local authenticated account fingerprint when the CLI state supplies an account ID. Two config roots for the same account can share measurements. If the ID is unavailable, PeerHub uses the config-root fingerprint. When a reader switches to an account fingerprint, previous root-scoped readings are historical. The plan shows them as aged with unknown reserve until a scoped refresh records new evidence.
 
@@ -263,7 +265,9 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 The monitor shows profile costs and default-bar value picks (`*`) below the pools. Expand the view for input,
 cached input, and output prices with their sources and dates, plus benchmark
 task, score, duration, cost, date, and evidence when available. Short frames
-give priority to pool rows.
+give priority to pool rows and count folded profiles when space permits. Value
+marks come from the same quota and eligibility rules as `diag --plan`. Invalid
+cost configuration appears as a notice below the pools.
 
 ## Accounts, profiles, and sessions
 

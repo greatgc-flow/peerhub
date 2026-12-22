@@ -1,10 +1,12 @@
 """Design 08 D4: the decision view of `diag --plan` (compact text, additive JSON keys and the --monitor summary)."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
-from typing import Any, cast
+from typing import Any, Literal, TypedDict, cast
 
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import ordered_pools
@@ -78,15 +80,15 @@ def _profile_refs(peer: str, facts: Mapping[str, Any]) -> list[str]:
     return [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
 
 
-def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
-                   include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
+def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
+               include_top: bool) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Rank eligible profiles by freshness, lowest limiting PACE, usable rate, reserve and profile ID."""
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
     for pool in cast(list[dict[str, Any]], data["pools"]):
         by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
     ranked: list[tuple[tuple[bool, float, float, float, str], dict[str, Any]]] = []
-    skipped: dict[str, int] = {}
+    blocked: dict[str, str] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
         refs = _profile_refs(peer, facts)
@@ -96,7 +98,7 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
             "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
             else _pick_pool_blocker(unready[0]) if unready else None)
         if reason is not None:
-            skipped[reason] = skipped.get(reason, 0) + 1
+            blocked[name] = reason
             continue
         aged = any(row["group"] == "stale" for row in readings)
         limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
@@ -107,7 +109,13 @@ def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str]
         ranked.append(((aged, float("inf") if pace is None else pace, -rate, -left, name),
                        {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left, "aged": aged,
                         "pace_pp": pace, "usable_pct": facts.get("usable_pct")}))
-    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], skipped
+    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], blocked
+
+
+def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
+                   include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    candidates, blocked = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    return candidates, dict(Counter(blocked.values()))
 
 
 def plan_candidates(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
@@ -122,11 +130,35 @@ def no_pick_reason(skipped: Mapping[str, int]) -> str:
     return ", ".join(f"{reason} {count}" for reason, count in counts) if counts else NO_PICK_REASON
 
 
-def value_choices(candidates: Sequence[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
-                  min_score: float = DEFAULT_MIN_SCORE) -> tuple[list[dict[str, Any]], dict[str, int], float | None]:
+class ValueProfile(TypedDict):
+    state: Literal["blocked", "eligible", "winner"]
+    block_reason: str | None
+
+
+@dataclass(frozen=True)
+class ValueDecision:
+    candidates: list[dict[str, Any]]
+    pace_blocked: Mapping[str, str]
+    profiles: dict[str, ValueProfile]
+    winners: list[dict[str, Any]]
+    best_score_pct: float | None
+
+    @property
+    def skipped(self) -> dict[str, int]:
+        return dict(Counter(reason for facts in self.profiles.values() if (reason := facts["block_reason"]) is not None))
+
+    @property
+    def winner_names(self) -> frozenset[str]:
+        return frozenset(name for name, facts in self.profiles.items() if facts["state"] == "winner")
+
+
+def value_choices(candidates: list[dict[str, Any]], profiles: Mapping[str, dict[str, Any]], *,
+                  pace_blocked: Mapping[str, str] | None = None, min_score: float = DEFAULT_MIN_SCORE) -> ValueDecision:
     """Keep pace order between comparable pool groups, then rank cost and time within each group."""
     families: dict[tuple[str, str, str], dict[str, dict[str, Any] | None]] = {}
-    skipped: dict[str, int] = {}
+    pace_blocked = pace_blocked or {}
+    facts_by_profile: dict[str, ValueProfile] = {name: {"state": "blocked", "block_reason": reason}
+                                                 for name, reason in pace_blocked.items()}
     best_score: float | None = None
     reason = f"cheapest at >={min_score:g}%"
     for candidate in candidates:
@@ -145,9 +177,10 @@ def value_choices(candidates: Sequence[dict[str, Any]], profiles: Mapping[str, d
         if why is None and (score is None or score < min_score):
             why = "below score bar"
         if why is not None:
-            skipped[why] = skipped.get(why, 0) + 1
+            facts_by_profile[name] = {"state": "blocked", "block_reason": why}
             continue
         assert bench is not None and rate is not None
+        facts_by_profile[name] = {"state": "eligible", "block_reason": None}
         unit = rate["unit"]
         previous = units[unit]
         if previous is None or (bench["cost"], bench["seconds"], name) < (previous["cost"], previous["seconds"], previous["profile"]):
@@ -155,16 +188,25 @@ def value_choices(candidates: Sequence[dict[str, Any]], profiles: Mapping[str, d
                             "seconds": bench["seconds"], "score_pct": score, "model": bench["model"],
                             "effort": bench["effort"], "reason": reason}
     winners = [pick for units in families.values() if (pick := next((row for row in units.values() if row is not None), None))]
-    return winners, skipped, best_score
+    for winner in winners:
+        facts_by_profile[winner["profile"]]["state"] = "winner"
+    return ValueDecision(candidates, pace_blocked, facts_by_profile, winners, best_score)
+
+
+def plan_value_decision(data: Mapping[str, object], *, min_score: float = DEFAULT_MIN_SCORE,
+                        deferred_kinds: frozenset[str] = frozenset(), include_top: bool = False) -> ValueDecision:
+    """Compute cost eligibility and winners once from the plan's routing facts."""
+    candidates, blocked = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    return value_choices(candidates, cast(dict[str, dict[str, Any]], data["profiles"]),
+                         pace_blocked=blocked, min_score=min_score)
 
 
 def value_pick(data: Mapping[str, object], *, min_score: float, deferred_kinds: frozenset[str],
                include_top: bool) -> dict[str, Any]:
-    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
-    winners, cost_skipped, best = value_choices(candidates, cast(dict[str, dict[str, Any]], data["profiles"]), min_score)
-    skipped.update(cost_skipped)
-    pick = winners[0] if winners else None
-    return {"by": "value", "pick": pick, "min_score_pct": min_score, "best_score_pct": best,
+    decision = plan_value_decision(data, min_score=min_score, deferred_kinds=deferred_kinds, include_top=include_top)
+    skipped = decision.skipped
+    pick = decision.winners[0] if decision.winners else None
+    return {"by": "value", "pick": pick, "min_score_pct": min_score, "best_score_pct": decision.best_score_pct,
             "reason": pick["reason"] if pick else no_pick_reason(skipped), "skipped": skipped}
 
 
@@ -174,7 +216,9 @@ def render_value_pick(result: Mapping[str, Any]) -> str:
     if pick is None:
         score = result["best_score_pct"]
         best = "-" if score is None else f"{score:g}%"
-        return f"PICK none by=value reason={result['reason']} | best score={best} | bar={result['min_score_pct']:g}%"
+        line = f"PICK none by=value reason={result['reason']} | best score={best} | bar={result['min_score_pct']:g}%"
+        pact_reasons = result.get("pact_reasons")
+        return line + (" | " + ", ".join(pact_reasons) if pact_reasons else "")
     line = (f"PICK {clean_text(pick['profile'])} by=value {pick['cost']:g} {pick['unit']}/task "
             f"score={pick['score_pct']:g}% ({pick['reason']}) pool={clean_text(pick['pool'])}")
     if pick["aged"]:
@@ -305,9 +349,9 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
     ordered, na = _ordered(data)
-    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    value = plan_value_decision(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    candidates, skipped = value.candidates, dict(Counter(value.pace_blocked.values()))
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
-    value_winners, _, _ = value_choices(candidates, profiles)
     usable = {entry["profile"] for entry in candidates}
     reset_profiles: list[list[str]] = []
     if not candidates:
@@ -355,8 +399,8 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
                      for name, facts in profiles.items()],
-        "cost_lines": plan_cost_lines(profiles, winners=frozenset(row["profile"] for row in value_winners)),
-        "value_picks": value_winners,
+        "cost_lines": plan_cost_lines(profiles, winners=value.winner_names),
+        "value_picks": value.winners,
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,

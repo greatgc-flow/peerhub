@@ -260,9 +260,9 @@ def _nonnegative_seconds(value: str) -> int:
 
 
 def _diagnostic_profiles(
-    catalog: list[dict[str, Any]] | None = None, *, cost_read_at: float | None = None,
+    catalog: list[dict[str, Any]] | None = None, *, cost_read_at: float | None = None, strict_cost: bool = False,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
-    from peerhub.extensions.adapters.profiles import CostConfigError, known_model_pools, list_profiles, profile_pool_mapping
+    from peerhub.extensions.adapters.profiles import CostConfigError, known_model_pools, list_profiles, profile_route
     from peerhub.cli.profile_cost_view import cost_fields
 
     pools_of_profile: dict[str, list[str]] = {}
@@ -271,24 +271,23 @@ def _diagnostic_profiles(
         try:
             profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True, include_cost=cost_read_at is not None)
         except CostConfigError as exc:
+            if strict_cost:
+                raise
             print(f"Warning: profile costs unavailable ({clean_text(exc)})", file=sys.stderr, flush=True)
             profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
         registry = known_model_pools(Path.cwd())
+    except CostConfigError:
+        raise
     except Exception as exc:  # any broken profile config must not hide a healthy diagnostic report
         print(f"Warning: profiles unavailable ({type(exc).__name__}); run peerhub profile check.", file=sys.stderr, flush=True)
         return pools_of_profile, None  # #498: no profile map, so the scoped weekly cap follows pool refs
     for profile in profiles:
         name = str(profile["profile"])
-        refs, verified = profile_pool_mapping(profile["fields"], registry)
-        pools = [ref.rsplit(":", 1)[-1] for ref in refs]
+        route = profile_route(profile, registry)
+        pools = route["pools"]
         if catalog is not None:
-            from peerhub.extensions.adapters.api import API_TARGETS
-
-            tier = cast(dict[str, Any], profile["fields"].get("top_tier") or {}).get("value")
-            # #994: API peers (ca, oa, ga) have no quota pool, so a pool mapping does not apply to them.
-            mapping = "n/a" if name.partition(".")[0] in API_TARGETS and not pools else "verified" if verified else "unverified"
-            catalog.append({**profile, **cost_fields(profile, cost_read_at), "mapped_pools": pools, "mapping": mapping,
-                            "tier": "top" if tier is True else "standard"})
+            catalog.append({**profile, **cost_fields(profile, cost_read_at), "mapped_pools": pools,
+                            "mapping": route["mapping"], "tier": route["tier"]})
         pools_of_profile[name] = pools
         for pool in pools:
             profiles_by_pool.setdefault(pool, []).append(name)
@@ -543,8 +542,16 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             {"layer": layer, "path": str(path.absolute()), "exists": path.exists()}
             for layer, path in profile_config_paths(Path.cwd())
         ] if args.json else []
+        catalog: list[dict[str, Any]] = []
+        full_plan = not (args.pick or args.brief or args.show_all or args.monitor == "summary")
         try:
             exclusions = dispatch_exclusions()
+            if by_value:
+                pools_of_profile, profiles_by_pool = _diagnostic_profiles(catalog, cost_read_at=rep.read_at, strict_cost=True)
+            elif full_plan:
+                pools_of_profile, profiles_by_pool = _diagnostic_profiles(catalog, cost_read_at=rep.read_at)
+            else:
+                pools_of_profile, profiles_by_pool = _diagnostic_profiles(catalog)
         except DispatchConfigError as exc:
             if brief_json:
                 print(_brief_json({"status": "ERROR", "error": exc.code, "message": str(exc)}, BRIEF_PLAN_BYTES))
@@ -553,10 +560,6 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                       "config_files": config_files}, True)
             error_line(exc.code, str(exc), "peerhub explain profile_config_error")
             return exc.exit_code
-        catalog: list[dict[str, Any]] = []
-        full_plan = not (args.pick or args.brief or args.show_all or args.monitor == "summary")
-        pools_of_profile, profiles_by_pool = (_diagnostic_profiles(catalog, cost_read_at=rep.read_at)
-                                             if full_plan or by_value else _diagnostic_profiles(catalog))
         stats: list[dict[str, Any]] = []
         if args.plan_class:
             try:
@@ -572,6 +575,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         admission_lines = [f"START {clean_text(peer)} {'allowed' if decision.allowed else 'deferred'}: "
                            f"{clean_text(decision.reason)}" for peer, decision in by_peer.items()]
         deferred = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
+        pact_reasons = sorted({admission[kind].reason for kind in deferred})
         load = None
         if not (args.pick or brief_text):
             load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor or args.brief
@@ -588,12 +592,13 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
                 min_score = DEFAULT_MIN_SCORE if args.min_score is None else args.min_score
                 choice = value_pick(data, min_score=min_score, deferred_kinds=deferred, include_top=args.tier == "top")
+                if pact_reasons:
+                    choice["pact_reasons"] = list(map(clean_text, pact_reasons))
                 plan_output = json.dumps(choice, separators=(",", ":"), ensure_ascii=True) if args.json else render_value_pick(choice)
             elif args.pick:
                 plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top")
                 if deferred and plan_output.startswith("PICK profile=-"):
-                    reasons = sorted({admission[kind].reason for kind in deferred})
-                    plan_output += "; " + ", ".join(map(clean_text, reasons))
+                    plan_output += "; " + ", ".join(map(clean_text, pact_reasons))
             elif brief_text:
                 plan_output = render_plan_brief(data)
             else:

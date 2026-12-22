@@ -164,8 +164,8 @@ target profile's `reasoning_effort`. Within one layer, those keys win in that or
 million tokens, `unit` (`credits` or `usd`), a pricing URL or array of URLs in
 `source`, and the `checked` date in `YYYY-MM-DD` format. Rates merge by field
 through packaged, global, and workspace layers. Changing `unit` requires a
-complete rate in the new unit. Lookup uses the longest model ID that matches
-the slug exactly or leaves a hyphen followed by a recognized effort suffix.
+complete rate in the new unit. Lookup uses the exact model ID first. For agy,
+an effort-qualified slug can fall back to its base model's rate.
 
 A CLI profile can carry a `bench` inline table with `checked`, `model`, `effort`,
 `task`, `score`, `seconds`, `cost`, and `evidence`. Use the model rate's unit for

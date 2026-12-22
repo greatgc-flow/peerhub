@@ -31,6 +31,7 @@ from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROU
 
 if TYPE_CHECKING:
     from peerhub._console import KeyReader, KeyTrace, TraceView
+    from peerhub.cli.diag_plan_view import ValueDecision
     from peerhub.cli.monitor_document import Row
     from peerhub.cli.monitor_viewport import ViewState
 
@@ -131,21 +132,16 @@ def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 
 @lru_cache(maxsize=32)
-def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, int], ...]) -> list[dict[str, Any]]:
-    from peerhub.extensions.adapters.profiles import META_KEYS, CostConfigError, known_model_pools, list_profiles, profile_pool_mapping
+def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, int], ...], *,
+                     include_cost: bool = True) -> list[dict[str, Any]]:
+    from peerhub.extensions.adapters.profiles import META_KEYS, known_model_pools, list_profiles, profile_route
 
-    try:
-        profiles = list_profiles(Path(workspace), include_meta=True, include_pool_source=True, include_cost=True)
-    except CostConfigError:
-        profiles = list_profiles(Path(workspace), include_meta=True)
+    profiles = list_profiles(Path(workspace), include_meta=True, include_pool_source=True, include_cost=include_cost)
     registry = known_model_pools(workspace) if any(profile.get("bench") for profile in profiles) else None
     for profile in profiles:
         fields: dict[str, dict[str, Any]] = profile["fields"]
         if registry is not None:
-            pools, verified = profile_pool_mapping(fields, registry)
-            profile["_cost_mapping"] = {"pools": pools, "mapping": "verified" if verified else "unverified",
-                                        "alias_of": fields["alias_of"]["value"],
-                                        "tier": "top" if fields["top_tier"]["value"] else "standard"}
+            profile["_cost_mapping"] = profile_route(profile, registry)
         fields.pop("pools_source", None)
         card: dict[str, dict[str, Any]] | None = profile["card"]
         sources = {field["source"] for field in (*fields.values(), *(card or {}).values())}
@@ -153,6 +149,16 @@ def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, in
         for key in META_KEYS:
             fields.pop(key)
     return profiles
+
+
+def _monitor_profiles(workspace: Path, fingerprints: tuple[tuple[str, str, int, int], ...]
+                      ) -> tuple[list[dict[str, Any]], str | None]:
+    from peerhub.extensions.adapters.profiles import CostConfigError
+
+    try:
+        return _cached_profiles(str(workspace), fingerprints), None
+    except CostConfigError as exc:
+        return _cached_profiles(str(workspace), fingerprints, include_cost=False), str(exc)
 
 
 @lru_cache(maxsize=4)
@@ -204,9 +210,11 @@ def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     path = Path(payload["store_selection"]["path"]).resolve()
     workspace = path.parent.parent if path.parent.name == ".peerhub" else path.parent
     try:
-        profiles = _cached_profiles(str(workspace), _profile_fingerprints(workspace))
+        profiles, cost_error = _monitor_profiles(workspace, _profile_fingerprints(workspace))
     except (OSError, ValueError):
-        profiles = []
+        profiles, cost_error = [], None
+    if cost_error is not None:
+        payload = {**payload, "profile_cost_error": cost_error}
     return decision_payload(payload, profiles)
 
 
@@ -228,23 +236,56 @@ def _schema_rejection_report(payload: dict[str, Any]) -> str:
     return "\n".join(escape_controls(line) for line in lines if line)
 
 
+def _monitor_value_decision(payload: dict[str, Any], profiles: list[dict[str, Any]], store_path: Path,
+                            policy: str) -> ValueDecision | None:
+    from peerhub.cli.diag_plan_view import plan_value_decision
+    from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
+    from peerhub.core.scalars import finite_number
+    from peerhub.extensions.diag_quota import read_quota_snapshot
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, plan_data
+    from peerhub.extensions.dispatch_policy import WorkspacePact
+
+    read_at = finite_number(payload.get("read_at"))
+    groups = payload.get("selected_groups") or payload.get("groups") or {}
+    if (read_at is None or not {"capacity", "peers"}.intersection(groups) or policy.startswith("profile_config_error")
+            or not any(profile.get("bench") and profile.get("_cost_mapping") for profile in profiles)):
+        return None
+    catalog: dict[str, dict[str, Any]] = {}
+    by_pool: dict[str, list[str]] = {}
+    for profile in profiles:
+        if mapping := profile.get("_cost_mapping"):
+            name = str(profile["profile"])
+            for pool in mapping["pools"]:
+                by_pool.setdefault(pool, []).append(name)
+            catalog[name] = {**profile, **mapping}
+    exclusions: dict[str, list[str]] = {peer: [] for peer in policy.removeprefix(EXCLUDED_LABEL + ": ").split(", ") if peer}
+    report = read_quota_snapshot(store_path, read_at=read_at, include_quota_samples=True)
+    data = plan_data(report, {}, profiles_by_pool=by_pool, profile_facts=catalog, exclusions=exclusions)
+    pact = WorkspacePact.configured()
+    admission = pact.preview(BUILTIN_PEER_KINDS) if pact is not None else {}
+    deferred: frozenset[str] = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
+    return plan_value_decision(data, deferred_kinds=deferred)
+
+
 def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
     """The snapshot with the workspace facts every human layout reads (profiles, policy, store note, usable rows)."""
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
     from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note
+    if "_value_decision" in payload:
+        return payload
     selection = payload.get("store_selection", {})
     store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
     workspace = store_path.parent.parent if store_path.parent.name == ".peerhub" else store_path.parent
     profile_urls: dict[str, str] = {}
     try:
         fingerprints = _profile_fingerprints(workspace)
-        profiles = _cached_profiles(str(workspace), fingerprints)
+        profiles, cost_error = _monitor_profiles(workspace, fingerprints)
         if view == "rich" and links and monitor_links_enabled(os.environ):
             urls = {layer: file_link_url(path) for layer, path, _, _ in fingerprints}
             profile_urls = {profile["profile"]: url for profile in profiles
                             if (url := urls.get(profile.get("_definition_layer") or ""))}
     except (OSError, ValueError):
-        profiles = []
+        profiles, cost_error = [], None
     try:
         policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
     except (OSError, ValueError) as exc:
@@ -252,7 +293,9 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[s
     rejected = _schema_rejected(payload)
     display = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
                "_store_note": env_override_note(str(store_path), selection.get("source")),
-               "_usable_rows": [] if rejected else _usable_rows(store_path)}
+               "_usable_rows": [] if rejected else _usable_rows(store_path),
+               "_profile_cost_error": cost_error,
+               "_value_decision": None if rejected else _monitor_value_decision(payload, profiles, store_path, policy)}
     if rejected:
         for key in ("refresh_state", "refresh_warnings", "_live_refresh", "_refresh_outcomes", "display_elapsed_seconds",
                     "next_refresh_in"):
@@ -453,6 +496,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                        "store_selection": {"path": str(args.db), "source": getattr(args, "db_source", "unknown")}})
         if not args.json and _schema_rejected(payload):
             rejection_report = _schema_rejection_report(payload)
+        if not args.json:
+            payload = _human_payload(payload, view=effective_view, links=links)
         last_payload = payload
         last_frame_monotonic = monotonic()
         return payload

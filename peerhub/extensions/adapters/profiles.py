@@ -24,7 +24,7 @@ from peerhub._model_config import (
     profile_config_paths as profile_config_paths,
     validate_timeout_table,
 )
-from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS, MODEL_SLUG_EFFORTS, QUOTA_CAPABLE_PEERS
+from peerhub.core.peer_kinds import API_PEER_KINDS, BUILTIN_PEER_KINDS, MODEL_SLUG_EFFORTS, QUOTA_CAPABLE_PEERS
 from peerhub.core.scalars import finite_number, is_finite_number
 
 
@@ -38,7 +38,7 @@ class DispatchConfigError(ValueError):
     exit_code = 1
 
 
-class CostConfigError(ValueError):
+class CostConfigError(DispatchConfigError):
     """Published rates or benchmark measurements could not be read."""
 
 
@@ -258,14 +258,6 @@ def _model_rates(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str
     return rates
 
 
-def _rate_for_model(model: str | None, rates: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    if model is None:
-        return None
-    match = max((name for name in rates if name == model or (
-        model.startswith(name + "-") and model[len(name) + 1:] in MODEL_SLUG_EFFORTS)), key=len, default=None)
-    return {"model": match, **rates[match]} if match is not None else None
-
-
 def _score_pct(value: object) -> float:
     total = 100.0
     points: float | None
@@ -278,7 +270,10 @@ def _score_pct(value: object) -> float:
         points = finite_number(value, overflow_is_missing=True)
     if points is None or not is_finite_number(total) or not 0 <= points <= total or total == 0:
         raise ValueError("score outside its scale")
-    return (points / total) * 100
+    if total == 100:
+        return points
+    scaled = points * 100
+    return scaled / total if is_finite_number(scaled) else (points / total) * 100
 
 
 def _bench(value: object, model: str | None, effort: str | None) -> dict[str, Any] | None:
@@ -500,13 +495,18 @@ def _inspect_profile(profile: str, layers: list[tuple[str, dict[str, Any]]], *, 
     if model_rates is not None and kind in QUOTA_CAPABLE_PEERS:
         from peerhub.extensions.adapters.registry import SPECS
 
+        rate = None
         if model is not None:
-            effort = SPECS[kind].profile_effort(model, effort)
+            spec = SPECS[kind]
+            effort = spec.profile_effort(model, effort)
+            rate_model = model if model in model_rates else spec.profile_model_family(model)
+            if rate_model in model_rates:
+                rate = {"model": rate_model, **model_rates[rate_model]}
         try:
             bench = _bench(effective["bench"], model, effort) if "bench" in effective else None
         except ValueError as exc:
             raise CostConfigError(f"{qualified}: {exc}") from exc
-        result.update(rate=_rate_for_model(model, model_rates), bench=bench, cost_effort=effort)
+        result.update(rate=rate, bench=bench, cost_effort=effort)
     return result
 
 
@@ -593,6 +593,16 @@ def profile_pool_mapping(fields: dict[str, Any], registry: dict[str, Any]) -> tu
     provenance = fields["pools_source"]
     verified = provenance["source"] == pools["source"] and provenance["value"] not in (None, "", "unverified")
     return list(pools["value"] or []), bool(pools["value"] and verified)
+
+
+def profile_route(profile: dict[str, Any], registry: dict[str, Any]) -> dict[str, Any]:
+    fields = profile["fields"]
+    refs, verified = profile_pool_mapping(fields, registry)
+    pools = [ref.rsplit(":", 1)[-1] for ref in refs]
+    kind = profile["profile"].partition(".")[0]
+    mapping = "n/a" if kind in API_PEER_KINDS and not pools else "verified" if verified else "unverified"
+    return {"pools": pools, "mapping": mapping, "alias_of": fields.get("alias_of", {}).get("value"),
+            "tier": "top" if fields.get("top_tier", {}).get("value") is True else "standard"}
 
 
 def resolve_model_pools(model: str, workspace: str | Path | None = None) -> list[str] | None:
