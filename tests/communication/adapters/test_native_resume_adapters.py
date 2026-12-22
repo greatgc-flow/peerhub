@@ -938,7 +938,7 @@ def test_cc_brief_names_command_grant_classes() -> None:
 @pytest.mark.parametrize("model,effort", [(None, None), ("m-test", "high")])
 def test_cx_fresh_and_resume_argv(writable, model, effort):
     spec = CxSpec()
-    common = ["--ignore-rules"]  # #978: user/project execpolicy rules never load
+    common = ["--ignore-rules", "-c", "approval_policy='never'"]  # #978: user/project execpolicy rules never load
     common += ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
     common += [
         "-c", "web_search='disabled'",  # #978: no web grant -> no search tool (Codex default is "cached")

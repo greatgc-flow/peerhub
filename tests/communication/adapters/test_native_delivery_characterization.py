@@ -40,7 +40,8 @@ ARGV = {
     ],
     "cx": [
         "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
-        "exec", "--skip-git-repo-check", "-s", "read-only", "--ignore-rules", "-c", "web_search='disabled'",
+        "exec", "--skip-git-repo-check", "-s", "read-only", "--ignore-rules", "-c", "approval_policy='never'",
+        "-c", "web_search='disabled'",
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ],

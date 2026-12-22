@@ -70,17 +70,36 @@ def test_cx_config_override_argv() -> None:
     assert cx.launch_prefix(options=options) == [
         "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
     ]
-    assert cx.chain_launch_args == ("-c", "approval_policy='never'")
     argv = cx.argv("model", "high", "question", writable=True, vendor_session_id="session",
                   options=options, add_dirs=("extra",), web=True)
     assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"] == [
-        "sandbox_mode='workspace-write'", "model_reasoning_effort=high",
+        "sandbox_mode='workspace-write'", "approval_policy='never'", "model_reasoning_effort=high",
         "sandbox_workspace_write.writable_roots=['extra']", "web_search='live'",
         "sandbox_workspace_write.network_access=false",
     ]
     for session in (None, "session"):  # R-permissions-doc: with the option off, writable cx keeps Codex's network setting
         off = cx.argv("model", "high", "question", writable=True, vendor_session_id=session, options=frozenset())
         assert not any("network_access" in arg for arg in off), off
+
+
+@pytest.mark.parametrize("session", [None, "session"])
+@pytest.mark.parametrize("writable", [False, True])
+def test_every_cx_turn_turns_approvals_off(session: str | None, writable: bool) -> None:
+    """With `approvals_reviewer = "auto_review"` in the user's config, Codex 0.179.0 ran a command of a read-only turn
+    outside the sandbox after its own reviewer allowed it."""
+    cx = SPECS["cx"]
+    argv = cx.argv("model", None, "question", writable=writable, vendor_session_id=session)
+    assert [arg for arg in argv if arg.startswith("approval_policy")] == ["approval_policy='never'"]
+
+
+def test_a_read_only_cx_turn_needs_approvals_off() -> None:
+    cx = SPECS["cx"]
+    argv = cx.argv("model", None, "question")
+    assert cx.enforces_read_only(argv)
+    at = argv.index("approval_policy='never'")
+    assert not cx.enforces_read_only([*argv[:at - 1], *argv[at + 1:]])
+    assert not cx.enforces_read_only([*argv[:at], "approval_policy='on-request'", *argv[at + 1:]])
+    assert not cx.enforces_read_only([*argv[:-1], "-c", "approval_policy='on-request'", argv[-1]])
 
 
 @pytest.mark.parametrize("session", [None, "session"])
@@ -92,7 +111,7 @@ def test_cx_argv_passes_cmd_shim_check(monkeypatch: pytest.MonkeyPatch, session:
     options = frozenset({"disable_analytics", "disable_workspace_network"})
     argv = cx.argv("model", "high", "question", writable=True, vendor_session_id=session, options=options,
                    add_dirs=(r"D:\lane dir",), web=web)
-    check_argv(["codex.cmd", *cx.launch_prefix(options=options), *cx.chain_launch_args, *argv])
+    check_argv(["codex.cmd", *cx.launch_prefix(options=options), *argv])
 
 
 @pytest.mark.parametrize("selectors", [["cx.standard"], ["--peer", "cx", "--model", "example"]])
