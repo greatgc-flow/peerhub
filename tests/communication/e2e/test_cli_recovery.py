@@ -618,7 +618,7 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
 
 
 
-def _assert_ask_outcome_inventory_matches_scenarios() -> None:
+def test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path):
     """Independent AST scan inventories ask-path emission boundaries; every emitted outcome must map to REGISTRY."""
     inventoried_statuses, inventoried_exceptions = _inventory_ask_path_emission_boundaries()
 
@@ -645,12 +645,6 @@ def _assert_ask_outcome_inventory_matches_scenarios() -> None:
     )
 
 
-def test_ask_outcome_inventory_matches_scenarios():
-    _assert_ask_outcome_inventory_matches_scenarios()
-
-
-def test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path):
-    _assert_ask_outcome_inventory_matches_scenarios()
     emitted_codes: set[str] = set()
 
     # 1. Drive terminal success statuses (must produce no guidance code)

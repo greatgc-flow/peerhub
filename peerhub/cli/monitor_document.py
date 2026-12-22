@@ -52,7 +52,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
 from peerhub.cli.monitor_running_view import RUNNING_CAP, ask_split, expanded_running, running_order
-from peerhub.cli.profile_cost_view import cost_details
+from peerhub.cli.profile_cost_view import RATE_NOTE, cost_details
 from peerhub.core.text import clean_text
 
 LAYOUTS = ("compact", "adaptive", "expand")
@@ -65,7 +65,6 @@ SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessio
 # accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
 ADAPTIVE_TAIL = ("details", "tokens", "leads")
 ADAPTIVE_SHRINK_ORDER = ("decision_details", *ADAPTIVE_TAIL, *SHRINK_ORDER, "decide")
-BOUNDED_SHRINK_ORDER = ADAPTIVE_SHRINK_ORDER
 # The compact frame (pipes and snapshots) gives back the alerts, then the tail blocks (rows, then the block),
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
@@ -175,7 +174,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
     blocks = _blocks(frame, facts, fit, target=target, pool_width=pool_width, expand=expand,
                      compact=compact, unicode=unicode, keep=keep)
     board: dict[str, Any] | None = payload.get("_decision_board")
-    if board is not None and board["families"]:
+    if board is not None and (board["families"] or board.get("unavailable")):
         system_end = next((index + 1 for index, block in enumerate(blocks) if block.group == "system"), 0)
         blocks.insert(system_end, _decision_block(board, fit, target, expand=expand))
     if adaptive and details:
@@ -200,7 +199,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
             gone = sum(len(block.rows()) for block in blocks if bounded and _gone(block))
             return _size(blocks, header) - gone + int(gone > 0) <= limit
 
-        _fit_height(blocks, header, fits, BOUNDED_SHRINK_ORDER if bounded else ADAPTIVE_SHRINK_ORDER)
+        _fit_height(blocks, header, fits, ADAPTIVE_SHRINK_ORDER)
         if bounded:
             return _print_adaptive(header, blocks, tail, height - FRAME_TRAILING_ROWS, fit=fit, width=target,
                                    unicode=unicode)
@@ -212,7 +211,14 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
         # Cost rows can fold to leave room for the existing detail sections and a plain Guide trailer.
         cost_room = limit - len(extra) - len(tail) - int(not payload.get("_guide_url"))
         _fit_height(blocks, header, lambda: _size(blocks, header) <= cost_room, ("decision_details",))
-        _fit_height(blocks, header, lambda: _size(blocks, header) <= limit, ("decide",))
+        priority = [block for block in blocks if block.group in {"system", "pools", "decide"}]
+
+        def priority_fits() -> bool:
+            # The cut can drop header and pool evidence without losing their rows.
+            return len(header[:2]) + sum(row.kind != "note" or block.group == "decide"
+                                         for block in priority for row in block.rows()) <= limit
+
+        _fit_height(blocks, header, priority_fits, ("decide",))
         _fold_retained(blocks, header, limit)
         if _size(blocks, header) > limit:
             for block in blocks:
@@ -358,6 +364,8 @@ def _decision_block(board: Mapping[str, Any], fit: Callable[..., str], width: in
         host_text += " | hold new lanes"
     notes = [host_text, f" LEAD   {decision_context(board['lead'])} context",
              f" NEXT   {clean_text(board['next'] or '?')}"]
+    if expand:
+        notes.append(" " + RATE_NOTE)
     return _Block(group, [_heading(group, fit("DECIDE" if narrow else head))], detailed or compact,
                   notes=_lines(group, [fit(line) for line in notes], "note"), counted=False,
                   compact_units=compact if expand else None)

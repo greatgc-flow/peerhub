@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from math import floor
 import time
 from typing import Any, Literal, TypedDict, cast
 
@@ -111,24 +112,37 @@ def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
                          and (pace.exact > Decimal(str(limit)) if isinstance(pace, PaceValue) else pace > limit))
         exhausted = next((row for row in unready
                           if row.get("effective_left_pct", row.get("left_pct")) == 0), None)
-        reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) or (
+        profile_reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top)
+        pool_reason = (
             _pick_pool_blocker(exhausted) if exhausted is not None
+            else "pace unknown (ceiling)" if limit is not None and pace is None
             else f"over ceiling {limit:g}pp" if above_ceiling
             else "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
             else _pick_pool_blocker(unready[0]) if unready else None)
+        reason = (pool_reason or profile_reason if profile_reason in ("top tier", "compatibility alias")
+                  else profile_reason or pool_reason)
         aged = any(row["group"] == "stale" for row in readings)
         empty: dict[str, Any] = {}
         limiting = min(readings, key=lambda row: (
             row.get("effective_left_pct", row.get("left_pct")) is None,
             row.get("effective_left_pct", row.get("left_pct")) or 0, row["resource_pool_ref"]), default=empty)
-        observed = exhausted or (pace_row if above_ceiling else None) or (unready[0] if unready else limiting)
+        pace_source = None
+        if pace_row is not None:
+            pace_source = next(iter(by_ref.get(pace_row.get("_routing_pool_ref"), [])), pace_row)
+        pace_health = (pace_source or {}).get("health") or {}
+        over_pace = pace_health.get("state") == "fast"
+        pace_limits = above_ceiling or (pool_reason == "quota pace calls for rest" and over_pace)
+        observed = exhausted or (pace_source if pace_limits else None) or (
+            unready[0] if unready else pace_source or limiting)
         health = cast(dict[str, Any], observed.get("health") or {})
-        routes[name] = {"pool": observed.get("resource_pool_ref", refs[0] if len(refs) == 1 else None),
+        routes[name] = {"pool": observed.get("resource_pool_ref"),
                         "left_pct": observed.get("effective_left_pct", observed.get("left_pct")),
-                        "pace_pp": pace, "aged": aged or any(row.get("stale") for row in readings),
+                        "pace_pp": health.get("effective_pace_pt", observed.get("pace_pt")),
+                        "aged": aged or any(row.get("stale") for row in readings),
                         "resets_in_s": finite_number(health.get(
                             "effective_reset_in_seconds", observed.get("resets_in_seconds"))),
-                        "pool_state": health.get("state")}
+                        "pool_state": health.get("state"),
+                        "over_pace": over_pace}
         if reason is not None:
             blocked[name] = reason
             continue
@@ -178,7 +192,11 @@ class ValueDecision:
 
     @property
     def recommendation(self) -> dict[str, Any] | None:
-        return self.pick or next(iter(self.candidates), None)
+        first = next(iter(self.candidates), None)
+        if first is None:
+            return None
+        peer = first["profile"].partition(".")[0]
+        return next((row for row in self.winners if row["profile"].partition(".")[0] == peer), first)
 
     @property
     def skipped(self) -> dict[str, int]:
@@ -214,7 +232,7 @@ def value_choices(candidates: list[dict[str, Any]], profiles: Mapping[str, dict[
         if why is None and (score is None or score < min_score):
             why = "below score bar"
         if why is not None:
-            facts_by_profile[name] = {"state": "blocked", "block_reason": why}
+            facts_by_profile[name] = {"state": "eligible", "block_reason": why}
             continue
         assert bench is not None and rate is not None
         facts_by_profile[name] = {"state": "eligible", "block_reason": None}
@@ -255,6 +273,8 @@ def decision_board(data: Mapping[str, object], value: ValueDecision, frame: Mapp
     for pick in value.winners:
         winners.setdefault(pick["profile"].partition(".")[0], pick)
     for name, facts in profiles.items():
+        if facts.get("mapping") == "n/a":
+            continue
         peer, _, _ = name.partition(".")
         profile = value.profiles[name]
         route = value.routes[name]
@@ -264,9 +284,9 @@ def decision_board(data: Mapping[str, object], value: ValueDecision, frame: Mapp
         chosen = winners.get(peer)
         winner = chosen is not None and chosen["profile"] == name
         reason = profile["block_reason"]
-        if route["left_pct"] == 0 and reason == "blocked pool":
+        if route["pool_state"] == "out" and reason == "blocked pool":
             reason = "pool out"
-        elif reason == "quota pace calls for rest" or (reason is None and route["pool_state"] == "fast"):
+        elif reason == "quota pace calls for rest" or (name not in value.pace_blocked and route["over_pace"]):
             reason = "over pace"
         families.setdefault(peer, []).append({
             **route, "profile": name, "effort": facts.get("cost_effort", facts.get("effort")),
@@ -283,8 +303,11 @@ def decision_board(data: Mapping[str, object], value: ValueDecision, frame: Mapp
     rows: list[dict[str, Any]] = []
     for peer in sorted(families, key=lambda peer: (ranked.get(peer, len(value.candidates)), _peer_rank(peer), peer)):
         candidates = sorted(families[peer], key=lambda row: (
-            row["state"] != "winner", row["score"] is None, -(row["score"] or 0),
-            profile_rank.get(row["profile"], len(profile_rank)), row["profile"]))
+            row["state"] != "winner",
+            bool(profiles[row["profile"]].get("tier") == "top" or profiles[row["profile"]].get("alias_of")),
+            row["profile"] in value.pace_blocked, row["score"] is None, -(row["score"] or 0),
+            profile_rank.get(row["profile"], len(profile_rank)),
+            (row["rate"] or {}).get("output", float("inf")), row["profile"]))
         rows.append({"peer": peer, "candidates": candidates})
     host, lead = decision_environment(frame, cast(dict[str, Any], data.get("load") or {}))
     pick = value.recommendation
@@ -315,7 +338,7 @@ def decision_context(lead: Mapping[str, Any]) -> str:
 def decision_cells(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str, str, str]:
     label = cost_label(row["profile"].partition(".")[2], row["effort"]) if row["effort"] else (
         clean_text(row["profile"].partition(".")[2]) + "@?")
-    score = "?" if row["score"] is None else f"{row['score']:g}%"
+    score = "?" if row["score"] is None else "100%" if row["score"] == 100 else f"{floor(row['score'] * 10) / 10:.1f}%"
     cost, unit = row["cost"], row["unit"]
     cost_text = ("?" if cost is None or unit is None else f"${cost:.2f}" if unit == "usd" and round(cost, 2) == cost
                  else f"${cost:g}" if unit == "usd"
@@ -562,6 +585,22 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     }
 
 
+def compact_plan_pool_inputs(pools: list[dict[str, Any]]) -> None:
+    """Reference identical pace inputs already in the JSON pool rows."""
+    counts = Counter(row["resource_pool_ref"] for row in pools)
+    own_by_ref = {row["resource_pool_ref"]: row["pace_inputs"]["own"] for row in pools}
+    for row in pools:
+        row.pop("_routing_pool_ref", None)
+        inputs = row["pace_inputs"]
+        effective: dict[str, Any] | str | None = inputs["effective"]
+        if isinstance(effective, dict):
+            ref: str = effective["resource_pool_ref"]
+            if effective == inputs["own"]:
+                row["pace_inputs"] = {**inputs, "effective": "own"}
+            elif counts[ref] == 1 and own_by_ref[ref] == effective:
+                row["pace_inputs"] = {**inputs, "effective": ref}
+
+
 def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None) -> dict[str, Any]:
     """Additive top-level keys for `diag --plan --json`; the existing keys keep their shape."""
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable", "next")}
@@ -575,8 +614,7 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
         fields["alert_sources"] = decision["alert_sources"]
     board = cast(dict[str, Any], decision["board"])
     families = [{"peer": family["peer"], "candidates": [
-        {key: row[key] for key in ("profile", "effort", "score", "cost", "unit", "seconds", "pool", "left_pct",
-                                   "pace_pp", "state", "reason", "aged", "resets_in_s")}
+        {key: row[key] for key in ("profile", "pool", "state", "reason") if row[key] is not None}
         for row in family["candidates"]]} for family in board["families"]]
     fields["decision"] = {**(decision["monitor_decision"] or {}), **board, "families": families}
     return fields

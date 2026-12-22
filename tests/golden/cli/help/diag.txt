@@ -41,8 +41,8 @@ options:
   --max-pace-pp N|PEER=N
                         Block pools above this pace in percentage points (repeatable)
   --pace-until TIME     Pace ceiling expires at this ISO 8601 timestamp with offset
-  --by {pace,value}     With --plan --pick, rank by pace (default) or measured cost at a minimum
-                        score
+  --by {pace,value}     With --plan --pick, use pure pace order or require a measured score for
+                        value
   --min-score PCT       With --by value, require this benchmark percentage (default: 100)
   --tier {top}          With --plan, also consider top-tier profiles for PICK
   --all                 With --json, include the full stream list. With --plan text, include n/a

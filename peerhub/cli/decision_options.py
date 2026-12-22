@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
+from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from peerhub.core.scalars import finite_number
 
 
@@ -39,6 +40,8 @@ def parse_pace_ceiling(parser: argparse.ArgumentParser, args: argparse.Namespace
         for raw in raw_limits:
             peer, sep, value = raw.partition("=")
             key = peer.strip().casefold() if sep else ""
+            if key and key not in QUOTA_CAPABLE_PEERS:
+                parser.error(f"--max-pace-pp: unknown peer {key!r}; use {', '.join(sorted(QUOTA_CAPABLE_PEERS))}")
             limit = finite_number(float(value if sep else peer))
             if (sep and not key) or key in limits or limit is None:
                 raise ValueError

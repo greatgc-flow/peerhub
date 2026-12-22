@@ -86,7 +86,7 @@ SYSTEM gives up space before POOLS.
 
 ## DECIDE
 
-DECIDE follows SYSTEM. The compact view shows one row per CLI family, with `*`
+DECIDE follows SYSTEM and precedes POOLS. The compact view shows one row per CLI family, with `*`
 on the value pick or a reason on the best measured candidate when no value pick
 qualifies. Expand to see every profile with its published rate, source, checked date
 and benchmark evidence. Published rates are relative weights for subscriptions.

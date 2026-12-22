@@ -785,6 +785,8 @@ def plan_pools(report: DiagnosticReport, *,
             health={"state": facts["state"], "pace_band": facts["pace_band"], "reserve": facts["reserve"],
                     "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"]},
         )
+        if routing_parent is not None:
+            row["_routing_pool_ref"] = routing_parent.ref
         own_inputs = _pace_inputs(r, own_health, read_at)
         effective_inputs = (_pace_inputs(parent, healths[parent.ref], read_at)
                             if parent is not None and facts["remaining_fraction"] != own_health["remaining_fraction"]

@@ -78,7 +78,7 @@ class _Diag:
             "observations": Section("observations", "OK", {"items": _observations()})})
 
 
-def _profiles(catalog: list[dict[str, object]] | None = None, *, cost_read_at: float | None = None):
+def _profiles(catalog: list[dict[str, object]] | None = None, *, cost_read_at: float | None = None, strict_cost: bool = False):
     by_pool: dict[str, list[str]] = {}
     for name, pools in PROFILES.items():
         for pool in pools:
@@ -103,14 +103,14 @@ class _Pact:
 
 
 @pytest.fixture
-def diag_plan_fixture(tmp_path, monkeypatch):
+def diag_plan_fixture(monkeypatch):
     """3 peers, 12 pools in 5 families (2 n/a), 8 profiles, 3 alerts, 2 GPUs, 4 running asks, 40 streams."""
-    db = tmp_path / "store.db"
-    db.write_bytes(b"")
+    db = Path(__file__)
     monkeypatch.delenv(PACT_PATH_ENV, raising=False)
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **k: False)
     monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.plan_history", lambda *_: {})
     monkeypatch.setattr("peerhub.extensions.diag.ReadonlyDiag", _Diag)
     monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: load_snapshot(
         {"cx": 1, "cc": 3}, ResourceSample(16 * GIB, 33.0, 12), {"X-5H": 1, "X-7D": 1, "C-5H": 3, "C-7D": 3}))
@@ -194,9 +194,30 @@ def test_plan_decision_matches_monitor_json(diag_plan_fixture, capsys):
 
 def test_plan_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
     out = _run(diag_plan_fixture, capsys, "--plan", "--json")
-    assert len(out.encode()) <= LEGACY_JSON_CEILING, len(out.encode())
+    assert len(out.encode()) <= LEGACY_JSON_CEILING - 500, len(out.encode())
     data = json.loads(out)
     assert DESIGN_KEYS <= set(data)
+    pools = {row["resource_pool_ref"]: row for row in data["pools"]}
+    for family in data["decision"]["families"]:
+        for candidate in family["candidates"]:
+            assert candidate["profile"] in data["profiles"]
+            assert candidate.get("pool") is None or candidate["pool"] in pools
+            assert set(candidate) <= {"profile", "pool", "state", "reason"} and None not in candidate.values()
+
+
+def test_compact_pool_inputs_keep_the_effective_measurements():
+    from peerhub.cli.diag_plan_view import compact_plan_pool_inputs
+
+    parent = {"resource_pool_ref": "quota:cc:C-7D", "remaining_fraction": .5}
+    child = {"resource_pool_ref": "quota:cc:F-7D", "remaining_fraction": .7}
+    rows = [{"resource_pool_ref": parent["resource_pool_ref"], "pace_inputs": {"own": parent, "effective": parent}},
+            {"resource_pool_ref": child["resource_pool_ref"], "pace_inputs": {"own": child, "effective": parent}}]
+    compact_plan_pool_inputs(rows)
+    assert rows[0]["pace_inputs"] == {"own": parent, "effective": "own"}
+    assert rows[1]["pace_inputs"] == {"own": child, "effective": parent["resource_pool_ref"]}
+    rows[1]["pace_inputs"]["effective"] = parent
+    compact_plan_pool_inputs(rows[1:])
+    assert rows[1]["pace_inputs"] == {"own": child, "effective": parent}
 
 
 def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):

@@ -186,7 +186,8 @@ defaults to 100. PICK takes the first qualifying pool family and unit in pace
 order, then chooses the lowest measured cost per task, breaking ties by measured
 seconds and profile ID. It reports skipped counts and reasons. An empty result
 shows the best score among eligible profiles with a benchmark. Add `--json` for
-the same facts as fields. `--by pace` gives the default PICK output.
+the same facts as fields. Default `--pick` uses the plan's recommendation.
+Use `--by pace` to select purely by pace.
 Pact deferrals include the workspace admission reason. Invalid rate or benchmark
 configuration produces a `profile_config_error` for value PICK.
 
@@ -201,20 +202,25 @@ Quota collection and diagnostics match Codex and Claude readings by the local au
 The full `diag --plan` prints one DECIDE line per CLI family before PICK.
 The line shows the default-bar value pick (`*`) or the best measured candidate and
 its blocker. It includes effective effort, benchmark score, cost per task, duration,
-pool, reserve and pace. Full-plan PICK and monitor NEXT use the same recommendation,
-with pace order as the fallback when no value pick qualifies.
-In JSON, `decision.families[].candidates` contains every profile. Read
-`decision.host` for CPU, free RAM and whether to hold new lanes, and `decision.lead`
+pool, reserve and pace. Quota and pace select the first family. Within that
+family, PICK uses the value winner or falls back to the first eligible profile.
+Default `--pick`, brief JSON, the monitor summary, the full plan and monitor NEXT
+use this recommendation.
+In JSON, `decision.families[].candidates` lists each quota-capable profile's state
+and reason. The profile ID looks up its facts in `profiles`. When present, the
+candidate's pool ID matches `pools[].resource_pool_ref` for quota evidence. An
+eligible profile can have reason `no bench` or `below score bar`.
+Read `decision.host` for CPU, free RAM and whether to hold new lanes, and `decision.lead`
 for the latest measured lead context size. `decision.next` is the recommended profile.
 Published rates and benchmark evidence remain in `profiles[].rate` and
-`profiles[].bench` (keyed by profile ID). Missing facts appear as `?` in text and
-`null` in JSON.
+`profiles[].bench` (keyed by profile ID). Text shows `?` for unavailable measurements.
 
 Use `--max-pace-pp 20` to block profiles with a routing pace above 20 percentage
 points in `diag --plan` and the human monitor. Repeat with peer-specific overrides
 such as `--max-pace-pp CX=20`. Use `--pace-until 2026-12-22T21:00:00+09:00`
 to expire all supplied ceilings at that time. Both pace and value PICK honor the
-ceiling until expiry. A seat at the ceiling remains eligible under the usual rules.
+ceiling until expiry. Unknown routing pace blocks the profile while the ceiling
+is active. A seat at the ceiling remains eligible under the usual rules.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
@@ -224,6 +230,9 @@ effective reset. `limited_by` identifies that parent when it limits the pool.
 the pool's state after any scoped weekly cap. `remaining_step` and
 `effective_remaining_step` report the respective source steps when known
 (as fractions, for example 0.01 for whole percentages).
+In `pace_inputs`, an effective measurement can reference `"own"` in the same
+row or the pool ID of another row's `own` measurement. A distinct measurement
+appears inline.
 
 The plan's `action` reflects the most restrictive applicable window for the
 same profile and account, from `spend` through `hold`, `rest` and `blocked`.
@@ -271,12 +280,11 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 | `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 | `monitor orphan-override` | Preview a fenced orphan hold with `--delivery DELIVERY --invocation INVOCATION`. Review the outstanding effect risk and use the returned command with `--apply --expect-fence DIGEST --reason TEXT` to release only that hold. |
 
-The monitor shows profile costs and default-bar value picks (`*`) below the pools. Expand the view for input,
-cached input, and output prices with their sources and dates, plus benchmark
-task, score, duration, cost, date, and evidence when available. Short frames
-give priority to pool rows and count folded profiles when space permits. Value
-marks come from the same quota and eligibility rules as `diag --plan`. Invalid
-cost configuration appears as a notice below the pools.
+Above POOLS, monitor DECIDE shows profile costs and marks default-bar value picks
+with `*`. Expand to see benchmark evidence and published input, cached input,
+and output rates with their sources and dates. Short frames fold the expanded
+details and retain the family rows when they fit alongside POOLS. Invalid cost
+configuration appears as a notice below the pools.
 
 ## Accounts, profiles, and sessions
 

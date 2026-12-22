@@ -146,6 +146,15 @@ def test_compact_decision_snapshot_matches_golden(monkeypatch):
     assert "DECIDE" in screen and "COST " not in screen
 
 
+def test_bounded_expand_keeps_decision_families_with_many_recent_asks(monkeypatch):
+    payload = detail_payload()
+    payload["groups"]["activity"]["data"]["asks"] = [ask("done", name=f"recent-{i}") for i in range(50)]
+    monkeypatch.setattr(sys.modules[__name__], "detail_payload", lambda: payload)
+    screen = re.sub(r"\x1b\[[0-9;]*m", "", snapshot(monkeypatch, "tty100", "expand", height=40, dashboard=True))
+    assert "DECIDE" in screen and "cc * effort@medium" in screen and "cx   effort@medium" in screen
+    assert "POOLS" in screen and "hidden" in screen
+
+
 def test_golden_rejects_unrelated_pools_change(monkeypatch):
     baseline = json.loads(GOLDEN.read_bytes())["pipe-expand"]
     screen = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
