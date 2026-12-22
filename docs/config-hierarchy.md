@@ -158,6 +158,29 @@ so setting them does not drop the card. The legacy boolean `suggest` is accepted
 An alias resolves effort in layer order across its `effort_override`, its `reasoning_effort`, and the
 target profile's `reasoning_effort`. Within one layer, those keys win in that order.
 
+### Model rates and benchmark cards
+
+`[model_rates."<model id>"]` records `input`, `cached`, and `output` prices per
+million tokens, `unit` (`credits` or `usd`), a pricing URL or array of URLs in
+`source`, and the `checked` date in `YYYY-MM-DD` format. Rates merge by field
+through packaged, global, and workspace layers. Changing `unit` requires a
+complete rate in the new unit. Lookup uses the longest model ID that matches
+the slug exactly or leaves a hyphen followed by a recognized effort suffix.
+
+A CLI profile can carry a `bench` inline table with `checked`, `model`, `effort`,
+`task`, `score`, `seconds`, `cost`, and `evidence`. Use the model rate's unit for
+the measured cost per task. Enter the score as a percentage from 0 to 100 or a
+fraction such as `"111/115"`. The measured model ID and effort must match the
+effective binding, including an alias override or an effort encoded in an agy
+model slug. Aliases need their own cards. A different `ask --model` or `--effort`
+binding has no benchmark evidence from the profile card.
+
+Rates, durations, and costs must be finite and nonnegative. `profile check`
+validates the configuration. A rate is marked `old` after 45 days. A missing
+rate displays as `-`. The packaged Codex card uses Standard speed credits.
+Claude and Gemini rates use USD API list prices. Published rates give relative
+weights within a CLI family. Subscription draw is unmeasured.
+
 See [model profiles](model-profiles/README.md) for packaged values and the refresh procedure, and
 [profiles.py](../peerhub/extensions/adapters/profiles.py) for the loader.
 Keep credentials with the vendor CLI's authentication mechanism.

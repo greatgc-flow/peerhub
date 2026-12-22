@@ -574,7 +574,7 @@ def test_cached_profiles_keep_public_fields_and_add_link_provenance(monkeypatch)
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
     assert _cached_profiles(str(workspace), _profile_fingerprints(workspace)) == [
         {**profile, "_definition_layer": "packaged"}
-        for profile in list_profiles(workspace)
+        for profile in list_profiles(workspace, include_cost=True)
     ]
 
 
@@ -582,7 +582,7 @@ def test_profile_cache_reuses_parse_and_invalidates_overlay(tmp_path, monkeypatc
     from peerhub.cli.monitor import _render_human_frame
     calls = []
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles",
-                        lambda root, *, include_meta: calls.append(root) or [])
+                        lambda root, **kwargs: calls.append(root) or [])
     frame = {"store_selection": {"path": str(tmp_path / ".peerhub/core.db")}, "groups": {}}
     for _ in range(2):
         _render_human_frame(frame, view="plain", width=100, height=None, color=False)

@@ -1,0 +1,2 @@
+- Added CLI model rates and optional benchmark cards to `diag --plan`, `monitor`, and profile inspection. The views show pricing sources and dates, compare costs within each CLI family and unit, and keep pool rows ahead of cost rows on short terminals.
+- Added `diag --plan --pick --by value` to choose the least expensive measured profile that meets a score bar within the first qualifying pool family. Cost entries show effective effort, and the plan and monitor mark default-bar winners.

@@ -589,3 +589,171 @@ sandbox_read_only = "probe"
 sandbox_writable = "probe"
 read_only_tools = "probe"
 add_dir = "on"
+
+[model_rates."gpt-6.3-astra"]
+input = 200
+cached = 10
+output = 1000
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6.2-astra"]
+input = 200
+cached = 10
+output = 1000
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6-astra"]
+input = 250
+cached = 25
+output = 1250
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6.2-sol"]
+input = 50
+cached = 2.5
+output = 250
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6.1-sol"]
+input = 50
+cached = 2.5
+output = 250
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6-sol"]
+input = 50
+cached = 5
+output = 250
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-5.6-sol"]
+input = 125
+cached = 12.5
+output = 750
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6.1-terra"]
+input = 25
+cached = 1.25
+output = 125
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-5.6-terra"]
+input = 50
+cached = 5
+output = 300
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-6-luna"]
+input = 2.5
+cached = 0.25
+output = 12.5
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."gpt-5.6-luna"]
+input = 5
+cached = 0.5
+output = 30
+unit = "credits"
+source = ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"]
+checked = "2026-12-22"
+
+[model_rates."claude-fable-5-2"]
+input = 8
+cached = 0.2
+output = 40
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."claude-opus-5-6"]
+input = 4
+cached = 0.2
+output = 20
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."claude-opus-5-5"]
+input = 4
+cached = 0.2
+output = 20
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."claude-sonnet-5-6"]
+input = 2
+cached = 0.1
+output = 10
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."claude-sonnet-5-5"]
+input = 2
+cached = 0.1
+output = 10
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."claude-haiku-5-5"]
+input = 0.1
+cached = 0.01
+output = 0.5
+unit = "usd"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-22"
+
+[model_rates."gemini-4-carbon"]
+input = 4
+cached = 0.2
+output = 20
+unit = "usd"
+source = "https://aistudio.google.com/docs/pricing"
+checked = "2026-12-22"
+
+[model_rates."gemini-4-neon"]
+input = 3
+cached = 0.15
+output = 15
+unit = "usd"
+source = "https://aistudio.google.com/docs/pricing"
+checked = "2026-12-22"
+
+[model_rates."gemini-helium"]
+input = 1.5
+cached = 0.075
+output = 7.5
+unit = "usd"
+source = "https://aistudio.google.com/docs/pricing"
+checked = "2026-12-22"
+
+[model_rates."gemini-4-hydrogen"]
+input = 1.5
+cached = 0.075
+output = 7.5
+unit = "usd"
+source = "https://aistudio.google.com/docs/pricing"
+checked = "2026-12-22"

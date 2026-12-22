@@ -78,7 +78,7 @@ class _Diag:
             "observations": Section("observations", "OK", {"items": _observations()})})
 
 
-def _profiles(catalog: list[dict[str, object]] | None = None):
+def _profiles(catalog: list[dict[str, object]] | None = None, *, cost_read_at: float | None = None):
     by_pool: dict[str, list[str]] = {}
     for name, pools in PROFILES.items():
         for pool in pools:

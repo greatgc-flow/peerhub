@@ -31,6 +31,8 @@ class ProviderTraits(Protocol):
 
 
 CLI_PEER_ALIASES = {"cx": "codex", "cc": "claude", "ag": "agy"}
+MODEL_EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
+MODEL_SLUG_EFFORTS = frozenset(MODEL_EFFORT_ORDER)
 API_PEER_KINDS = ("ca", "oa", "ga")  # Claude API through ant, OpenAI and Gemini
 BUILTIN_PEER_KINDS = (*CLI_PEER_ALIASES, *API_PEER_KINDS)
 QUOTA_CAPABLE_PEERS = tuple(CLI_PEER_ALIASES)  # CLI peers have quota probes, in default collection order

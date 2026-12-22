@@ -13,6 +13,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.arguments import WORKSPACE_OPTIONS
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.cli.output import emit
+from peerhub.cli.profile_cost_view import RATE_NOTE, cost_details, cost_fields
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
 
@@ -68,18 +69,22 @@ def _profile_notes(fields: dict[str, Any], excluded: bool) -> str:
 
 
 def run_profile(args: argparse.Namespace) -> int:
-    from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions, inspect_profile, known_model_pools, list_profiles
+    from peerhub.extensions.adapters.profiles import (
+        CostConfigError, DispatchConfigError, dispatch_exclusions, inspect_profile, known_model_pools, list_profiles,
+    )
 
     workspace = getattr(args, "workspace", None) or Path.cwd()
     use_json = args.json or getattr(args, "format", None) == "json"
     try:
         if args.action == "show":
-            profile = inspect_profile(args.profile, workspace, include_meta=True)
+            profile = inspect_profile(args.profile, workspace, include_meta=True, include_cost=True)
+            profile.update(cost_fields(profile))
             payload: dict[str, Any] = {"schema_version": "1.0", "workspace": str(workspace), **profile}
         else:
             from peerhub.cli.profile_stats import render_profile_stats
             from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
-            profiles = list_profiles(workspace, include_meta=True, include_pool_source=args.action == "check")
+            profiles = list_profiles(workspace, include_meta=True, include_pool_source=args.action == "check",
+                                     include_cost=args.action in ("list", "check"))
             try:
                 stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None),
                                            include_launch_options=args.action == "stats" and use_json)
@@ -148,6 +153,7 @@ def run_profile(args: argparse.Namespace) -> int:
                 return 0
             excluded = dispatch_exclusions(workspace)
             for profile, stat in zip(profiles, stats):
+                profile.update(cost_fields(profile))
                 profile["excluded"] = profile["profile"].partition(".")[0] in excluded
                 profile["stats"] = {key: stat[key] for key in ("n", "stale")}
             payload = {"schema_version": "1.0", "workspace": str(workspace), "profiles": profiles,
@@ -156,7 +162,7 @@ def run_profile(args: argparse.Namespace) -> int:
         error = {"schema_version": "1.0", "status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
         if use_json:
             print(json.dumps(error, ensure_ascii=True, indent=2))
-        if isinstance(exc, (DispatchConfigError, TOMLDecodeError, UnicodeDecodeError)):
+        if isinstance(exc, (CostConfigError, DispatchConfigError, TOMLDecodeError, UnicodeDecodeError)):
             error_line("profile_config_error", str(exc), "peerhub explain profile_config_error")
             return 1
         error_line("invalid_arguments", str(exc))  # the message only: no Python class name (#401)
@@ -203,10 +209,20 @@ def run_profile(args: argparse.Namespace) -> int:
             print("  ".join(value.ljust(widths[i]) for i, value in enumerate(row)).rstrip())
     if args.action == "list":
         assert wrapper is not None
+        costs = [profile for profile in payload["profiles"] if "rate" in profile]
+        if costs:
+            print("\n" + wrapper.fill(RATE_NOTE))
+            for profile in costs:
+                print(wrapper.fill(profile["profile"]))
+                for line in cost_details(profile):
+                    print(_hanging_fill(wrapper, "  ", line))
         print("\n" + wrapper.fill("Known models (pool):"))
         for model, entry in payload["known_models"].items():
             print(_hanging_fill(wrapper, f"  {model}: ",
                                 f"{', '.join(entry['pools'])} ({entry.get('pools_source') or 'unverified'})"))
+    elif "rate" in payload:
+        print("\n" + RATE_NOTE)
+        print("\n".join(cost_details(payload)))
     return 0
 
 

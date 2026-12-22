@@ -45,12 +45,14 @@ from peerhub.cli.monitor_compact import (
 from peerhub.cli.monitor_expanded import detail_blocks, detail_sections
 from peerhub.cli.monitor_format import omitted_pool_label
 from peerhub.cli.monitor_layout import (
-    FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow,
+    FILE_HYPERLINK, FRAME_TRAILING_ROWS, dict_items, fit_bytes, fit_frame_line, group_data, hidden_lines, overflow,
     wrap_text,
 )
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
 from peerhub.cli.monitor_running_view import RUNNING_CAP, ask_split, expanded_running, running_order
+from peerhub.cli.profile_cost_view import RATE_NOTE, VALUE_MARK_NOTE, compact_cost, cost_details, cost_fields, cost_label, cost_order
+from peerhub.core.text import clean_text
 
 LAYOUTS = ("compact", "adaptive", "expand")
 FOOTER_ROWS = 1  # the viewport's one-line footer
@@ -61,11 +63,11 @@ SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessio
 # `detail:<group id>` block), ACCOUNTS, TOKENS and LEADS. A failed group keeps its first entry, ACCOUNTS its problem
 # accounts. A frame printed without a viewport leaves out a closed tail block and counts its rows in one hint line.
 ADAPTIVE_TAIL = ("details", "tokens", "leads")
-ADAPTIVE_SHRINK_ORDER = (*ADAPTIVE_TAIL, *SHRINK_ORDER)
+ADAPTIVE_SHRINK_ORDER = ("costs", *ADAPTIVE_TAIL, *SHRINK_ORDER)
 # The compact frame (pipes and snapshots) gives back the alerts, then the tail blocks (rows, then the block),
 # and keeps its hints until SYSTEM is down to its heading, as the released frame did.
 COMPACT_TAIL = ("tokens", "leads")
-COMPACT_SHRINK_ORDER = ("alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
+COMPACT_SHRINK_ORDER = ("costs", "alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
                         "sessions", "running")
 # The compact caps (D1 table), in entries. POOLS has none: it opens whole (owner 2026-12-12).
 CAPS: dict[str, int] = {"running": RUNNING_CAP, "sessions": SESSIONS_CAP, "recent": RECENT_CAP,
@@ -168,6 +170,13 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
                              "note", "facts"))
     blocks = _blocks(frame, facts, fit, target=target, pool_width=pool_width, expand=expand,
                      compact=compact, unicode=unicode, keep=keep)
+    if frame.pools is not None and folds["pools"]:
+        profiles = dict_items(payload.get("configured_profiles"))
+        winners = _monitor_value_winners(payload, facts, profiles)
+        costs = _cost_block(profiles, facts.read_at, fit, target, winners=winners, expand=expand)
+        if costs is not None:
+            pools_end = next(index + 1 for index, block in enumerate(blocks) if block.group == "pools")
+            blocks.insert(pools_end, costs)
     if adaptive and details:
         _adaptive_blocks(blocks, payload, facts, details, frame, fit, rich=rich, paint=paint, unicode=unicode,
                          target=target, height=height, keep=keep)
@@ -199,6 +208,7 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
              if details and expand else [])
     if bounded and height is not None and expand:
         limit = height - FRAME_TRAILING_ROWS
+        _fit_height(blocks, header, lambda: _size(blocks, header) <= limit, ("costs",))
         _fold_retained(blocks, header, limit)
         if _size(blocks, header) > limit:
             for block in blocks:
@@ -309,6 +319,65 @@ def _pool_block(frame: CompactFrame, fit: Callable[..., str], *, target: int,
     else:  # its own id: a bounded cut keeps the gap with the pool rows
         block.notes.extend(_lines("pools", gap, "note", "gap"))
     return [block]
+
+
+def _monitor_value_winners(payload: dict[str, Any], facts: FrameFacts,
+                           profiles: list[dict[str, Any]]) -> frozenset[str]:
+    from peerhub.cli.diag_plan_view import plan_candidates, value_choices
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, plan_group, plan_pool_rows
+    from peerhub.extensions.dispatch_policy import WorkspacePact
+    from peerhub.extensions.quota_read_model import monitor_reading
+
+    if facts.read_at is None or not facts.quota or not any(profile.get("bench") for profile in profiles):
+        return frozenset()
+    policy = str(payload.get("_dispatch_policy") or "")
+    if policy.startswith("profile_config_error"):
+        return frozenset()
+    excluded = frozenset(policy.removeprefix(EXCLUDED_LABEL + ": ").split(", ")) if policy else frozenset()
+    catalog: dict[str, dict[str, Any]] = {}
+    by_pool: dict[str, list[str]] = {}
+    for profile in profiles:
+        if mapping := profile.get("_cost_mapping"):
+            name = profile["profile"]
+            peer = name.partition(".")[0]
+            pools = [ref.rsplit(":", 1)[-1] for ref in mapping["pools"]]
+            for pool in pools:
+                by_pool.setdefault(pool, []).append(name)
+            catalog[name] = {**profile, **mapping, "pools": pools, "excluded": peer in excluded}
+    if not catalog:
+        return frozenset()
+    items = [{**monitor_reading(item, facts.read_at, facts.elapsed),
+              "subject_ref": item.get("subject_ref", item.get("peer_id"))}
+             for item in facts.quota if not item.get("display_retired")]
+    pools = [{**row, "group": plan_group(row, excluded)} for _, row, _ in
+             plan_pool_rows(items, facts.read_at + facts.elapsed, profiles_by_pool=by_pool)]
+    pact = WorkspacePact.configured()
+    kinds = {name.partition(".")[0] for name in catalog}
+    deferred = frozenset(peer for peer, decision in pact.preview(kinds).items() if not decision.allowed) if pact else frozenset()
+    candidates = plan_candidates({"profiles": catalog, "pools": pools}, deferred_kinds=deferred)
+    winners, _, _ = value_choices(candidates, catalog)
+    return frozenset(row["profile"] for row in winners)
+
+
+def _cost_block(profiles: list[dict[str, Any]], read_at: float | None, fit: Callable[..., str], width: int,
+                *, winners: frozenset[str], expand: bool) -> _Block | None:
+    units: list[list[Row]] = []
+    entries = [(clean_text(profile["profile"]), facts) for profile in profiles if (facts := cost_fields(profile, read_at))]
+    for name, facts in sorted(entries, key=lambda entry: (entry[0].partition(".")[0], cost_order(entry[1]), entry[0])):
+        summary = "COST " + cost_label(name, facts["cost_effort"], winner=name in winners)
+        details = cost_details(facts)
+        text = [summary, *details] if expand else [f"{summary} | {compact_cost(facts)}"]
+        rows = [f" {part}" for line in text for part in wrap_text(line, width - 1)]
+        unit = _lines("costs", [fit(line) for line in rows], name=name)
+        if not expand:
+            unit[0] = replace(unit[0], details=tuple(fit(part) for line in details for part in wrap_text(line, width)))
+        units.append(unit)
+    if not units:
+        return None
+    label = RATE_NOTE + (f" | {VALUE_MARK_NOTE}" if winners else "")
+    note = _lines("costs", [fit(f" {line}") for line in wrap_text(label, width - 1)], "note", "rate")
+    units[0][:0] = note
+    return _Block("costs", [], units, counted=False, floor=0)
 
 
 def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str],

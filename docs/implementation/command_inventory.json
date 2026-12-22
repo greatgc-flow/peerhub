@@ -2648,6 +2648,16 @@
         },
         {
           "default": null,
+          "dest": "pick_by",
+          "flags": [
+            "--by"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
           "dest": "cc_account",
           "flags": [
             "--cc-account"
@@ -2695,6 +2705,16 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "min_score",
+          "flags": [
+            "--min-score"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         },
         {
           "default": null,

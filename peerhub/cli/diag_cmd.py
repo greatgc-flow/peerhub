@@ -13,6 +13,7 @@ from unicodedata import category
 
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
+from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE
 from peerhub.cli.store_select import select_store
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
@@ -97,6 +98,10 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--pick", action="store_true",
                              help="With --plan, print one eligible canonical profile, pool and reason. "
                                   "For Codex deepthink, use --profile cx.effort --effort high")
+    diag_parser.add_argument("--by", dest="pick_by", choices=("pace", "value"),
+                             help="With --plan --pick, rank by pace (default) or measured cost at a minimum score")
+    diag_parser.add_argument("--min-score", type=float, metavar="PCT",
+                             help=f"With --by value, require this benchmark percentage (default: {DEFAULT_MIN_SCORE:g})")
     diag_parser.add_argument("--tier", choices=("top",), help="With --plan, also consider top-tier profiles for PICK")
     diag_parser.add_argument("--all", dest="show_all", action="store_true",
                              help="With --json, include the full stream list. With --plan text, include n/a pools in the pool summary")
@@ -254,13 +259,20 @@ def _nonnegative_seconds(value: str) -> int:
     return seconds
 
 
-def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
-    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
+def _diagnostic_profiles(
+    catalog: list[dict[str, Any]] | None = None, *, cost_read_at: float | None = None,
+) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
+    from peerhub.extensions.adapters.profiles import CostConfigError, known_model_pools, list_profiles, profile_pool_mapping
+    from peerhub.cli.profile_cost_view import cost_fields
 
     pools_of_profile: dict[str, list[str]] = {}
     profiles_by_pool: dict[str, list[str]] = {}
     try:
-        profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
+        try:
+            profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True, include_cost=cost_read_at is not None)
+        except CostConfigError as exc:
+            print(f"Warning: profile costs unavailable ({clean_text(exc)})", file=sys.stderr, flush=True)
+            profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
         registry = known_model_pools(Path.cwd())
     except Exception as exc:  # any broken profile config must not hide a healthy diagnostic report
         print(f"Warning: profiles unavailable ({type(exc).__name__}); run peerhub profile check.", file=sys.stderr, flush=True)
@@ -275,7 +287,7 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
             tier = cast(dict[str, Any], profile["fields"].get("top_tier") or {}).get("value")
             # #994: API peers (ca, oa, ga) have no quota pool, so a pool mapping does not apply to them.
             mapping = "n/a" if name.partition(".")[0] in API_TARGETS and not pools else "verified" if verified else "unverified"
-            catalog.append({**profile, "mapped_pools": pools, "mapping": mapping,
+            catalog.append({**profile, **cost_fields(profile, cost_read_at), "mapped_pools": pools, "mapping": mapping,
                             "tier": "top" if tier is True else "standard"})
         pools_of_profile[name] = pools
         for pool in pools:
@@ -446,6 +458,11 @@ def _ag_self_update_alerts() -> list[dict[str, Any]]:
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     brief_json = args.brief and args.json
     brief_text = args.brief and not args.json
+    by_value = args.pick_by == "value"
+    if args.pick_by is not None and not (args.plan and args.pick):
+        parser.error("diag --by requires --plan --pick")
+    if args.min_score is not None and (not by_value or not 0 <= args.min_score <= 100):
+        parser.error("diag --min-score requires --by value and a percentage from 0 to 100")
     if args.stale_roots:
         if (args.action or args.instructions or args.cc_account or args.cx_account or args.plan or args.monitor
                 or args.pick or args.tier or args.show_all or args.brief or args.plan_class or args.plan_peers
@@ -464,8 +481,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --class requires --plan")
     if args.monitor and (not args.plan or not args.json):
         parser.error("diag --monitor requires --plan --json")
-    if args.pick and (not args.plan or args.json):
-        parser.error("diag --pick requires --plan and text output")
+    if args.pick and (not args.plan or args.json and not by_value):
+        parser.error("diag --pick requires --plan and text output or --by value")
+    if args.pick and args.monitor:
+        parser.error("diag --pick cannot be combined with --monitor")
     if args.brief and (args.action or args.pick or args.monitor or args.show_all or args.instructions
                        or args.workspace or args.cx_account or args.cc_account or not (args.plan or args.json)):
         parser.error("diag --brief requires --plan or --json without a subcommand or another report selector")
@@ -535,7 +554,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             error_line(exc.code, str(exc), "peerhub explain profile_config_error")
             return exc.exit_code
         catalog: list[dict[str, Any]] = []
-        pools_of_profile, profiles_by_pool = _diagnostic_profiles(catalog)
+        full_plan = not (args.pick or args.brief or args.show_all or args.monitor == "summary")
+        pools_of_profile, profiles_by_pool = (_diagnostic_profiles(catalog, cost_read_at=rep.read_at)
+                                             if full_plan or by_value else _diagnostic_profiles(catalog))
         stats: list[dict[str, Any]] = []
         if args.plan_class:
             try:
@@ -562,7 +583,13 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class, monitor=monitor)
-            if args.pick:
+            if by_value:
+                from peerhub.cli.diag_plan_view import render_value_pick, value_pick
+
+                min_score = DEFAULT_MIN_SCORE if args.min_score is None else args.min_score
+                choice = value_pick(data, min_score=min_score, deferred_kinds=deferred, include_top=args.tier == "top")
+                plan_output = json.dumps(choice, separators=(",", ":"), ensure_ascii=True) if args.json else render_value_pick(choice)
+            elif args.pick:
                 plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top")
                 if deferred and plan_output.startswith("PICK profile=-"):
                     reasons = sorted({admission[kind].reason for kind in deferred})

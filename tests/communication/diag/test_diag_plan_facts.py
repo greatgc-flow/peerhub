@@ -378,7 +378,7 @@ def test_plan_and_monitor_snapshot_share_fast_aged_boundary(monkeypatch, capsys,
     monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda _: "local")
     monkeypatch.setattr(monitor_quota_view, "probe_quota_scope", lambda _: "local")
     monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **k: _report(reading, delay))
-    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", lambda *a: ({}, {}))
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", lambda *a, **kw: ({}, {}))
     monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: {})
     monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **k: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **k: {

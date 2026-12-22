@@ -132,11 +132,21 @@ def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 @lru_cache(maxsize=32)
 def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, int], ...]) -> list[dict[str, Any]]:
-    from peerhub.extensions.adapters.profiles import META_KEYS, list_profiles
+    from peerhub.extensions.adapters.profiles import META_KEYS, CostConfigError, known_model_pools, list_profiles, profile_pool_mapping
 
-    profiles = list_profiles(Path(workspace), include_meta=True)
+    try:
+        profiles = list_profiles(Path(workspace), include_meta=True, include_pool_source=True, include_cost=True)
+    except CostConfigError:
+        profiles = list_profiles(Path(workspace), include_meta=True)
+    registry = known_model_pools(workspace) if any(profile.get("bench") for profile in profiles) else None
     for profile in profiles:
         fields: dict[str, dict[str, Any]] = profile["fields"]
+        if registry is not None:
+            pools, verified = profile_pool_mapping(fields, registry)
+            profile["_cost_mapping"] = {"pools": pools, "mapping": "verified" if verified else "unverified",
+                                        "alias_of": fields["alias_of"]["value"],
+                                        "tier": "top" if fields["top_tier"]["value"] else "standard"}
+        fields.pop("pools_source", None)
         card: dict[str, dict[str, Any]] | None = profile["card"]
         sources = {field["source"] for field in (*fields.values(), *(card or {}).values())}
         profile["_definition_layer"] = next((layer for layer, *_ in reversed(fingerprints) if layer in sources), None)

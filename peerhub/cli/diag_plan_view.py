@@ -8,6 +8,7 @@ from typing import Any, cast
 
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import ordered_pools
+from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE, RATE_NOTE, plan_cost_lines
 from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
 from peerhub.core.quota_policy import format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
@@ -119,6 +120,66 @@ def no_pick_reason(skipped: Mapping[str, int]) -> str:
     """The empty PICK names why profiles were skipped, most frequent first."""
     counts = sorted(skipped.items(), key=lambda item: (-item[1], item[0]))
     return ", ".join(f"{reason} {count}" for reason, count in counts) if counts else NO_PICK_REASON
+
+
+def value_choices(candidates: Sequence[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
+                  min_score: float = DEFAULT_MIN_SCORE) -> tuple[list[dict[str, Any]], dict[str, int], float | None]:
+    """Keep pace order between comparable pool groups, then rank cost and time within each group."""
+    families: dict[tuple[str, str, str], dict[str, dict[str, Any] | None]] = {}
+    skipped: dict[str, int] = {}
+    best_score: float | None = None
+    reason = f"cheapest at >={min_score:g}%"
+    for candidate in candidates:
+        name = candidate["profile"]
+        facts = profiles[name]
+        bench, rate = facts.get("bench"), facts.get("rate")
+        scope, _, pool = candidate["pool"].rpartition(":")
+        family = pool_family(pool)
+        units = families.setdefault((name.partition(".")[0], scope, family if family != "?" else pool), {})
+        if rate is not None:
+            units.setdefault(rate["unit"], None)
+        score = bench.get("score_pct") if bench is not None else None
+        if score is not None:
+            best_score = score if best_score is None else max(best_score, score)
+        why = "no bench" if bench is None else "no rate" if rate is None else None
+        if why is None and (score is None or score < min_score):
+            why = "below score bar"
+        if why is not None:
+            skipped[why] = skipped.get(why, 0) + 1
+            continue
+        assert bench is not None and rate is not None
+        unit = rate["unit"]
+        previous = units[unit]
+        if previous is None or (bench["cost"], bench["seconds"], name) < (previous["cost"], previous["seconds"], previous["profile"]):
+            units[unit] = {**candidate, "by": "value", "cost": bench["cost"], "unit": unit,
+                            "seconds": bench["seconds"], "score_pct": score, "model": bench["model"],
+                            "effort": bench["effort"], "reason": reason}
+    winners = [pick for units in families.values() if (pick := next((row for row in units.values() if row is not None), None))]
+    return winners, skipped, best_score
+
+
+def value_pick(data: Mapping[str, object], *, min_score: float, deferred_kinds: frozenset[str],
+               include_top: bool) -> dict[str, Any]:
+    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    winners, cost_skipped, best = value_choices(candidates, cast(dict[str, dict[str, Any]], data["profiles"]), min_score)
+    skipped.update(cost_skipped)
+    pick = winners[0] if winners else None
+    return {"by": "value", "pick": pick, "min_score_pct": min_score, "best_score_pct": best,
+            "reason": pick["reason"] if pick else no_pick_reason(skipped), "skipped": skipped}
+
+
+def render_value_pick(result: Mapping[str, Any]) -> str:
+    pick = result["pick"]
+    skipped = result["skipped"]
+    if pick is None:
+        score = result["best_score_pct"]
+        best = "-" if score is None else f"{score:g}%"
+        return f"PICK none by=value reason={result['reason']} | best score={best} | bar={result['min_score_pct']:g}%"
+    line = (f"PICK {clean_text(pick['profile'])} by=value {pick['cost']:g} {pick['unit']}/task "
+            f"score={pick['score_pct']:g}% ({pick['reason']}) pool={clean_text(pick['pool'])}")
+    if pick["aged"]:
+        line += " evidence=aged"
+    return line + (f" | skipped {no_pick_reason(skipped)}" if skipped else "")
 
 
 def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int]], int]:
@@ -246,6 +307,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     ordered, na = _ordered(data)
     candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
+    value_winners, _, _ = value_choices(candidates, profiles)
     usable = {entry["profile"] for entry in candidates}
     reset_profiles: list[list[str]] = []
     if not candidates:
@@ -293,6 +355,8 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
                      for name, facts in profiles.items()],
+        "cost_lines": plan_cost_lines(profiles, winners=frozenset(row["profile"] for row in value_winners)),
+        "value_picks": value_winners,
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
@@ -308,6 +372,10 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable", "next")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
+    if decision.get("cost_lines"):
+        fields["rate_note"] = RATE_NOTE
+    if decision.get("value_picks"):
+        fields["value_picks"] = decision["value_picks"]
     if decision.get("alert_sources") is not None:  # #1154: how completely each alert source (incl. spikes) was read
         fields["alert_sources"] = decision["alert_sources"]
     if decision.get("monitor_decision") is not None:
@@ -500,7 +568,7 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
 
 
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
-    """HOST, RUN, START, ALERT, POOL, PICK; USABLE is always the last line."""
+    """Render HOST, RUN, START, ALERT, POOL, COST, PICK and USABLE in order."""
     read_at = float(decision["read_at"])
     peers = ((row["peer"], _used(row)) for row in decision["peers"])
     running = decision["running"]
@@ -516,6 +584,7 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
     na = decision["omitted"]["na_pools"]
     if na:
         lines.append(f"({na} n/a pool{'s' if na != 1 else ''} omitted; --all lists them)")
+    lines.extend(decision.get("cost_lines", ()))
     candidates = cast(list[dict[str, Any]], decision["candidates"])
     if candidates:
         best = candidates[0]

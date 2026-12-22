@@ -346,6 +346,33 @@ def diag_pick_effect(e):
     assert code == 0 and not err and len(out.splitlines()) == 1 and out.startswith("PICK profile=- pool=- ")
 
 
+def diag_value_effect(e):
+    from peerhub.extensions.observation import ObservationStore
+    from tests.communication.e2e.test_cli_diag_quota import seed
+
+    db = e.fresh()
+    ObservationStore(db)
+    ref = "quota:view-peer:view-5H"
+    seed(db, pools=[(ref, "QUOTA")], rows=[("view-peer", "quota", ref, "MEASURED", 5, {"remaining_fraction": 0.5}, "view")])
+
+    def profiles(catalog=None, **kwargs):
+        names = {"view-peer.strong": ["view-5H"], "view-peer.cheap": ["view-5H"]}
+        if catalog is not None:
+            for name, score, cost in (("view-peer.strong", 100, 2), ("view-peer.cheap", 80, .1)):
+                catalog.append({"profile": name, "fields": {}, "card": None, "mapped_pools": names[name],
+                                "mapping": "verified", "rate": {"unit": "usd"},
+                                "bench": {"model": "fixture", "effort": "medium", "score_pct": score,
+                                          "cost": cost, "seconds": 20}})
+        return names, {"view-5H": list(names)}
+
+    with patch("peerhub.cli.diag_cmd._diagnostic_profiles", profiles):
+        code, pace, _ = e.run(db, "diag", "--plan", "--pick", "--by", "pace")
+        assert code == 0 and pace.startswith("PICK profile=view-peer.cheap ")
+        entered = ["diag", "--plan", "--pick", "--by", "value"]
+        assert e.j(db, *entered)["pick"]["profile"] == "view-peer.strong"
+        assert e.j(db, *entered, "--min-score", "80")["pick"]["profile"] == "view-peer.cheap"
+
+
 def diag_monitor_effect(e):
     from peerhub.cli.diag_plan_view import DECISION_GROUPS
     from peerhub.core.monitor_groups import DEFAULT_GROUPS
@@ -1070,6 +1097,8 @@ EFFECT["diag --tier"] = diag_tier_effect
 for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
     EFFECT[f"diag {_option}"] = lambda e, option=_option: diag_instruction_effect(e, option)
 EFFECT["diag --pick"] = diag_pick_effect
+EFFECT["diag --by"] = diag_value_effect
+EFFECT["diag --min-score"] = diag_value_effect
 EFFECT["diag --brief"] = diag_brief_effect
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))
                for option in ("--peer", "--observation-db", "--class")})

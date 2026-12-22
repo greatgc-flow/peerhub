@@ -180,6 +180,14 @@ Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observati
 
 `diag --plan --pick` prints one line with a candidate profile, its limiting pool and the observed reserve. It considers profiles with verified mappings and eligible measured pools, skips omitted windows, and honors the workspace exclusions. An aged pool with a positive reserve in the current scope still qualifies, ranks after fresh evidence, and is marked `evidence=aged`. Candidates are ordered by freshness, lowest limiting PACE, class-specific usable rate, limiting reserve and profile ID. An empty PICK lists the blockers and affected profile counts, including unverified mappings when the pools have fresh readings. Use the full plan for task fit and machine load.
 
+Use `diag --plan --pick --by value` to apply a benchmark score bar after the
+usual eligibility checks. `--min-score PCT` sets the bar from 0 to 100 and
+defaults to 100. PICK takes the first qualifying pool family and unit in pace
+order, then chooses the lowest measured cost per task, breaking ties by measured
+seconds and profile ID. It reports skipped counts and reasons. An empty result
+shows the best score among eligible profiles with a benchmark. Add `--json` for
+the same facts as fields. `--by pace` gives the default PICK output.
+
 Quota collection and diagnostics match Codex and Claude readings by the local authenticated account fingerprint when the CLI state supplies an account ID. Two config roots for the same account can share measurements. If the ID is unavailable, PeerHub uses the config-root fingerprint. When a reader switches to an account fingerprint, previous root-scoped readings are historical. The plan shows them as aged with unknown reserve until a scoped refresh records new evidence.
 
 `diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
@@ -187,6 +195,15 @@ Quota collection and diagnostics match Codex and Claude readings by the local au
 `diag --json` reports stream totals, counts by state and up to five stream IDs in `streams`. Use `diag --json --all` to include the full list at `sections.streams.data.streams`.
 
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. If neither group has rows, it shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.
+
+The full `diag --plan` prints one `COST` line per CLI family in scope. It shows
+measured cost per task and score where a benchmark exists, and the published
+output rate per million tokens for other profiles. Each entry names its
+effective effort. Measured entries come first. Unmeasured entries are ordered
+by output rate and effort within the family and unit. The `*` marks each pool
+family's value pick at the default bar. Full plan JSON includes `rate` and `bench` in
+`profiles`, with all three prices, unit, source, checked dates, and the `old`
+flag for rates checked more than 45 days ago. Missing facts are null in JSON.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
@@ -243,6 +260,11 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 | `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 | `monitor orphan-override` | Preview a fenced orphan hold with `--delivery DELIVERY --invocation INVOCATION`. Review the outstanding effect risk and use the returned command with `--apply --expect-fence DIGEST --reason TEXT` to release only that hold. |
 
+The monitor shows profile costs and default-bar value picks (`*`) below the pools. Expand the view for input,
+cached input, and output prices with their sources and dates, plus benchmark
+task, score, duration, cost, date, and evidence when available. Short frames
+give priority to pool rows.
+
 ## Accounts, profiles, and sessions
 
 | Command | Purpose |
@@ -253,8 +275,8 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 | `account show` | Inspect one account binding. |
 | `profile` | Inspect [configured profiles and measurements](config-hierarchy.md#model-profiles). |
 | `profile check` | Check models, efforts, fallback seats and measurement age. Report installed CLI versions with local and packaged profile revisions. Version drift alone warns and exits successfully. `--offline` skips provider CLI probes. |
-| `profile list` | List effective profiles. |
-| `profile show` | Display one profile's resolved values and their sources. |
+| `profile list` | List effective profiles with published CLI model rates, sources, checked dates, and recorded benchmarks. |
+| `profile show` | Display one profile's resolved values, source layers, rate and benchmark evidence. |
 | `profile stats` | Read stored ask measurements by profile (`OK%`, failed, unverified and refused columns; `OK%` denominator is usable + failed + unverified finished asks, excluding refused and open asks; pool points per usable reply); `--class C` counts only asks of that task class. |
 | `session` | Inspect retained sessions. |
 | `session list` | List retained sessions, optionally filtered by peer or stream. |

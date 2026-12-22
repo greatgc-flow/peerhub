@@ -62,7 +62,15 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
         patch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
         patch.setattr(store_select, "select_store", lambda *a, **kw: store_select.StoreSelection("fixture.db", "default"))
         patch.setattr(monitor, "_profile_fingerprints", lambda *_: ())
-        patch.setattr(monitor, "_cached_profiles", lambda *_: PROFILES)
+        profiles = PROFILES
+        if dashboard:
+            rate = {"model": "mock-cx", "input": 50, "cached": 2.5, "output": 250, "unit": "credits",
+                    "checked": "2025-01-01", "source": "https://example.test/pricing"}
+            bench = {"checked": "2026-10-26", "model": "mock-cx", "effort": "medium", "task": "Parser review",
+                     "score": "111/115", "score_pct": 111 / 115 * 100, "seconds": 22, "cost": .04, "evidence": "bench/parser"}
+            profiles = [{**profile, "rate": rate, "bench": bench, "cost_effort": "medium"} if profile["profile"] == "cx.effort" else profile
+                        for profile in profiles]
+        patch.setattr(monitor, "_cached_profiles", lambda *_: profiles)
         patch.setattr(monitor, "_monitor_exclusions", lambda *_: "")
         patch.setattr(monitor, "_usable_rows", lambda *_: TOKEN_ROWS if dashboard else [])
         payload = detail_payload()

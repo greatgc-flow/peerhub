@@ -691,16 +691,22 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 def plan_pools(report: DiagnosticReport, *,
                 profiles_by_pool: Mapping[str, list[str]] | None = None,
                 current_only: bool = False) -> list[_PlanPool]:
+    items = _scoped_plan_observations(report, current_only=current_only)
+    pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
+    return plan_pool_rows(items, report.read_at, pools=pools, profiles_by_pool=profiles_by_pool)
+
+
+def plan_pool_rows(items: list[Obj], read_at: float, *, pools: list[Obj] | None = None,
+                   profiles_by_pool: Mapping[str, list[str]] | None = None) -> list[_PlanPool]:
+    """Project routing rows from quota evidence already scoped by the caller."""
     from peerhub.extensions.diag import REFRESH_OMITTED_KEY
     from peerhub.extensions.diag_quota import last_quota_reading
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    items = _scoped_plan_observations(report, current_only=current_only)
-    pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
-    rows = _select_quota_rows(items, pools)
+    rows = _select_quota_rows(items, pools or [])
     consumers = _quota_consumers(rows, items, profiles_by_pool)
-    projected = _project_quota_rows(rows, report.read_at, consumers, require_consumers=profiles_by_pool is not None)
+    projected = _project_quota_rows(rows, read_at, consumers, require_consumers=profiles_by_pool is not None)
     healths = {r.ref: row.own_health for r, row in zip(rows, projected)}
     rows_by_ref = {r.ref: r for r in rows}
     use_family = profiles_by_pool is None  # library callers without profile metadata
@@ -732,7 +738,7 @@ def plan_pools(report: DiagnosticReport, *,
             payload = as_object(r.item.get("payload"))
             if payload.get("account_scope"):
                 row.update(quota_reason="reset_elapsed" if facts["state"] == "reset" else "reading_aged",
-                           last_observation=last_quota_reading(r.item, payload, report.read_at))
+                           last_observation=last_quota_reading(r.item, payload, read_at))
         if probe_reason := r.item.get("probe_reason"):
             row["probe_reason"] = probe_reason
         if (omitted := r.item.get(REFRESH_OMITTED_KEY)) is not None:
@@ -746,7 +752,7 @@ def plan_pools(report: DiagnosticReport, *,
     for item in items:
         ref = strip_controls(item.get("resource_pool_ref") or "")
         if ref and ref not in exhausted and as_object(item.get("payload")).get("remaining_fraction") == 0:
-            facts = pool_health(item, None, report.read_at)
+            facts = pool_health(item, None, read_at)
             if facts["state"] == "out":
                 exhausted[ref] = (QuotaRow(item), facts["left_pct"], "blocked", _PLAN_ZERO_REASONS["out"])
     routing_parents = _plan_pool_facts(own, out, projected, rows_by_ref)
@@ -761,7 +767,7 @@ def plan_pools(report: DiagnosticReport, *,
         facts: PoolHealth = pool.health
         if parent is not None and pool.parent is not None and pool.parent["reading"] is not parent.item:
             # Stored refs that differ only in stripped controls can collide in the plan's display index.
-            facts = pool_health(r.item, parent.item, report.read_at)
+            facts = pool_health(r.item, parent.item, read_at)
         row.update(_plan_advice(window, parent, facts, own_health, gates.get(r.ref, []), exhausted,
                                 use_family=use_family))
         # Route on the weekly PACE while keeping each window's own evidence and gates.
@@ -784,8 +790,8 @@ def plan_pools(report: DiagnosticReport, *,
             health={"state": facts["state"], "pace_band": facts["pace_band"], "reserve": facts["reserve"],
                     "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"]},
         )
-        own_inputs = _pace_inputs(r, own_health, report.read_at)
-        effective_inputs = (_pace_inputs(parent, healths[parent.ref], report.read_at)
+        own_inputs = _pace_inputs(r, own_health, read_at)
+        effective_inputs = (_pace_inputs(parent, healths[parent.ref], read_at)
                             if parent is not None and facts["remaining_fraction"] != own_health["remaining_fraction"]
                             else own_inputs)
         row["pace_inputs"] = {"own": own_inputs, "effective": effective_inputs}
@@ -816,6 +822,8 @@ def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]
                                 "tier": entry.get("tier", "standard"),
                                 "card": {k: card[k]["value"] for k in ("use_for", "avoid_for") if k in card}
                                 if card is not None else None}
+        if "rate" in entry:
+            fact.update(rate=entry["rate"], bench=entry["bench"], cost_effort=entry.get("cost_effort"))
         if alias_of := entry["fields"].get("alias_of", {}).get("value"):
             fact["alias_of"] = alias_of
         if row := by_profile.get(name):
