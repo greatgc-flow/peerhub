@@ -331,7 +331,7 @@ def _add_session_totals(rows: list[sqlite3.Row], sessions: list[dict[str, Any]])
 
 
 def _sum_asks(receipts: list[dict[str, Any] | None], *, complete: bool) -> dict[str, Any]:
-    """Token, input and cached sums; `complete` is false when an ask adds no token count."""
+    """Token, input and cached sums; `complete` is false when an ask adds no token count or no ask ran."""
     tokens: list[int] = []
     cache_pairs: list[tuple[int, int]] = []
     for receipt in receipts:
@@ -353,7 +353,7 @@ def _sum_asks(receipts: list[dict[str, Any] | None], *, complete: bool) -> dict[
     return {"tokens": sum(tokens) if tokens else None,
             "input_tokens": sum(pair[0] for pair in cache_pairs) if cache_pairs else None,
             "cached_input_tokens": sum(pair[1] for pair in cache_pairs) if cache_pairs else None,
-            "complete": complete}
+            "complete": complete and bool(tokens)}
 
 
 def actor_context(context: dict[str, Any], now: float) -> dict[str, Any]:

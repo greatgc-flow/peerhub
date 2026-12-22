@@ -82,6 +82,13 @@ def test_an_ask_without_a_receipt_makes_the_sum_a_lower_bound(tmp_path, asks, sh
     assert rows[1].endswith("some asks without usage"), rows
 
 
+def test_a_session_without_an_ask_has_no_usage():
+    from peerhub.extensions.monitor_sessions import _sum_asks
+
+    assert _sum_asks([], complete=True) == {"tokens": None, "input_tokens": None, "cached_input_tokens": None,
+                                            "complete": False}
+
+
 def test_the_ask_cap_makes_the_sum_a_lower_bound(tmp_path, monkeypatch):
     monkeypatch.setattr("peerhub.extensions.monitor_sessions.SESSION_ASK_CAP", 1)
     session, = _frame(tmp_path, "cc", ASKS)["groups"]["usage"]["data"]["sessions"]
