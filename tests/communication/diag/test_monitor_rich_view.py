@@ -70,7 +70,7 @@ def _colour_env(monkeypatch):
 @pytest.mark.parametrize("build", [full_payload, quiet_payload, empty_payload])
 def test_both_views_keep_the_same_section_order(build):
     plain_heads = [key for key in blocks(plain(build())) if key != "top"]
-    assert plain_heads == [key for key in FRAME_HEADS if key in plain_heads] and plain_heads[0] == FRAME_HEADS[0]
+    assert plain_heads == [key for key in FRAME_HEADS if key in plain_heads] and plain_heads[0] == POOLS_HEAD
     lines = strip(rich(build())).splitlines()
     heads = [(rule_head(line) or line).split()[0] for line in lines if rule_head(line)]
     assert heads == plain_heads

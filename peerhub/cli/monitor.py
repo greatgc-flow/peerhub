@@ -545,8 +545,9 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed, gpu_sampler=gpu_sampler)
             cpu_primed = True
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
-        payload = _human_payload(payload, view=effective_view, links=links)
-        if last_payload is not None:
+        if not rejected:  # write_view drops the retained pages first when the schema is rejected
+            payload = _human_payload(payload, view=effective_view, links=links)
+        if last_payload is not None and not rejected:
             last_payload.update(_value_decision=payload["_value_decision"], _decision_board=payload["_decision_board"])
         if (board := payload.get("_decision_board")) is not None:
             from peerhub.cli.diag_plan_view import decision_environment
@@ -565,7 +566,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         elif terminal_frame is None:
             output.write(_render_human_frame(payload, view=effective_view, width=width,
                                              height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                             color=color, expand=expand, adaptive=adaptive, links=links, prepared=True))
+                                             color=color, expand=expand, adaptive=adaptive, links=links, prepared=not rejected))
         elif terminal_frame or output.started:
             output.write(terminal_frame)
         if rejected_stop is not None and terminal_frame and output.live and output.alt_screen:
@@ -628,6 +629,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             focus.pane_top = 0
             focus.update([], height=rows)
             shown.clear()
+            payload = _human_payload(payload, view=effective_view, links=links)
         if terminal_frame is None:
             shown.update(payload=payload, width=width, rows=rows)
             focus.update(build_rows(focus.folds), height=rows)

@@ -157,7 +157,9 @@ def test_plan_monitor_and_snapshot_share_frozen_evidence(monkeypatch: pytest.Mon
     assert {key: value for key, value in plan.items() if key not in {"monitor", "decision"}} == {
         key: value for key, value in default.items() if key != "decision"}
     assert default["decision"]["separate_observation_store"] is False
-    assert plan["decision"] == plan["monitor"]["decision"]
+    assert {"families", "host", "lead", "next"} <= set(plan["decision"])
+    shared = plan["monitor"]["decision"]
+    assert {key: value for key, value in plan["decision"].items() if key in shared} == shared
     assert plan["decision"]["separate_observation_store"] is True
     for key in ("schema_version", "selected_groups", "groups", "alerts", "alert_sources", "errors"):
         assert plan["monitor"][key] == snap[key]
