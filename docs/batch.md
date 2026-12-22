@@ -206,6 +206,11 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 `<peer>.<top>` (`cx.astra`, `ag.neon`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
 `ag.effort` (Helium Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` is the opt-in top seat (Neon High) for hard read-only review. When two Gemini seats vote, use one Helium seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
 
+### Choosing by value and context cost
+
+- Choose by value: the cheapest profile that meets the task's quality bar, not the newest or most expensive. Start at the profile's effort. Each effort step costs about 1.4x to 2.2x and can cost far more, so raise it only after a verified miss. Re-measure with the [profile matrix](benchmarks/profile-matrix/README.md) when models or prices change.
+- Every tool call re-reads your whole context, and a cold cache is written again (Claude Code subscriptions: after 1 h idle). Batch tool calls, compact or hand off at a task boundary before a long wait, and keep one model per session. Resume a stream for follow-up work on the same files. Use a fresh one for a new task or an independent review. ([#1295](https://github.com/greatgc-flow/peerhub/issues/1295))
+
 ### Context windows
 
 For work that needs long context, compare the reported windows below. They describe the model on the named
