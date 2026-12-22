@@ -105,9 +105,26 @@ def test_version_line_falls_back_to_the_capped_first_line():
     """Output without a version-shaped line keeps reading its first line, capped at 120 characters."""
     from peerhub.extensions.adapters.common import parse_cli_version
 
-    observed = parse_cli_version("release 1.2.3 of the tool " + "x" * 200 + "\nbuild 4.5.6 extra")
+    observed = parse_cli_version("release 1.2.3 of the tool " + "x" * 200 + "\nbuilt today")
     assert observed.version == "1.2.3"
     assert observed.line is not None and observed.line.endswith("x...[truncated]") and len(observed.line) == 134
+
+
+@pytest.mark.parametrize(("output", "version"), [
+    ("A new release is available:\n  9.9.9\n2.1.300 (Claude Code)", None),
+    ("Latest 9.9.9\ncodex-cli 0.50.0", None),
+    ("Latest 9.9.9\nsometool 0.2.3 [stable]", None),
+    ("A new release is available:\nsee 9.9.9\nor 9.9.8", None),
+    ("2.1.300\n2.1.300 (Claude Code)", "2.1.300"),
+    ("2.1.300 (Claude Code)\nUpdate available: 2.2.0", "2.1.300"),
+    ("tool 1.2.3 (runtime 20.1.0)", "1.2.3"),
+], ids=["bare-number-notice", "name-and-number-notice", "notice-before-a-tagged-version", "two-sentences",
+        "lines-that-agree", "trailing-sentence", "one-line-two-numbers"])
+def test_version_is_read_only_when_no_other_line_can_be_taken_for_it(output, version):
+    """A notice never supplies the version: lines that look like version lines and disagree give none."""
+    from peerhub.extensions.adapters.common import parse_cli_version
+
+    assert parse_cli_version(output).version == version
 
 
 def test_text_probe_decodes_utf8_on_a_non_utf8_host(monkeypatch):
@@ -123,6 +140,37 @@ def test_pretty_json_after_a_launcher_banner_is_read():
     """A banner before a pretty-printed reply does not discard it, and a nested one-line object is not taken for it."""
     output = 'Using the team launcher\n{\n  "loggedIn": true,\n  "orgs": [\n    {"id": 1}\n  ]\n}\n'
     assert common.json_object_from_output(output) == {"loggedIn": True, "orgs": [{"id": 1}]}
+
+
+_PRETTY_NOTICE = '{\n  "notice": "update available"\n}\n'
+
+
+@pytest.mark.parametrize(("output", "expected"), [
+    ('{"loggedIn": true}\n' + _PRETTY_NOTICE, {"loggedIn": True}),
+    # The same shape as the case above, so it reads the same way (as 0.47.13 did): a one-line object wins.
+    ('{"level": "info"}\n{\n  "loggedIn": true\n}\n', {"level": "info"}),
+    ('{"level": "info"}\n{"loggedIn": true}\n', {"loggedIn": True}),
+    ('{starting}\n{\n  "loggedIn": true,\n  "orgs": [\n    {"id": 1}\n  ]\n}\ndone\n', {"loggedIn": True, "orgs": [{"id": 1}]}),
+    ('banner\r\n{\r\n  "loggedIn": true\r\n}\r\n' + _PRETTY_NOTICE, {"loggedIn": True}),
+], ids=["reply-then-pretty-notice", "banner-object-then-pretty-reply", "banner-object-then-one-line-reply",
+        "pretty-reply-then-text", "two-pretty-objects"])
+def test_json_reply_among_other_output(output, expected):
+    assert common.json_object_from_output(output) == expected
+
+
+def test_json_reply_after_many_log_lines_costs_memory_linear_in_the_output():
+    import tracemalloc
+
+    log = "".join(f'{{"log": {index}, "text": "{"x" * 80}"}}\n' for index in range(1000))
+    output = log + '{"loggedIn": true}\n'
+    tracemalloc.start()
+    try:
+        observed = common.json_object_from_output(output)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert observed == {"loggedIn": True}
+    assert peak < 5 * len(output)
 
 
 def test_relative_binary_override_does_not_become_a_path_lookup(monkeypatch, tmp_path):

@@ -752,13 +752,21 @@ class CliVersion:
 
 
 def parse_cli_version(text: str) -> CliVersion:
-    """The version from the first line shaped like a version line, else from the first line: a notice before the
-    version line may name a newer release. The cap applies to the chosen line, so pass the text uncapped."""
+    """The version and the line it came from. Lines that start like a version line are read, a whole version line
+    before one with more text; if they name different versions, a notice cannot be told from the answer and there is
+    no version. Without such a line, the version of the only line that has one. A notice that starts like a version
+    line is still read when the CLI's own line does not. The cap applies to the chosen line, so pass the text
+    uncapped."""
     lines = text.strip().splitlines()
-    line = next((found for found in lines if _VERSION_LINE.fullmatch(found.strip())), lines[0] if lines else "")
+    shaped = [found for found in lines if _VERSION_LINE.match(found.strip())]
+    named = shaped or [found for found in lines if VERSION_RE.search(found)]
+    versions = {cast("re.Match[str]", VERSION_RE.search(found))[0] for found in named}
+    agreed = len(versions) == 1 if shaped else len(named) == 1
+    line = next((found for found in named if _VERSION_LINE.fullmatch(found.strip())),
+                named[0] if named else lines[0] if lines else "")
+    match = VERSION_RE.search(line) if agreed else None
     if len(line) > VERSION_LINE_CHARS:
         line = line[:VERSION_LINE_CHARS] + "...[truncated]"
-    match = VERSION_RE.search(line)
     return CliVersion(match[0] if match else None, line or None)
 
 

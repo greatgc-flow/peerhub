@@ -2,7 +2,6 @@
 import json
 import math
 import os
-import re
 import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
@@ -391,20 +390,37 @@ def resolve_explicit_tz(tz_name: Optional[str], default_tz: Optional[tzinfo]) ->
         raise UnsupportedTimezoneError(raw) from exc
 
 
+def _json_object(candidate: str) -> Optional[dict[str, Any]]:
+    try:
+        raw = json.loads(candidate)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
+
+
 def json_object_from_output(text: str) -> Optional[dict[str, Any]]:
-    """First JSON object in probe stdout: the whole text, else an object that starts an unindented line and runs to
-    the end (pretty-printed, after a launcher banner), else last-line-first."""
-    tails = (text[match.start():] for match in re.finditer(r"^\{", text, re.MULTILINE))
-    for candidate in (text.strip(), *tails, *(line.strip() for line in reversed(text.split("\n")))):  # LF only (#373)
-        if not candidate:
-            continue
-        try:
-            raw = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if isinstance(raw, dict):
-            return cast(dict[str, Any], raw)
-    return None
+    """The JSON object in probe stdout: the whole text; else the last object written on one line; else the first
+    pretty-printed one, from a line that starts with `{` to the next line that is `}`, unindented both. One forward
+    pass, each line decoded alone and at most once more as part of a block."""
+    whole = _json_object(text.strip())
+    if whole is not None:
+        return whole
+    lines = text.split("\n")  # LF only (#373)
+    one_line = before_block = pretty = None
+    opened: Optional[int] = None
+    for index, line in enumerate(lines):
+        found = _json_object(line.strip())
+        if found is not None:
+            one_line = found
+        elif line.startswith("{"):
+            opened, before_block = index, one_line
+        elif opened is not None and line.startswith("}") and line.rstrip() == "}":
+            block = _json_object("\n".join(lines[opened:index + 1]))
+            if block is not None:
+                one_line = before_block  # a line inside the block is part of it, not a reply of its own
+                pretty = block if pretty is None else pretty
+            opened = None
+    return one_line if one_line is not None else pretty
 
 
 def fail_closed(

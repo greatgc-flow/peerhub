@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from uuid import uuid4
@@ -135,13 +135,20 @@ def _windows_temp_parent() -> Path:
 
 
 def temp_parent_without_probe() -> Path:
-    """Select a temp parent without testing writability."""
+    """Select a temp parent without writing a probe file. On POSIX: the `tempfile.gettempdir()` candidates, in its
+    order, skipping one that this user cannot write and search (also a read-only mount)."""
     if sys.platform == "win32":
         return _windows_temp_parent()
-    for candidate in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"), "/tmp"):
-        if candidate and os.path.isabs(candidate) and os.path.isdir(candidate):  # existence only, never a write
+    candidates = [os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"),
+                  "/tmp", "/var/tmp", "/usr/tmp"]
+    with suppress(OSError):  # the current folder may be gone
+        candidates.append(os.getcwd())
+    for candidate in candidates:
+        # "/tmp" has no drive, so isabs() is only asked of what the environment supplies.
+        if (candidate and (candidate.startswith("/") or os.path.isabs(candidate)) and os.path.isdir(candidate)
+                and os.access(candidate, os.W_OK | os.X_OK)):
             return Path(candidate)
-    raise OSError("no existing absolute temp directory")
+    raise OSError("no usable absolute temp directory")
 
 
 def _excluded_identities(checkouts: set[Path], added: tuple[Path, ...], *,

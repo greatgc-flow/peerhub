@@ -2648,3 +2648,32 @@ def test_temp_parent_skips_missing_variable_without_writing(monkeypatch, tmp_pat
     monkeypatch.setenv("TEMP", str(tmp_path))
     assert temp_parent_without_probe() == tmp_path
     assert list(tmp_path.iterdir()) == []
+
+
+def test_temp_parent_skips_a_directory_it_cannot_write_or_search(monkeypatch, tmp_path) -> None:
+    """Another user's TMPDIR, or one on a read-only mount, falls through to the next candidate."""
+    from peerhub.extensions.adapters import ask_scratch
+
+    denied, usable = tmp_path / "denied", tmp_path / "usable"
+    denied.mkdir()
+    usable.mkdir()
+    monkeypatch.setattr(ask_scratch.sys, "platform", "linux")
+    monkeypatch.setenv("TMPDIR", str(denied))
+    monkeypatch.setenv("TEMP", str(usable))
+    monkeypatch.setattr(ask_scratch.os, "access",
+                        lambda path, mode: not (Path(path) == denied and mode == os.W_OK | os.X_OK))
+    assert ask_scratch.temp_parent_without_probe() == usable
+
+
+@pytest.mark.parametrize("fallback", ["/var/tmp", "/usr/tmp", "cwd"])
+def test_temp_parent_has_the_gettempdir_fallbacks(monkeypatch, tmp_path, fallback) -> None:
+    from peerhub.extensions.adapters import ask_scratch
+
+    monkeypatch.chdir(tmp_path)
+    expected = os.getcwd() if fallback == "cwd" else fallback
+    monkeypatch.setattr(ask_scratch.sys, "platform", "linux")
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ask_scratch.os.path, "isdir", lambda path: str(path) == expected)
+    monkeypatch.setattr(ask_scratch.os, "access", lambda path, mode: True)
+    assert ask_scratch.temp_parent_without_probe() == Path(expected)
