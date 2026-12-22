@@ -1912,7 +1912,7 @@ def test_release_preparation_folds_notes_once_and_rejects_conflicting_versions()
 
 
 def test_merged_cut_keeps_fragments_added_after_preparation(monkeypatch):
-    flow = release_flow.ReleaseFlow("1.2.4", Path("not-the-checkout"), Fake(Path("not-the-checkout")), lambda _: None)
+    flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
     original = {
         "peerhub/_version.py": '__version__ = "1.2.3"\n',
         "docs/STATUS.md": "## Current source: v1.2.3\n",
@@ -2174,7 +2174,7 @@ def test_release_checkout_requires_preparation_when_only_fragments_are_pending(m
 
 
 def test_prepare_cut_deletes_fragments_in_the_release_tree(monkeypatch):
-    flow = release_flow.ReleaseFlow("1.2.4", Path("not-the-checkout"), Fake(Path("not-the-checkout")), lambda _: None)
+    flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
