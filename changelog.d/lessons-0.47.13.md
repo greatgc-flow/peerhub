@@ -1,1 +1,0 @@
-- Fold 0.47.13 operational lessons into `parallel-quota`, `monitor-states`, `store-and-upgrade`, `discovery-commands`, `cc-allow-rules`, and `collaboration` (#1259, #1267, #1272, #1278). `instruction-diet` no longer advises a repo-local pytest launcher for headless cc. `parallel-quota` now names `--max-pace-pp` and `--pace-until`.

@@ -1,1 +1,0 @@
-- Add a peer feature matrix (docs/adapters/feature-matrix.md) that shows which peer supports what and is checked against the adapter code.
