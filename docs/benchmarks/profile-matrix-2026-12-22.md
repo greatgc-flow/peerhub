@@ -67,7 +67,7 @@ Terra refused one of three code tasks at each effort.
 | claude-haiku-5-5 medium | 115/115/115 | 134 s | 0.017 | 98/100/100 | 0.018 |
 | claude-haiku-5-5 high | 115/115/115/115 | 242 s | 0.030 | 100/100/100 | 0.02 |
 | claude-sonnet-5-5 medium | 115/115/115 | 34 s | 0.058 | 100/100 | 0.093 |
-| **claude-sonnet-5-6 medium** | 115/115/115 | 63 s | **0.10** | 100/100 | **0.078** |
+| **claude-sonnet-5-6 medium** | 115/115/115 | 63 s | **0.10** | 100/100 | **0.077** |
 | **claude-sonnet-5-6 high** | 115/115/115 | 113 s | **0.17** | 100/100 | **0.10** |
 | claude-opus-5-5 medium | 115/115/115 | 136 s | 0.32 | 100/99 | 0.26 |
 | claude-opus-5-6 medium | 115/115/115 | 271 s | 0.61 | 100/100 | 0.16 |
