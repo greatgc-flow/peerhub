@@ -6,6 +6,8 @@ Generated from `peerhub/config_data/lessons.toml`; edit that file, then regenera
 python -c "from pathlib import Path; from peerhub.cli.lessons import render_lessons_reference; Path('docs/lessons.md').write_text(render_lessons_reference(), encoding='utf-8', newline='\n')"
 ```
 
+When you add or change a lesson, set `updated = "unreleased"`. Release preparation replaces it with the version.
+
 Use `peerhub explain <free words>` for offline, case-insensitive AND-token lookup over titles and keywords.
 Guidance codes and result labels take priority, followed by exact profile IDs (`peerhub explain <profile>`), the index (bare `peerhub explain`, `lessons` or `list`), exact lesson IDs and aliases, and keyword lookup. Each alias opens its lesson in full. Keyword matches list recipes first, then sort by ID. A single match prints in full. Open one of several matches with `peerhub explain <id>`.
 

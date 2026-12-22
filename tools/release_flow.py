@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -69,6 +70,7 @@ HOST_UPGRADE_BLACKOUT = "08:35-09:30"
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
+LESSON_PATHS = ("peerhub/config_data/lessons.toml", "docs/lessons.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -155,7 +157,31 @@ class UnpreparedCut(FlowError):
     pass
 
 
-def preparation_files(files: dict[str, str], version: str, date: str) -> dict[str, str | None]:
+def unreleased_lessons(files: dict[str, str]) -> set[str]:
+    source = files.get(LESSON_PATHS[0])
+    rows = tomllib.loads(source)["lessons"] if source else []
+    return {row["id"] for row in rows if row.get("updated") == "unreleased"}
+
+
+def stamp_lessons(files: dict[str, str], version: str, ids: set[str]) -> dict[str, str]:
+    """Write the release version into these lessons, in the catalog and in its generated reference."""
+    layouts = (
+        (r"(?m)^(?=\[\[lessons\]\])", r'(?m)^id = "([^"]+)"',
+         r'(?m)^(updated = )"unreleased"', rf'\g<1>"{version}"'),
+        (r"(?m)^(?=## )", r"\A## .*\(`([^`]+)`\)", r"(?m)^(- Updated: )unreleased$", rf"\g<1>{version}"),
+    )
+    stamped: dict[str, str] = {}
+    for path, (boundary, ident, pattern, replacement) in zip(LESSON_PATHS, layouts):
+        if path in files:
+            stamped[path] = "".join(
+                re.sub(pattern, replacement, block) if (found := re.search(ident, block)) and found[1] in ids else block
+                for block in re.split(boundary, files[path]))
+    return stamped
+
+
+def preparation_files(files: dict[str, str], version: str, date: str,
+                      lessons: set[str] | None = None) -> dict[str, str | None]:
+    """The cut's changes. `lessons` names the lessons to stamp; by default every unreleased one in a new section."""
     version_path, status_path, changelog_path = CUT_PATHS
     current = parse_source_version(files[version_path])
     if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
@@ -172,6 +198,8 @@ def preparation_files(files: dict[str, str], version: str, date: str) -> dict[st
         raise FlowError(f"conflicting CHANGELOG sections for v{version}")
     unreleased = changelog[sections[0].end():sections[1].start() if len(sections) > 1 else len(changelog)].strip()
     fragments = []
+    if lessons is None:
+        lessons = set() if version in versions else unreleased_lessons(files)
     if version not in versions:
         fragments = sorted(path for path in files if is_fragment_path(path))
         try:
@@ -203,7 +231,8 @@ def preparation_files(files: dict[str, str], version: str, date: str) -> dict[st
         raise FlowError("could not update the package version pin")
     status = re.sub(r"^## Current source: v[0-9.]+$", f"## Current source: v{version}",
                     status, count=1, flags=re.MULTILINE)
-    updated = {version_path: version_text, status_path: status, changelog_path: changelog}
+    updated = {version_path: version_text, status_path: status, changelog_path: changelog,
+               **stamp_lessons(files, version, lessons)}
     return {path: data for path, data in updated.items() if data != files[path]} | dict.fromkeys(fragments)
 
 
@@ -692,10 +721,11 @@ class ReleaseFlow:
         return match[1]
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
-        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--", f"{FRAGMENT_DIR}/").split("\0")
-        fragments = [path for path in names if is_fragment_path(path)]
+        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--",
+                         f"{FRAGMENT_DIR}/", *LESSON_PATHS).split("\0")
+        optional = [path for path in names if path in LESSON_PATHS or is_fragment_path(path)]
         return {path: self.checked(self.run(["git", *release_ci.git_show_args(commit, path)], cwd=self.root)).decode("utf-8")
-                for path in (*CUT_PATHS, *fragments)}
+                for path in (*CUT_PATHS, *optional)}
 
     def post_json(self, endpoint: str, payload: dict[str, Any]) -> Any:
         path = self.state_path.parent / f"release-request-{uuid4().hex}.json"
@@ -723,13 +753,14 @@ class ReleaseFlow:
         base = parent_of(source)
         files = self.cut_files_at(base)
         fragments = {path: data for path, data in files.items() if is_fragment_path(path)}
-        # Apply the original fragment set to each parent so later edits and new fragments carry forward.
+        lessons = unreleased_lessons(files)
+        # Apply the original fragment and lesson sets to each parent so later edits and new ones carry forward.
         for head in dict.fromkeys((source, commit)):
             parent = base if head == source else parent_of(head)
             before = files if parent == base else self.cut_files_at(parent)
             after = tested if head == source else self.cut_files_at(head)
-            cut = {path: before[path] for path in CUT_PATHS}
-            expected = preparation_files(cut | fragments, self.version, match[1])
+            cut = {path: before[path] for path in (*CUT_PATHS, *LESSON_PATHS) if path in before}
+            expected = preparation_files(cut | fragments, self.version, match[1], lessons)
             changed = self.git("diff", "--no-renames", "--name-only", "-z", parent, head, "--").split("\0")
             updated = {path: data for path, data in (before | expected).items() if data is not None}
             if (not expected or set(changed) - {""} != expected.keys() or after != updated

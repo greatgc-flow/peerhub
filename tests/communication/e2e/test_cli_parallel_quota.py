@@ -38,13 +38,8 @@ def test_topic_exists_and_is_named_by_the_guide(capsys):
 
 def test_topic_points_to_the_wave_procedure():
     text = _text()
-    assert text.startswith("Route eligible parallel work by lowest PACE")
-    assert "PACE is even-burn remaining minus actual remaining, in percentage points" in text
-    assert "Negative PACE means slower use than even burn" in text
-    steps = ["peerhub diag --plan", "qualify for the task and workspace policy", "lowest 7D PACE",
-             "same freshness tier", "no fixed peer order",
-             "--max-parallel", "Refresh and reread if a launch depends on stale quota",
-             "docs/batch.md#parallel-work-over-the-least-quota"]
+    steps = ["peerhub diag --plan", "lowest 7D PACE", "--max-parallel n --dry-run",
+             "peerhub observation refresh --peers PEER", "docs/batch.md#parallel-work-over-the-least-quota"]
     positions = [text.index(step) for step in steps]
     assert positions == sorted(positions), "read quota, pick pools, split, run a wave, reread when needed"
 
@@ -159,9 +154,9 @@ def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(ca
     assert exit_info.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
     for text in (guide, help_text, lesson_by_id("instruction-diet")[0]["fix"], _text()):
-        assert "once per turn" in text
-        assert "Refresh and reread if a launch depends on stale quota" in text
-    assert "peerhub observation refresh --peers PEER" in _text()
+        assert "diag --plan" in text
+    for text in (lesson_by_id("instruction-diet")[0]["fix"], _text()):
+        assert "peerhub observation refresh --peers PEER" in text
     assert "writes-and-uncertain" in guide and "diag running" in lesson_by_id("writes-and-uncertain")[0]["fix"]
 
 

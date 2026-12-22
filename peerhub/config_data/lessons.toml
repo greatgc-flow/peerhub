@@ -1,4 +1,5 @@
 # Offline operational lessons. Regenerate docs/lessons.md after edits.
+# A lesson you add or change gets updated = "unreleased"; release preparation stamps the version.
 [[lessons]]
 id = "caller-ownership"
 title = "Identify your session's running asks"

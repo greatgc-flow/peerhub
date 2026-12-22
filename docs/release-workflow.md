@@ -163,6 +163,12 @@ the fragments into the new version section in lexical filename order, and
 deletes the folded files. Fragments merged while that PR is open go into the
 next cut. The release-notes tests use the package version to select the section.
 
+A lesson added or changed since the last release carries `updated = "unreleased"`
+in `lessons.toml`, and `explain lessons --since` lists it for every version. The
+preparation PR writes the release version into `lessons.toml` and
+`docs/lessons.md`. A lesson first marked while that PR is open keeps the mark
+until the next cut.
+
 ## Release cross-check
 
 Dispatch one writable effort lane per SAFETY fix and attach the original review

@@ -17,7 +17,7 @@ class Lesson(TypedDict):
     issue: str
     guide_order: NotRequired[int]
     aliases: NotRequired[list[str]]
-    updated: NotRequired[str]  # the release that last changed the lesson (#518)
+    updated: NotRequired[str]  # the release that last changed the lesson (#518), or "unreleased" (#1287)
 
 
 def load_lessons() -> list[Lesson]:
@@ -63,7 +63,8 @@ def lesson_index(since: str | None = None) -> list[dict[str, str]]:
     return [{"id": lesson["id"], "title": lesson["title"],
              **({"updated": lesson["updated"]} if floor is not None and "updated" in lesson else {})}
             for lesson in load_lessons()
-            if floor is None or ("updated" in lesson and version_key(lesson["updated"]) > floor)]
+            if floor is None or ("updated" in lesson and (
+                lesson["updated"] == "unreleased" or version_key(lesson["updated"]) > floor))]
 
 
 def _tokens(text: str) -> set[str]:
@@ -123,6 +124,8 @@ def render_lessons_reference() -> str:
         "```powershell",
         'python -c "from pathlib import Path; from peerhub.cli.lessons import render_lessons_reference; Path(\'docs/lessons.md\').write_text(render_lessons_reference(), encoding=\'utf-8\', newline=\'\\n\')"',
         "```",
+        "",
+        'When you add or change a lesson, set `updated = "unreleased"`. Release preparation replaces it with the version.',
         "",
         "Use `peerhub explain <free words>` for offline, case-insensitive AND-token lookup over titles and keywords.",
         "Guidance codes and result labels take priority, followed by exact profile IDs (`peerhub explain <profile>`), the index (bare `peerhub explain`, `lessons` or `list`), exact lesson IDs and aliases, and keyword lookup. Each alias opens its lesson in full. Keyword matches list recipes first, then sort by ID. A single match prints in full. Open one of several matches with `peerhub explain <id>`.",
