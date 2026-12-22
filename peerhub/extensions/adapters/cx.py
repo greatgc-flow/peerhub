@@ -56,7 +56,7 @@ def _toml_list(values: tuple[str, ...]) -> str:
     return "[" + ",".join(map(_toml_literal, values)) + "]"
 
 
-_NO_APPROVAL = "approval_policy=" + _toml_literal("never")
+NO_APPROVAL = "approval_policy=" + _toml_literal("never")
 
 
 def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
@@ -560,7 +560,7 @@ class CxSpec(ProviderSpec):
         if KEEP_RULES_OPTION not in options:
             a.append("--ignore-rules")
         # An approved request runs outside the sandbox, and the user's config may name an automatic reviewer.
-        a += ["-c", _NO_APPROVAL]
+        a += ["-c", NO_APPROVAL]
         if model:
             a += ["-m", model]
         if effort:
@@ -578,7 +578,7 @@ class CxSpec(ProviderSpec):
     def enforces_read_only(self, argv: list[str]) -> bool:
         return (argv[:4] == ["exec", "--skip-git-repo-check", "-s", "read-only"]
                 and argv.count("-s") == 1
-                and [arg for arg in argv if arg.startswith("approval_policy=")] == [_NO_APPROVAL]
+                and [arg for arg in argv if arg.startswith("approval_policy=")] == [NO_APPROVAL]
                 and not any(arg.startswith(("--sandbox", "--add-dir", "--yolo", "--full-auto", "--dangerously",
                                             "--ask-for-approval", "-a", "sandbox_mode=",
                                             "sandbox_workspace_write.")) for arg in argv))

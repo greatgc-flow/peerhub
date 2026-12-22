@@ -223,6 +223,7 @@ def test_model_ping_cx_refuses_before_launch_and_honours_keep_rules(tmp_path, mo
     monkeypatch.setenv(KEEP_RULES_ENV, "1")
     model_ping.ping_cx("gpt-x", None, workspace, ["codex"], frozenset())
     assert len(launched) == 1 and "--ignore-rules" not in launched[0] and "web_search='disabled'" in launched[0]
+    assert launched[0][launched[0].index("approval_policy='never'") - 1] == "-c"
 
 
 def test_cli_option_probe_cx_refuses_before_launch(tmp_path, monkeypatch):

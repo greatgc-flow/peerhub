@@ -16,7 +16,7 @@
 Create invocations are equivalent to:
 
 ```text
-codex.cmd -c check_for_update_on_startup=false -c analytics.enabled=false exec --skip-git-repo-check -s read-only [-m MODEL] [-c model_reasoning_effort=EFFORT] --disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest --json -
+codex.cmd -c check_for_update_on_startup=false -c analytics.enabled=false exec --skip-git-repo-check -s read-only --ignore-rules -c approval_policy='never' [-m MODEL] [-c model_reasoning_effort=EFFORT] -c web_search='disabled' --disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest --json -
 ```
 
 See [effective model profile settings](../config-hierarchy.md#model-profiles), the
@@ -79,8 +79,8 @@ sandbox. Codex asks nobody by default in `exec`, but with
 `approvals_reviewer = "auto_review"` in the user's config its own reviewer can
 approve one. Measured 2026-12-22 with codex-cli 0.179.0 and a fake local model
 server: a `-s read-only` turn then wrote a file outside the workspace. With
-`approval_policy='never'` the same request was rejected. A read-only launch
-without that setting is refused.
+`approval_policy='never'` the same request was rejected. Model pings pass it too.
+A chain also refuses to start a read-only turn without it.
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`).
