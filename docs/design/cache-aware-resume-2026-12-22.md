@@ -12,7 +12,7 @@ Status: Active. Build **part 1 (resume estimate)** first: it replaces advice tha
 - `last_turn_cost(conn, delivery_id)` returns the turn's input tokens and the stored per-call context `last_input_tokens` (`stream_health.py:40-56`).
 - That context exists for cc and ag, not cx (`session_receipts.py:200-220`; `tests/communication/e2e/test_stream_health.py:106`).
 - A retained cx session's context can be read from its rollout file with `rollout_context` (`monitor_sessions.py:448-479`).
-- cc and cx usage is session-cumulative (`usage_normalization.py:9-12`). One turn is the delta from the previous delivery; a fresh session starts at zero (`ask_budgets.py:115-172`).
+- The usage contract says what a receipt counts (`usage_normalization.py`, `usage_scope`): cc counts one ask, also in rows stored before [that change](cc-usage-per-ask-2026-12-22.md). cx counts the session, so one turn is the delta from the previous delivery and a fresh session starts at zero (`ask_budgets.ask_delivery_tokens`). The estimate has no rule of its own.
 - Advice appears after an ask (`ask.py:708-711`, `ask_cmd.py:1041-1047`), in `ask --dry-run` (`ask.py:1746-1750`) and in `diag health` (`stream_health.py:405-406`).
 - `session list` shows only a context percent and its age (`session_cmd.py:76-82`, `:136-137`).
 - A session is selected only if its binding (profile, model, effort, workspace) matches (`bridge_sessions.py:167`, `:186`; `cli_runtime.py:407-420`).
@@ -36,7 +36,7 @@ Status: Active. Build **part 1 (resume estimate)** first: it replaces advice tha
 6. **Where C comes from.** cc: stored `last_input_tokens`. cx: `rollout_context(conn, peer, binding_json, vendor_session_id, default_root, None)["last_input_tokens"]`, which checks the session's `codex_root_key` against the default root or the peer's account. This C feeds only the estimate; health `context_tokens` stays as it is.
 7. **R** uses the newest 50 deliveries with the same `peer_id` whose session snapshot mode is `fresh`, with measured counters. Fewer than 5 means silent.
 8. **Idle and state.** Idle = now - `observed_at` of the telemetry of the session's **last** delivery. Warm if idle < ttl. No telemetry on that delivery, negative idle, or a LOST or non-resumable session means silent.
-9. **cc 5-minute writes.** Take the last turn's delta of `cache_write_5m` and `cache_write_1h` from usage factors (current minus previous delivery; fresh starts at zero). Silent only if the configured `ttl_seconds` > 300, the 5m delta is > 0 and the 1h delta is 0. A missing counter does not silence.
+9. **cc 5-minute writes.** Take `cache_write_5m` and `cache_write_1h` from the last turn's usage factors; a cc receipt counts that ask, so nothing is subtracted. Silent only if the configured `ttl_seconds` > 300, 5m is > 0 and 1h is 0. A missing counter does not silence.
 10. **Advise at 2x.** `fresh` when X >= 2Y; `resume` when Y >= 2X; else no verdict. Never switch automatically.
 11. **Code shape.** A new `peerhub/extensions/cache_estimate.py` holds the pure cost function and `session_estimate(conn, delivery_id, layers, now, fresh_sizes)`, which gathers the facts. `fresh_sizes` is a dict the caller passes in; `session_estimate` caches R there by `peer_id`. `last_turn_cost` gains `workspace=None` and calls it. It always returns:
     - `estimate`: null, or `{unit, state: warm|cold|unknown, idle_seconds, resume_low, resume_high, fresh, verdict: fresh|resume|null}`. Low equals high except in `unknown`.
@@ -64,14 +64,14 @@ Status: Active. Build **part 1 (resume estimate)** first: it replaces advice tha
 - Sessions started without `--profile` or `--model`, or with a model id that has no `[model_rates]` entry, get no estimate and no `resume_costly` warning unless the env override is set. A plain `peerhub ask cc "..."` is one. ag and API peers are the same.
 - Setting the env variable restores the old rule. An invalid value is now ignored (estimate used), not read as 500k.
 - `review_resume_advised` (5M) is unchanged.
-- New `estimate` and `resume_estimate` keys in dry-run, `diag health` and the ask result; `resume_estimate` in `session list`.
+- New `estimate` and `resume_estimate` keys in dry-run and `diag health`, and in the ask result when resuming is costly (`resume_costly` or `review_resume_advised`); `resume_estimate` in `session list`.
 - Part 2 changes the lead text in `diag --plan` and monitor when a lead qualifies, and can add the `cache_line` and `compacted_since_sample` JSON keys.
 - API-key or usage-credit cc users get a 5 min lifetime. They override `[cache.cc]` (ttl 300, write 1.25, own source and date). Without that override their 5-minute writes silence the estimate, so they get no `resume_costly` warning.
 
 ## Failure and race cases
 - Ask running on the session: its delivery is last and has no telemetry, so silent. Older telemetry is never used instead; that would overstate idle.
 - Rollout half written: the reader drops the partial last line (`lead_sessions.py:545`). Unreadable, compacted or mismatched: silent.
-- Counter reset gives no delta (`ask_budgets.py:129-131`), so no T and no estimate.
+- A cx counter reset gives no delta (`ask_budgets.ask_tokens`), so no T and no estimate.
 - Session used outside PeerHub: cc idle and C are stale. Accepted; the line shows the idle time it assumed.
 - A CLI upgrade can drop the cache and cannot be detected: the stored CLI version is null (`session_receipts.py:304`).
 - A fresh session may need to re-read more than the median. Correctness and independent review come first.
@@ -90,8 +90,9 @@ In `tests/communication/package/test_cache_estimate.py`, with rates input 4, cac
 | `test_unknown_after_ttl_needs_both_bounds` | cx past ttl shows a range; advises only if both bounds agree |
 | `test_missing_fact_is_silent` | each of ttl, write, rate, C, T, R (4 samples), model removed |
 | `test_stale_or_dead_session_is_silent` | negative idle, LOST, last delivery without telemetry |
-| `test_t_is_the_delta_of_two_deliveries` | stored cumulative counters give the right T |
-| `test_cc_five_minute_writes` | old 1h write then 5m-only turn is silent; ttl=300 override gives an estimate |
+| `test_t_is_the_delta_of_two_deliveries` | cx: stored cumulative counters give the right T; the raw total would not |
+| `test_cc_counters_are_the_asks_own` | cc, old and new label: T is the receipt, not a difference |
+| `test_cc_five_minute_writes` | a 5m-only turn is silent, also after a larger one; ttl=300 override gives an estimate |
 | `test_cx_context_from_rollout` | rollout supplies C for default and account roots; wrong key is silent; health `context_tokens` stays null |
 | `test_env_values` | valid: old rule, stderr and `health_line` still warn; invalid: estimate used |
 | `test_prints_only_when_costly` | after-ask and health print on `fresh`, stay quiet on `resume` |
@@ -103,7 +104,10 @@ Update `tests/communication/package/test_peer_resume_budget.py:30-32`: it expect
 
 **Backtest** (acceptance): `tools/cache_backtest.py` opens a store read-only, with one fixture-store test.
 - For each resumed cc turn it uses only facts known before the turn (previous C, T, `n`; idle to the `session_call` `started_at`). It reports verdict counts and modelled X - Y saving, labelled as modelled.
-- It reports silent turns by reason, including no model, no rate and a decreasing counter.
+- It reports silent turns by reason, including no model, no rate and no turn input.
+- **Result on 2026-12-23** (copy of one store, 818 MB, cc usage per ask): GATE PASS. Of 566 resumed cc turns, 131 had an estimate: `resume` 94, no verdict 35, `fresh` 2 (2%, limit 20%). Silent turns: no turn input 356 (older rows have no usage), no rate 49, no context 14, no model 14, no fresh size 2.
+- **What it is worth:** following the two `fresh` verdicts would have saved a modelled 1.15 USD, so the advice rarely pays by itself. The warm and cold prediction does match the measured uncached input per cc turn: median 6k tokens under 5 minutes idle (101 turns), 15k at 5-30 minutes (52), 26k at 30-60 minutes (3), but 912k at 1-3 hours (3) and 770k above (2). The cold groups are very small.
+- Cost: `fresh_size` takes 72-116 ms on the first read of that store and 7-14 ms after it.
 - For cc and cx, per idle bucket, it reports measured uncached input next to the predicted warm, cold or unknown state.
 - cx verdicts are not backtested, because past contexts are not stored. **cx advice ships unbacktested.**
 - Run `python -m tools.cache_backtest PATH_TO_core.db`. Only `GATE PASS` (exit 0) allows the wiring; `GATE FAIL` is exit 1, and no estimated cc turn or no store is exit 2.

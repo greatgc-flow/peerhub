@@ -13,7 +13,7 @@ from typing import Any, Mapping, cast
 from peerhub.core.peer_kinds import quota_config_root
 from peerhub.core.text import format_duration
 from peerhub.extensions import ask_budgets
-from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
+from peerhub.extensions.session_receipts import json_object, valid_observed_at
 
 FRESH_SAMPLES = 50
 FRESH_SAMPLES_MIN = 5
@@ -71,19 +71,6 @@ def _telemetry(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, A
     return ask_budgets._delivery_telemetry(conn, delivery_id)  # pyright: ignore[reportPrivateUsage]
 
 
-def _previous(conn: sqlite3.Connection, delivery_id: str) -> str | None:
-    return ask_budgets._previous_session_delivery(conn, delivery_id)  # pyright: ignore[reportPrivateUsage]
-
-
-def _no_input_reason(conn: sqlite3.Connection, delivery_id: str, detail: Mapping[str, Any]) -> str:
-    previous = _telemetry(conn, _previous(conn, delivery_id))
-    try:
-        regressed = cumulative_meter_regressed(previous, detail)
-    except (KeyError, TypeError, AttributeError):
-        regressed = False
-    return "decreasing_counter" if regressed else "no_turn_input"
-
-
 def _write_counter(telemetry: Mapping[str, Any], key: str) -> int | None:
     value: object = telemetry
     for name in ("usage", "factors", "tokens", key):
@@ -91,19 +78,14 @@ def _write_counter(telemetry: Mapping[str, Any], key: str) -> int | None:
     return value if type(value) is int else None
 
 
-def _only_five_minute_writes(conn: sqlite3.Connection, delivery_id: str, detail: Mapping[str, Any]) -> bool:
-    """The turn wrote the cache with the 5-minute lifetime only. A missing counter proves nothing."""
-    prior = _previous(conn, delivery_id)
-    if prior is None and ask_budgets._session_mode(conn, delivery_id) != "fresh":  # pyright: ignore[reportPrivateUsage]
+def _only_five_minute_writes(detail: Mapping[str, Any]) -> bool:
+    """The turn wrote the cache with the 5-minute lifetime only. A missing counter proves nothing.
+
+    Only per-ask receipts are read: the one provider that reports write lifetimes (cc) counts per ask."""
+    if ask_budgets._scope(detail) != "delivery":  # pyright: ignore[reportPrivateUsage]
         return False
-    before = _telemetry(conn, prior)
-    deltas: list[int] = []
-    for key in ("cache_write_5m", "cache_write_1h"):
-        value, base = _write_counter(detail, key), 0 if prior is None else _write_counter(before, key)
-        if value is None or base is None:
-            return False
-        deltas.append(value - base)
-    return deltas[0] > 0 and deltas[1] == 0
+    five = _write_counter(detail, "cache_write_5m")
+    return five is not None and five > 0 and _write_counter(detail, "cache_write_1h") == 0
 
 
 def turn_estimate(conn: sqlite3.Connection, delivery_id: str, *, handle: str, peer: str, kind: str,
@@ -134,14 +116,14 @@ def turn_estimate(conn: sqlite3.Connection, delivery_id: str, *, handle: str, pe
         raise Silent("no_rate")
     turn_input = ask_budgets.ask_delivery_tokens(conn, delivery_id, detail)["input_tokens"]
     if not turn_input:
-        raise Silent(_no_input_reason(conn, delivery_id, detail))
+        raise Silent("no_turn_input")
     spec = SPECS.get(kind)
     context: object = (rollout_context(conn, peer, binding_json, vendor_session_id, quota_config_root(kind, os.environ),
                                        None)["last_input_tokens"]
                        if spec is not None and spec.has_rollout_context else detail.get("last_input_tokens"))
     if type(context) is not int or context <= 0:
         raise Silent("no_context")
-    if cache["ttl_seconds"] > 300 and _only_five_minute_writes(conn, delivery_id, detail):
+    if cache["ttl_seconds"] > 300 and _only_five_minute_writes(detail):
         raise Silent("five_minute_writes")
     if peer not in fresh_sizes:
         fresh_sizes[peer] = fresh_size(conn, peer)

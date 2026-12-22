@@ -60,14 +60,15 @@ class Store:
 
     def turn(self, delivery: str, handle: str, *, uncached: int = 0, read: int = 0, mode: str = "resumed",
              context: int | None = None, observed: float = NOW, kind: str = "cc", writes: tuple[int, int] | None = None,
-             started: float | None = None, telemetry: bool = True) -> None:
-        """One delivery; the counters are this turn's, stored as session totals."""
+             started: float | None = None, telemetry: bool = True, scope: str | None = None) -> None:
+        """One delivery; the arguments are this turn's. cc stores them as they are, cx as session totals."""
         self.seq += 1
         self.conn.execute("INSERT INTO bridge_deliveries VALUES (?,?,'work','p',?,?,'TERMINAL')",
                           (delivery, handle, self.seq, json.dumps({"mode": mode})))
+        turn = (uncached, read, *(writes or (0, 0)))
         total = self.totals.setdefault(handle, [0, 0, 0, 0])
-        for index, value in enumerate((uncached, read, *(writes or (0, 0)))):
-            total[index] += value
+        for index, value in enumerate(turn):
+            total[index] = value if kind == "cc" else total[index] + value
         if started is not None:
             self.evidence(delivery, "session_call", {"started_at": started})
         if not telemetry:
@@ -75,7 +76,8 @@ class Store:
         reported = ({"input_tokens": total[0], "cache_read_input_tokens": total[1], "cache_creation_input_tokens": 0,
                      "output_tokens": 0} if kind == "cc"
                     else {"input_tokens": total[0] + total[1], "cached_input_tokens": total[1], "output_tokens": 0})
-        usage: dict[str, Any] = {"scope": "session_cumulative", "normalized": normalize_provider_usage(kind, reported),
+        usage: dict[str, Any] = {"scope": scope or ("delivery" if kind == "cc" else "session_cumulative"),
+                                 "normalized": normalize_provider_usage(kind, reported),
                                  "coverage": {"state": "MEASURED"}}
         if writes is not None:
             usage["factors"] = {"tokens": {"cache_write_5m": total[2], "cache_write_1h": total[3]}}
@@ -155,14 +157,15 @@ def test_boundaries(tmp_path: Path) -> None:
     assert (_estimate(_scenario(idle=3599), layers) or {})["state"] == "warm"
 
 
-def _cx_store(root: Path, fresh: int, *, idle: float = 7200, vendor: str = CX_THREAD) -> Store:
+def _cx_store(root: Path, fresh: int, *, idle: float = 7200, vendor: str = CX_THREAD,
+              turn_input: int = 55_424) -> Store:
     store = Store()
     for number in range(5):
         store.session(f"f{number}", "cx", CX_MODEL)
         store.turn(f"f{number}", f"f{number}", uncached=fresh, mode="fresh", kind="cx")
     store.session("s", "cx", CX_MODEL, root=root, vendor=vendor)
     store.turn("d1", "s", uncached=fresh, mode="fresh", kind="cx")
-    store.turn("d2", "s", read=55_424, observed=NOW - idle, kind="cx")
+    store.turn("d2", "s", read=turn_input, observed=NOW - idle, kind="cx")
     return store
 
 
@@ -215,23 +218,39 @@ def test_stale_or_dead_session_is_silent(tmp_path: Path) -> None:
     assert _estimate(store, layers, "d2") is None  # older telemetry would overstate the idle time
 
 
-def test_t_is_the_delta_of_two_deliveries(tmp_path: Path) -> None:
-    estimate = _estimate(_scenario(100_000, 1_000_000), _layers(tmp_path))
+def test_t_is_the_delta_of_two_deliveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """cx counts the session: the delta is 10 calls of 55,424, the raw total (60k more) would be 11."""
+    root = tmp_path / "codex"
+    _fixture_index(root)
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    store = _cx_store(root, 60_000, idle=60, turn_input=554_240)
+    estimate = _estimate(store, _layers(tmp_path))
+    assert estimate is not None and estimate["resume_low"] == pytest.approx(10 * 55_424 * 2.5 / 1e6)
+
+
+@pytest.mark.parametrize("scope", ["delivery", "session_cumulative"])  # the second: a cc row stored before per-ask
+def test_cc_counters_are_the_asks_own(tmp_path: Path, scope: str) -> None:
+    store = _scenario(fresh=60_000)
+    store.turn("d3", "s", read=1_000_000, context=100_000, scope=scope)
+    estimate = _estimate(store, _layers(tmp_path), "d3")  # less input than d2 read, so no difference exists
     assert estimate is not None and estimate["resume_low"] == pytest.approx(10 * 100_000 * 0.2 / 1e6)
 
 
-def test_cc_five_minute_writes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scope", ["delivery", "session_cumulative"])
+def test_cc_five_minute_writes(tmp_path: Path, scope: str) -> None:
     def store(first: tuple[int, int], second: tuple[int, int] | None) -> Store:
         built = _scenario(others=4)
         built.session("w")
-        built.turn("w1", "w", uncached=48_000, mode="fresh", writes=first)
-        built.turn("w2", "w", read=3_200_000, context=200_000, observed=NOW - 400, writes=second)
+        built.turn("w1", "w", uncached=48_000, mode="fresh", writes=first, scope=scope)
+        built.turn("w2", "w", read=3_200_000, context=200_000, observed=NOW - 400, writes=second, scope=scope)
         return built
 
     layers = _layers(tmp_path)
-    five = store((0, 1000), (500, 0))
+    five = store((5000, 0), (3000, 0))  # fewer than the turn before: still this turn's own 5-minute writes
     assert _estimate(five, layers, "w2") is None
+    assert _estimate(store((0, 1000), (500, 0)), layers, "w2") is None
     assert _estimate(store((0, 1000), (500, 1)), layers, "w2") is not None
+    assert _estimate(store((500, 0), (0, 1000)), layers, "w2") is not None
     assert _estimate(store((0, 1000), None), layers, "w2") is not None  # a missing counter does not silence
     layers[0][1]["cache"]["cc"].update(ttl_seconds=300, write=1.25)
     estimate = _estimate(five, layers, "w2")
@@ -292,7 +311,7 @@ class ScriptedClaude(FakeRuntimeTarget):
 def _script(runtime: ScriptedClaude, uncached: int, read: int, context: int) -> None:
     reported = {"input_tokens": uncached, "cache_read_input_tokens": read, "cache_creation_input_tokens": 0,
                 "output_tokens": 1}
-    telemetry = {"schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage", "reported": reported,
+    telemetry = {"schema_version": 1, "scope": "delivery", "source": "cc.result.usage", "reported": reported,
                  "normalized": normalize_provider_usage("cc", reported), "coverage": {"state": "MEASURED"},
                  "context": {"tokens": context, "window": 1_000_000}}
     runtime.script_deliver(("started", "turn"), ("terminal", {
@@ -394,12 +413,11 @@ def test_backtest_reports_verdicts_and_silent_turns(tmp_path: Path, capsys: pyte
         store.session(f"f{number}")
         store.turn(f"f{number}", f"f{number}", uncached=48_000, mode="fresh", observed=now - 9000)
     for handle, model, context in (("large", CC_MODEL, 600_000), ("plain", None, 600_000), ("other", "x-1", 600_000),
-                                   ("reset", CC_MODEL, 600_000)):
+                                   ("empty", CC_MODEL, 600_000)):
         store.session(handle, model=model)
         store.turn(f"{handle}1", handle, uncached=48_000, mode="fresh", observed=now - 8000)
-        store.turn(f"{handle}2", handle, read=9_600_000, context=context, observed=now - 7900, started=now - 7950)
-        if handle == "reset":
-            store.totals[handle] = [0, 0, 0, 0]
+        store.turn(f"{handle}2", handle, read=0 if handle == "empty" else 9_600_000, context=context,
+                   observed=now - 7900, started=now - 7950)
         store.turn(f"{handle}3", handle, uncached=500, read=9_600_000, context=context, observed=now - 7800,
                    started=now - 7850)
         store.turn(f"{handle}4", handle, uncached=700, read=1000, context=context, observed=now - 100,
@@ -409,7 +427,7 @@ def test_backtest_reports_verdicts_and_silent_turns(tmp_path: Path, capsys: pyte
 
     assert backtest([str(path), "--workspace", str(tmp_path)]) == 1  # fresh on more than 20% of estimates
     out = capsys.readouterr().out
-    for expected in ("no_model", "no_rate", "decreasing_counter", "modelled", "GATE FAIL", "warm", "cold",
+    for expected in ("no_model", "no_rate", "no_turn_input", "modelled", "GATE FAIL", "warm", "cold",
                      "cx verdicts are not backtested"):
         assert expected in out
     assert path.read_bytes() == before
