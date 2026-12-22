@@ -2650,6 +2650,19 @@ def test_temp_parent_skips_missing_variable_without_writing(monkeypatch, tmp_pat
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("spelling", ["job/../tmp", "tmp"])
+def test_temp_parent_is_made_absolute_and_plain(monkeypatch, tmp_path, spelling) -> None:
+    """As `gettempdir()` does: a TMPDIR with `..` or a relative one names a folder, and later checks refuse `..`."""
+    from peerhub.extensions.adapters import ask_scratch
+
+    (tmp_path / "job").mkdir()
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ask_scratch.sys, "platform", "linux")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / spelling) if ".." in spelling else spelling)
+    assert str(ask_scratch.temp_parent_without_probe()) == str(tmp_path / "tmp")
+
+
 def test_temp_parent_skips_a_directory_it_cannot_write_or_search(monkeypatch, tmp_path) -> None:
     """Another user's TMPDIR, or one on a read-only mount, falls through to the next candidate."""
     from peerhub.extensions.adapters import ask_scratch

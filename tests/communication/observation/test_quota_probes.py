@@ -115,10 +115,13 @@ def test_version_line_falls_back_to_the_capped_first_line():
     ("Latest 9.9.9\ncodex-cli 0.50.0", None),
     ("Latest 9.9.9\nsometool 0.2.3 [stable]", None),
     ("A new release is available:\nsee 9.9.9\nor 9.9.8", None),
+    ("agy version 1.2.3\nVersion 2.0.0 is available", None),
+    ("agy version 1.2.3", "1.2.3"),
     ("2.1.300\n2.1.300 (Claude Code)", "2.1.300"),
     ("2.1.300 (Claude Code)\nUpdate available: 2.2.0", "2.1.300"),
     ("tool 1.2.3 (runtime 20.1.0)", "1.2.3"),
 ], ids=["bare-number-notice", "name-and-number-notice", "notice-before-a-tagged-version", "two-sentences",
+        "name-version-number-and-notice", "name-version-number",
         "lines-that-agree", "trailing-sentence", "one-line-two-numbers"])
 def test_version_is_read_only_when_no_other_line_can_be_taken_for_it(output, version):
     """A notice never supplies the version: lines that look like version lines and disagree give none."""

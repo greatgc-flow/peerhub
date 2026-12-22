@@ -32,8 +32,10 @@ WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path wa
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
-# A bare version, or one program or product name ("codex-cli", "Claude Code") and a version; "(...)" may follow.
-_VERSION_LINE = re.compile(rf"(?:[A-Za-z][\w.-]*(?: (?:CLI|Code))?[ /])?{VERSION_RE.pattern}(?: \([^()]*\))?")
+# A bare version, or a program or product name ("codex-cli", "Claude Code", "NAME version") and a version;
+# "(...)" may follow.
+_VERSION_LINE = re.compile(
+    rf"(?:[A-Za-z][\w.-]*(?: (?:CLI|Code|version))?[ /])?{VERSION_RE.pattern}(?: \([^()]*\))?")
 VERSION_LINE_CHARS = 120
 # #788/#832: granted Git display commands must not write .git/index, run configured programs or list files behind a
 # link. Optional locks off stops the status refresh write; diff refreshes the index without that check unless

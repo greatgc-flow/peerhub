@@ -139,14 +139,12 @@ def temp_parent_without_probe() -> Path:
     order, skipping one that this user cannot write and search (also a read-only mount)."""
     if sys.platform == "win32":
         return _windows_temp_parent()
-    candidates = [os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"),
-                  "/tmp", "/var/tmp", "/usr/tmp"]
+    candidates = [os.path.abspath(value) for name in ("TMPDIR", "TEMP", "TMP") if (value := os.environ.get(name))]
+    candidates += ["/tmp", "/var/tmp", "/usr/tmp"]
     with suppress(OSError):  # the current folder may be gone
         candidates.append(os.getcwd())
     for candidate in candidates:
-        # "/tmp" has no drive, so isabs() is only asked of what the environment supplies.
-        if (candidate and (candidate.startswith("/") or os.path.isabs(candidate)) and os.path.isdir(candidate)
-                and os.access(candidate, os.W_OK | os.X_OK)):
+        if os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
             return Path(candidate)
     raise OSError("no usable absolute temp directory")
 
