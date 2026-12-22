@@ -56,6 +56,9 @@ def _toml_list(values: tuple[str, ...]) -> str:
     return "[" + ",".join(map(_toml_literal, values)) + "]"
 
 
+_NO_APPROVAL = "approval_policy=" + _toml_literal("never")
+
+
 def _verify_test_scratch(scratch: AskScratch, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
     nonce = uuid4().bytes
     interpreter = isolated_base_interpreter()  # #1188: not one whose ._pth forces `site` when a clean one exists
@@ -295,7 +298,6 @@ class CxSpec(ProviderSpec):
     # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
     launch_args = ("-c", "check_for_update_on_startup=false")
     option_launch_args = {"disable_analytics": ("-c", "analytics.enabled=false")}
-    chain_launch_args = ("-c", "approval_policy=" + _toml_literal("never"))
     nonpersistent_option = "ephemeral"
     tool_item_types = CX_TOOL_ITEMS
     option_turn_args = {
@@ -557,6 +559,8 @@ class CxSpec(ProviderSpec):
         # the owner opted out (execpolicy_options refuses the ask when ignoring them would drop a deny rule).
         if KEEP_RULES_OPTION not in options:
             a.append("--ignore-rules")
+        # An approved request runs outside the sandbox, and the user's config may name an automatic reviewer.
+        a += ["-c", _NO_APPROVAL]
         if model:
             a += ["-m", model]
         if effort:
@@ -574,8 +578,9 @@ class CxSpec(ProviderSpec):
     def enforces_read_only(self, argv: list[str]) -> bool:
         return (argv[:4] == ["exec", "--skip-git-repo-check", "-s", "read-only"]
                 and argv.count("-s") == 1
+                and [arg for arg in argv if arg.startswith("approval_policy=")] == [_NO_APPROVAL]
                 and not any(arg.startswith(("--sandbox", "--add-dir", "--yolo", "--full-auto", "--dangerously",
-                                            "--ask-for-approval", "-a", "approval_policy=", "sandbox_mode=",
+                                            "--ask-for-approval", "-a", "sandbox_mode=",
                                             "sandbox_workspace_write.")) for arg in argv))
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:

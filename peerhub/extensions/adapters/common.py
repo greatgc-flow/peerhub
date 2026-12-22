@@ -437,8 +437,6 @@ class ProviderSpec:
              add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         raise NotImplementedError
 
-    chain_launch_args: tuple[str, ...] = ()
-
     def enforces_read_only(self, argv: list[str]) -> bool:
         """Recognize this adapter's OS-enforced read-only invocation."""
         return False

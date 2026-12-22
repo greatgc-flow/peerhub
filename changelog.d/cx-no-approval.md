@@ -1,0 +1,1 @@
+- Security: cx asks no longer accept approval requests. With `approvals_reviewer = "auto_review"` in the user's Codex config, Codex could approve a command of a read-only ask and run it outside the sandbox.

@@ -431,7 +431,7 @@ class CliRuntimeTarget:
     def read_only_chain_binding(self) -> tuple[str, str, str | None, str, str, str]:
         argv = self._spec.argv(self._model, self._effort, "", self._writable,
                                options=self._launch_options, add_dirs=self.add_dirs, web=self._web)
-        if (self._writable or self.add_dirs or not self._spec.chain_launch_args or self._spec.workspace_access == "none"
+        if (self._writable or self.add_dirs or self._spec.workspace_access == "none"
                 or self._spec.read_only_isolation != "os_sandbox" or not self._spec.enforces_read_only(argv)):
             raise PrespawnError("chain requires an OS-enforced read-only invocation without extra roots")
         # #978: a per-ask rule opt-out would make delivered argv differ from this frozen binding; refuse it here.
@@ -440,7 +440,7 @@ class CliRuntimeTarget:
             env = self._child_env if self._child_env is not None else {**self._parent_env, **self._env_extra}
             if reason := chain_refusal(env):
                 raise PrespawnError(reason)
-        flags =(*self._spec.launch_prefix(options=self._launch_options), *self._spec.chain_launch_args, *argv)
+        flags = (*self._spec.launch_prefix(options=self._launch_options), *argv)
         return (self.runtime_kind, str(Path(self._workspace).resolve(strict=True)), self._profile, self.binding(),
                 self.fingerprint(), hashlib.sha256(json.dumps(flags).encode("ascii")).hexdigest())
 
@@ -651,8 +651,6 @@ class CliRuntimeTarget:
         base = self._launch_base()
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
-        if self._chain_workspace is not None:
-            base.extend(self._spec.chain_launch_args)
         with self._active_lock:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
         if continuation is not None:
