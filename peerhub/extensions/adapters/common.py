@@ -32,6 +32,9 @@ WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path wa
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
+# A bare version, or one program or product name ("codex-cli", "Claude Code") and a version; "(...)" may follow.
+_VERSION_LINE = re.compile(rf"(?:[A-Za-z][\w.-]*(?: (?:CLI|Code))?[ /])?{VERSION_RE.pattern}(?: \([^()]*\))?")
+VERSION_LINE_CHARS = 120
 # #788/#832: granted Git display commands must not write .git/index, run configured programs or list files behind a
 # link. Optional locks off stops the status refresh write; diff refreshes the index without that check unless
 # diff.autoRefreshIndex is off. log.showSignature=false keeps config from running gpg on display. Git for Windows walks
@@ -88,7 +91,8 @@ def git_submodule_names(workspace: str, env: Mapping[str, str],
 
     try:
         program = git_program((workspace, *exclude))
-        top = git("rev-parse", "--show-toplevel")
+        top = run_trusted_git(location, "rev-parse", "--show-toplevel", timeout=30, parent={**env, "LC_ALL": "C"},
+                              peer_view=True, program=program)  # its message is compared below, so untranslated
     except (OSError, subprocess.SubprocessError):
         return None
     sources: list[list[str]] = [[]]
@@ -748,8 +752,12 @@ class CliVersion:
 
 
 def parse_cli_version(text: str) -> CliVersion:
+    """The version from the first line shaped like a version line, else from the first line: a notice before the
+    version line may name a newer release. The cap applies to the chosen line, so pass the text uncapped."""
     lines = text.strip().splitlines()
-    line = lines[0] if lines else ""
+    line = next((found for found in lines if _VERSION_LINE.fullmatch(found.strip())), lines[0] if lines else "")
+    if len(line) > VERSION_LINE_CHARS:
+        line = line[:VERSION_LINE_CHARS] + "...[truncated]"
     match = VERSION_RE.search(line)
     return CliVersion(match[0] if match else None, line or None)
 
@@ -763,7 +771,7 @@ def run_version_probe(base: list[str], *, env: Mapping[str, str], cwd: str, time
             return CliVersion(failure=flag, timeout_s=timeout_s if flag in PROBE_TIMEOUT_FLAGS else None)
     if result.returncode != 0:
         return CliVersion(failure=f"exit {result.returncode}")
-    return parse_cli_version(provider_excerpt(result.stdout or result.stderr, san or Sanitizer(env_secrets(env)), 120))
+    return parse_cli_version(provider_excerpt(result.stdout or result.stderr, san or Sanitizer(env_secrets(env)), None))
 
 
 def _read_cli_version(path: Path) -> CliVersion | None:
@@ -828,7 +836,7 @@ def provider_text(text: str, san: Sanitizer, limit: int | None = EXCERPT_CHARS) 
     return san.clean(strip_terminal_controls(san.clean(text)), limit)
 
 
-def provider_excerpt(b: bytes, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
+def provider_excerpt(b: bytes, san: Sanitizer, limit: int | None = EXCERPT_CHARS) -> str:
     """Provider output (bytes) as a bounded, redacted, control-free excerpt; see `provider_text`."""
     return provider_text(decode_stderr(b), san, limit)
 

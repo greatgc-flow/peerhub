@@ -83,6 +83,81 @@ def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backo
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("notice", [
+    "Warning: a newer release is available",
+    "A newer release 9.9.9 is available. " + "Run the updater to install it. " * 4,
+], ids=["short-notice", "long-notice-naming-a-newer-release"])
+def test_version_probe_reads_the_version_line_after_a_startup_notice(tmp_path, notice):
+    """A notice printed before the version line neither hides the version nor supplies another one."""
+    from types import SimpleNamespace
+
+    from peerhub.extensions.adapters import common as adapter_common
+
+    result = SimpleNamespace(timed_out=False, silence_timed_out=False, drain_timed_out=False, aborted=False,
+                             stdout_truncated=False, output_truncated=False, returncode=0,
+                             stdout=f"{notice}\n2.1.300 (Claude Code)\n".encode(), stderr=b"")
+    observed = adapter_common.run_version_probe(["claude"], env={}, cwd=str(tmp_path), timeout_s=1, max_bytes=4096,
+                                                probe=lambda *args, **kwargs: result)
+    assert (observed.version, observed.line) == ("2.1.300", "2.1.300 (Claude Code)")
+
+
+def test_version_line_falls_back_to_the_capped_first_line():
+    """Output without a version-shaped line keeps reading its first line, capped at 120 characters."""
+    from peerhub.extensions.adapters.common import parse_cli_version
+
+    observed = parse_cli_version("release 1.2.3 of the tool " + "x" * 200 + "\nbuild 4.5.6 extra")
+    assert observed.version == "1.2.3"
+    assert observed.line is not None and observed.line.endswith("x...[truncated]") and len(observed.line) == 134
+
+
+def test_text_probe_decodes_utf8_on_a_non_utf8_host(monkeypatch):
+    """Probe output is read as UTF-8, not as the host code page."""
+    text = "plan \u201cMax\u201d \ud55c\uae00"
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp949")  # the default of a Korean Windows host
+    write = f"import sys; sys.stdout.buffer.write(bytes({list(text.encode('utf-8'))}))"
+    done = common.run_text_probe([sys.executable, "-c", write], timeout=30, cancellation=None)
+    assert done.stdout == text
+
+
+def test_pretty_json_after_a_launcher_banner_is_read():
+    """A banner before a pretty-printed reply does not discard it, and a nested one-line object is not taken for it."""
+    output = 'Using the team launcher\n{\n  "loggedIn": true,\n  "orgs": [\n    {"id": 1}\n  ]\n}\n'
+    assert common.json_object_from_output(output) == {"loggedIn": True, "orgs": [{"id": 1}]}
+
+
+def test_relative_binary_override_does_not_become_a_path_lookup(monkeypatch, tmp_path):
+    """A `./name` binary override launches that file, never a same-named program found on PATH."""
+    (tmp_path / "codex.exe").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PEERHUB_CX_BINARY", "./codex.exe")
+    assert common.real_command("cx", tmp_path / "_sys") == [str(tmp_path / "codex.exe")]
+
+
+@pytest.mark.parametrize("reused", [False, True], ids=["group-outlives-leader", "leader-pid-reused"])
+def test_posix_probe_cleanup_after_the_leader_exited(monkeypatch, reused):
+    """The group of an exited probe is still killed, unless another process now holds the leader's pid."""
+    from types import SimpleNamespace
+
+    import psutil
+
+    class ExitedLeader:
+        pid = 4242
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    killed = []
+    proc = ExitedLeader()
+    monkeypatch.setattr(common, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(common, "kill_process_tree", lambda target, **kwargs: killed.append(target) or True)
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: reused)
+    common.ProbeCancellation._terminate(proc, None)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    assert killed == ([] if reused else [proc])
+
+
 def test_command_identity_rejects_invalid_paths(monkeypatch):
     from peerhub.extensions.adapters import common as adapter_common
 

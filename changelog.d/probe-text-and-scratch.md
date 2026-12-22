@@ -1,0 +1,8 @@
+- Quota, account and version probes read CLI output as UTF-8, not the host code page.
+- A startup notice before a CLI's version line no longer hides the version or supplies a newer release's number.
+- A relative `PEERHUB_*_BINARY` such as `./codex` launches that file instead of a same-named program on `PATH`.
+- A translated "not a git repository" message no longer fails the read-only submodule check.
+- A launcher banner before a pretty-printed JSON reply no longer discards the reply.
+- On POSIX, probe cleanup also ends child processes left behind by a probe that has already exited.
+- On POSIX, a Git worktree path with non-UTF-8 bytes no longer fails scratch allocation.
+- On POSIX, scratch allocation no longer writes a probe file into a temp directory inside the checkout.

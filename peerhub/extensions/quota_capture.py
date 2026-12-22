@@ -191,7 +191,7 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
                 return CliVersion(failure="timed_out", timeout_s=timeout)
             if proc.returncode != 0:
                 return CliVersion(failure=f"exit {proc.returncode}")
-            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), 120))
+            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), None))
 
         observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
                                       cancelled=cancellation.cancelled if cancellation is not None else None)

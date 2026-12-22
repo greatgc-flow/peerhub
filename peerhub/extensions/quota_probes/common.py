@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
@@ -69,6 +70,7 @@ def _real_binary(peer: str, sys_dir: Optional[Path] = None) -> Optional[str]:
         cand = Path(override)
         if not override or not cand.is_file():
             raise FileNotFoundError(f"{override_key} points to a missing file: {override!r}")
+        cand = cand.absolute()  # `./codex` would print as `codex`, a PATH lookup
     else:
         npm = os.environ.get("PEERHUB_NPM_GLOBAL_DIR")
         configured = Path(npm) / names[peer][0] if npm and peer in ("cc", "cx") else None
@@ -211,7 +213,11 @@ class ProbeCancellation:
             with suppress(Exception):
                 proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
             return
-        if proc.poll() is not None:
+        import psutil
+
+        # An exited leader can leave children in its group. poll() reaps it, so a live process under its pid is
+        # someone else's: the id was reused and the group is not ours to signal.
+        if proc.poll() is not None and psutil.pid_exists(proc.pid):
             return
         try:
             if not kill_process_tree(proc, timeout=PROBE_TREE_KILL_TIMEOUT_SECONDS):
@@ -247,7 +253,8 @@ _PEER_MARKERS = {"PEERHUB_PEER", "PEERHUB_STREAM"}  # #514: a probe is not a pee
 def _probe_options(options: dict[str, Any]) -> dict[str, Any]:
     env: object = options.get("env")
     source: Mapping[str, str] = cast("dict[str, str]", env) if isinstance(env, dict) else os.environ
-    return {**options, "env": {k: v for k, v in source.items() if k.upper() not in _PEER_MARKERS}}
+    return {"encoding": "utf-8", "errors": "replace", **options,  # the CLIs write UTF-8, whatever the host code page
+            "env": {k: v for k, v in source.items() if k.upper() not in _PEER_MARKERS}}
 
 
 def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], **options: Any) -> subprocess.Popen[str]:
@@ -385,8 +392,10 @@ def resolve_explicit_tz(tz_name: Optional[str], default_tz: Optional[tzinfo]) ->
 
 
 def json_object_from_output(text: str) -> Optional[dict[str, Any]]:
-    """First JSON object in probe stdout (whole text, else last-line-first, tolerating a launcher prefix line)."""
-    for candidate in (text.strip(), *(line.strip() for line in reversed(text.split("\n")))):  # LF only (#373)
+    """First JSON object in probe stdout: the whole text, else an object that starts an unindented line and runs to
+    the end (pretty-printed, after a launcher banner), else last-line-first."""
+    tails = (text[match.start():] for match in re.finditer(r"^\{", text, re.MULTILINE))
+    for candidate in (text.strip(), *tails, *(line.strip() for line in reversed(text.split("\n")))):  # LF only (#373)
         if not candidate:
             continue
         try:

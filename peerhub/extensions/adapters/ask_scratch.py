@@ -95,7 +95,7 @@ def _checkout_roots(workspace: Path, added: tuple[Path, ...] = ()) -> set[Path]:
             if result.returncode != 0:
                 raise subprocess.CalledProcessError(result.returncode, "git worktree list", result.stdout, result.stderr)
             worktrees = [Path(entry.removeprefix("worktree ")) for entry in
-                         result.stdout.decode("utf-8").split("\0") if entry.startswith("worktree ")]
+                         result.stdout.decode("utf-8", "surrogateescape").split("\0") if entry.startswith("worktree ")]
             if not worktrees or any(not tree.is_absolute() for tree in worktrees):
                 raise ValueError("cannot verify Git worktree paths")
             roots.add(directory)
@@ -196,12 +196,7 @@ def allocate_ask_scratch(
     parent: Path | None = None,
 ) -> AskScratch:
     if parent is None:
-        if sys.platform == "win32":
-            parent = _windows_temp_parent()
-        else:
-            from tempfile import gettempdir
-
-            parent = Path(gettempdir())
+        parent = temp_parent_without_probe()
     if not parent.is_absolute() or ".." in parent.parts:
         raise ValueError("scratch parent must be an absolute directory")
     workspace = workspace.resolve(strict=True)

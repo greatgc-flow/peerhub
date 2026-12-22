@@ -188,6 +188,41 @@ def test_per_ask_scratch_rejects_checkout_parent(monkeypatch):
     mkdir.assert_not_called()
 
 
+def test_checkout_roots_accept_a_worktree_path_that_is_not_utf8(monkeypatch, tmp_path):
+    """A linked worktree whose path holds non-UTF-8 bytes does not stop scratch allocation."""
+    workspace = tmp_path / "repo"
+    (workspace / ".git").mkdir(parents=True)
+    listing = (b"worktree " + os.fsencode(workspace) + b"\0\0worktree " + os.fsencode(tmp_path / "wt")
+               + b"-\xff\0\0")
+    monkeypatch.setattr(ask_scratch, "git_program", lambda *args: "git")
+    monkeypatch.setattr(ask_scratch, "run_trusted_git",
+                        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, listing, b""))
+    assert workspace.resolve() in ask_scratch._checkout_roots(workspace)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_scratch_selection_writes_no_probe_file_into_a_checkout(monkeypatch, tmp_path):
+    """A temp directory inside the checkout is refused without a writability probe file being created in it."""
+    workspace = tmp_path / "repo"
+    temp = workspace / "tmp"
+    temp.mkdir(parents=True)
+    monkeypatch.setattr(ask_scratch, "_checkout_roots", lambda *args: {workspace.resolve()})
+    monkeypatch.setattr(ask_scratch, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    written: list[str] = []
+    real_open = os.open
+
+    def recording_open(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT and Path(str(path)).is_relative_to(workspace):
+            written.append(str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    with ExitStack() as stack, pytest.raises(ValueError, match="inside a checkout"):
+        ask_scratch.allocate_ask_scratch(stack, workspace, (), Mock())
+    assert written == []
+
+
 def test_posix_cleanup_requires_no_follow(monkeypatch):
     open_directory = Mock()
     monkeypatch.setattr(ask_scratch, "os", SimpleNamespace(O_DIRECTORY=1, open=open_directory))
