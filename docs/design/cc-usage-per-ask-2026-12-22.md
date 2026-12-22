@@ -45,7 +45,7 @@ The store is not rewritten. No reader names cc for this.
 | `ask_budgets.py` | Read every scope through `usage_scope` (factors, `ask_tokens` current and previous, `ask_delivery_tokens`, both cohort checks). |
 | `ask_tokens` cc component branch; cc `cumulative_input_components` | Delete. Dead. ag keeps its own. |
 | `delivery_projections.telemetry_coverage_state`, `monitor_sessions.public_telemetry` | Both re-validate and compare. Use `read_receipt`. Without it, every old cc row turns UNKNOWN. |
-| Monitor USAGE and the sessions `tok` column (`monitor_sessions`, `monitor_sections`) | A receipt is no session total here. For a per-ask peer, sum the receipts of the session's asks (newest 200), read in the session query. A missing receipt or a longer session marks the sum partial. |
+| Monitor USAGE and the sessions `tok` column (`monitor_sessions`, `monitor_sections`) | A receipt is no session total here. For a per-ask peer, sum the receipts of the session's asks (newest 200), read in the session query. A running ask (the newest delivery under a live claim) is left out. A missing receipt or a longer session marks the sum partial, shown as a lower bound (`>=`). A store whose deliveries name no session keeps the latest receipt. |
 | `repair_latest_telemetry_pointers` (SQL) | Stays. It accepts both scopes. |
 | `billing.py`, `adapters/api.py` | Stay. API peers, source name only. |
 | `ask.py` replay of Record `usage_scope` | Stays. It prints history as written. No number is computed from it. |

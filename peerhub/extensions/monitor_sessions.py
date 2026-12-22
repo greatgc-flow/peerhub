@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,7 +196,7 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
 
 def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
                         errors: dict[str, str], db_path: str, workspace: str | Path | None,
-                        *, receipt_deliveries: dict[str, str] | None = None,
+                        *, now: float | None = None, receipt_deliveries: dict[str, str] | None = None,
                         active: list[str] | None = None,
                         after: tuple[str, str, str, int] | None = None,
                         page: dict[str, Any] | None = None,
@@ -208,8 +209,9 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
     next_before: int | None = None
     try:
         needs_sessions = bool(set(groups) & {"overview", "sessions", "usage", "context", "runtime", "peers"})
-        asks: tuple[tuple[str, ...], int] | None = (
-            (PER_ASK_KINDS, SESSION_ASK_CAP + 1) if set(groups) & {"sessions", "usage"} else None)
+        asks: tuple[tuple[str, ...], int, float] | None = (
+            (PER_ASK_KINDS, SESSION_ASK_CAP + 1, time.time() if now is None else now)
+            if set(groups) & {"sessions", "usage"} else None)
         active_rows = (session_rows(conn, active=active, include_lineage=page is not None, asks=asks)
                        if needs_sessions and active else [])
         rows = (session_rows(conn, after=after, before=session_before, include_lineage=page is not None, asks=asks)
@@ -322,16 +324,18 @@ def _add_session_totals(rows: list[sqlite3.Row], sessions: list[dict[str, Any]])
         provider = session["provider"]
         if provider not in PER_ASK_KINDS:
             continue
-        raw: object = row["ask_details"]  # NULL on a store whose deliveries name no session
-        asks = cast(list[object], json.loads(raw)) if isinstance(raw, str) else []
+        raw: object = row["ask_details"]
+        if not isinstance(raw, str):
+            continue  # this store's deliveries name no session: the latest receipt stands
+        asks = cast(list[object], json.loads(raw))
         session["session_total"] = _sum_asks([public_telemetry(
             ask, handle=session["handle"], generation=session["generation"], provider=provider,
             binding=_safe_object(row["binding_json"]))["usage"] for ask in asks[:SESSION_ASK_CAP]],
-            complete=isinstance(raw, str) and len(asks) <= SESSION_ASK_CAP)
+            complete=len(asks) <= SESSION_ASK_CAP)
 
 
 def _sum_asks(receipts: list[dict[str, Any] | None], *, complete: bool) -> dict[str, Any]:
-    """Token, input and cached sums; `complete` is false when an ask adds no token count or no ask ran."""
+    """Token, input and cached sums; `complete` is false when an ask adds no token count or nothing was summed."""
     tokens: list[int] = []
     cache_pairs: list[tuple[int, int]] = []
     for receipt in receipts:

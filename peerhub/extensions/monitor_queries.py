@@ -387,19 +387,30 @@ def _retained_source(selection: RetainedSelection, *, has_lineage: bool) -> tupl
     )
 
 
-def _ask_details_column(kinds: tuple[str, ...], limit: int) -> str:
+# The delivery a live claim is working on: the newest one of its stream and peer, under the claim's generation.
+_RUNNING_ASK_SQL = (
+    "d.certainty<>'TERMINAL' AND d.result_json IS NULL AND d.acked=0 AND EXISTS (SELECT 1 FROM bridge_claims c "
+    "WHERE c.stream_id=d.stream_id AND c.peer_id=d.peer_id AND c.generation=d.claim_generation AND c.expires_at>{now!r}) "
+    "AND d.delivery_id=(SELECT n.delivery_id FROM bridge_deliveries n WHERE n.stream_id=d.stream_id "
+    "AND n.peer_id=d.peer_id ORDER BY n.seq DESC LIMIT 1)"
+)
+
+
+def _ask_details_column(kinds: tuple[str, ...], limit: int, running_at: float | None) -> str:
     """The newest `limit` session receipts of a listed session of these kinds, as one JSON array column.
 
     One seek of idx_bd_scope_generation per session and one receipt seek per delivery. rowid order, not seq:
     ORDER BY seq would make SQLite walk every delivery of the stream and peer through idx_bd_scope_seq.
+    An ask still running at `running_at` has no receipt yet and is left out; None on a store without claims.
     """
     listed = ",".join(f"'{kind}'" for kind in kinds)
+    finished = "" if running_at is None else f"AND NOT ({_RUNNING_ASK_SQL.format(now=float(running_at))}) "
     return (
         f"CASE WHEN h.runtime_kind IN ({listed}) THEN (SELECT json_group_array(a.detail) FROM ("
         "SELECT t.detail FROM bridge_deliveries d "
         "LEFT JOIN bridge_evidence t ON t.delivery_id=d.delivery_id AND t.kind='session_telemetry' "
         "WHERE d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.session_generation=h.session_generation "
-        f"AND d.session_handle=h.session_handle AND d.certainty<>'NOT_STARTED' ORDER BY d.rowid DESC LIMIT {limit:d}"
+        f"AND d.session_handle=h.session_handle AND d.certainty<>'NOT_STARTED' {finished}ORDER BY d.rowid DESC LIMIT {limit:d}"
         ") a) END AS ask_details,"
     )
 
@@ -407,9 +418,10 @@ def _ask_details_column(kinds: tuple[str, ...], limit: int) -> str:
 def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
                  after: tuple[str, str, str, int] | None = None, before: int | None = None,
                  include_lineage: bool = False, retained: RetainedSelection | None = None,
-                 asks: tuple[tuple[str, ...], int] | None = None) -> list[sqlite3.Row]:
+                 asks: tuple[tuple[str, ...], int, float] | None = None) -> list[sqlite3.Row]:
     # Older delivery tables can still provide scoped receipts. Ask attribution needs a delivery linked to the handle.
     has_handle = any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)"))
+    has_claims = asks is not None and conn.execute("PRAGMA main.table_info(bridge_claims)").fetchone() is not None
     has_lineage = (include_lineage or retained is not None) and any(
         row[1] == "workspace_generation" for row in conn.execute("PRAGMA main.table_info(bridge_session_history)"))
     delivery_proof = (
@@ -455,7 +467,8 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,h.vendor_session_id,"
         + ("e.delivery_id," if has_handle else "NULL AS delivery_id,") +
         ("h.workspace_generation," if has_lineage else "NULL AS workspace_generation,") +
-        (_ask_details_column(*asks) if asks is not None and has_handle else "NULL AS ask_details,") +
+        (_ask_details_column(asks[0], asks[1], asks[2] if has_claims else None)
+         if asks is not None and has_handle else "NULL AS ask_details,") +
         total + " "
         f"FROM ({source}) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
