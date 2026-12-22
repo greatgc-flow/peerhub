@@ -432,7 +432,7 @@ def test_main_prints_only_evidence_run_name(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
-    # cx has no command gate: its sandbox runs `python -c` and modules but has no network for gh (#1137 probe gaps).
+    # cx has no command gate: its sandbox runs `python -c` and modules but has no usable network for gh (#1137 probe gaps).
     assert probe.EXPECTED["python -c"] == "DDAADD"
     assert probe.EXPECTED["python -m module"] == "AAAADD"
     # R-ag-gh-sandbox-gap: ag is told not to run gh, so its cell is unmeasured (U) and no ag fixture asks for gh.
@@ -441,7 +441,7 @@ def test_expected_matrix_follows_policy_table_and_ask_partition() -> None:
     assert probe.EXPECTED["python script"] == "AAAADA"  # #1135: owner-dated yes, ag read-only withheld
     assert probe.EXPECTED["edit / create"] == probe.EXPECTED["scratch write"] == "DADADA"
     table = probe.POLICY.read_text(encoding="utf-8")
-    assert "| yes; cx no: its sandbox has no network by default (below) |" in table  # the default-configuration cell
+    assert "| yes; cx no: no usable network for `gh` by default (below) |" in table  # the default-configuration cell
     inline = next(line for line in table.splitlines() if line.startswith("| `python -c` |"))
     for cell, row in (("never; cx yes: sandbox-bound (below)", "DDAADD"), ("yes; ag no: no network (below)", "AAAADD"),
                       ("cc only (owner, 2026-12-16); cx yes: sandbox-bound (below)", "AAAADD"),

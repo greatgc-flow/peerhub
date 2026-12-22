@@ -40,9 +40,11 @@ and `3P-7D`, which run out much sooner than the Gemini pools. One `ag.opus` revi
 (cache reads included) used about 30 pp of `3P-5H` and 15 pp of `3P-7D`. Run 3P asks one at a time and check
 `peerhub diag --plan` before each one ([third-party cost](#third-party-cost)).
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
-and [quota pools](#quota-pools) for accounting.
+and [quota pools](#quota-pools) for accounting. For long context, see [context windows](../batch.md#context-windows).
 
-Gemini 4 Carbon scored 100/100 in a hard benchmark run at each of medium and high, but took about six minutes per run (Hydrogen High: about one minute), its usage stats (2026-12-02) showed 62% OK overall, 0% on implementation, a review P50 of 16 min 12 s and 3-4M input tokens per ask. Pass `--model gemini-4-carbon-medium` to use it explicitly. Its G-pool draw was measured by quota drop.
+Gemini 4 Carbon Low (`--model gemini-4-carbon-low`) scored 115/115 in each of three code rounds, about 52 s
+(agy 1.6.1, [profile matrix](../benchmarks/profile-matrix-2026-12-22.md), 2026-12-22; no review round).
+Gemini 4 Carbon Medium and High scored 100/100 in a hard benchmark run each, but took about six minutes per run; its usage stats (2026-12-02) showed 62% OK overall, 0% on implementation, a review P50 of 16 min 12 s and 3-4M input tokens per ask. Pass `--model gemini-4-carbon-medium` to use it explicitly. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool

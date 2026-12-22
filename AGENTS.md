@@ -29,6 +29,6 @@ Read only your role file. Peer briefs name the role.
 
 Peer tool limits:
 
-- cx: follow the [Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow). Report `tmp_path` tests as NOT RUN and keep test shims and temp folders out of the repo. Use authorized workspace reads, `git status` and named `python -m pytest` nodes. Skip `gh` in the default no-network sandbox. Run `python -m pyright` and use [web tools](docs/permissions.md#web-access) only with their grants. Report unavailable operations.
+- cx: follow the [Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow). Report `tmp_path` tests as NOT RUN and keep test shims and temp folders out of the repo. Use authorized workspace reads, `git status` and named `python -m pytest` nodes. Skip `gh`: the default sandbox has [no usable network](docs/permissions.md#cx-codex) for it. Run `python -m pyright` and use [web tools](docs/permissions.md#web-access) only with their grants. Report unavailable operations.
 - ag: read granted roots and edit when writable. PeerHub grants `rg`, Git display and `python -I -B -m pytest`, plus `python -I -B -m pyright` and relative Python scripts when writable. Skip `gh`. Follow edit-only guidance when the brief calls for it.
 - cc: read only inside `-w` and the ask's `--add-dir` roots; `gh` read works as granted in [docs/permissions.md](docs/permissions.md#capability-policy-one-for-every-peer).

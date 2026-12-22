@@ -1,1 +1,1 @@
-- docs: `docs/permissions.md` states what the Windows Codex sandbox really blocks: `elevated` stops public connections, `unelevated` lets TCP through, and both reach servers on the same computer.
+- docs: `docs/permissions.md` records what the Windows Codex sandbox blocked (Codex 0.179.0, 2026-12-23): to one public host on TCP 443, `elevated` could not connect and `unelevated` failed only at TLS; both reached a listener on 127.0.0.1. Other ports, UDP and DNS were not tested.

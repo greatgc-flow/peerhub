@@ -14,10 +14,11 @@ parallel-quota: Route eligible parallel work by lowest PACE
          confirmed parent and current measured readings, effective LEFT is `min(own, parent)`. Read
          `limited by` in `diag quota` or `monitor`. For example, F-7D at 40% with C-7D at 22% has
          22% effective LEFT, and both `cc.deepthink` and `cc.fable` spend C-7D. `reset credits ...
-         available=0` counts credits.
+         available=0` is a count of reset credits, not of quota left.
        - Refresh and reread if a launch depends on stale quota: run `peerhub observation refresh
-         --peers PEER` and reread the plan. Apply your launcher's ceiling, such as +15 pp, to each
-         candidate's limiting PACE in `diag --plan --json`. Wait if no eligible route passes. Defer
+         --peers PEER` and reread the plan. Pass your launcher's ceiling as `--max-pace-pp N`
+         (expiry: `--pace-until TIME`). PICK chooses by value within the first family; see
+         docs/commands.md#diagnostics-and-observation. Wait if no eligible route passes. Defer
          exhausted pools, reconcile uncertain work before retrying, and use spare quota near reset
          for needed review or preparation. See docs/batch.md#parallel-work-over-the-least-quota for
          load thresholds and wave sizing.

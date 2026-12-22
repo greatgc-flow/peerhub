@@ -51,8 +51,13 @@ See [effective model profile settings](../config-hierarchy.md#model-profiles), t
 
 Use `cc.standard` for triage, `cc.effort` for daily implementation and `cc.deepthink` for design review.
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts.
+Override the effort with `--effort low|medium|high|xhigh|max`. Opus 5.6 has no packaged profile; pass
+`--model claude-opus-5-6`.
+Sub-agents inside one ask use the `Agent` tool
+([lesson](../lessons.md#peer-sub-agents-inside-one-ask-peer-subagents); checked 2026-11-13, CLI version not recorded,
+not re-checked). For long context, see [context windows](../batch.md#context-windows).
 
-`cc.fable` is an opt-in top profile with pools F-7D and C-7D: Fable use also counts
+`cc.fable` is an opt-in top profile with pools F-7D, C-7D and C-5H: Fable use also counts
 in the weekly all-models window (measured from the `claude /usage` payload, `weekly_scoped_shares`: Fable may use up
 to 50% of the weekly window; #334). Owner reset coupons (Fable and weekly, shown in the Claude app) are not listed by `/usage` or `/help`; the CLI only caches a boolean in its config (`unusedLimitResetStatusCache.holdsUnusedReset`, re-checked about every three days), with no count, type or redeem command (claude 2.1.323, 2026-11-13).
 
