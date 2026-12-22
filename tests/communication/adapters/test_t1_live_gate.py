@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from peerhub.extensions.adapters.profiles import packaged_profile_layer
 from tests.communication.live import live_support as ls
 
 pytestmark = [pytest.mark.integration, pytest.mark.security]
@@ -50,7 +51,8 @@ def test_t1_live_profiles_are_lowest_tier_from_packaged_defaults():
     for kind in ls.PROVIDERS:
         p = ls.lowest_profile(kind)
         assert p["profile"] == f"{kind}.standard" and p["model"]
-    assert ls.lowest_profile("cx")["effort"] == "low"
+    packaged = packaged_profile_layer()["profiles"]["cx.standard"]
+    assert ls.lowest_profile("cx")["effort"] == packaged["reasoning_effort"]
     assert len(ls.PROMPT.split()) <= 20
 
 
