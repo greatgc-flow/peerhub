@@ -13,7 +13,7 @@
 - **Active** — [0.29.0 remaining work](remaining-0.29-2026-11-29.md) classifies every open item by its blocker (none, evidence, another party, decision) and details what 0.29.0 builds: the one-command consultation, the stream health verdict, the HEAVY guard and ag per-call context.
 - **Active** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync); slices A-C ship in 0.29.0.
 - **Active** — [Failures and monitor priority (0.29.2, second part)](failures-and-priority-0.29.2.md) classifies every non-usable ask by root cause (quota at runtime, denied tool, never delivered, prespawn, lost caller or process, provider error) and plans the fixes and the bar-first column priority; ships with 0.29.2.
-- **Draft** — [Plan reads and quota history](plan-quota-history-2026-12-22.md) removes the growth of `diag --plan` with stored quota history (#1299).
+- **Active** — [Plan reads and quota history](plan-quota-history-2026-12-22.md) removes the growth of `diag --plan` with stored quota history (#1299).
 - **Draft** — [Monitor view structure (0.30.0)](monitor-view-structure-0.30.md) proposes a view model, column specs on one layout engine, one formatter and theme registry, and fact and property tests instead of hand-pinned strings, so frequent monitor changes touch one declaration.
 - **Active** — [Retained session contract](../implementation/RETAINED_SESSIONS.md) covers the registry, retention, replay, and the `--session` and `--fresh` selectors.
 
