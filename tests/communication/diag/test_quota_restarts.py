@@ -303,6 +303,7 @@ def test_sample_count_of_the_current_reset_window(store):
     bare = {"resets_at": start + WEEK}
     assert count_of(G_WEEK, (start - 2 * WEEK, bare), (start + 600, bare)) == 2  # no window start: all history counts
     assert count_of(C_WEEK, (start - 7200, window)) == 1  # captured over an hour before its own window start
+    assert count_of(C_WEEK, (start - 600, window), (start + 60, window)) == 2  # a clock may be off by up to an hour
     conn.execute("INSERT INTO observations (observation_id, subject_ref, resource_pool_ref, kind, source, state, payload_json,"
                  " observed_at, effective_at_us) VALUES ('broken', 'cx', ?, 'quota', ?, 'MEASURED', '{', ?, ?)",
                  (F_WEEK, SOURCE, epoch_to_iso(start), start * 1_000_000))

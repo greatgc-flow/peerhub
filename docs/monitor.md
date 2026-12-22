@@ -196,7 +196,7 @@ both counts when measured.
 
 An existing store gains an index for this read at the next command that opens it for observation writes; building it
 takes about a second on a store with a few hundred thousand observations. Until then the results are the same, but
-reads of a long history are slower.
+these reads can take longer than in the previous release. A store that is only ever opened read-only stays in that state.
 
 ### Bar glyphs
 

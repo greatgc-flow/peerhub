@@ -91,7 +91,7 @@ The new index took 1.2 s to build and 14 to 16 MiB. Inserts cost 45 to 62 us per
 | SQLite ignores a partial index unless the query proves its condition | `kind='quota'` is a literal. Test 3 pins the index by name. |
 | An older PeerHub opens the store | An extra index changes no table and no `user_version`. |
 | A NULL source would end the walk early | The column is `NOT NULL` (`observation.py:59`); test 1 checks the schema. |
-| A provider clock is wrong by more than an hour | Captures before the bound are not counted; the row's own capture always is. The pool can show one sample where it showed two, which is the cautious answer. |
+| The provider's or this host's clock is wrong by more than an hour | Captures before the bound are not counted; the row's own capture always is. The pool can show one sample where it showed two, so a `fast` warning can come one capture later. |
 
 ## Tests first
 
