@@ -6,7 +6,6 @@
 - Check capability, grants, `--class` and [tier floors](../collaboration.md#route-by-task-class). Use `peerhub diag --plan` for the lowest PACE among eligible pools of comparable freshness. Apply pace ceilings and size the wave from host capacity and active asks. Validate manifests with `peerhub batch run --dry-run`.
 - Choose [by value and context cost](../batch.md#choosing-by-value-and-context-cost).
 - Before resuming, check `peerhub diag health --stream ID`. For uncertain asks, reconcile `peerhub diag running`, receipts and workspace effects before retrying.
-- Keep the prompt cache useful: compact at a task boundary and before a long wait, keep the model and effort for a session, and batch tool calls. Resume for a follow-up on the same files. Start fresh for a new task or an independent review.
 - Give writers separate worktrees and disjoint paths. Brief the goal, evidence, paths, tests and acceptance checks. Pass batch `role_file` or name the role and supply its file. Enabled `cc.disable_claude_mds` suppresses `CLAUDE.md` on cc turns. Use repeatable `--expect-paths GLOB` and reconcile `workspace_changes` with the hand-back.
 - Batch related fixes into one PR per area. For partial fixes use `Refs #N` and record remaining work on the issue.
 
