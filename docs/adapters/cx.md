@@ -216,7 +216,7 @@ commits, pushes, and runs the full suite. Keep the sandbox restrictions in place
 ## One writable folder
 
 `peerhub ask cx --writable --exclusive-writable-root DIR "prompt"` (Windows) gives the turn one folder. DIR is the
-workspace (`-w` may be left out), the ask's temp folder `DIR/peerhub-ask-HEX` is removed after the turn, and the prompt
+workspace (`-w` may be left out; any accepted spelling of it is used as DIR), the ask's temp folder `DIR/peerhub-ask-HEX` is removed after the turn, and the prompt
 names DIR as the delivery folder ([design](../design/exclusive-writable-root-2026-12-22.md), #1301). The store is found
 from the current folder, not from DIR, which may not hold it.
 

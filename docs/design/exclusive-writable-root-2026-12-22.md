@@ -56,7 +56,8 @@ the turn's configuration.
 
 1. **Interface.** `--exclusive-writable-root DIR` needs `--writable`. DIR becomes the workspace at argument parsing, before profiles,
    timeouts and replay metadata are computed. `-w` may be omitted or name the same folder; otherwise the ask is refused, since
-   Codex always makes its launch folder writable. The requester asked for this form, so launchers name the folder once.
+   Codex always makes its launch folder writable. An accepted `-w` spelling (relative, a junction, `..`, a trailing dot) is
+   replaced by DIR, so the dry run, the ask and the delivery check see one path. The requester asked for this form, so launchers name the folder once.
    The store is still found from the caller's folder: DIR may not hold it, so discovery under DIR would refuse every ask.
 2. **No second root.** The turn skips `resume_roots`, `prepare_test_scratch` and the generic scratch allocation, and ignores
    `PEERHUB_TEST_SCRATCH_PARENT`. A separate allocator creates `DIR/peerhub-ask-HEX`. TEMP, TMP, TMPDIR and
@@ -78,13 +79,14 @@ the turn's configuration.
    | `checks_unavailable` | `--expect-paths` or `--host-check`: both need a Git worktree at the workspace |
    | `path` | DIR is not absolute, is missing, is a drive root, on a network drive or on a volume without ACLs, is or contains the original temp folder, or a part of its path is a link or junction |
    | `git` | DIR is inside a Git checkout or is the top of one. A clone below DIR is allowed |
-   | `protected_path` | DIR contains or is inside the store folder, config home, CODEX_HOME of the account in use (the bound config root; `accounts.validate_launch` still checks it afterwards), the PeerHub package, its Python or the Codex program |
+   | `protected_path` | DIR contains or is inside the store folder, config home, CODEX_HOME of the account in use (the bound config root; `accounts.validate_launch` still checks it afterwards), the PeerHub package, its Python or the Codex program; or a Codex program path is not absolute |
    | `local_settings` | `DIR/.peerhub` or `DIR/.codex` exists. A turn could write settings that change the next one |
-   | `system_config` | `%ProgramData%\OpenAI\Codex` exists. Its effect was not measured |
+   | `system_config` | `OpenAI\Codex` exists under the peer's `PROGRAMDATA` or under the Windows ProgramData known folder. Its effect was not measured, nor which of the two Codex reads |
    | `hard_link` | a file has more links than names found under DIR for the same (device, file ID). The message names the first |
-   | `scan` | the walk of DIR fails, or takes more than `WORKSPACE_SNAPSHOT_SECONDS`. An entry that vanishes during the walk is ignored |
+   | `scan` | the walk of DIR fails, a file cannot be opened to count its links, or the walk takes more than `WORKSPACE_SNAPSHOT_SECONDS`. An entry that is not found is ignored only if a second look no longer lists it |
 
-   The scan uses `os.lstat` per file, because `scandir` reports no link count on Windows, and does not enter junctions. At
+   The scan uses `os.lstat` per file, because `scandir` reports no link count on Windows, and does not enter junctions. It
+   walks the `\\?\` spelling of DIR: without it Windows does not find long paths or names with a trailing dot or space. At
    delivery DIR is held open from the check until the turn ends, so it cannot be swapped. Unlike a plain `_pin_entry`, the
    hold also shares writes: sharing reads only would block every rename inside DIR.
 5. **Launch proof.** At delivery one contained `codex sandbox` run with the exclusive `-c` values writes a marker in DIR and tries one

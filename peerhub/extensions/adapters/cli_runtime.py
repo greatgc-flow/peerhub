@@ -616,8 +616,9 @@ class CliRuntimeTarget:
         exclusive: dict[str, bool] = {}
         try:
             if self._exclusive_store is not None:
+                program = base[:len(base) - len(self._spec.launch_prefix(options=self._launch_options))]
                 scratch = exclusive_root.prepare(invocation, self._workspace, spec=self._spec, env=env,
-                                                 db=self._exclusive_store, program=base, note=self._note)
+                                                 db=self._exclusive_store, program=program, note=self._note)
                 exclusive, options = {"exclusive": True}, options | {exclusive_root.OPTION}
             if preflight is not None:
                 preflight(base=base, workspace=self._workspace, env=env, writable=self._writable, note=self._note,

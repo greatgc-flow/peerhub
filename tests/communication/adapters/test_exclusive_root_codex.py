@@ -136,8 +136,11 @@ def test_the_measured_table_holds_for_the_installed_codex(lab: SimpleNamespace, 
 
     # The whole ask: refusals, workspace probe, launch proof and turn, with the real sandbox.
     monkeypatch.setenv("CODEX_HOME", str(lab.home))
-    monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary",
-                        lambda spec: [*CODEX, *lab.model.provider_args])
+    # The fake server's -c values are launch arguments: the program itself is paths only.
+    monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: list(CODEX))
+    prefix = cx.CxSpec.launch_prefix
+    monkeypatch.setattr(cx.CxSpec, "launch_prefix",
+                        lambda self, **options: (*prefix(self, **options), *lab.model.provider_args))
     result = ask(lab.store / "core.db", "cx", "go", writable=True, exclusive_writable_root=lab.root, model=MODEL,
                  timeout_s=90)
     assert (result["status"], result["response"]) == ("delivered", "done"), result

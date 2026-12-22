@@ -1419,11 +1419,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     ``exclusive_writable_root`` (#1301) is the one folder the turn may write; it becomes the workspace, and what
     cannot be promised raises ``ExclusiveRootRefusal`` before any store write.
     """
-    given_workspace = workspace
-    if exclusive_writable_root is not None:
-        if runtime is not None:
-            raise ValueError("--exclusive-writable-root requires a built-in CLI runtime. Remove the injected runtime.")
-        workspace = workspace or exclusive_writable_root
+    if exclusive_writable_root is not None and runtime is not None:
+        raise ValueError("--exclusive-writable-root requires a built-in CLI runtime. Remove the injected runtime.")
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     InvalidWebGrant.check_mode(web=web, writable=writable)
@@ -1493,9 +1490,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
 
         kind = peer_kind(adapter_ref, peer_id)
         if exclusive_writable_root is not None:
-            exclusive_root.check_options(provider_traits(kind), exclusive_writable_root, workspace=given_workspace,
+            exclusive_root.check_options(provider_traits(kind), exclusive_writable_root, workspace=workspace,
                                          writable=writable, add_dirs=add_dirs, expect_paths=expect_paths,
                                          host_check=host_check)
+            workspace = exclusive_writable_root  # one spelling from here on, whatever -w said
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),

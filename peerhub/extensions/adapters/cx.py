@@ -185,8 +185,17 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
 
 def _windows_profile() -> Path | None:
     """Resolve the profile known folder used by Codex's Windows home lookup."""
-    # FOLDERID_Profile, the current user's profile folder. A null token selects the current user.
-    folder_id = ctypes.create_string_buffer(UUID("5e6c858f-0e22-4760-9afe-ea3317b67173").bytes_le)
+    return _known_folder("5e6c858f-0e22-4760-9afe-ea3317b67173")  # FOLDERID_Profile
+
+
+def _windows_program_data() -> Path | None:
+    """The ProgramData known folder, which PROGRAMDATA in the environment does not move."""
+    return _known_folder("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97")  # FOLDERID_ProgramData
+
+
+def _known_folder(guid: str) -> Path | None:
+    # A null token selects the current user.
+    folder_id = ctypes.create_string_buffer(UUID(guid).bytes_le)
     path = ctypes.c_void_p()
     try:
         shell: ctypes.CDLL = getattr(ctypes, "WinDLL")("shell32")
@@ -378,8 +387,10 @@ class CxSpec(ProviderSpec):
         return tuple(profile / ".codex" for profile in profiles if profile is not None)
 
     def exclusive_root_system_config(self, env: Mapping[str, str]) -> tuple[Path, ...]:
-        data = next((value for name, value in env.items() if name.upper() == "PROGRAMDATA" and value), r"C:\ProgramData")
-        return (Path(data) / "OpenAI" / "Codex",)
+        # Both places Codex could mean: the peer's PROGRAMDATA and the Windows known folder.
+        named = [Path(value) for name, value in env.items() if name.upper() == "PROGRAMDATA" and value]
+        places = (*named, _windows_program_data() or Path(r"C:\ProgramData"))
+        return tuple(place / "OpenAI" / "Codex" for place in places)
 
     def prove_exclusive_root(self, *, base: list[str], root: str, env: dict[str, str],
                              probe: Callable[..., ProcessResult] | None = None) -> None:

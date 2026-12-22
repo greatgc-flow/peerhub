@@ -141,8 +141,11 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         if not args.json or args.prompt is not None or args.query_file is not None:
             parser.error("ask --capabilities needs --json and takes no prompt")
         return
-    if getattr(args, "exclusive_writable_root", None) is not None and args.workspace is None:
-        args.workspace = args.exclusive_writable_root  # #1301: before profiles, timeouts and replay metadata
+    if (root := getattr(args, "exclusive_writable_root", None)) is not None:
+        from peerhub.extensions.adapters.exclusive_root import same_folder
+
+        if args.workspace is None or same_folder(args.workspace, root):
+            args.workspace = root  # #1301: before profiles, timeouts and replay metadata; another folder is refused
     if (args.prompt is None) == (args.query_file is None):
         opts = "--query-file or --prompt-file"
         hint = f'peerhub ask {args.peer} "prompt" (or --query-file PATH)'

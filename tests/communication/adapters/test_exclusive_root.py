@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +56,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     found.db = found.store / "core.db"
     monkeypatch.setenv("CODEX_HOME", str(found.home))
     monkeypatch.setenv("ProgramData", str(found.programs))
+    monkeypatch.setattr(cx, "_windows_program_data", lambda: found.programs, raising=False)
     monkeypatch.delenv("PEERHUB_CX_KEEP_RULES", raising=False)
     monkeypatch.delenv("PEERHUB_TEST_SCRATCH", raising=False)
     monkeypatch.delenv("PEERHUB_TEST_SCRATCH_PARENT", raising=False)
@@ -110,11 +113,12 @@ def test_exclusive_turns_name_no_path_outside_the_folder(folders: SimpleNamespac
                                               encoding="utf-8")
     monkeypatch.setenv("PEERHUB_TEST_SCRATCH_PARENT", str(parent))
     monkeypatch.setenv("PEERHUB_TEST_SCRATCH", str(folders.other))
-    target = CliRuntimeTarget("cx", folders.root, command=["codex"], writable=True, model="model", effort="high",
+    codex = str(folders.other / "codex")  # program paths are absolute, as resolve_binary's are
+    target = CliRuntimeTarget("cx", folders.root, command=[codex], writable=True, model="model", effort="high",
                               env_extra={"Temp": str(folders.other)}, exclusive_root_store=folders.db)
     for resume in (False, True):
         argv, env, prompt = _launch(target, launches, resume=resume)
-        assert argv == ["codex", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
+        assert argv == [codex, "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
                         *_exclusive_turn("vendor-session" if resume else None)]
         temp = Path(env["PEERHUB_TEST_SCRATCH"])
         assert temp.parent == folders.root.resolve() and temp.name.startswith("peerhub-ask-")
@@ -218,7 +222,6 @@ REFUSALS = {
     "add-dir": _case("add_dir", args=("--add-dir", "{other}")),
     "keep-rules": _case("keep_rules", setup=lambda f, p: p.setenv("PEERHUB_CX_KEEP_RULES", "1")),
     "expect-paths": _case("checks_unavailable", args=("--expect-paths", "*.md")),
-    "host-check": _case("checks_unavailable", args=("--expect-paths", "*.md", "--host-check", "any")),
     "relative": _case("path", setup=lambda f, p: (p.chdir(f.other.parent), "root")[1]),
     "missing": _case("path", setup=lambda f, p: str(f.other / "gone")),
     "drive-root": _case("path", setup=lambda f, p: f.root.resolve().anchor),
@@ -245,8 +248,7 @@ REFUSALS = {
 @windows
 @pytest.mark.parametrize("name, dry_run", [
     pytest.param(name, dry_run, id=f"{name}-{'dry-run' if dry_run else 'ask'}")
-    for name in REFUSALS for dry_run in (False, True)
-    if not (name == "host-check" and dry_run)])  # --dry-run takes the same arguments; the ask row covers host checks
+    for name in REFUSALS for dry_run in (False, True)])
 def test_static_refusal_before_any_store_write(fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str],
                                                monkeypatch: pytest.MonkeyPatch, name: str, dry_run: bool) -> None:
     reason, writable, peer, args, setup = REFUSALS[name]
@@ -263,6 +265,155 @@ def test_static_refusal_before_any_store_write(fake_cx: SimpleNamespace, capsys:
     assert isinstance(error, dict)
     assert (code, error["code"], error.get("reason")) == (2, "exclusive_root_refused", reason), payload
     assert fake_cx.db.read_bytes() == before and not fake_cx.launched.exists()
+
+
+@windows
+def test_host_check_alone_is_refused(fake_cx: SimpleNamespace) -> None:
+    """Through `ask()`: the CLI also demands --expect-paths, whose own condition would hide this one."""
+    with pytest.raises(exclusive_root.ExclusiveRootRefusal) as caught:
+        ask(fake_cx.db, "cx", "hello", writable=True, exclusive_writable_root=fake_cx.root, host_check="any")
+    assert caught.value.reason == "checks_unavailable"
+
+
+def _literal(path: Path) -> Path:
+    """The spelling the file system holds: Win32 keeps long names and trailing dots and spaces only behind this prefix."""
+    return Path("\\\\?\\" + str(path.resolve()))
+
+
+@windows
+@pytest.mark.parametrize("parts", [("a" * 150, "b" * 150, "linked.txt"), ("sub.", "linked.txt"), ("sub", "linked.txt."),
+                                   ("sub ", "linked.txt ")],
+                         ids=["long-path", "dot-folder", "dot-file", "spaces"])
+def test_scan_sees_names_as_the_file_system_holds_them(
+    fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    parts: tuple[str, ...],
+) -> None:
+    def long_paths_off(real):  # the Windows default, whatever this host has set
+        def call(path=".", *args, **kwargs):
+            if len(str(path)) >= 260 and not str(path).startswith("\\\\?\\"):
+                raise FileNotFoundError(str(path))
+            return real(path, *args, **kwargs)
+        return call
+
+    for name in ("lstat", "scandir"):
+        monkeypatch.setattr(os, name, long_paths_off(getattr(os, name)))
+    outside = fake_cx.other / "victim.txt"
+    outside.write_text("outside", encoding="utf-8")
+    linked = _literal(fake_cx.root).joinpath(*parts)
+    linked.parent.mkdir(parents=True)
+    os.link(outside, linked)
+    try:
+        code, payload = _run(capsys, fake_cx, "--writable", "--dry-run")
+        error = payload.get("error")
+        assert code == 2 and isinstance(error, dict) and error["reason"] == "hard_link", payload
+        assert "linked.txt" in str(error)
+    finally:
+        shutil.rmtree(_literal(fake_cx.root) / parts[0])
+
+
+@windows
+@pytest.mark.parametrize("case", ["stat-not-found", "no-link-count", "folder-not-found", "file-gone", "folder-gone"])
+def test_scan_skips_only_an_entry_that_is_gone(fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+                                               monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    odd = _make(fake_cx.root / "odd")
+    if not case.startswith("folder"):
+        odd.rmdir()
+        odd.write_text("x", encoding="utf-8")
+    real_lstat, real_scandir = os.lstat, os.scandir
+
+    def lstat(path, *args, **kwargs):
+        if os.path.basename(str(path)) != "odd" or case.startswith("folder"):
+            return real_lstat(path, *args, **kwargs)
+        if case == "file-gone":
+            odd.unlink(missing_ok=True)
+        if case == "no-link-count":  # what Windows reports for a file it could not open
+            return SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=0, st_dev=0, st_ino=0, st_file_attributes=0)
+        raise FileNotFoundError(str(path))
+
+    def scandir(path="."):
+        if os.path.basename(str(path)) != "odd":
+            return real_scandir(path)
+        if case == "folder-gone":
+            odd.rmdir()
+        raise FileNotFoundError(str(path))
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "scandir", scandir)
+    code, payload = _run(capsys, fake_cx, "--writable", "--dry-run")
+    if case.endswith("gone"):
+        assert code == 0, payload
+    else:
+        error = payload.get("error")
+        assert code == 2 and isinstance(error, dict) and error["reason"] == "scan", payload
+
+
+def _spelled(found: SimpleNamespace, patch: pytest.MonkeyPatch, spelling: str) -> str:
+    """Another way to name `root` in -w."""
+    if spelling == "relative":
+        patch.chdir(found.root.parent)
+        return "root"
+    if spelling == "junction":
+        import _winapi
+
+        link = found.other / "link"
+        _winapi.CreateJunction(str(found.root), str(link))  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
+        return str(link)
+    if spelling == "dot-dot":
+        return f"{found.root.parent}\\x\\..\\root"
+    return f"{found.root}."
+
+
+SPELLINGS = ["relative", "junction", "dot-dot", "trailing-dot"]
+
+
+@windows
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_every_accepted_w_spelling_runs_like_the_folder(fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+                                                        monkeypatch: pytest.MonkeyPatch, spelling: str) -> None:
+    named = _spelled(fake_cx, monkeypatch, spelling)
+    code, preview = _run(capsys, fake_cx, "--writable", "-w", named, "--dry-run")
+    assert code == 0, preview
+    code, payload = _run(capsys, fake_cx, "--writable", "-w", named)
+    assert (code, payload["status"], payload.get("response")) == (0, "delivered", "OK"), payload
+
+
+@windows
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_ask_uses_the_folder_for_every_w_spelling(fake_cx: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+                                                  spelling: str) -> None:
+    result = ask(fake_cx.db, "cx", "hello", writable=True, exclusive_writable_root=fake_cx.root,
+                 workspace=_spelled(fake_cx, monkeypatch, spelling))
+    assert (result["status"], result.get("response")) == ("delivered", "OK"), result
+
+
+@windows
+def test_system_config_in_the_known_folder_is_not_hidden_by_the_environment(
+    fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    known = fake_cx.other / "known"
+    _make(known / "OpenAI" / "Codex")
+    monkeypatch.setattr(cx, "_windows_program_data", lambda: known, raising=False)
+    code, payload = _run(capsys, fake_cx, "--writable", "--dry-run")
+    error = payload.get("error")
+    assert code == 2 and isinstance(error, dict) and error["reason"] == "system_config", payload
+
+
+@windows
+def test_relative_program_path_is_refused(fake_cx: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: [".\\node.exe", FAKE])
+    code, payload = _run(capsys, fake_cx, "--writable", "--dry-run")
+    error = payload.get("error")
+    assert code == 2 and isinstance(error, dict) and error["reason"] == "protected_path", payload
+
+
+@windows
+def test_relative_program_path_is_refused_at_delivery(folders: SimpleNamespace, launches: Mock) -> None:
+    target = CliRuntimeTarget("cx", folders.root, command=["codex"], writable=True, exclusive_root_store=folders.db)
+    with pytest.raises(PrespawnError) as caught:
+        _launch(target, launches)
+    assert caught.value.reason == "protected_path"
+    launches.assert_not_called()
 
 
 @windows
@@ -348,7 +499,9 @@ def test_temp_folder_is_below_the_folder_and_removed(folders: SimpleNamespace, m
                                                      mode: str) -> None:
     monkeypatch.setattr(cx.CxSpec, "prove_exclusive_root", Mock(), raising=False)
     log = folders.store / "env.json"
-    target = CliRuntimeTarget("cx", folders.root, command=[sys.executable, "-c", _PROVIDER], writable=True,
+    provider = folders.store / "provider.py"
+    provider.write_text(_PROVIDER, encoding="utf-8")
+    target = CliRuntimeTarget("cx", folders.root, command=[sys.executable, str(provider)], writable=True,
                               exclusive_root_store=folders.db, timeout_s=8 if mode == "hang" else 60,
                               env_extra={"FAKE_MODE": mode, "FAKE_LOG": str(log)})
     record = SimpleNamespace(record_id="r", body="hello", metadata={}, stream_id="")
@@ -535,7 +688,8 @@ def test_capability_query_refusals_exit_2(tmp_path: Path, capsys: pytest.Capture
 
 def test_delivery_refusal_is_a_prespawn_error(folders: SimpleNamespace, launches: Mock) -> None:
     _make(folders.root / ".codex")
-    target = CliRuntimeTarget("cx", folders.root, command=["codex"], writable=True, exclusive_root_store=folders.db)
+    target = CliRuntimeTarget("cx", folders.root, command=[str(folders.other / "codex")], writable=True,
+                              exclusive_root_store=folders.db)
     with pytest.raises(PrespawnError) as caught:
         _launch(target, launches)
     assert caught.value.reason == ("local_settings" if sys.platform == "win32" else "unsupported_peer")

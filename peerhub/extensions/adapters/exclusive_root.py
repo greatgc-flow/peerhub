@@ -18,8 +18,8 @@ from peerhub._model_config import WORKSPACE_SNAPSHOT_SECONDS, config_home
 from peerhub.core.peer_kinds import ProviderTraits
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.adapters.ask_scratch import (
-    AskScratch, _local_windows_drive, _pin_entry, allocate_root_scratch,  # pyright: ignore[reportPrivateUsage]
-    temp_parent_without_probe,
+    AskScratch, _literal_path, _local_windows_drive, _pin_entry,  # pyright: ignore[reportPrivateUsage]
+    allocate_root_scratch, temp_parent_without_probe,
 )
 from peerhub.extensions.adapters.common import ProviderSpec
 
@@ -43,6 +43,11 @@ def supported(traits: ProviderTraits | None) -> bool:
     return traits is not None and sys.platform in traits.exclusive_root_platforms
 
 
+def same_folder(workspace: str | Path, root: str | Path) -> bool:
+    """Whether `-w` names the exclusive folder, in any spelling; the ask then uses `root` as its workspace."""
+    return Path(workspace).resolve() == Path(root).resolve()
+
+
 def check_options(traits: ProviderTraits | None, root: str | Path, *, workspace: str | Path | None, writable: bool,
                   add_dirs: Sequence[str | Path], expect_paths: Sequence[str], host_check: str | None) -> None:
     """The refusals the ask's own options decide. `traits` is None for an unknown peer, which its own error names."""
@@ -50,7 +55,7 @@ def check_options(traits: ProviderTraits | None, root: str | Path, *, workspace:
         raise ExclusiveRootRefusal("unsupported_peer", "this peer cannot enforce one writable folder on this platform")
     if not writable:
         raise ExclusiveRootRefusal("not_writable", "--exclusive-writable-root needs --writable")
-    if workspace is not None and Path(workspace).resolve() != Path(root).resolve():
+    if workspace is not None and not same_folder(workspace, root):
         raise ExclusiveRootRefusal("workspace_differs", "-w must be omitted or name the same folder")
     if add_dirs:
         raise ExclusiveRootRefusal("add_dir", "--add-dir would add a second folder")
@@ -102,24 +107,40 @@ def _usable_folder(root: str) -> Path:
 def _program_folders(program: Sequence[str]) -> Iterator[Path]:
     for item in program:
         path = Path(item)
-        if path.is_absolute() and path.is_file():
+        if not path.is_absolute():  # it would be looked up again at launch, possibly in the folder itself
+            raise ExclusiveRootRefusal("protected_path", f"the peer program path {item} is not absolute")
+        if path.is_file():
             path = path.resolve()
             # An npm script runs from its package's bin folder; the whole package is the program.
             yield path.parent.parent if path.suffix == ".js" and path.parent.name == "bin" else path.parent
+
+
+def _gone(path: str) -> bool:
+    """The second look at an entry that was not found: only a name its folder no longer lists is gone."""
+    parent, name = os.path.split(path)
+    try:
+        with os.scandir(parent) as entries:
+            return all(entry.name != name for entry in entries)
+    except FileNotFoundError:
+        return _gone(parent)
 
 
 def _scan(folder: Path) -> None:
     """Refuse a file that has more names than the walk finds below `folder`: its other name is outside."""
     deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
     linked: dict[tuple[int, int], tuple[int, list[str]]] = {}
-    pending = [str(folder)]
+    # The literal spelling: without it Win32 loses long paths and trailing dots and spaces.
+    pending = [str(_literal_path(folder))]
     try:
         while pending:
+            current = pending.pop()
             try:
-                with os.scandir(pending.pop()) as entries:
+                with os.scandir(current) as entries:
                     paths = sorted(entry.path for entry in entries)
             except FileNotFoundError:
-                continue
+                if _gone(current):
+                    continue
+                raise
             for path in paths:
                 if time.monotonic() > deadline:
                     raise ExclusiveRootRefusal("scan", f"looking for hard links in {folder} takes more than "
@@ -127,17 +148,22 @@ def _scan(folder: Path) -> None:
                 try:
                     info = os.lstat(path)  # scandir reports no link count on Windows
                 except FileNotFoundError:
-                    continue
+                    if _gone(path):
+                        continue
+                    raise
                 if stat.S_ISDIR(info.st_mode):
                     if not _reparse(info):
                         pending.append(path)
-                elif info.st_nlink > 1 and not stat.S_ISLNK(info.st_mode):
-                    linked.setdefault((info.st_dev, info.st_ino), (info.st_nlink, []))[1].append(path)
+                elif not stat.S_ISLNK(info.st_mode):
+                    if info.st_nlink < 1:  # Windows reports no links for a file it could not open
+                        raise ExclusiveRootRefusal("scan", f"cannot open {path} to count its links")
+                    if info.st_nlink > 1:
+                        linked.setdefault((info.st_dev, info.st_ino), (info.st_nlink, []))[1].append(path)
     except OSError as exc:
         raise ExclusiveRootRefusal("scan", f"cannot walk {folder}: {exc}") from exc
     for links, names in linked.values():
         if links > len(names):
-            raise ExclusiveRootRefusal("hard_link", f"{names[0]} is also a file outside {folder} (a hard link)")
+            raise ExclusiveRootRefusal("hard_link", f"{names[0].removeprefix(chr(92) * 2 + '?' + chr(92))} is also a file outside {folder} (a hard link)")
 
 
 def check(root: str, *, spec: ProviderSpec, env: Mapping[str, str], db: Path, program: Sequence[str]) -> None:
