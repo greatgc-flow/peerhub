@@ -82,8 +82,7 @@ def test_ag_card_has_no_toolless_override():
         "tool-heavy work", "tasks requiring shell commands", "no shell fallbacks",
     )
     ag_brief = assemble_brief(ROLE, TASK, AgSpec().brief_tools_for(writable=False))
-    for name in ("ag.standard", "ag.effort", "ag.deepthink", "ag.neon", "ag.sonnet", "ag.opus", "ag.hydrogen",
-                 "ag.helium"):
+    for name in ("ag.standard", "ag.effort", "ag.deepthink", "ag.neon", "ag.sonnet", "ag.opus"):
         card = profiles[name]
         fields = (ag_brief, lane_rule, card["use_for"], card["avoid_for"])
         instruction = " ".join(" ".join(fields).casefold().split())

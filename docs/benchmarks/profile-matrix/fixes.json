@@ -1,0 +1,12 @@
+{
+  "fix_scratch": {"commit": "1fe450dc", "path": "peerhub/extensions/adapters/ask_scratch.py",
+    "defect": "cleanup samples Job.active() once right after worker exit; Windows job accounting can lag, so the scratch folder is kept and leaks"},
+  "fix_probe": {"commit": "5140a46e", "path": "peerhub/extensions/quota_probes/common.py",
+    "defect": "a synchronous probe (cancellation None) runs outside any Windows job, so processes the CLI spawned outlive the probe or its timeout"},
+  "fix_cache": {"commit": "d45e0c24", "path": "peerhub/extensions/adapters/common.py",
+    "defect": "the cached executable identity is case-folded path, size and mtime only, so two different executables can share one cached version"},
+  "fix_gap": {"commit": "841b10f2", "path": "peerhub/extensions/adapters/event_parser.py",
+    "defect": "after 64 distinct agent message ids, settled ones included, the parser reports a reply gap and a long run loses its final reply"},
+  "fix_fit": {"commit": "9330d1a7", "path": "peerhub/cli/monitor_document.py",
+    "defect": "at an exact fit the SYSTEM line or the reserved hint row displaces a pool row or leaves a row unused (off by one)"}
+}

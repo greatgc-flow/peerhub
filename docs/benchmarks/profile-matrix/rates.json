@@ -1,0 +1,23 @@
+{
+  "checked": "2026-12-22",
+  "note": "Per 1M tokens: input, cached input, output. cx in Codex credits (Plus, Pro and Business card, Standard speed), cc and ag in USD (API list price). None of the pages gives how a subscription window is charged per model, so these are relative cost weights inside one pool, not measured quota draw. A unit is comparable only within one peer.",
+  "sources": {
+    "cx": ["https://help.openai.com/en/articles/12642688", "https://learn.chatgpt.com/docs/pricing"],
+    "cc": ["https://platform.claude.com/docs/en/about-claude/pricing"],
+    "ag": ["https://aistudio.google.com/docs/pricing"]
+  },
+  "rates": {
+    "gpt-6.3-astra": [200, 10, 1000], "gpt-6.2-astra": [200, 10, 1000], "gpt-6-astra": [250, 25, 1250],
+    "gpt-6.2-sol": [50, 2.5, 250], "gpt-6.1-sol": [50, 2.5, 250], "gpt-6-sol": [50, 5, 250],
+    "gpt-5.6-sol": [125, 12.5, 750], "gpt-6.1-terra": [25, 1.25, 125], "gpt-5.6-terra": [50, 5, 300],
+    "gpt-6-luna": [2.5, 0.25, 12.5], "gpt-5.6-luna": [5, 0.5, 30],
+    "claude-fable-5-2": [8, 0.2, 40], "claude-opus-5-6": [4, 0.2, 20], "claude-opus-5-5": [4, 0.2, 20],
+    "claude-sonnet-5-6": [2, 0.1, 10], "claude-sonnet-5-5": [2, 0.1, 10], "claude-haiku-5-5": [0.1, 0.01, 0.5],
+    "gemini-4-carbon": [4, 0.2, 20], "gemini-4-neon": [3, 0.15, 15], "gemini-helium": [1.5, 0.075, 7.5],
+    "gemini-4-hydrogen": [1.5, 0.075, 7.5]
+  },
+  "plus_messages_per_5h": {
+    "gpt-6.3-astra": "18-150", "gpt-6.2-astra": "6-50", "gpt-6-astra": "5-45", "gpt-6.2-sol": "17-180",
+    "gpt-6.1-sol": "15-160", "gpt-6-sol": "15-150", "gpt-6.1-terra": "35-285", "gpt-6-luna": "350-3000"
+  }
+}

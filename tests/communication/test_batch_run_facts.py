@@ -16,6 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub.extensions.adapters.profiles import packaged_profile_layer
 from peerhub.core.shell import format_shell_command
 from peerhub.cli.app import main
 from peerhub.core import load_limits, migrations
@@ -99,7 +100,7 @@ def test_dry_run_reports_large_batches_and_active_counts_without_warnings(dry_ru
 
 
 def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypatch, capsys):
-    model = "claude-sonnet-5-5"
+    model = packaged_profile_layer()["profiles"]["cc.effort"]["model"]
     bindings = {
         "ca.effort": (model, None),
         "cc.effort": (model, "medium"),
@@ -130,7 +131,7 @@ def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypat
     assert main([*argv, "--dry-run"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert [line for line in lines if line.startswith("shared configured model: ")] == [
-        "shared configured model: claude-sonnet-5-5 (r3, r1, r2)",
+        f"shared configured model: {model} (r3, r1, r2)",
     ]
     assert lines[-4].startswith("    Timeout policy: ")
     assert lines[-2:] == [batch.REPLAY_LINE.format(**report["replay"]), load_limits.format_load(report["load"])]

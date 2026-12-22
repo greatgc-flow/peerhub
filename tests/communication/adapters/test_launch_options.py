@@ -134,10 +134,11 @@ def test_structured_ping_resolves_options_for_the_selected_workspace(monkeypatch
                              b'{"type":"item.completed","item":{"type":"agent_message","text":"PONG"}}',
                              b"", False, False, 0)
 
-    model = "gpt-6-luna" if selectors == ["cx.standard"] else "example"
+    standard = packaged["profiles"]["cx.standard"]
+    model, effort = (standard["model"], standard["reasoning_effort"]) if selectors == ["cx.standard"] else ("example", "low")
     monkeypatch.setattr(model_ping, "run_version_probe", version)
     monkeypatch.setattr(model_ping, "run_bounded", run)
-    monkeypatch.setattr(model_ping, "_codex_selection", lambda thread: (model, "low"))
+    monkeypatch.setattr(model_ping, "_codex_selection", lambda thread: (model, effort))
     attempts = []
     monkeypatch.setattr(model_ping, "record_attempt", lambda path, attempt: attempts.append(attempt))
     assert model_ping.main([*selectors, "--workspace", str(workspace)]) == 0

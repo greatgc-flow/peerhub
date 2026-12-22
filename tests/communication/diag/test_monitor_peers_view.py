@@ -5,6 +5,7 @@ Tests renderer fixtures and group selection without provider calls.
 """
 from __future__ import annotations
 
+import json
 import re
 from contextlib import closing
 from typing import Any
@@ -671,6 +672,12 @@ def test_read_model_peers_chooses_lowest_remaining_measured_quota_skipping_error
     assert "cc  quota: STALE" in rendered
 
 
+def _packaged_binding(profile: str) -> str:
+    from peerhub.extensions.adapters.profiles import packaged_profile_layer
+
+    return json.dumps({"profile": profile, "model": packaged_profile_layer()["profiles"][profile]["model"]})
+
+
 def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_path):
     """S2: Mapped model selects the minimum remaining across its fresh measured pools and labels it."""
     import sqlite3
@@ -692,7 +699,8 @@ def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_p
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-hydrogen-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "?, 1, 'ACTIVE', 100.0, 100.0)",
+            (_packaged_binding("ag.standard"),),
         )
         conn.commit()
 
@@ -747,7 +755,8 @@ def test_peers_view_mapped_model_missing_or_stale_pool_renders_incomplete(tmp_pa
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-hydrogen-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "?, 1, 'ACTIVE', 100.0, 100.0)",
+            (_packaged_binding("ag.standard"),),
         )
         conn.commit()
 

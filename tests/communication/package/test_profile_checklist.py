@@ -123,8 +123,8 @@ def test_profile_composition_994():
     profiles = PACKAGED["profiles"]
     assert all("X-5H" not in p.get("pools", ()) for pid, p in profiles.items() if pid.startswith("cx."))
     assert "C-5H" in profiles["cc.fable"]["pools"]
-    assert profiles["ag.neon"].get("top_tier") is True and "top_tier" not in profiles["ag.hydrogen"]
-    assert profiles["cx.astra"]["measurement"] == "unmeasured"
+    assert profiles["ag.neon"].get("top_tier") is True
+    assert "measurement" not in profiles["cx.astra"]  # measured on 2026-12-22
     assert profiles["ag.sonnet"]["fallback"] == "ag.effort"
     assert "code review" not in profiles["cc.standard"]["avoid_for"]
     assert not any("suggest" in p for p in profiles.values())
@@ -171,13 +171,19 @@ def test_retired_profile_ids_do_not_leak_into_active_files():
         "docs/benchmarks/profiles-2026-11-08/results.txt",
         "docs/benchmarks/profiles-2026-11-08/rerun-2026-11-09/bindings.json",
     }
+    # A benchmark page or live check with the full date in its own file name states what was true that day. The probe log,
+    # changelog notes and the finished roadmap are records too.
+    record = re.compile(r"(?:docs/(?:benchmarks|model-profiles)/[^/]*20\d\d-\d\d-\d\d[^/]*\.md|changelog\.d/[^/]+\.md"
+                        r"|docs/model-profiles/probe-evidence\.json|docs/design/roadmap-2026-12/.+\.md)")
+    assert not record.fullmatch("docs/benchmarks/profiles-top-2026-11-10/task.md")
+    assert not record.fullmatch("docs/design/peer-efficiency-2026-11-29.md") and not record.fullmatch("docs/adapters/ag.md")
     findings = []
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8", errors="replace").split("\0")
     for relative in tracked:
         if not relative:
             continue
         path = ROOT / relative
-        if (relative in history or relative.startswith(("docs/history/", "docs/m1_spec/"))
+        if (relative in history or record.fullmatch(relative) or relative.startswith(("docs/history/", "docs/m1_spec/"))
                 or path.is_symlink() or not path.is_file() or path.suffix not in {
                     ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
                 }):

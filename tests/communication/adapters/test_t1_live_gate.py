@@ -50,7 +50,7 @@ def test_t1_live_profiles_are_lowest_tier_from_packaged_defaults():
     for kind in ls.PROVIDERS:
         p = ls.lowest_profile(kind)
         assert p["profile"] == f"{kind}.standard" and p["model"]
-    assert ls.lowest_profile("cx")["effort"] == "low"
+    assert ls.lowest_profile("cx")["effort"] == "medium"
     assert len(ls.PROMPT.split()) <= 20
 
 

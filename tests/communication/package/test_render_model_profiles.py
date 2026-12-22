@@ -41,14 +41,14 @@ def test_catalog_valid_substitution_lacks_binding_evidence():
     defaults, evidence = _inputs()
     profiles = defaults["profiles"]
     alternative = profiles["ag.effort"]["model"]
-    assert alternative in defaults["exact_model_pools"] and alternative != profiles["ag.standard"]["model"]
-    profiles["ag.standard"]["model"] = alternative
-    with pytest.raises(ValueError, match="ag.standard has no current probe"):
+    assert alternative in defaults["exact_model_pools"] and alternative != profiles["ag.deepthink"]["model"]
+    profiles["ag.deepthink"]["model"] = alternative
+    with pytest.raises(ValueError, match="ag.deepthink has no current probe"):
         renderer.current_evidence(defaults, evidence)
     defaults, evidence = _inputs()
-    _pin_to_archive(defaults, evidence, "ag.standard")
-    defaults["profiles"]["ag.standard"]["model"] = alternative
-    with pytest.raises(ValueError, match="ag.standard has no matching dated probe"):
+    _pin_to_archive(defaults, evidence, "ag.deepthink")
+    defaults["profiles"]["ag.deepthink"]["model"] = alternative
+    with pytest.raises(ValueError, match="ag.deepthink has no matching dated probe"):
         renderer.current_evidence(defaults, evidence)
 
 
@@ -74,7 +74,7 @@ def test_old_matching_probe_cannot_be_replayed_for_a_new_check():
     name = "cx.standard"
     config = defaults["profiles"][name]
     archived = next(row for row in evidence["archive"] if row["profile"] == name)
-    config["checked"] = "2026-12-03"
+    config.update(model=archived["requested"]["model"], reasoning_effort=archived["requested"]["effort"], checked="2026-12-03")
     config["evidence"] += ["docs/model-profiles/README.md"]
     row = {"requested": archived["requested"], "observed": archived["observed"], "profile": name,
            "peer": "cx", "probe_version": PROBE_VERSION, "outcome": "pass", "provider_cause": None,
