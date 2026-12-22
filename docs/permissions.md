@@ -289,6 +289,16 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   Known gaps against the capability table (#676), not widened: a read-only cx ask has no writable temp directory,
   so pytest fixtures that need `tmp_path` fail, and in the default configuration neither mode has network, so `gh`
   read cannot run. Opening the network for `gh` alone is not possible with the sandbox's all-or-nothing `network_access`.
+  On Windows, how much `network_access = false` blocks depends on `[windows] sandbox`. Measured 2026-12-23 with Codex
+  0.179.0 on one host (`codex sandbox`, both `-s` modes gave the same result; the same command without a sandbox succeeded):
+
+  | `[windows] sandbox` | Address on this computer | Public address |
+  |---|---|---|
+  | `elevated` | connects | no connection |
+  | `unelevated` | connects | TCP connects; HTTPS from `curl.exe` then failed because Windows gave the process no TLS credentials |
+
+  So use `elevated` when a cx lane must not reach the internet, treat `unelevated` as not isolated, and in both modes
+  expect that a command can talk to servers on the same computer. macOS and Linux were not measured.
   The table's `cx` cells describe that default: launch option `cx.disable_workspace_network` on and execpolicy
   rules ignored. A writable ask with the option off inherits the Codex network setting, and
   `PEERHUB_CX_KEEP_RULES=1` lets a matching rule run a command outside the sandbox.
