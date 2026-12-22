@@ -88,9 +88,9 @@ def compact_cost(facts: Mapping[str, Any]) -> str:
     return f"{bench['cost']:g} {unit}/task | score {clean_text(bench['score'])} | {output}"
 
 
-def cost_details(facts: Mapping[str, Any]) -> list[str]:
+def cost_details(facts: Mapping[str, Any], *, unknown: str = "-") -> list[str]:
     rate, bench = facts["rate"], facts.get("bench")
-    lines = ["Rate -"]
+    lines = [f"Rate {unknown}"]
     if rate is not None:
         sources = rate["source"]
         source = sources if isinstance(sources, str) else " ".join(sources)

@@ -3,6 +3,7 @@ usage: peerhub monitor [-h] [--interval-seconds INTERVAL] [--cycles CYCLES]
                        [--json] [--allow-agy-token-use] [--view {auto,rich,plain}]
                        [--system-dir SYS_DIR] [--group GROUP] [--snapshot]
                        [--session-after CURSOR | --session-before CURSOR] [--compact | --expand]
+                       [--max-pace-pp N|PEER=N] [--pace-until TIME]
                        [ACTION] ...
 
 positional arguments:
@@ -50,6 +51,9 @@ options:
   --compact             Show fewer details (default for pipes)
   --expand              Show ATTN and DB details, quota notes and detailed groups. Use peerhub
                         guide for pool help
+  --max-pace-pp N|PEER=N
+                        Block pools above this pace in percentage points (repeatable)
+  --pace-until TIME     Pace ceiling expires at this ISO 8601 timestamp with offset
 
 Group meanings (--group):
   overview: Snapshot status and alerts

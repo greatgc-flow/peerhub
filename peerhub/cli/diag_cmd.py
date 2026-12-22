@@ -14,6 +14,7 @@ from unicodedata import category
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
 from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE
+from peerhub.cli.decision_options import PaceCeiling, add_pace_options, parse_pace_ceiling
 from peerhub.cli.store_select import select_store
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
@@ -98,6 +99,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--pick", action="store_true",
                              help="With --plan, print one eligible canonical profile, pool and reason. "
                                   "For Codex deepthink, use --profile cx.effort --effort high")
+    add_pace_options(diag_parser)
     diag_parser.add_argument("--by", dest="pick_by", choices=("pace", "value"),
                              help="With --plan --pick, rank by pace (default) or measured cost at a minimum score")
     diag_parser.add_argument("--min-score", type=float, metavar="PCT",
@@ -297,10 +299,10 @@ def _diagnostic_profiles(
 
 
 def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
-                     include_top: bool = False) -> str:
+                     include_top: bool = False, ceiling: PaceCeiling | None = None) -> str:
     from peerhub.cli.diag_plan_view import no_pick_reason, plan_pick_scan
 
-    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top, ceiling=ceiling)
     if not candidates:
         return f"PICK profile=- pool=- reason={no_pick_reason(skipped)}"
     best = candidates[0]
@@ -458,6 +460,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     brief_json = args.brief and args.json
     brief_text = args.brief and not args.json
     by_value = args.pick_by == "value"
+    ceiling = parse_pace_ceiling(parser, args)
+    if ceiling is not None and (not args.plan or args.show_all or brief_text):
+        parser.error("--max-pace-pp requires --plan with a PICK or decision view")
     if args.pick_by is not None and not (args.plan and args.pick):
         parser.error("diag --by requires --plan --pick")
     if args.min_score is not None and (not by_value or not 0 <= args.min_score <= 100):
@@ -591,12 +596,13 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 from peerhub.cli.diag_plan_view import render_value_pick, value_pick
 
                 min_score = DEFAULT_MIN_SCORE if args.min_score is None else args.min_score
-                choice = value_pick(data, min_score=min_score, deferred_kinds=deferred, include_top=args.tier == "top")
+                choice = value_pick(data, min_score=min_score, deferred_kinds=deferred,
+                                    include_top=args.tier == "top", ceiling=ceiling)
                 if pact_reasons:
                     choice["pact_reasons"] = list(map(clean_text, pact_reasons))
                 plan_output = json.dumps(choice, separators=(",", ":"), ensure_ascii=True) if args.json else render_value_pick(choice)
             elif args.pick:
-                plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top")
+                plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top", ceiling=ceiling)
                 if deferred and plan_output.startswith("PICK profile=-"):
                     plan_output += "; " + ", ".join(map(clean_text, pact_reasons))
             elif brief_text:
@@ -615,7 +621,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 obs_items = cast(list[dict[str, Any]], (obs_section.data if obs_section is not None else {}).get("items") or [])
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
                                          include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
-                                         pool_filter=bool(peers),
+                                         pool_filter=bool(peers), ceiling=ceiling,
                                          plan_alert_rows=[*plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
                                                                        rep.read_at), *_ag_self_update_alerts()])
                 if not args.json:

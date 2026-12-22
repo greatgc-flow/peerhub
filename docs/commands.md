@@ -198,14 +198,23 @@ Quota collection and diagnostics match Codex and Claude readings by the local au
 
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. If neither group has rows, it shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.
 
-The full `diag --plan` prints one `COST` line per CLI family in scope. It shows
-measured cost per task and score where a benchmark exists, and the published
-output rate per million tokens for other profiles. Each entry names its
-effective effort. Measured entries come first. Unmeasured entries are ordered
-by output rate and effort within the family and unit. The `*` marks each pool
-family's value pick at the default bar. Full plan JSON includes `rate` and `bench` in
-`profiles`, with all three prices, unit, source, checked dates, and the `old`
-flag for rates checked more than 45 days ago. Missing facts are null in JSON.
+The full `diag --plan` prints one DECIDE line per CLI family before PICK.
+The line shows the default-bar value pick (`*`) or the best measured candidate and
+its blocker. It includes effective effort, benchmark score, cost per task, duration,
+pool, reserve and pace. Full-plan PICK and monitor NEXT use the same recommendation,
+with pace order as the fallback when no value pick qualifies.
+In JSON, `decision.families[].candidates` contains every profile. Read
+`decision.host` for CPU, free RAM and whether to hold new lanes, and `decision.lead`
+for the latest measured lead context size. `decision.next` is the recommended profile.
+Published rates and benchmark evidence remain in `profiles[].rate` and
+`profiles[].bench` (keyed by profile ID). Missing facts appear as `?` in text and
+`null` in JSON.
+
+Use `--max-pace-pp 20` to block profiles with a routing pace above 20 percentage
+points in `diag --plan` and the human monitor. Repeat with peer-specific overrides
+such as `--max-pace-pp CX=20`. Use `--pace-until 2026-12-22T21:00:00+09:00`
+to expire all supplied ceilings at that time. Both pace and value PICK honor the
+ceiling until expiry. A seat at the ceiling remains eligible under the usual rules.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and

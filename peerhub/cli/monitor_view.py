@@ -90,20 +90,19 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     if not frame_columns(width, compact) or (height is not None and height <= FRAME_TRAILING_ROWS):
         return []
     facts = _frame_facts(payload)
-    value = payload.get("_value_decision")
     rich = view == "rich"
     paint = color and rich and "NO_COLOR" not in os.environ
     if expand and not adaptive and height is None:  # static --expand prints every row of the document (design 08 D3)
         return document_lines(build_document(payload, facts, layout="expand", width=width, rich=rich, paint=paint,
-                                             unicode=unicode, keep=keep, section_details=section_details, value_decision=value))
+                                             unicode=unicode, keep=keep, section_details=section_details))
     if compact:  # the compact pipe prints the compact document (design 08 D1)
         return document_lines(build_document(payload, facts, layout="compact", width=width, height=height, rich=rich,
-                                             paint=paint, unicode=unicode, keep=keep, value_decision=value))
+                                             paint=paint, unicode=unicode, keep=keep))
     # Bounded --expand prints the top of its document, cut to the height (design 08 D3); the adaptive frame without a
     # key reader prints its document with the height's folds, without the viewport's footer.
     return document_lines(build_document(payload, facts, layout="expand" if expand else "adaptive", width=width,
                                          height=height, rich=rich, paint=paint, unicode=unicode, keep=keep,
-                                         section_details=section_details, bounded=True, value_decision=value))
+                                         section_details=section_details, bounded=True))
 
 
 def prepare_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
@@ -128,7 +127,7 @@ def document_rows(payload: dict[str, Any], *, view: str = "rich", color: bool = 
     layout = "expand" if expand else "adaptive" if adaptive else "compact"
     return build_document(payload, _frame_facts(payload), layout=layout, width=width, height=height, folds=folds,
                           rich=rich, paint=color and rich and "NO_COLOR" not in os.environ, unicode=unicode,
-                          keep=text_encoding, value_decision=payload.get("_value_decision"))
+                          keep=text_encoding)
 
 
 def render_grouped_frame(payload: dict[str, Any], *, view: str = "rich", color: bool = False,

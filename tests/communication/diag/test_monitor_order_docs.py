@@ -60,6 +60,17 @@ def test_docs_describe_the_budgeted_diag_plan_view() -> None:
         assert needle in text, needle
 
 
+def test_decision_board_is_documented_for_leads() -> None:
+    from peerhub.cli.guide import render_guide
+
+    assert "DECIDE shows value and blockers" in render_guide()
+    for path in ("docs/commands.md", "docs/batch.md"):
+        text = _flat(path)
+        for needle in ("DECIDE", "--max-pace-pp", "--pace-until"):
+            assert needle in text
+    assert "## DECIDE" in _flat(MONITOR_DOC)
+
+
 def test_design_08_marks_packages_c_d_e_done_with_prs_and_follow_ups() -> None:
     text = _flat("docs/design/roadmap-2026-12/08-monitor-tui.md")
     for needle in ("#795", "#800", "#797", "#796", "#799"):

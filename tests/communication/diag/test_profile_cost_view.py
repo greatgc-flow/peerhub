@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
-import re
 from typing import Any
 
 import pytest
@@ -12,7 +11,7 @@ import pytest
 from peerhub.cli import diag_cmd, monitor, store_select
 from peerhub.cli.app import main
 from peerhub.cli.diag_plan_view import value_choices
-from peerhub.cli.monitor_view import document_rows, render_grouped_frame
+from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.cli.profile_cost_view import RATE_MAX_AGE_DAYS, RATE_NOTE, cost_fields, plan_cost_lines
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from peerhub.extensions.adapters import profiles
@@ -135,21 +134,18 @@ def test_output_rate_ties_sort_by_effort():
 
 
 @pytest.mark.parametrize(("adaptive", "expand"), [(False, False), (True, False), (False, True)])
-def test_bounded_terminal_keeps_pools(adaptive, expand):
-    payload = frame(reading("cx", "X-7D", .62, -3), reading("cc", "C-7D", .41, 0),
-                    profiles={"cx.standard": ["X-7D"]})
-    profile = payload["configured_profiles"][0]
+def test_bounded_terminal_keeps_pools(cost_cli, monkeypatch, adaptive, expand):
+    payload = _decision_monitor(monkeypatch)
     layout = {"view": "plain", "unicode": False, "width": 100, "adaptive": adaptive, "expand": expand}
     height = 8 if expand else 7
-    baseline = render_grouped_frame(payload, **layout, height=height)
-    profile.update(rate={**RATE, "model": "fixture-pro"}, bench=RESOLVED_BENCH, cost_effort="medium")
+    baseline = render_grouped_frame({**payload, "_decision_board": None}, **layout, height=height)
     wide = render_grouped_frame(payload, **layout)
-    assert "COST cx.standard@medium" in wide and "111/115" in wide
+    assert "DECIDE" in wide and "standard@medium" in wide
     if expand:
         assert "input 5 | cached 0.5 | output 25" in wide and RATE["source"] in wide
         assert BENCH["evidence"] in wide and BENCH["checked"] in wide
     short = render_grouped_frame(payload, **layout, height=height)
-    assert "COST" not in short and RATE_NOTE not in short
+    assert " HOST " not in short and " LEAD " not in short
     for pool in ("X-7D", "C-7D"):
         assert pool_cells(short, pool) == pool_cells(baseline, pool) != []
 
@@ -181,8 +177,9 @@ def test_plan_cost_and_json_fields(cost_cli, capsys):
     argv = ["--db", __file__, "diag", "--plan"]
     assert main(argv) == 0
     text = capsys.readouterr().out
-    [line] = [line for line in text.splitlines() if line.startswith("COST")]
-    assert line == f"COST cx (credits/task) standard@medium 0.04 111/115 | (credits/M output rate) raw@medium 25 | {RATE_NOTE}"
+    [line] = [line for line in text.splitlines() if line.startswith("DECIDE")]
+    assert line.startswith("DECIDE cx standard@medium 96.5217% 0.04 cr/task 22s")
+    assert line.endswith("below score bar") and "COST " not in text
     assert main([*argv, "--json"]) == 0
     plan = json.loads(capsys.readouterr().out)
     standard = plan["profiles"]["cx.standard"]
@@ -218,7 +215,7 @@ def test_value_quality_bar_and_monitor_mark(cost_cli, capsys, monkeypatch):
     assert report["pick"]["score_pct"] == RESOLVED_BENCH["score_pct"]
     assert main(argv) == 0
     plan = capsys.readouterr().out
-    assert "full@medium* 2 115/115" in plan and "standard@medium*" not in plan
+    assert "DECIDE cx full@medium* 100% 2 cr/task" in plan and "PICK  cx.full" in plan
     payload = frame(reading("cx", "X-7D", .62, -3))
     payload["store_selection"] = {"path": __file__, "source": "explicit"}
     with monkeypatch.context() as patch:
@@ -236,7 +233,7 @@ def test_value_quality_bar_and_monitor_mark(cost_cli, capsys, monkeypatch):
         patch.setattr(WorkspacePact, "configured", no_read)
         for width in (80, 100):
             text = render_grouped_frame(prepared, view="plain", width=width, expand=True)
-            assert "COST cx.full@medium*" in text and "COST cx.standard@medium*" not in text
+            assert "cx *" in text and "full@medium" in text and "NEXT   cx.full" in text
 
 
 @pytest.mark.parametrize("score", [57, "57%", "57/100", "171/300"])
@@ -325,16 +322,144 @@ def test_value_respects_existing_eligibility(cost_cli, capsys, monkeypatch, guar
     assert decision.profiles[name] == {"state": "blocked", "block_reason": guard}
 
 
-@pytest.mark.parametrize("adaptive", [False, True])
-def test_monitor_counts_hidden_cost_profiles(adaptive):
-    payload = frame(reading("cx", "X-7D", .62, -3))
-    payload["configured_profiles"] = [{"profile": f"cx.seat-{i}", "rate": RATE} for i in range(16)]
-    text = render_grouped_frame(payload, view="plain", width=100, height=12, adaptive=adaptive)
-    count = re.search(r"\+(\d+) profile costs", text)
-    assert count is not None
-    assert int(count[1]) + text.count(" COST cx.seat-") == 16
-    rows = document_rows(payload, view="plain", width=100, height=12, folds={"costs": True})
-    assert sum(row.text.startswith(" COST cx.seat-") for row in rows) == 16
+def _decision_monitor(monkeypatch, *items, ceiling=None):
+    payload = frame(*(items or (reading("cx", "X-7D", .624, -5.26), reading("cc", "C-7D", .215, 7))))
+    payload["groups"].update({"system": {"status": "OK", "data": {"cpu_busy_pct": 93, "ram_free_gb": 5.8}},
+                              "activity": {"status": "OK", "data": {"leads": [
+                                  {"session": {"context_tokens": 187000, "context_at": 10}}]}}})
+    payload["store_selection"] = {"path": __file__, "source": "explicit"}
+    payload["_pace_ceiling"] = ceiling
+    monkeypatch.setattr(monitor, "_usable_rows", lambda *_: [])
+    return monitor._human_payload(payload, view="plain", links=False)
+
+
+def test_decision_views_share_pick_reason_and_numbers(cost_cli, capsys, monkeypatch):
+    entries = cost_cli["profiles"]
+    entries["cx.full"] = {**entries["cx.standard"], "bench": {**BENCH, "score": 100, "cost": 2, "seconds": 145}}
+    prepared = _decision_monitor(monkeypatch)
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **kw: {"alerts": [], "groups": prepared["groups"]})
+    argv = ["--db", __file__, "diag", "--plan"]
+    assert main([*argv, "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    board = prepared["_decision_board"]
+    expected = board["families"][0]["candidates"][0]
+    assert plan["decision"]["next"] == board["next"] == plan["pick"]["profile"] == "cx.full"
+    first = plan["decision"]["families"][0]["candidates"][0]
+    assert first == {key: expected[key] for key in first}
+    assert (first["score"], first["cost"], first["unit"], first["seconds"], first["left_pct"], first["reason"]) == (
+        100, 2, "credits", 145, 62.4, "ok")
+    assert plan["decision"]["host"] == board["host"] == {"cpu_pct": 93, "ram_free_gib": 5.8, "hold_new_lanes": True}
+    assert plan["decision"]["lead"] == board["lead"] == {"context_tokens": 187000}
+
+    assert main(argv) == 0
+    plan_text = capsys.readouterr().out
+    monitor_text = render_grouped_frame(prepared, view="plain", unicode=False, width=120)
+    for cell in ("full@medium", "100%", "2 cr", "2m25s", "X-7D", "62.4%", "-5.26pp", "ok, resets"):
+        assert cell in monitor_text and cell in plan_text
+    assert "hold new lanes" in monitor_text and "187k context" in monitor_text
+    assert "hold new lanes" in plan_text and "187k context" in plan_text
+    assert "NEXT   cx.full" in monitor_text and "PICK  cx.full" in plan_text
+    assert "COST" not in monitor_text and "COST" not in plan_text
+    assert len([line for line in plan_text.splitlines() if line.startswith("DECIDE")]) == len(
+        plan_cost_lines(plan["profiles"]))
+
+
+@pytest.mark.parametrize(("left", "age", "bench", "reason", "stale"), [
+    (0, 0, True, "pool out", False), (.624, 3600, True, "stale reading", True),
+    (.624, 0, False, "no bench", False),
+], ids=["pool-out", "stale", "no-bench"])
+def test_decision_blockers(cost_cli, capsys, monkeypatch, left, age, bench, reason, stale):
+    from tests.communication.diag.test_diag_plan_339 import _report
+
+    if bench:
+        cost_cli["profiles"]["cx.standard"]["bench"] = {**BENCH, "score": 100}
+    else:
+        del cost_cli["profiles"]["cx.standard"]["bench"]
+    item = reading("cx", "X-7D", left, -5.26 if left > 0 else 20, age=age)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", lambda *a, **kw: _report(item))
+    prepared = _decision_monitor(monkeypatch, item)
+    assert main(["--db", __file__, "diag", "--plan", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)["decision"]["families"][0]["candidates"][0]
+    assert row["reason"] == reason and row["aged"] == stale
+    assert reason in render_grouped_frame(prepared, view="plain", unicode=False, width=120)
+    if not bench:
+        assert all(row[field] is None for field in ("score", "cost", "seconds"))
+
+
+@pytest.mark.parametrize(("offset", "blocked"), [(1, True), (0, False), (-1, False)],
+                         ids=["over-ceiling", "at-expiry", "ceiling-expired"])
+def test_pace_ceiling_matches_decision_and_pick(cost_cli, capsys, monkeypatch, offset, blocked):
+    from peerhub.cli.decision_options import PaceCeiling
+
+    cost_cli["profiles"]["cx.standard"]["bench"] = {**BENCH, "score": 100}
+    until = _quota_report().read_at + offset
+    flags = ["--max-pace-pp", "CX=-6", "--pace-until", datetime.fromtimestamp(until, timezone.utc).isoformat()]
+    argv = ["--db", __file__, "diag", "--plan"]
+    assert main([*argv, *flags, "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert main([*argv, *flags, "--pick", "--by", "value", "--json"]) == 0
+    pick = json.loads(capsys.readouterr().out)
+    assert main([*argv, *flags, "--pick"]) == 0
+    assert ("over ceiling -6pp" in capsys.readouterr().out) == blocked
+    monitor_payload = _decision_monitor(monkeypatch, ceiling=PaceCeiling({"cx": -6}, until))
+    board = monitor_payload["_decision_board"]
+    assert plan["decision"]["next"] == board["next"] == (None if blocked else "cx.standard")
+    row = plan["decision"]["families"][0]["candidates"][0]
+    assert row["reason"] == ("over ceiling -6pp" if blocked else "ok")
+    assert (pick["pick"] is None) == blocked
+    assert row["reason"] in render_grouped_frame(monitor_payload, view="plain", unicode=False, width=100)
+
+
+def test_decision_narrow_plain_and_expanded(cost_cli, monkeypatch):
+    cost_cli["profiles"]["cx.standard"]["bench"] = {**BENCH, "score": 100}
+    payload = _decision_monitor(monkeypatch)
+    narrow = render_grouped_frame(payload, view="plain", unicode=False, width=44)
+    assert narrow.isascii() and all(len(line) < 44 for line in narrow.splitlines())
+    assert "cx * standard@medium ok" in narrow and "raw@medium" not in narrow
+    expanded = render_grouped_frame(payload, view="plain", unicode=False, expand=True, width=100)
+    assert "raw@medium" in expanded and "no bench" in expanded
+    assert RATE["source"] in expanded and RATE["checked"] in expanded
+
+
+def test_short_decision_keeps_every_family_before_details(cost_cli, monkeypatch):
+    from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
+
+    standard = cost_cli["profiles"]["cx.standard"]
+    standard["bench"] = {**BENCH, "score": 100}
+    cost_cli["profiles"]["cc.standard"] = {**standard, "pools": ["C-7D"]}
+    payload = _decision_monitor(monkeypatch)
+    options = {"view": "plain", "unicode": False, "width": 100}
+    tall = render_grouped_frame(payload, **options)
+    short = render_grouped_frame(payload, **options, height=len(tall.splitlines()) + FRAME_TRAILING_ROWS - 2)
+    for peer in ("cx", "cc"):
+        assert any(line.startswith(f" {peer} ") and "standard@medium" in line for line in short.splitlines()), short
+    assert " HOST " not in short and " LEAD " not in short
+    assert all(pool_cells(short, pool) == pool_cells(tall, pool) != [] for pool in ("X-7D", "C-7D"))
+
+
+def test_monitor_cli_applies_family_ceiling(cost_cli, capsys, monkeypatch):
+    cost_cli["profiles"]["cx.standard"]["bench"] = {**BENCH, "score": 100}
+    payload = frame(reading("cx", "X-7D", .624, -5.26))
+    payload["status"] = "OK"
+    monkeypatch.setattr(monitor, "_usable_rows", lambda *_: [])
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame", lambda *a, **kw: payload)
+    argv = ["--db", __file__, "monitor", "--snapshot", "--group", "capacity", "--view", "plain", "--compact"]
+    assert main([*argv, "--max-pace-pp", "10", "--max-pace-pp", "CX=-6"]) == 0
+    blocked = capsys.readouterr().out
+    assert "over ceiling -6pp" in blocked and "NEXT   ?" in blocked
+    assert main([*argv, "--max-pace-pp", "10"]) == 0
+    assert "NEXT   cx.standard" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [
+    ["--max-pace-pp", "nan"], ["--max-pace-pp", "CX=5", "--max-pace-pp", "cx=6"],
+    ["--pace-until", "2026-12-22T12:00:00Z"], ["--max-pace-pp", "5", "--pace-until", "2026-12-22T12:00:00"],
+])
+def test_invalid_pace_ceiling_is_a_usage_error(flags, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["diag", "--plan", *flags])
+    assert exc.value.code == 2
+    assert "pace-" in capsys.readouterr().err
 
 
 def test_value_no_qualifier_reports_bench_rate_and_best_score(cost_cli, capsys):
@@ -408,5 +533,6 @@ def test_packaged_cli_profiles_have_rates():
 
 def test_cost_docs():
     docs = Path(__file__).resolve().parents[3] / "docs"
-    assert all(term in (docs / "commands.md").read_text(encoding="utf-8") for term in ("`COST`", "`rate` and `bench`"))
+    assert all(term in (docs / "commands.md").read_text(encoding="utf-8")
+               for term in ("DECIDE", "`profiles[].rate`", "`profiles[].bench`"))
     assert '[model_rates."<model id>"]' in (docs / "config-hierarchy.md").read_text(encoding="utf-8")

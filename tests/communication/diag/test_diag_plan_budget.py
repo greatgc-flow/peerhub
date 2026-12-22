@@ -183,6 +183,8 @@ def test_plan_decision_matches_monitor_json(diag_plan_fixture, capsys):
     plan = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
     monitor = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "all"))
     decision, shared = plan["decision"], monitor["monitor"]["decision"]
+    assert {"families", "host", "lead", "next"} <= set(decision)
+    decision = {key: value for key, value in decision.items() if key in shared}
     # Groups the plan never reads say so; every other fact is the same object.
     skipped = {group for group, state in decision["coverage"].items() if state == "not_selected"}
     assert skipped and all(shared["coverage"][group] in ("unknown", "not_selected") for group in skipped)

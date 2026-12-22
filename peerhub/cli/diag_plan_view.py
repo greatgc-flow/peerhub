@@ -3,16 +3,19 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 import time
 from typing import Any, Literal, TypedDict, cast
 
+from peerhub.cli.decision_options import PaceCeiling
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import ordered_pools
-from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE, RATE_NOTE, plan_cost_lines
+from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE, RATE_NOTE, cost_label
+from peerhub.core.load_limits import CPU_BUSY_WARN_PCT, MIN_FREE_RAM_GB
 from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
-from peerhub.core.quota_policy import format_left_percent, format_pace
+from peerhub.core.quota_policy import PaceValue, format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions.diag import REFRESH_OMITTED_KEY
@@ -80,8 +83,13 @@ def _profile_refs(peer: str, facts: Mapping[str, Any]) -> list[str]:
     return [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
 
 
+def _routing_pace(row: Mapping[str, Any]) -> float | None:
+    return row.get("routing_pace_pt", row.get("pace_pt"))
+
+
 def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
-               include_top: bool) -> tuple[list[dict[str, Any]], dict[str, str]]:
+               include_top: bool, ceiling: PaceCeiling | None = None
+               ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, dict[str, Any]]]:
     """Rank eligible profiles by freshness, lowest limiting PACE, usable rate, reserve and profile ID."""
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
@@ -89,32 +97,52 @@ def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
         by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
     ranked: list[tuple[tuple[bool, float, float, float, str], dict[str, Any]]] = []
     blocked: dict[str, str] = {}
+    routes: dict[str, dict[str, Any]] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
         refs = _profile_refs(peer, facts)
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
         unready = [row for row in readings if not _pick_ready(row)]
+        pace_row = max((row for row in readings if _routing_pace(row) is not None),
+                       key=lambda row: cast(float, _routing_pace(row)), default=None)
+        pace = None if pace_row is None else _routing_pace(pace_row)
+        limit = None if ceiling is None else ceiling.limit(peer, cast(float, data["read_at"]))
+        above_ceiling = (pace is not None and limit is not None
+                         and (pace.exact > Decimal(str(limit)) if isinstance(pace, PaceValue) else pace > limit))
+        exhausted = next((row for row in unready
+                          if row.get("effective_left_pct", row.get("left_pct")) == 0), None)
         reason = _profile_blocker(facts, deferred=peer in deferred_kinds, include_top=include_top) or (
-            "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
+            _pick_pool_blocker(exhausted) if exhausted is not None
+            else f"over ceiling {limit:g}pp" if above_ceiling
+            else "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
             else _pick_pool_blocker(unready[0]) if unready else None)
+        aged = any(row["group"] == "stale" for row in readings)
+        empty: dict[str, Any] = {}
+        limiting = min(readings, key=lambda row: (
+            row.get("effective_left_pct", row.get("left_pct")) is None,
+            row.get("effective_left_pct", row.get("left_pct")) or 0, row["resource_pool_ref"]), default=empty)
+        observed = exhausted or (pace_row if above_ceiling else None) or (unready[0] if unready else limiting)
+        health = cast(dict[str, Any], observed.get("health") or {})
+        routes[name] = {"pool": observed.get("resource_pool_ref", refs[0] if len(refs) == 1 else None),
+                        "left_pct": observed.get("effective_left_pct", observed.get("left_pct")),
+                        "pace_pp": pace, "aged": aged or any(row.get("stale") for row in readings),
+                        "resets_in_s": finite_number(health.get(
+                            "effective_reset_in_seconds", observed.get("resets_in_seconds"))),
+                        "pool_state": health.get("state")}
         if reason is not None:
             blocked[name] = reason
             continue
-        aged = any(row["group"] == "stale" for row in readings)
-        limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
         left = limiting.get("effective_left_pct", limiting["left_pct"])
         rate = facts.get("usable_pct", 0)
-        paces = (row.get("routing_pace_pt", row.get("pace_pt")) for row in readings)
-        pace = max((value for value in paces if value is not None), default=None)
         ranked.append(((aged, float("inf") if pace is None else pace, -rate, -left, name),
                        {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left, "aged": aged,
                         "pace_pp": pace, "usable_pct": facts.get("usable_pct")}))
-    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], blocked
+    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], blocked, routes
 
 
 def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
-                   include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    candidates, blocked = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
+                   include_top: bool = False, ceiling: PaceCeiling | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    candidates, blocked, _ = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top, ceiling=ceiling)
     return candidates, dict(Counter(blocked.values()))
 
 
@@ -142,6 +170,15 @@ class ValueDecision:
     profiles: dict[str, ValueProfile]
     winners: list[dict[str, Any]]
     best_score_pct: float | None
+    routes: Mapping[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+
+    @property
+    def pick(self) -> dict[str, Any] | None:
+        return next(iter(self.winners), None)
+
+    @property
+    def recommendation(self) -> dict[str, Any] | None:
+        return self.pick or next(iter(self.candidates), None)
 
     @property
     def skipped(self) -> dict[str, int]:
@@ -194,18 +231,128 @@ def value_choices(candidates: list[dict[str, Any]], profiles: Mapping[str, dict[
 
 
 def plan_value_decision(data: Mapping[str, object], *, min_score: float = DEFAULT_MIN_SCORE,
-                        deferred_kinds: frozenset[str] = frozenset(), include_top: bool = False) -> ValueDecision:
+                        deferred_kinds: frozenset[str] = frozenset(), include_top: bool = False,
+                        ceiling: PaceCeiling | None = None) -> ValueDecision:
     """Compute cost eligibility and winners once from the plan's routing facts."""
-    candidates, blocked = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
-    return value_choices(candidates, cast(dict[str, dict[str, Any]], data["profiles"]),
-                         pace_blocked=blocked, min_score=min_score)
+    candidates, blocked, routes = _pace_scan(data, deferred_kinds=deferred_kinds, include_top=include_top, ceiling=ceiling)
+    return replace(value_choices(candidates, cast(dict[str, dict[str, Any]], data["profiles"]),
+                                 pace_blocked=blocked, min_score=min_score), routes=routes)
+
+
+def decision_host(system: Mapping[str, Any]) -> dict[str, Any]:
+    cpu = finite_number(system.get("cpu_busy_pct"))
+    ram = finite_number(system.get("ram_free_gb"))
+    hold = (cpu is not None and cpu >= CPU_BUSY_WARN_PCT) or (ram is not None and ram < MIN_FREE_RAM_GB)
+    return {"cpu_pct": cpu, "ram_free_gib": ram,
+            "hold_new_lanes": True if hold else None if cpu is None or ram is None else False}
+
+
+def decision_board(data: Mapping[str, object], value: ValueDecision, frame: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The same stored values feed the family lines and the expanded monitor table."""
+    families: dict[str, list[dict[str, Any]]] = {}
+    profiles = cast(dict[str, dict[str, Any]], data["profiles"])
+    winners: dict[str, dict[str, Any]] = {}
+    for pick in value.winners:
+        winners.setdefault(pick["profile"].partition(".")[0], pick)
+    for name, facts in profiles.items():
+        peer, _, _ = name.partition(".")
+        profile = value.profiles[name]
+        route = value.routes[name]
+        rate = cast(dict[str, Any], facts.get("rate") or {})
+        bench = cast(dict[str, Any], facts.get("bench") or {})
+        score = bench.get("score_pct")
+        chosen = winners.get(peer)
+        winner = chosen is not None and chosen["profile"] == name
+        reason = profile["block_reason"]
+        if route["left_pct"] == 0 and reason == "blocked pool":
+            reason = "pool out"
+        elif reason == "quota pace calls for rest" or (reason is None and route["pool_state"] == "fast"):
+            reason = "over pace"
+        families.setdefault(peer, []).append({
+            **route, "profile": name, "effort": facts.get("cost_effort", facts.get("effort")),
+            "score": score, "cost": bench.get("cost"), "unit": rate.get("unit"), "seconds": bench.get("seconds"),
+            "state": "winner" if winner else "eligible" if profile["state"] == "winner" else profile["state"],
+            "reason": reason or ("stale reading" if route["aged"] else "ok"),
+            "rate": facts.get("rate"), "bench": facts.get("bench"),
+        })
+    ranked: dict[str, int] = {}
+    profile_rank: dict[str, int] = {}
+    for index, entry in enumerate(value.candidates):
+        ranked.setdefault(entry["profile"].partition(".")[0], index)
+        profile_rank[entry["profile"]] = index
+    rows: list[dict[str, Any]] = []
+    for peer in sorted(families, key=lambda peer: (ranked.get(peer, len(value.candidates)), _peer_rank(peer), peer)):
+        candidates = sorted(families[peer], key=lambda row: (
+            row["state"] != "winner", row["score"] is None, -(row["score"] or 0),
+            profile_rank.get(row["profile"], len(profile_rank)), row["profile"]))
+        rows.append({"peer": peer, "candidates": candidates})
+    host, lead = decision_environment(frame, cast(dict[str, Any], data.get("load") or {}))
+    pick = value.recommendation
+    return {"families": rows, "host": host, "lead": lead, "next": None if pick is None else pick["profile"]}
+
+
+def decision_environment(frame: Mapping[str, Any] | None, load: Mapping[str, Any] | None = None
+                         ) -> tuple[dict[str, Any], dict[str, Any]]:
+    activity = _group_data(frame, "activity") or {}
+    leads = cast(list[dict[str, Any]], activity.get("leads") or [])
+    sessions = [cast(dict[str, Any], lead["session"]) for lead in leads if lead.get("session") is not None]
+    readings = [(finite_number(evidence.get("at", session.get("context_at"))) or 0,
+                 finite_number(evidence.get("tokens", session.get("context_tokens"))))
+                for session in sessions
+                for evidence in [cast(dict[str, Any], session.get("_context_evidence") or {})]]
+    _, tokens = max(((at, tokens) for at, tokens in readings if tokens is not None and tokens >= 0),
+                    key=lambda reading: reading[0], default=(0, None))
+    return decision_host(_group_data(frame, "system") or load or {}), {"context_tokens": tokens}
+
+
+def decision_context(lead: Mapping[str, Any]) -> str:
+    tokens = lead["context_tokens"]
+    if tokens is None:
+        return "?"
+    return f"{int(tokens) // 1000}k" if tokens >= 1000 else f"{int(tokens)}"
+
+
+def decision_cells(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str, str, str]:
+    label = cost_label(row["profile"].partition(".")[2], row["effort"]) if row["effort"] else (
+        clean_text(row["profile"].partition(".")[2]) + "@?")
+    score = "?" if row["score"] is None else f"{row['score']:g}%"
+    cost, unit = row["cost"], row["unit"]
+    cost_text = ("?" if cost is None or unit is None else f"${cost:.2f}" if unit == "usd" and round(cost, 2) == cost
+                 else f"${cost:g}" if unit == "usd"
+                 else f"{cost:g} cr" if unit == "credits" else f"{cost:g} {clean_text(unit)}")
+    seconds = row["seconds"]
+    elapsed = ("?" if seconds is None else f"{int(seconds) // 60}m{int(seconds) % 60:02}s"
+               if seconds >= 60 else f"{seconds:g}s")
+    pool = "?" if row["pool"] is None else clean_text(row["pool"].rpartition(":")[2])
+    left = "?" if row["left_pct"] is None else format_left_percent(row["left_pct"] / 100)
+    pace = "?" if row["pace_pp"] is None else f"{format_pace(row['pace_pp'])}pp"
+    reason = row["reason"]
+    if row["aged"] and reason != "stale reading":
+        reason += ", stale reading"
+    reset = row["resets_in_s"]
+    if reset is not None and reset > 0 and reason in {"ok", "pool out"}:
+        reason += f", {'back' if reason == 'pool out' else 'resets'} {format_duration(reset)}"
+    return label, score, cost_text, elapsed, pool, left, pace, reason
+
+
+def _decision_lines(board: Mapping[str, Any]) -> list[str]:
+    lines: list[str] = []
+    for family in board["families"]:
+        row = family["candidates"][0]
+        label, score, cost, elapsed, pool, left, pace, reason = decision_cells(row)
+        mark = "*" if row["state"] == "winner" else ""
+        task_cost = "?" if cost == "?" else f"{cost}/task"
+        lines.append(f"DECIDE {clean_text(family['peer'])} {label}{mark} {score} {task_cost} {elapsed}"
+                     f" pool={pool} left={left} pace={pace} | {reason}")
+    return lines
 
 
 def value_pick(data: Mapping[str, object], *, min_score: float, deferred_kinds: frozenset[str],
-               include_top: bool) -> dict[str, Any]:
-    decision = plan_value_decision(data, min_score=min_score, deferred_kinds=deferred_kinds, include_top=include_top)
+               include_top: bool, ceiling: PaceCeiling | None = None) -> dict[str, Any]:
+    decision = plan_value_decision(data, min_score=min_score, deferred_kinds=deferred_kinds,
+                                   include_top=include_top, ceiling=ceiling)
     skipped = decision.skipped
-    pick = decision.winners[0] if decision.winners else None
+    pick = decision.pick
     return {"by": "value", "pick": pick, "min_score_pct": min_score, "best_score_pct": decision.best_score_pct,
             "reason": pick["reason"] if pick else no_pick_reason(skipped), "skipped": skipped}
 
@@ -343,13 +490,14 @@ def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
 def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None,
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
                   include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
-                  pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                  pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None,
+                  ceiling: PaceCeiling | None = None) -> dict[str, Any]:
     """The design 08 decision fields, with optional (total, per-peer kind) workspace pact caps."""
     read_at = float(cast(float, data["read_at"]))
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
     ordered, na = _ordered(data)
-    value = plan_value_decision(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    value = plan_value_decision(data, deferred_kinds=deferred_kinds, include_top=include_top, ceiling=ceiling)
     candidates, skipped = value.candidates, dict(Counter(value.pace_blocked.values()))
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     usable = {entry["profile"] for entry in candidates}
@@ -380,8 +528,9 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     shared = (frame or {}).get("decision")
     leads = shared.get("leads") if shared else None
     pools = [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered]
-    pick = None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
-                                        "reason": "eligible", "aged": candidates[0]["aged"]}
+    best = value.recommendation
+    pick = None if best is None else {"profile": best["profile"], "pool": best["pool"],
+                                     "reason": best.get("reason", "eligible"), "aged": best["aged"]}
     empty_reason = None if candidates else no_pick_reason(skipped)
     return {
         "read_at": read_at,
@@ -399,13 +548,15 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
                      for name, facts in profiles.items()],
-        "cost_lines": plan_cost_lines(profiles, winners=value.winner_names),
+        "board": decision_board(data, value, frame),
+        "show_board": any("rate" in facts for facts in profiles.values()),
         "value_picks": value.winners,
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
         "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason),
         "candidates": candidates,
+        "pick_candidate": best,
         "usable": [entry["profile"] for entry in candidates],
         "omitted": {"na_pools": na},
     }
@@ -416,14 +567,18 @@ def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None)
     fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable", "next")}
     fields["omitted"] = {**decision["omitted"], "streams": streams}
     fields["start_admission"] = decision["start_admission"]
-    if decision.get("cost_lines"):
+    if decision.get("show_board"):
         fields["rate_note"] = RATE_NOTE
     if decision.get("value_picks"):
         fields["value_picks"] = decision["value_picks"]
     if decision.get("alert_sources") is not None:  # #1154: how completely each alert source (incl. spikes) was read
         fields["alert_sources"] = decision["alert_sources"]
-    if decision.get("monitor_decision") is not None:
-        fields["decision"] = decision["monitor_decision"]
+    board = cast(dict[str, Any], decision["board"])
+    families = [{"peer": family["peer"], "candidates": [
+        {key: row[key] for key in ("profile", "effort", "score", "cost", "unit", "seconds", "pool", "left_pct",
+                                   "pace_pp", "state", "reason", "aged", "resets_in_s")}
+        for row in family["candidates"]]} for family in board["families"]]
+    fields["decision"] = {**(decision["monitor_decision"] or {}), **board, "families": families}
     return fields
 
 
@@ -612,12 +767,18 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
 
 
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
-    """Render HOST, RUN, START, ALERT, POOL, COST, PICK and USABLE in order."""
+    """Render HOST, RUN, START, ALERT, POOL, DECIDE, PICK and USABLE in order."""
     read_at = float(decision["read_at"])
     peers = ((row["peer"], _used(row)) for row in decision["peers"])
     running = decision["running"]
     total = _count(running["used"]) + (" (cap n/a)" if running["cap"] is None else f"/{running['cap']}")
-    lines = [_host_line(decision["host"]), run_line(total, peers), *admission_lines]
+    host = _host_line(decision["host"])
+    if decision.get("show_board"):
+        board = cast(dict[str, Any], decision["board"])
+        if board["host"]["hold_new_lanes"]:
+            host += " | hold new lanes"
+        host += f" | lead {decision_context(board['lead'])} context"
+    lines = [host, run_line(total, peers), *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")
@@ -628,13 +789,15 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
     na = decision["omitted"]["na_pools"]
     if na:
         lines.append(f"({na} n/a pool{'s' if na != 1 else ''} omitted; --all lists them)")
-    lines.extend(decision.get("cost_lines", ()))
+    if decision.get("show_board"):
+        lines.extend(_decision_lines(decision["board"]))
     candidates = cast(list[dict[str, Any]], decision["candidates"])
     if candidates:
-        best = candidates[0]
+        best = decision.get("pick_candidate") or candidates[0]
         pace = "" if finite_number(best["pace_pp"]) is None else f"  pace={format_pace(best['pace_pp'])}pp"
         lines.append(f"PICK  {clean_text(best['profile'])}  pool={clean_text(best['pool'])}  "
                      f"left={format_left_percent(best['left_pct'] / 100)}{pace}"
+                     + (f"  {best['reason']}" if best.get("reason") else "")
                      + ("  aged; refresh" if best.get("aged") else ""))
     else:
         blockers = decision["pick_blockers"]

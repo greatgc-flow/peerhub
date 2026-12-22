@@ -1,6 +1,7 @@
 usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--stale-roots]
                     [--cc-account PEER] [--cx-account PEER] [--plan] [--monitor [VIEW]] [--pick]
-                    [--by {pace,value}] [--min-score PCT] [--tier {top}] [--all] [--brief]
+                    [--max-pace-pp N|PEER=N] [--pace-until TIME] [--by {pace,value}]
+                    [--min-score PCT] [--tier {top}] [--all] [--brief]
                     [--class {vote,review,lookup,plan,implement,other}] [--peer PEER]
                     [--observation-db PATH]
                     [ACTION] ...
@@ -37,6 +38,9 @@ options:
                         summary)
   --pick                With --plan, print one eligible canonical profile, pool and reason. For
                         Codex deepthink, use --profile cx.effort --effort high
+  --max-pace-pp N|PEER=N
+                        Block pools above this pace in percentage points (repeatable)
+  --pace-until TIME     Pace ceiling expires at this ISO 8601 timestamp with offset
   --by {pace,value}     With --plan --pick, rank by pace (default) or measured cost at a minimum
                         score
   --min-score PCT       With --by value, require this benchmark percentage (default: 100)

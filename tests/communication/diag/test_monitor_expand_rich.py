@@ -23,7 +23,8 @@ SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OUR_CODES = {"0", *monitor_layout.RICH_SGR.values(), *monitor_layout.PILL_SGR.values()}  # #414: a child bar's empty cells
 U, A = monitor_layout.RICH_GLYPHS[True], monitor_layout.RICH_GLYPHS[False]
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "plain_expand_sections.json"
-ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER if key != "capacity")]
+ORDER = [*(head for head in FRAME_HEADS if head != FRAME_SECTIONS["decide"]),
+         *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER if key != "capacity")]
 _FRAME_HEAD = re.compile(r"^(?:── |-- )?(" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?= |$)")
 _OTHER_RULE_HEAD = re.compile(r"^(?:──|--) ([A-Z]+)\b")
 DB_LINE = "path /w/.peerhub/core.db"

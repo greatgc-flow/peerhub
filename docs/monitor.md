@@ -84,6 +84,19 @@ Unknown readings appear as `?` or `n/a`. Narrow frames truncate the line.
 `--expand` or opening SYSTEM adds one DISK line with free/total GiB on the store volume. On short frames,
 SYSTEM gives up space before POOLS.
 
+## DECIDE
+
+DECIDE follows SYSTEM. The compact view shows one row per CLI family, with `*`
+on the value pick or a reason on the best measured candidate when no value pick
+qualifies. Expand to see every profile with its published rate, source, checked date
+and benchmark evidence. Published rates are relative weights for subscriptions.
+
+HOST reports CPU and free RAM and advises holding new lanes under load. LEAD shows the
+latest measured lead context size. NEXT agrees with the full plan's PICK.
+Short frames give up HOST, LEAD and expanded detail first. POOLS keeps priority
+when the remaining family rows cannot fit. See [planning options](commands.md#diagnostics-and-observation)
+for per-peer and expiring pace ceilings.
+
 ## POOLS
 
 `POOLS n` counts pools selected for the current view before row limits are applied. The table omits unavailable windows. Plan-omission evidence can appear in the POOLS notes, and `peerhub diag --plan` lists those windows as `n/a`.
