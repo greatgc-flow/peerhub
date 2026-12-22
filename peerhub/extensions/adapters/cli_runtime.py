@@ -31,7 +31,7 @@ from peerhub.core.git_program import GitUnavailable, git_program
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
 from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
-from peerhub.extensions.adapters.event_parser import IncrementalEventParser
+from peerhub.extensions.adapters.event_parser import IncrementalEventParser, parse_provider_events
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, FirstLineGate,
                                                  LaunchDeadlineExpired, ProcessResult, SpawnFailure, WorkerStartFailure, check_argv)
@@ -1081,9 +1081,7 @@ class CliRuntimeTarget:
         use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
         answer_parser = parser
         if not stream and not use_incremental_reply:
-            answer_parser = IncrementalEventParser(self.runtime_kind, max_bytes=len(res.stdout), spec=self._spec)
-            answer_parser.feed(res.stdout)
-            answer_parser.close()
+            answer_parser = parse_provider_events(self._spec, res.stdout)
         try:
             text = self._spec.parse(stdout_text) if stream else answer_parser.parse()
         except ValueError as e:

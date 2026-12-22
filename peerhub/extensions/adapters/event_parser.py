@@ -777,9 +777,11 @@ class IncrementalEventParser:
         return None
 
 
-def parse_provider_events(spec: common.ProviderSpec, stdout: str) -> IncrementalEventParser:
-    raw = stdout.encode("utf-8", "surrogatepass")
-    parser = IncrementalEventParser(spec.kind, max_bytes=len(raw), spec=spec)
+def parse_provider_events(spec: common.ProviderSpec, stdout: str | bytes) -> IncrementalEventParser:
+    """Parse output that was captured whole. A reply is never longer than the events that carry it, so a first half of
+    len(raw) keeps every message; the eviction that bounds a live stream must not drop text that is already here."""
+    raw = stdout.encode("utf-8", "surrogatepass") if isinstance(stdout, str) else stdout
+    parser = IncrementalEventParser(spec.kind, max_bytes=2 * len(raw), spec=spec)
     parser.feed(raw)
     parser.close()
     return parser
