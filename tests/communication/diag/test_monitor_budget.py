@@ -330,6 +330,116 @@ def test_expanded_system_and_pools_keep_the_full_hint_when_it_fits():
     ]
 
 
+def ask_entries(rows: list[Any]) -> list[list[Any]]:
+    """The rows of each ask of the plain `--expand` RUNNING block."""
+    entries: list[list[Any]] = []
+    for row in rows:
+        if row.group == "running" and row.id.removeprefix("line:running:").isdigit():
+            if row.text.lstrip().startswith("- ID "):
+                entries.append([])
+            if entries:
+                entries[-1].append(row)
+    return entries
+
+
+def test_bounded_expand_cuts_only_the_first_running_ask_and_keeps_its_mark():
+    """The first ask may be cut at its end, after its state mark; every further ask is whole or not shown."""
+    payload = doc_payload(running=3)
+    entries = [[row.id for row in entry] for entry in ask_entries(document(payload, layout="expand"))]
+    assert [len(entry) for entry in entries] == [4, 4, 4]
+
+    for height in range(8, 40):
+        rows = document(payload, layout="expand", height=height, bounded=True)
+        shown = {row.id for row in rows}
+        first, *further = [[row_id for row_id in entry if row_id in shown] for entry in entries]
+        assert first == entries[0][:len(first)], (height, first)
+        assert not first or any("flag " in row.text for row in rows if row.id in first), (height, first)
+        assert all(part in ([], entry) for part, entry in zip(further, entries[1:])), (height, further)
+
+
+@pytest.mark.parametrize("width", [40, 60, 80, 100])
+def test_bounded_expand_never_shows_lower_priority_without_the_running_heading(width: int):
+    payload = doc_payload(running=3, ended=3)
+    for height in range(8, 60):
+        rows = document(payload, layout="expand", width=width, height=height, bounded=True)
+        ids = [row.id for row in rows]
+        below = [row for row in rows if row.group in {"running", "recent", "leads"}]
+        assert not below or "head:running" in ids, (height, ids)
+        if "line:running:hint0" in ids:
+            assert len(ask_entries(rows)) == 3, (height, ids)
+
+
+def test_one_hint_line_does_not_remove_a_running_ask():
+    """Width 80, one running ask: the heights that hold the ask and the hidden line but not the hint keep the ask."""
+    payload = doc_payload(running=1, ended=3)
+    full = document(payload, layout="expand", width=80)
+    (entry,) = ask_entries(full)
+    assert "line:running:hint0" in [row.id for row in full]
+
+    without_hint = []
+    for height in range(8, 60):
+        rows = document(payload, layout="expand", width=80, height=height, bounded=True)
+        ids = {row.id for row in rows}
+        if {row.id for row in entry} <= ids and "line:running:hint0" not in ids:
+            without_hint.append(height)
+
+    assert without_hint, f"the {len(entry)}-line ask is shown only together with its hint"
+
+
+def test_a_tall_first_ask_keeps_the_running_heading_and_its_mark():
+    """60 columns, 24 rows, POOLS above: the ask is cut at its end, the heading and the overdue mark stay."""
+    payload = doc_payload(pools=(4, 4), running=1, ended=3, system=False)
+    (running,) = [row for row in payload["groups"]["activity"]["data"]["asks"] if row["state"] == "run"]
+    running.update(state="overdue", ask_line_long="review the monitor cut rules " * 16)
+    (entry,) = ask_entries(document(payload, layout="expand", width=60))
+
+    rows = document(payload, layout="expand", width=60, height=24, bounded=True)
+
+    ids = [row.id for row in rows]
+    assert "head:running" in ids, ids
+    shown = [row for row in entry if row.id in ids]
+    assert 0 < len(shown) < len(entry), (len(shown), len(entry), ids)
+    assert any("flag !overdue" in row.text for row in shown)
+    assert len(rows) == 23 and ids[-1].startswith("line:hidden:")
+
+
+def test_bounded_expand_drops_the_coverage_line_before_any_detail_row():
+    payload = doc_payload(running=1)
+    full = [row.id for row in document(payload, layout="expand")]
+    assert full[-1] == "line:coverage"
+    wanted = full[:-1]
+
+    rows = document(payload, layout="expand", height=len(wanted) + FRAME_TRAILING_ROWS, bounded=True)
+
+    assert [row.id for row in rows] == wanted
+
+
+def test_bounded_expand_keeps_recent_folded_when_the_user_folded_it():
+    """API only: no CLI path passes both `folds` and `bounded=True` today."""
+    payload = doc_payload(running=1, ended=4)
+    top = len(document(payload, layout="expand")) + FRAME_TRAILING_ROWS
+
+    opened = []
+    for height in range(8, top):
+        rows = document(payload, layout="expand", height=height, bounded=True, folds={"recent": False})
+        if any(row.group == "recent" and row.kind == "row" for row in rows):
+            opened.append(height)
+
+    assert opened == [], f"RECENT asks shown despite its fold at heights {opened}"
+
+
+def test_compact_link_stripping_keeps_row_details():
+    """API only: the printed compact frame reads `Row.text` alone."""
+    from peerhub.cli.monitor_document import Row, _fit_compact  # pyright: ignore[reportPrivateUsage]
+    linked = "\x1b]8;;file:///" + "a" * 9000 + "\x1b\\name\x1b]8;;\x1b\\"
+    header = [Row("head:attn", "header", "heading", linked, details=("alert detail",), page_pending=True)]
+
+    (row,) = _fit_compact([], header, 24, unicode=True)
+
+    assert row.text == "name"
+    assert (row.details, row.page_pending) == (("alert detail",), True)
+
+
 def test_recent_and_retained_shrink_first():
     """Dense history starts folded before the adaptive layout shrinks sessions and runs."""
     payload = doc_payload(pools=(2, 2, 2), running=5, ended=5,

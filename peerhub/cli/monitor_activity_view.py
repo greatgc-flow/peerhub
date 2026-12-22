@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from peerhub.cli.monitor_alert_view import group_error
@@ -18,6 +18,7 @@ from peerhub.core.text import clean_text
 class ActivitySections:
     running: list[str] | None = None
     running_total: int = 0
+    running_sizes: list[int] = field(default_factory=list[int])  # --expand: the lines of each ask
     leads: list[str] | None = None
     leads_total: int = 0
     recent: list[str] | None = None
@@ -55,6 +56,7 @@ def activity_sections(payload: dict[str, Any], groups: dict[str, Any], *, now: f
     else:
         activity.recent, activity.recent_short = expanded_recent(
             data, groups, width, unicode, keep, bounded=bounded, rich=rich, paint=paint, links=links)
-        activity.running = expanded_running(data, width, unicode, keep, rich=rich, paint=paint, links=links)
+        activity.running = expanded_running(data, width, unicode, keep, rich=rich, paint=paint, links=links,
+                                            sizes=activity.running_sizes)
         activity.leads = expanded_leads(data, now, width, unicode, keep, rich=rich, paint=paint)
     return activity

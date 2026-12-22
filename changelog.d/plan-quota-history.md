@@ -1,0 +1,1 @@
+- `diag --plan` and the monitor read quota history much faster (#1299). An existing store gets an index at the next command that saves an observation, for example a quota reading. Building it takes about a second on a large store; until then these reads can be slower than before.

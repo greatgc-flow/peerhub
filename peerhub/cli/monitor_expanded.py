@@ -19,26 +19,39 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_format import pool_key
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
+from peerhub.cli.monitor_leads_view import PARTIAL_LOOKUP_REASONS
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import display_peer_quotas
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
 
-def _group_has_uncertain_measurement(value: object, *, depth: int) -> bool:
-    if depth >= 4:
+_FAILED_OR_CUT = {"error", "failed", "unavailable", "partial", "truncated", "capped"}
+_FAILED_REASONS = PARTIAL_LOOKUP_REASONS | {"profile_config_unavailable"}  # failed reads whose state says "unknown"
+_NOTHING_READ_YET = {"utility_unavailable", "refreshing"}
+_READ_REPORTS = ("errors", "alert_sources", "_decision_read_errors")  # the payload's own record of its reads
+
+
+def _read_failed_or_cut(value: object, key: str = "") -> bool:
+    """Whether any state in `value` says a read failed or was cut. An UNKNOWN or STALE value was read: its own row
+    marks it. The state of an ask is the outcome of its run, so `asks` holds no read state. Without the utility that
+    reads a value (no NVIDIA GPU, for example) there was nothing to read, and a first probe still running has not
+    failed. Private keys hold figures derived from what was read."""
+    if key == "asks" or (key.startswith("_") and key != "_decision_read_errors"):
         return False
+    if key in {"errors", "_decision_read_errors"} or key.endswith(("truncated", "probe_error")):
+        return bool(value)
     if isinstance(value, Mapping):
-        for key, child in list(cast(Mapping[str, Any], value).items())[:100]:
-            if str(key).lower() in {"status", "state"} and isinstance(child, str):
-                if child.upper() in {"ERROR", "FAILED", "UNAVAILABLE", "STALE", "PARTIAL", "UNKNOWN"}:
-                    return True
-            if _group_has_uncertain_measurement(child, depth=depth + 1):
-                return True
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return any(_group_has_uncertain_measurement(item, depth=depth + 1)
-                   for item in cast(Sequence[Any], value)[:100])
-    return False
+        fields = cast(Mapping[str, object], value)
+        return any(_read_failed_or_cut(child, "state" if key == "alert_sources" else str(name))
+                   for name, child in fields.items()
+                   if fields.get(str(name).removesuffix("_status") + "_reason") not in _NOTHING_READ_YET)
+    if isinstance(value, Sequence) and not isinstance(value, str):
+        return any(_read_failed_or_cut(child) for child in cast(Sequence[object], value))
+    if key == "reason":
+        return str(value) in _FAILED_REASONS
+    is_state = key in {"status", "state", "read", "coverage"} or key.endswith(("_status", "_state", "_read"))
+    return is_state and str(value).lower() in _FAILED_OR_CUT
 
 
 @dataclass(frozen=True)
@@ -58,11 +71,7 @@ def detail_sections(payload: dict[str, Any], facts: FrameFacts) -> DetailSection
     if not any(item.get("_efficiency_ref") or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
                for item in context_sessions):
         selected = [g for g in selected if g != "context"]
-    coverage_partial = any(as_dict(group).get("status") not in {"OK", None}
-                           or _group_has_uncertain_measurement(as_dict(group).get("data"), depth=0)
-                           or as_dict(as_dict(group).get("data")).get("truncated")
-                           or as_dict(as_dict(group).get("coverage")).get("read") == "partial"
-                           for group in groups.values())
+    coverage_partial = _read_failed_or_cut({"groups": groups, **{key: payload.get(key) for key in _READ_REPORTS}})
     coverage_data = group_data(groups, "coverage")
     scope_note = "No scope evidence" if "scopes" in coverage_data and not coverage_data["scopes"] else ""
     footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))

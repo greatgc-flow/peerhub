@@ -1,0 +1,5 @@
+- Fix the expanded monitor RUNTIME line, which always read `current unknown / UNKNOWN`; it now shows the profile's current model and effort with their config layers, or why they cannot be read.
+- The monitor footer reads `Coverage: partial` only when a read failed or was cut, no longer for an `UNKNOWN` or `STALE` value.
+- A short monitor viewport keeps the LEADS and TOKENS headings, so those blocks can be reopened; a printed frame without a viewport now counts their rows in its hidden-rows line.
+- A monitor `--expand` frame cut to the terminal height keeps the RUNNING heading and the first ask's state mark, cutting that ask at its end; further asks are shown whole.
+- That frame drops the coverage footer before it drops any detail row.

@@ -60,6 +60,16 @@ def leads_block(lines: list[str]) -> list[str]:
     return section(lines, FRAME_SECTIONS["leads"])
 
 
+def test_short_viewport_keeps_the_leads_heading():
+    """The viewport scrolls, so a block that does not fit keeps its heading; without it nothing can reopen it."""
+    def heads(height: int) -> list[str]:
+        rows = document_rows(leads_payload(2), view="plain", unicode=False, width=100, height=height)
+        return [row.id for row in rows if row.kind == "heading"]
+
+    assert "head:leads" in heads(60)
+    assert "head:leads" in heads(16)
+
+
 # 14. the compact LEADS block ----------------------------------------------------------------------------------------
 def test_leads_come_after_recent_and_running_with_the_column_order(frame):
     with_leads(frame, [lead("docs-site", session=sess())])

@@ -311,12 +311,19 @@ def _quota_reset_sql(alias: str) -> str:
 
 
 # Two distinct MEASURED captures of the same pool and reset window are enough for the monitor's FAST classification.
+# A row without a reset has no window: answer 0 without reading the pool's history. Otherwise no capture of the window
+# is older than one hour before its start; the row's own capture always counts.
 QUOTA_PROJECTION_SAMPLE_COUNT_SQL = (
+    f"(CASE WHEN ({_quota_reset_sql('o')}) IS NULL THEN 0 ELSE "
     "(SELECT COUNT(*) FROM (SELECT DISTINCT s.effective_at_us FROM observations s "
     "WHERE s.subject_ref=o.subject_ref AND s.kind='quota' AND s.resource_pool_ref IS o.resource_pool_ref "
     "AND s.state='MEASURED' "
+    "AND s.effective_at_us >= coalesce(CASE WHEN json_valid(o.payload_json) THEN "
+    "CASE WHEN json_type(o.payload_json, '$.window_started_at') IN ('integer', 'real') THEN "
+    "min(CAST((json_extract(o.payload_json, '$.window_started_at') - 3600) * 1000000 AS INTEGER), o.effective_at_us) "
+    "END END, -9223372036854775807) "
     f"AND ({_quota_reset_sql('s')}) = ({_quota_reset_sql('o')}) "
-    "ORDER BY s.effective_at_us DESC LIMIT 2))"
+    "ORDER BY s.effective_at_us DESC LIMIT 2)) END)"
 )
 
 

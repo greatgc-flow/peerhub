@@ -102,6 +102,7 @@ class CompactFrame:
     alert_details: list[str] = field(default_factory=list[str])
     running: list[str] | None = None  # [RUNNING header, *rows]; None when `activity` is not selected
     running_total: int = 0
+    running_sizes: list[int] = field(default_factory=list[int])  # --expand: the lines of each ask in `running`
     leads: list[str] | None = None  # [LEADS header, *rows]; None when there is no lead to show and the read was complete
     leads_total: int = 0
     recent: list[str] | None = None  # [RECENT header, *rows]; None when there is no ended ask
@@ -331,6 +332,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
                                  elapsed=elapsed, adaptive=adaptive)
     frame.sessions = sessions
     frame.running, frame.running_total = activity.running, activity.running_total
+    frame.running_sizes = activity.running_sizes
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
     if sessions and not expand:
         frame.leads, frame.leads_total = None, 0

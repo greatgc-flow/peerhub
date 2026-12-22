@@ -341,7 +341,7 @@ Retained peer sessions, and where their profile came from.
 | Session versions | - | `groups.runtime.data.sessions[].resolved_model`, `groups.runtime.data.sessions[].adapter_version`, `groups.runtime.data.sessions[].provider_cli_version` | From the session receipt. |
 | Current profile | `current` | `groups.runtime.data.sessions[].current_profile.basis`, `groups.runtime.data.sessions[].current_profile.profile` | The same profile in today's config. |
 | Current fields | - | `groups.runtime.data.sessions[].current_profile.fields`, `groups.runtime.data.sessions[].current_profile.fields{}.source` | Each value's config layer; null fields when unavailable. |
-| Current values | - | `groups.runtime.data.sessions[].current_profile.fields{}.value`, `groups.runtime.data.sessions[].current_profile.fields{}.value[]` | Model, effort, pools. |
+| Current values | `model`, `effort` | `groups.runtime.data.sessions[].current_profile.fields{}.value`, `groups.runtime.data.sessions[].current_profile.fields{}.value[]` | Model, effort, pools; the screen shows model and effort, each with its config layer. |
 | Current profile error | - | `groups.runtime.data.sessions[].current_profile.reason` | Why; only when the profile cannot be read. |
 | Current card | - | `groups.runtime.data.sessions[].current_profile.card{}.value`, `groups.runtime.data.sessions[].current_profile.card{}.value[]`, `groups.runtime.data.sessions[].current_profile.card{}.source` | Profile card text and its layer. |
 
@@ -410,6 +410,11 @@ The title and DB lines, the fields around the groups, and the `overview` and `st
 | Failed group | - | `decision.db_read.affected[]` (when present: a read failed) | Group ID. |
 | Decision read errors | - | `decision.db_read.errors{}` (when present: the display-only quota read failed) | Error name. |
 | Decision coverage | - | `decision.coverage{}` | Per group: `complete`, `sample_cap`, `query_error`, `not_selected`, `unknown`. |
+
+The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
+truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
+is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer without the NVIDIA utility. Otherwise it is `Coverage: complete`, or
+`Coverage: No scope evidence` when the coverage group holds no scope.
 
 ## diag --plan --json
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -235,6 +236,87 @@ def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame)
     assert "no_context_measurement" not in rendered
     assert rendered.splitlines()[1].startswith("DB unknown ok")
     assert "Coverage: partial" in rendered
+
+
+def test_coverage_footer_ignores_unknown_values_and_reports_a_partial_lead_read(frame):
+    from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
+
+    def footer() -> str:
+        rendered = render_grouped_frame(frame, view="plain", unicode=False, width=100)
+        return next(line for line in rendered.splitlines() if line.startswith("Coverage:"))
+
+    context = frame["groups"]["context"]["data"]
+    context["sessions"][0]["context"].update(percent=None, state="UNKNOWN", reason="no_context_measurement")
+    frame["groups"]["capacity"]["data"]["observations"][0]["state"] = "STALE"
+    assert footer() == "Coverage: complete"
+
+    context["lead_coverage"] = {"state": "partial", "unreadable": 1, "not_read": 0}
+    assert footer() == "Coverage: partial"
+
+
+def _footer(groups: dict[str, Any], **payload: Any) -> str:
+    from peerhub.cli.monitor_compact import FrameFacts
+    from peerhub.cli.monitor_expanded import detail_sections
+
+    payload["groups"] = groups
+    return detail_sections(payload, FrameFacts.read(payload)).footer
+
+
+def _group(**data: Any) -> dict[str, Any]:
+    return {"status": "OK", "data": data}
+
+
+@pytest.mark.parametrize("groups,payload", [
+    ({"activity": _group(leads_read={"state": "partial", "unreadable": 2, "not_read": 0})}, {}),
+    ({"activity": _group(leads_read={"state": "error", "unreadable": 0, "not_read": 0})}, {}),
+    ({"peers": _group(peers=[{"peer_id": "api", "billing": {"status": "ERROR", "observations": []}}])}, {}),
+    ({"peers": _group(peers=[{"peer_id": "api", "billing": {"status": "OK", "truncated": True}}])}, {}),
+    ({"capacity": _group(observations=[{"state": "ERROR"}])}, {}),
+    ({"capacity": _group(observations=[{"state": "UNKNOWN", "stored_state": "UNAVAILABLE"}])}, {}),
+    ({"capacity": _group(accounts=[{"state": "STALE", "probe_error": "timeout"}])}, {}),
+    ({"capacity": _group(accounts_truncated=True)}, {}),
+    ({"system": _group(gpu_status="partial")}, {}),
+    ({"system": _group(gpu_status="unavailable", gpu_reason="probe_failed")}, {}),
+    ({"context": _group(actors=[{"state": "unknown", "reason": "thread_index_unavailable"}])}, {}),
+    ({"runtime": _group(sessions=[{"current_profile": {"fields": None, "reason": "profile_config_unavailable"}}])}, {}),
+    ({"store": _group()}, {"errors": {"spikes": "DatabaseError"}}),
+    ({"store": _group()}, {"alert_sources": {"capacity": "truncated"}}),
+])
+def test_coverage_footer_is_partial_after_any_failed_or_cut_read(groups, payload):
+    assert _footer(groups, **payload) == "Coverage: partial"
+
+
+@pytest.mark.parametrize("groups", [
+    {"capacity": _group(observations=[{"state": "UNKNOWN", "stored_state": "MEASURED"}, {"state": "STALE"}])},
+    {"activity": _group(leads_read={"state": "read", "unreadable": 0, "not_read": 0},
+                        asks=[{"state": "error"}], truncated=False)},
+    {"system": _group(gpu_status="unavailable", gpu_reason="utility_unavailable")},
+    {"system": _group(gpu_status="unavailable", gpu_reason="refreshing")},
+    {"activity": _group(_lead_tally={"coverage": "partial", "unregistered": 1})},
+])
+def test_coverage_footer_stays_complete_for_uncertain_values_and_failed_asks(groups):
+    assert _footer(groups, errors={}, alert_sources={"asks": "read", "spikes": "not_selected"}) == "Coverage: complete"
+
+
+@pytest.mark.parametrize("profile", ["cx.standard", "cx.no_such_profile"])
+def test_expanded_runtime_shows_the_current_config_of_the_saved_profile(frame, profile, tmp_path, monkeypatch):
+    from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
+    from peerhub.extensions.monitor_sessions import current_profile
+
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    current = current_profile(profile, tmp_path)
+    frame["groups"]["runtime"]["data"]["sessions"] = [
+        {"peer_id": "cx", "configured_binding": {"profile": profile}, "current_profile": current}]
+
+    rendered = render_grouped_frame(frame, view="plain", unicode=False, width=160, expand=True)
+    line = next(line for line in rendered.splitlines() if line.startswith("cx profile "))
+
+    if current["fields"] is None:
+        assert line == f"cx profile {profile} | current unknown: {current['reason']}"
+    else:
+        model, effort = current["fields"]["model"], current["fields"]["effort"]
+        assert line == (f"cx profile {profile} | current model {model['value']} ({model['source']})"
+                        f" | effort {effort['value']} ({effort['source']})")
 
 
 def test_coverage_group_does_not_call_empty_scope_set_complete(frame):

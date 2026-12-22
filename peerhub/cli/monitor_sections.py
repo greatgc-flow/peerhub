@@ -468,8 +468,17 @@ def _runtime_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     for session in sessions if expand else sessions[:2]:
         binding = as_dict(session.get("configured_binding"))
         current = as_dict(session.get("current_profile"))
-        rows.append(f"{peer_label(session)} profile {clean_text(binding.get('profile') or 'unknown')}{sep}"
-                    f"current {clean_text(current.get('source') or 'unknown')} / {clean_text(current.get('status') or 'UNKNOWN')}")
+        fields = as_dict(current.get("fields"))
+        if fields:
+            now_used: list[str] = []
+            for key in ("model", "effort"):
+                field = as_dict(fields.get(key))
+                now_used.append(f"{key} {clean_text(field.get('value') or 'cli default')} "
+                                f"({clean_text(field.get('source') or 'unknown')})")
+            config = "current " + sep.join(now_used)
+        else:
+            config = f"current unknown: {clean_text(current.get('reason') or 'not reported')}"
+        rows.append(f"{peer_label(session)} profile {clean_text(binding.get('profile') or 'unknown')}{sep}{config}")
     if not expand and len(sessions) > 2:
         rows.append(f"+{len(sessions) - 2} runtime sessions not shown")
     return rows
