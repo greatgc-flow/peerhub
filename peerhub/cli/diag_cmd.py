@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import textwrap
 from copy import copy
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 from unicodedata import category
@@ -92,7 +93,9 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "PACE(pp) follows the weekly parent for child pools. JSON calls it pace_pp in the "
                                   "decision summary and routing_pace_pt in detailed pool rows. "
-                                  "The target to reset (%%/h) appears only in JSON as target_pct_per_hour.")
+                                  "The target to reset (%%/h) appears only in JSON as target_pct_per_hour. "
+                                  "When nothing is pickable, next gives the earliest time PICK would choose a "
+                                  "profile if nothing more is used (JSON next.not_before).")
     diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
                              help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
                                   "one monitor group, or print only the decision summary (VIEW summary)")
@@ -536,7 +539,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from peerhub.cli.ask_cmd import resolve_peer_kind
         from peerhub.cli.view import render_plan
         from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
-        from peerhub.extensions.diag_read_model import plan_data
+        from peerhub.extensions.diag_read_model import plan_data, plan_reading_windows, plan_report_after
         from peerhub.extensions.diag_running import sample_load
         from peerhub.extensions.dispatch_policy import WorkspacePact
 
@@ -588,10 +591,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if not args.show_all:
             monitor = (_plan_monitor(args, store, read_at=rep.read_at, observation_db=obs_db, load=load)
                        if args.monitor not in (None, "summary") else None)
-            data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
-                             profile_facts=profile_facts,
-                             exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
-                             task_class=args.plan_class, monitor=monitor)
+            build = partial(plan_data, store_selection=store, load=load, profiles_by_pool=profiles_by_pool,
+                            peers=peers, profile_kinds=profile_kinds, profile_facts=profile_facts,
+                            exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
+                            task_class=args.plan_class)
+            data = build(rep, monitor=monitor)
             if by_value:
                 from peerhub.cli.diag_plan_view import render_value_pick, value_pick
 
@@ -625,6 +629,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
                                          include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
                                          pool_filter=bool(peers), ceiling=ceiling,
+                                         later=lambda at: build(plan_report_after(rep, at)),
+                                         windows=partial(plan_reading_windows, rep),
                                          plan_alert_rows=[*plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
                                                                        rep.read_at), *_ag_self_update_alerts()])
                 if not args.json:

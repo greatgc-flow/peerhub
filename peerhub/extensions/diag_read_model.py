@@ -5,6 +5,7 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import clean_text, strip_controls
@@ -862,6 +863,73 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
     if row["action"] in ("rest", "blocked"):
         return str(row["action"])
     return "eligible"
+
+
+def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float] | None:
+    """Remaining fraction, start and reset of a fresh measured quota window that has all three."""
+    from peerhub.extensions.pool_health import pool_health
+
+    if item.get("kind") != "quota":
+        return None
+    facts = pool_health(item, None, read_at)
+    remaining = facts["remaining_fraction"]
+    payload = as_object(item.get("payload"))
+    start = report_number(payload.get("window_started_at"))
+    reset = quota_reset_at(item, payload, read_at)
+    if remaining is None or facts["stale"] or start is None or reset is None:
+        return None
+    return remaining, start, reset
+
+
+def _has_elapsed_share(item: Obj, remaining: float, start: float) -> bool:
+    """An unused or later-starting window has no elapsed share to move."""
+    return remaining != 1 and start <= instant_us(str(item["observed_at"])) / 1_000_000
+
+
+def plan_reading_windows(report: DiagnosticReport) -> list[Obj]:
+    """#1283: every fresh stored window, also of a second reporter of an account, whose reading the plan does not show
+    now but can gate or be shown after a reset. `moves` marks one that `plan_report_after` moves before its reset."""
+    result: list[Obj] = []
+    for item in own_scope_items(plan_observations(report)):
+        if (window := _fresh_window(item, report.read_at)) is None:
+            continue
+        remaining, start, reset = window
+        result.append({"resource_pool_ref": strip_controls(item.get("resource_pool_ref") or "?"),
+                       "remaining_fraction": remaining, "window_started_at": start, "resets_at": reset,
+                       "moves": _has_elapsed_share(item, remaining, start)})
+    return result
+
+
+def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
+    """One reading of `plan_report_after`; anything but a fresh measured window with a start and a reset is unchanged."""
+    if (window := _fresh_window(item, read_at)) is None:
+        return item
+    remaining, start, reset = window
+    if reset <= at:
+        remaining, start, reset = 1, read_at, read_at + (reset - start)
+    elif _has_elapsed_share(item, remaining, start):
+        shift = at - instant_us(str(item["observed_at"])) / 1_000_000
+        start, reset = start - shift, reset - shift
+    else:
+        return item
+    moved = {**as_object(item.get("payload")), "remaining_fraction": remaining, "window_started_at": start,
+             "resets_at": reset}
+    return {**{key: value for key, value in item.items() if key != "resets_at"}, "payload": moved}
+
+
+def plan_report_after(report: DiagnosticReport, at: float) -> DiagnosticReport:
+    """#1283: the stored report as a fresh reading at `at` with the same use would show it to the plan rules.
+
+    Each window moves back by `at - observed_at`, so PACE at the reading's time equals PACE at `at`; reading age,
+    order and `read_at` stay. A window whose reset has passed by `at` is full again."""
+    section = report.sections.get("observations")
+    if section is None:
+        return report
+    data = dict(section.data)
+    for key in ("items", "conclusive_priors"):
+        if key in data:
+            data[key] = [_reading_after(item, at, report.read_at) for item in object_items(data[key])]
+    return replace(report, sections={**report.sections, "observations": replace(section, data=data)})
 
 
 def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
