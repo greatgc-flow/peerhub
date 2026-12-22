@@ -78,6 +78,22 @@ Cause of the slow start, profiled in a fresh process on the same worktree (host 
 - OS file cache and antivirus scanning on read are the likely reasons; the profile does not tell them apart. A copy written by the same run does not reproduce it (5.4, 5.5, 3.8 s for 2,787 entries).
 - No cold-path change: the wait is in the reads the check needs. Parallel reads stay left out, and no tree unread by anyone was available to prove a gain.
 
+### Tried and left out: reading files ahead in threads (2026-12-23)
+
+Most of the first snapshot is waiting for cold file reads, so a pool of 8 threads read each directory's files ahead of the
+walk. The entries, order and causes stayed the same. It is not built, because the gain did not hold and the cost did
+(host at 100% CPU, one run per tree, each tree not snapshotted before by this test):
+
+| Tree | Read ahead | Wall time | CPU time | Files |
+|---|---|---|---|---|
+| A | no | 20.7 s | 6.5 s | 6,056 |
+| B | yes | 13.8 s | 10.8 s | 5,736 |
+| C | no | 12.0 s | 5.1 s | 5,262 |
+| D | yes | 12.9 s | 9.5 s | 5,261 |
+
+Four runs on different trees cannot prove a small gain; they do show about 4 s more CPU time on a host whose limit is
+the CPU. Reconsider it with repeated runs on a host with free CPU.
+
 ## Failure and race cases
 - Every partial snapshot still refuses the launch (`ask.py:1075`). No cause becomes retryable, and no limit is skipped.
 - Ignored paths must not change. A wrong prefix could hide a write. Test sibling names (`refs-old`), exact roots, head refs, ref parents, `refs/worktree` and, on Windows, other letter case.
