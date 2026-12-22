@@ -1,0 +1,1 @@
+- Fixed: a resumed cc ask showed no token count, or too small a one. Past cc asks now count in full too, so cc numbers rise (stats, monitor, resume advice), and JSON reports their usage scope as `delivery`, not `session_cumulative`.

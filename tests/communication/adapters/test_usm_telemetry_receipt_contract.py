@@ -32,7 +32,7 @@ def test_factor_partitions_by_provider_and_scope(kind: str, event: dict, usage: 
     parsed = parse_provider_usage(kind, json.dumps({**event, "usage": usage}))
     accepted = validate_provider_usage(parsed, kind)
     factor = accepted["factors"]
-    assert factor["schema_version"] == 2 and accepted["scope"] == "session_cumulative"
+    assert factor["schema_version"] == 2 and accepted["scope"] == ("delivery" if kind == "cc" else "session_cumulative")
     assert factor["tokens"]["prompt"] == 100 and factor["tokens"]["cache_read"] == 80
     assert factor["tokens"]["cache_write_5m"] == (4 if kind == "cc" else None)
     assert factor["tokens"]["cache_write_1h"] == (6 if kind == "cc" else None)
@@ -42,6 +42,9 @@ def test_factor_partitions_by_provider_and_scope(kind: str, event: dict, usage: 
             usage[name] = 0
     prior = validate_provider_usage(parse_provider_usage(kind, json.dumps({**event, "usage": usage})), kind)
     current = {"provider_kind": kind, "usage": accepted, "handle": "a", "generation": 2}
+    if kind == "cc":
+        assert ask_tokens(current)["prompt_tokens"] == 100
+        return
     assert ask_tokens(current)["prompt_tokens"] is None
     assert ask_tokens(current, {**current, "usage": prior})["prompt_tokens"] == 100
     assert ask_tokens(current, {**current, "usage": prior, "generation": 1})["prompt_tokens"] is None
@@ -143,6 +146,37 @@ def test_factors_revalidate_on_coverage_replay() -> None:
         receipt["usage"].pop("factors")
         conn.execute("UPDATE bridge_evidence SET detail=?", (json.dumps(receipt),))
         assert telemetry_coverage_state(conn, delivery) == "MEASURED"
+    finally:
+        conn.close()
+
+
+def test_stored_old_cc_receipt_reads_as_one_ask() -> None:
+    event = {"type": "result", "usage": {"input_tokens": 10, "output_tokens": 2}}
+    stored = {**validate_provider_usage(parse_provider_usage("cc", json.dumps(event)), "cc"),
+              "scope": "session_cumulative", "attribution": "unattributed"}
+    delivery = {"delivery_id": "d", "stream_id": "s", "peer_id": "p", "certainty": "TERMINAL",
+                "session_snapshot_json": '{"handle":"h","generation":1}'}
+    receipt = {"handle": "h", "generation": 1, "usage": stored, "schema_version": 3, "provider_kind": "cc",
+               **dict.fromkeys(("observed_at", "last_input_tokens", "context_window", "context_pct", "source",
+                                "window_reported_at", "configured_model", "resolved_model", "captured_at",
+                                "adapter_version", "provider_cli_version", "configured_binding", "steps",
+                                "step_coverage"))}
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE bridge_evidence(delivery_id, kind, certainty, stream_id, peer_id, detail)")
+        conn.execute("CREATE TABLE bridge_session_history(session_handle, runtime_kind)")
+        conn.execute("INSERT INTO bridge_session_history VALUES ('h', 'cc')")
+        conn.execute("INSERT INTO bridge_evidence VALUES ('d', 'session_telemetry', 'TERMINAL', 's', 'p', ?)",
+                     (json.dumps(receipt),))
+        assert telemetry_coverage_state(conn, delivery) == "MEASURED"
+        public = public_telemetry(json.dumps(receipt), handle="h", generation=1, provider="cc")
+        assert (public["usage"]["scope"], public["usage"]["attribution"]) == ("delivery", "delivery")
+        # A stored attribution that never matched its scope stays rejected.
+        stored["attribution"] = "delivery"
+        conn.execute("UPDATE bridge_evidence SET detail=?", (json.dumps(receipt),))
+        assert telemetry_coverage_state(conn, delivery) == "UNKNOWN"
+        assert public_telemetry(json.dumps(receipt), handle="h", generation=1, provider="cc")["usage"] is None
     finally:
         conn.close()
 

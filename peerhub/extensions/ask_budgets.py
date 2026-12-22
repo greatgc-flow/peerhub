@@ -10,6 +10,7 @@ from peerhub._model_config import ASK_LEASE_MARGIN_SECONDS, ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
+from peerhub.extensions.usage_normalization import usage_scope
 
 
 ASK_METRIC_DDL = (
@@ -77,6 +78,10 @@ def _meter_fields(value: object) -> Mapping[str, Any]:
     return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
 
 
+def _scope(telemetry: Mapping[str, Any]) -> object:
+    return usage_scope(str(telemetry.get("provider_kind")), _meter_fields(telemetry.get("usage")).get("scope"))
+
+
 def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
     usage = _meter_fields(telemetry.get("usage"))
     coverage = _meter_fields(usage.get("coverage"))
@@ -94,7 +99,7 @@ def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
     factor_payload = usage.get("factors")
     raw_factors = cast(Mapping[str, object], factor_payload).get("tokens") if isinstance(factor_payload, Mapping) else None
     factors: Mapping[str, int | None] = cast(Mapping[str, int | None], raw_factors) if isinstance(raw_factors, Mapping) else {}
-    if usage.get("scope") == "delivery" and factors.get("prompt") is not None:
+    if _scope(telemetry) == "delivery" and factors.get("prompt") is not None:
         counts.update(prompt_tokens=factors.get("prompt"), cache_read_tokens=factors.get("cache_read"),
                       cache_write_tokens=factors.get("cache_write"))
     return {key: value if type(value) is int and value >= 0 else None for key, value in counts.items()}
@@ -116,12 +121,12 @@ def ask_tokens(
     telemetry: Mapping[str, Any], previous: Mapping[str, Any] | None = None,
 ) -> dict[str, int | None]:
     """Convert measured delivery evidence into counters attributable to one ask."""
-    scope = _meter_fields(telemetry.get("usage")).get("scope")
+    scope = _scope(telemetry)
     counts = _token_counts(telemetry)
     if scope == "delivery":
         return _ask_counts(telemetry, counts)
     if (scope != "session_cumulative" or previous is None
-            or _meter_fields(previous.get("usage")).get("scope") != scope
+            or _scope(previous) != scope
             or any(previous.get(key) != telemetry.get(key) for key in ("provider_kind", "handle", "generation"))):
         return dict.fromkeys(counts)
     baseline = _token_counts(previous)
@@ -129,10 +134,6 @@ def ask_tokens(
     for key, value in counts.items():
         prior = baseline[key]
         deltas[key] = value - prior if value is not None and prior is not None and value >= prior else None
-    if telemetry.get("provider_kind") == "cc":
-        # A reset in a component can be masked by growth in the total prompt counter.
-        if any(deltas[key] is None for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens")):
-            deltas["prompt_tokens"] = None
     return _ask_counts(telemetry, deltas)
 
 
@@ -164,7 +165,7 @@ def ask_delivery_tokens(
     conn: sqlite3.Connection, delivery_id: str | None, telemetry: Mapping[str, Any],
 ) -> dict[str, int | None]:
     previous = None
-    if delivery_id is not None and _meter_fields(telemetry.get("usage")).get("scope") == "session_cumulative":
+    if delivery_id is not None and _scope(telemetry) == "session_cumulative":
         prior = _previous_session_delivery(conn, delivery_id)
         if prior is None and _session_mode(conn, delivery_id) == "fresh":
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero
@@ -251,7 +252,7 @@ def cohort_delivery_delta(
     telemetry, reason = _cohort_reading(current, epoch)
     if reason is not None:
         return None, None, reason
-    if telemetry["usage"]["scope"] == "delivery":
+    if _scope(telemetry) == "delivery":
         counts = ask_tokens(telemetry)
     else:
         # Check potential gaps as well as the immediately preceding bound delivery.
@@ -275,7 +276,7 @@ def cohort_delivery_delta(
             return None, None, reason
         if not current["author_peer_id"] or current["author_peer_id"] != prior["author_peer_id"]:
             return None, None, "foreign_owner"
-        if previous["usage"]["scope"] != "session_cumulative":
+        if _scope(previous) != "session_cumulative":
             return None, None, "meter_gap"
         start, end = previous.get("observed_at"), telemetry.get("observed_at")
         if not (valid_observed_at(start) and valid_observed_at(end) and 0 <= start <= end

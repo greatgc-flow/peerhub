@@ -341,7 +341,7 @@ def test_fresh_projection_remains_bounded(tmp_path):
     assert details(h, result)["effective_mode"] == "fresh"
 
 
-@pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
+@pytest.mark.parametrize("kind", ["cc", "cx", "ag", "fake"])
 def test_cumulative_usage_is_unattributed_and_never_differenced(tmp_path, kind):
     h = BridgeHarness(tmp_path / "ws")
     bseed(h)
@@ -356,8 +356,8 @@ def test_cumulative_usage_is_unattributed_and_never_differenced(tmp_path, kind):
         result = h.delivery_cycle("b", "s", rt)
         meta = json.loads(sql(h, "SELECT metadata_json FROM records WHERE record_id=?", (result.response_record_id,))[0][0])
         assert meta.get("usage") == raw
-        assert meta["usage_scope"] == "session_cumulative"
-        assert meta["usage_attribution"] == "unattributed"
+        scope = ("delivery", "delivery") if kind == "cc" else ("session_cumulative", "unattributed")
+        assert (meta["usage_scope"], meta["usage_attribution"]) == scope
         assert json.loads(h.current_mapping("b", "s")["usage_json"]) == raw
 
 

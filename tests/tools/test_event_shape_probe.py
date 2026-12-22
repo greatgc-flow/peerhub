@@ -54,6 +54,25 @@ def test_malformed_json(text):
     assert probe.verdict_from_text(text, NONCES) == "ask_json_malformed"
 
 
+def _scope_text(output, **over):
+    return _text(**{"usage": {"output_tokens": output}, "effective_mode": "resumed", **over})
+
+
+@pytest.mark.parametrize("peer, second, expected", [
+    ("cc", 5, None), ("cc", 900, "usage_scope: counts the session"), ("cc", 800, "usage_scope: counts the session"),
+    ("cx", 900, None), ("cx", 5, "usage_scope: counts the ask"), ("ag", 800, "usage_scope: counts the ask")])
+def test_scope_verdict_follows_the_contract_direction(peer, second, expected):
+    assert probe.scope_failure(peer, _scope_text(800), _scope_text(second)) == expected
+
+
+@pytest.mark.parametrize("over, expected", [
+    ({"status": "uncertain"}, "ask failed"), ({"effective_mode": "fresh"}, "not resumed"),
+    ({"usage": {"input_tokens": 5}}, "no output_tokens")])
+def test_scope_verdict_needs_two_comparable_results(over, expected):
+    assert probe.scope_failure("cc", _scope_text(800), _scope_text(5, **over)) == f"usage_scope: {expected}"
+    assert probe.scope_failure("cc", _scope_text(800), "") == "usage_scope: ask failed"
+
+
 def test_verdict_line_and_summary():
     rows = [{"peer": "cx", "installed": "0.178.0", "tested": "0.177.4", "failure": "reply_complete=false"},
             {"peer": "cc", "installed": "2.1.348", "tested": "2.1.346", "failure": None}]
@@ -209,7 +228,11 @@ class _Identity:
         self.events.append("ask")
         if self.replace:
             self.cli.write_bytes(b"v2-replaced")
-        return subprocess.CompletedProcess(args, 0, stdout=_text(), stderr="")
+        if "--fresh" in args:
+            self.stream = args[args.index("--stream") + 1]
+            return subprocess.CompletedProcess(args, 0, stdout=_scope_text(800), stderr="")
+        assert args[args.index("--stream") + 1] == self.stream and args[-1] == "OK"
+        return subprocess.CompletedProcess(args, 0, stdout=_scope_text(5 if self.peer == "cc" else 900), stderr="")
 
 
 @pytest.mark.parametrize("peer", probe.FAMILIES)
@@ -217,7 +240,7 @@ def test_identity_happy_path_reports_resolver_version_and_reads_before_ask(monke
     fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.3"])
     row = probe.probe_family(peer, None)
     assert row["failure"] is None and row["installed"] == "1.2.3" and row["executable"] == str(fake.cli)
-    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+    assert fake.events == ["resolve", "version", "ask", "ask", "resolve", "version"]
     assert probe.render(probe.summarize([row])).splitlines()[0] \
         == f"{peer} 1.2.3 (tested {row['tested']}; executable {fake.cli}): PASS"
 
@@ -244,7 +267,7 @@ def test_identity_version_missing_after_is_version_unknown(monkeypatch, tmp_path
     fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", None])
     row = probe.probe_family(peer, None)
     assert row["failure"] == "version_unknown"
-    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+    assert fake.events == ["resolve", "version", "ask", "ask", "resolve", "version"]
 
 
 @pytest.mark.parametrize("peer", probe.FAMILIES)
@@ -252,7 +275,7 @@ def test_identity_version_changed_is_executable_changed(monkeypatch, tmp_path, p
     fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.4"])
     row = probe.probe_family(peer, None)
     assert row["failure"] == "executable_changed" and row["installed"] == "1.2.3"
-    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+    assert fake.events == ["resolve", "version", "ask", "ask", "resolve", "version"]
 
 
 @pytest.mark.parametrize("peer", probe.FAMILIES)
@@ -260,7 +283,7 @@ def test_identity_fingerprint_changed_is_executable_changed(monkeypatch, tmp_pat
     fake = _Identity(monkeypatch, tmp_path, peer, ["1.2.3", "1.2.3"], replace_during_ask=True)
     row = probe.probe_family(peer, None)
     assert row["failure"] == "executable_changed"
-    assert fake.events == ["resolve", "version", "ask", "resolve", "version"]
+    assert fake.events == ["resolve", "version", "ask", "ask", "resolve", "version"]
 
 
 @pytest.mark.parametrize("peer", probe.FAMILIES)

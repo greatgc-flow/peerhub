@@ -99,6 +99,9 @@ peer review before the lead ticks its box.
    step, a new provider CLI version should become the packaged observed version only after
    `python -m tools.event_shape_probe --yes --peer FAMILY` passes for that family on that
    version (it spends a little quota and only reports; save `--evidence DIR` on a FAIL).
+   Its second, small ask resumes the session and checks that `usage` still counts one ask
+   (cc) or the whole session (cx, ag); `FAIL usage_scope: ...` means that changed or could
+   not be measured.
 3. **Provider CLI surface.** Read report section 2, which runs
    `python -m tools.cli_surface status` and `python -m tools.cli_surface check`
    against `docs/adapters/cli-surface/{cc,cx,ag}.json` (help-only scans) and

@@ -1,6 +1,8 @@
 """Check that each installed provider CLI still yields a verified reply for a tool-using `peerhub ask`.
 
-Opt-in: one read-only ask per family spends a little real quota, so it needs --yes and never runs in CI.
+Opt-in: two read-only asks per family spend a little real quota, so it needs --yes and never runs in CI.
+The second, small ask resumes the first session and checks that `usage` still counts what the usage contract
+says (one ask, or the whole session).
 A new provider CLI version belongs in the cli-surface baseline and the packaged observed versions only after
 this probe passes for that family (docs/release-workflow.md). On FAIL with --evidence DIR the sanitized ask
 result and stored records are saved as a fixture candidate.
@@ -26,14 +28,15 @@ from peerhub.extensions.adapters import registry
 from peerhub.extensions.adapters.common import launch_environment, run_version_probe
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.mcp import mask_secrets
+from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT
 
 FAMILIES = ("cc", "cx", "ag")
 TIMEOUT_S = 600
 VERSION_TIMEOUT_S = 30
 OK_STATUSES = frozenset({"delivered", "ok"})
 PROMPT = ("Use your file-reading tool to read the two files {first} and {second} in the current directory. "
-          "Reply with only a two-row markdown table with columns file and nonce, one row per file, "
-          "copying each file's nonce exactly.")
+          "Reply with only the numbers 1 to 300, then a two-row markdown table with columns file and nonce, "
+          "one row per file, copying each file's nonce exactly.")
 
 
 def parse_ask_output(text: str) -> dict[str, Any]:
@@ -74,6 +77,24 @@ def failure_for(text: str | None, exc: BaseException | None, nonces: Sequence[st
     if exc is not None:
         return f"ask_error={type(exc).__name__}"
     return verdict_from_text(text or "", nonces)
+
+
+def scope_failure(peer: str, first: str, second: str) -> str | None:
+    """A large ask and a small resumed one: per-ask usage falls, session usage rises."""
+    try:
+        results = [parse_ask_output(first), parse_ask_output(second)]
+    except ValueError:
+        return "usage_scope: ask failed"
+    if any(result.get("status") not in OK_STATUSES for result in results):
+        return "usage_scope: ask failed"
+    if results[1].get("effective_mode") != "resumed":
+        return "usage_scope: not resumed"
+    large, small = ((result.get("usage") or {}).get("output_tokens") for result in results)
+    if type(large) is not int or type(small) is not int:
+        return "usage_scope: no output_tokens"
+    if PROVIDER_USAGE_CONTRACT[peer][0] == "delivery":
+        return None if small < large else "usage_scope: counts the session"
+    return None if small > large else "usage_scope: counts the ask"
 
 
 def row_failure(row: Mapping[str, Any]) -> str | None:
@@ -228,8 +249,17 @@ def probe_family(peer: str, evidence: Path | None) -> dict[str, Any]:
             text = done.stdout
         except (OSError, subprocess.SubprocessError) as exc:
             error, text = exc, f"<ask did not complete: {type(exc).__name__}>"
-        after = executable_identity(peer, workspace)
         ask_failure = failure_for(text, error, nonces)
+        if not ask_failure:
+            try:
+                follow = _peerhub("--db", str(db), "ask", peer, "-w", str(workspace), "--stream", stream,
+                                  "--request-id", f"{request}-2", "--json", "--class", "lookup", "OK",
+                                  cwd=scratch).stdout
+            except (OSError, subprocess.SubprocessError):
+                follow = ""
+            if ask_failure := scope_failure(peer, text, follow):
+                text = follow
+        after = executable_identity(peer, workspace)
         if ask_failure and evidence is not None:
             _save_evidence(peer, text, stream, db, scratch, evidence)
         return {**row, "failure": identity_failure(before, after) or ask_failure}

@@ -212,7 +212,7 @@ def test_an_oversized_or_other_provider_stream_gives_no_context():
     assert "context" not in parse_provider_usage("cx", cx)
 
 
-CC_MEASURED = {"schema_version": 1, "scope": "session_cumulative", "source": "cc.result.usage",
+CC_MEASURED = {"schema_version": 1, "scope": "delivery", "source": "cc.result.usage",
                "reported": {"input_tokens": 7}, "normalized": {"uncached_input_tokens": 7},
                "coverage": {"state": "MEASURED", "reason": None}}
 NO_CONTEXT = {"last_input_tokens": None, "context_window": None, "context_pct": None, "source": "unknown",
@@ -269,7 +269,7 @@ def test_a_context_candidate_of_the_wrong_shape_leaves_the_fields_null_and_the_u
 
 
 def test_a_context_candidate_of_another_provider_is_never_stored(tmp_path):
-    usage = {**CC_MEASURED, "source": "cx.turn.completed.usage", "normalized": {"provider_input_tokens": 7}}
+    usage = {**CC_MEASURED, "scope": "session_cumulative", "source": "cx.turn.completed.usage", "normalized": {"provider_input_tokens": 7}}
     detail, state, _ = _receipt(tmp_path, {**usage, "context": {"tokens": 10, "window": 100}}, kind="cx")
     assert {key: detail[key] for key in NO_CONTEXT} == NO_CONTEXT
     assert state == "MEASURED"

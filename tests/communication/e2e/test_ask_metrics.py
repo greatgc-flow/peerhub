@@ -649,6 +649,18 @@ def test_first_delivery_of_a_fresh_session_counts_its_cumulative_usage(mode, exp
         assert ask_budgets.ask_delivery_tokens(conn, "d1", telemetry)["prompt_tokens"] == expected
 
 
+@pytest.mark.parametrize("before", [(900, 800, 70), (100, 50, 5)], ids=["counters_fall", "counters_rise"])
+def test_old_resumed_cc_row_counts_its_own_ask(before):
+    # A stored cc row labelled session_cumulative holds one ask, so the previous delivery is not subtracted.
+    def row(input_tokens, cache_read, output):
+        return _cumulative("cc", uncached_input_tokens=input_tokens, cache_read_input_tokens=cache_read,
+                           cache_creation_input_tokens=0, provider_input_tokens=input_tokens + cache_read,
+                           output_tokens=output)
+
+    tokens = ask_budgets.ask_tokens(row(300, 200, 20), row(*before))
+    assert (tokens["input_tokens"], tokens["output_tokens"], tokens["cache_read_tokens"]) == (500, 20, 200)
+
+
 def test_ag_prompt_is_unknown_when_either_cumulative_component_resets():
     # #502 review: deltas come first, so input falling 100 -> 50 is a reset, not 50 prompt tokens.
     before = _cumulative("ag", provider_input_tokens=100, cached_input_tokens=100, output_tokens=1)

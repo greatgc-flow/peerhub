@@ -1,5 +1,7 @@
 # cc usage counts one ask (2026-12-22, scored 95)
 
+Status: **ACTIVE**.
+
 ## Finding
 
 The lead measured neighbouring asks of one session (newest 1,500 deliveries per kind, copy of the live store; output and cache_read; one tally per counter, a pair where it did not move is left out): cc rose 13 times and fell 89, cx 290 and 0, ag 14 and 0. So `cc.result.usage` counts one ask. cx and ag count the session (one ag fall in 2026-11, cause not checked). `PROVIDER_USAGE_CONTRACT` says session for all three. A resumed cc ask therefore shows no count when a counter fell, and too small a count when it rose.
@@ -100,6 +102,9 @@ Existing tests to edit:
 - cc cases of `test_cumulative_usage_is_unattributed_and_never_differenced`, `test_terminal_candidate_and_explicit_binding`, `test_factor_partitions_by_provider_and_scope` and `test_input_component_reset`.
 - cc literals in `test_retained_sessions.py`, `test_cc_telemetry_events.py` and the `diag` tests that write a new candidate.
 - `provider_branch_allowlist.json`: drop the `ask_tokens` and `_commit_native_terminal` entries.
+- `test_arch_extension_graph.py`: `ask_budgets` and `bridge_ledger` may import `usage_normalization`.
+- `test_api_peers_wiring.py`: the ledger takes its kinds from `PROVIDER_USAGE_CONTRACT`, not from a written list.
+- cc literals in `test_native_resume_adapters.py`; the probe's identity tests, which now see two asks.
 
 cx and ag delta tests must pass unchanged.
 
@@ -108,7 +113,7 @@ cx and ag delta tests must pass unchanged.
 - `docs/config-hierarchy.md` (profile measurements): say which kinds are per ask.
 - `docs/requirements.md`: add the old-row rule and its tests beside `R-stats-token-baseline`.
 - `docs/release-workflow.md` and the probe docstring: the scope check.
-- `CHANGELOG.md`: Fixed, which numbers rise, and which JSON labels change.
+- `changelog.d/cc-usage-per-ask.md`: which numbers rise, and which JSON labels change.
 
 ## Order
 

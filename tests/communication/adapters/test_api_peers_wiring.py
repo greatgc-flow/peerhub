@@ -82,9 +82,8 @@ def test_every_list_that_names_ca_and_oa_names_ga(capsys):
         assert match and match.groups() == (kind, "12")
         assert run_explain_cli(f"{kind}.standard", json_output=True) == 0
         assert json.loads(capsys.readouterr().out)["profile"]["profile"] == f"{kind}.standard"
-    api_kinds = ", ".join(json.dumps(kind) for kind in API_KINDS)
     ledger_source = Path(bridge_ledger.__file__).read_text(encoding="utf-8")
-    assert f"runtime_kind\"] in ({api_kinds})" in ledger_source
+    assert "runtime_kind\"] in PROVIDER_USAGE_CONTRACT" in ledger_source  # the ledger takes its kinds from the contract
     assert peer_kinds.ALIASES["ga"] == "ga" and usage_normalization.REPORTED_FIELDS["ga"] == {"input_tokens", "output_tokens"}
     for name in ("cli/ask_cmd.py", "cli/recovery.py", "extensions/ask.py", "config_data/lessons.toml"):
         text = (REPO / "peerhub" / name).read_text(encoding="utf-8")
