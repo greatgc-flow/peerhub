@@ -105,9 +105,9 @@ def test_profile_list_and_both_monitor_layouts_show_exclusions(capsys, monkeypat
     _monitor_exclusions.cache_clear()
     try:
         assert main(["--db", str(Path(__file__) / "missing.db"), "profile", "list"]) == 0
-        lines = capsys.readouterr().out.splitlines()
-        assert all(EXCLUDED_LABEL in line for line in lines if line.startswith("cx."))
-        assert any(line.startswith("cx.") for line in lines)
+        # A table row has several columns; the rate section below repeats the bare profile ID as a heading.
+        rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("cx.") and " " in line]
+        assert rows and all(EXCLUDED_LABEL in line for line in rows)
         for expand in (False, True):
             frame = _render_human_frame({"status": "OK", "groups": {}, "selected_groups": [],
                                          "store_selection": {"path": str(Path(__file__) / "missing.db")}},

@@ -126,13 +126,13 @@ def _pace_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str],
         limiting = min(readings, key=lambda row: (
             row.get("effective_left_pct", row.get("left_pct")) is None,
             row.get("effective_left_pct", row.get("left_pct")) or 0, row["resource_pool_ref"]), default=empty)
-        pace_source = None
+        pace_source: dict[str, Any] | None = None
         if pace_row is not None:
-            pace_source = next(iter(by_ref.get(pace_row.get("_routing_pool_ref"), [])), pace_row)
-        pace_health = (pace_source or {}).get("health") or {}
+            pace_source = next(iter(by_ref.get(str(pace_row.get("_routing_pool_ref")), [])), pace_row)
+        pace_health = cast(dict[str, Any], (pace_source or empty).get("health") or {})
         over_pace = pace_health.get("state") == "fast"
         pace_limits = above_ceiling or (pool_reason == "quota pace calls for rest" and over_pace)
-        observed = exhausted or (pace_source if pace_limits else None) or (
+        observed: dict[str, Any] = exhausted or (pace_source if pace_limits else None) or (
             unready[0] if unready else pace_source or limiting)
         health = cast(dict[str, Any], observed.get("health") or {})
         routes[name] = {"pool": observed.get("resource_pool_ref"),
@@ -307,7 +307,7 @@ def decision_board(data: Mapping[str, object], value: ValueDecision, frame: Mapp
             bool(profiles[row["profile"]].get("tier") == "top" or profiles[row["profile"]].get("alias_of")),
             row["profile"] in value.pace_blocked, row["score"] is None, -(row["score"] or 0),
             profile_rank.get(row["profile"], len(profile_rank)),
-            (row["rate"] or {}).get("output", float("inf")), row["profile"]))
+            cast(dict[str, Any], row["rate"] or {}).get("output", float("inf")), row["profile"]))
         rows.append({"peer": peer, "candidates": candidates})
     host, lead = decision_environment(frame, cast(dict[str, Any], data.get("load") or {}))
     pick = value.recommendation

@@ -183,7 +183,8 @@ def test_expanded_rows_label_login_token_expiry_and_hide_identity(store, capsys)
     assert "login token expiry" in out and "expiry is for the login token" in out
     assert datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d") in text
     assert "plan pro" in text and "plan prolite" in text and "credits endpoint ok" in text
-    assert "@" not in out and "org" not in text.lower()
+    # DECIDE prints profile@effort; an address also has a dotted domain.
+    assert not re.search(r"\S@[\w-]+\.\w", out) and "org" not in text.lower()
 
 
 def test_json_parity_with_compact_and_expanded(store, capsys):
