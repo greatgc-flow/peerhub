@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from uuid import uuid4
@@ -95,7 +95,7 @@ def _checkout_roots(workspace: Path, added: tuple[Path, ...] = ()) -> set[Path]:
             if result.returncode != 0:
                 raise subprocess.CalledProcessError(result.returncode, "git worktree list", result.stdout, result.stderr)
             worktrees = [Path(entry.removeprefix("worktree ")) for entry in
-                         result.stdout.decode("utf-8").split("\0") if entry.startswith("worktree ")]
+                         result.stdout.decode("utf-8", "surrogateescape").split("\0") if entry.startswith("worktree ")]
             if not worktrees or any(not tree.is_absolute() for tree in worktrees):
                 raise ValueError("cannot verify Git worktree paths")
             roots.add(directory)
@@ -135,13 +135,18 @@ def _windows_temp_parent() -> Path:
 
 
 def temp_parent_without_probe() -> Path:
-    """Select a temp parent without testing writability."""
+    """Select a temp parent without writing a probe file. On POSIX: the `tempfile.gettempdir()` candidates, in its
+    order, skipping one that this user cannot write and search (also a read-only mount)."""
     if sys.platform == "win32":
         return _windows_temp_parent()
-    for candidate in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"), "/tmp"):
-        if candidate and os.path.isabs(candidate) and os.path.isdir(candidate):  # existence only, never a write
+    candidates = [os.path.abspath(value) for name in ("TMPDIR", "TEMP", "TMP") if (value := os.environ.get(name))]
+    candidates += ["/tmp", "/var/tmp", "/usr/tmp"]
+    with suppress(OSError):  # the current folder may be gone
+        candidates.append(os.getcwd())
+    for candidate in candidates:
+        if os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
             return Path(candidate)
-    raise OSError("no existing absolute temp directory")
+    raise OSError("no usable absolute temp directory")
 
 
 def _excluded_identities(checkouts: set[Path], added: tuple[Path, ...], *,
@@ -196,12 +201,7 @@ def allocate_ask_scratch(
     parent: Path | None = None,
 ) -> AskScratch:
     if parent is None:
-        if sys.platform == "win32":
-            parent = _windows_temp_parent()
-        else:
-            from tempfile import gettempdir
-
-            parent = Path(gettempdir())
+        parent = temp_parent_without_probe()
     if not parent.is_absolute() or ".." in parent.parts:
         raise ValueError("scratch parent must be an absolute directory")
     workspace = workspace.resolve(strict=True)

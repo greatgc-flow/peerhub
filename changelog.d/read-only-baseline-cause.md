@@ -1,0 +1,2 @@
+- Read-only asks: the baseline refusal now names its cause, limit and next step, deadline hits are recorded as `time_limit`, and a snapshot uses about 20% less CPU time.
+- Read-only asks on a busy host (CPU 80% or more) now allow 60 s a snapshot instead of 30 s; ask and batch leases are 90 s longer. To tell a busy host, PeerHub samples the CPU for 0.25 s before each snapshot, about 1 s per read-only ask and folder.

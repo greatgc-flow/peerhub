@@ -22,8 +22,10 @@ from typing import Any, Callable, Mapping, Sequence, cast
 
 import psutil
 
-from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
+from peerhub._model_config import (WORKSPACE_BUSY_SNAPSHOT_SECONDS, WORKSPACE_GIT_CALL_SECONDS,
+                                  WORKSPACE_SNAPSHOT_SECONDS)
 from peerhub.core.git_program import run_trusted_git
+from peerhub.core.load_limits import probe_timeout_factor
 from peerhub.core.text import clean_text
 
 GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
@@ -45,6 +47,27 @@ _LIMIT_CAUSES = {
     "read-only virtualenv layout limit": "venv_entry_limit",
     "read-only workspace snapshot limit": "time_limit",
 }
+# Partial cause -> (limit, advice), in naming order: a retry cannot clear the export causes, and the stop causes
+# that baseline_snapshot adds to whatever persisted come last.
+_REFUSALS = {
+    "hash_budget": (f"{MAX_HASH_BYTES / 2**20:g} MiB a file, {MAX_TOTAL_HASH_BYTES / 2**20:g} MiB total",
+                    "Export only the files to review."),
+    "pack_hash_budget": (f"{MAX_TOTAL_PACK_HASH_BYTES / 2**30:g} GiB of packs", "Export only the files to review."),
+    "entry_limit": (f"{MAX_READ_ONLY_ENTRIES} entries", "Export only the files to review."),
+    "venv_entry_limit": (f"{MAX_READ_ONLY_VENV_ENTRIES} virtualenv entries", "Export without the virtualenv."),
+    "alias_path": ("no links or junctions", "Remove them or export the files."),
+    "special_file": ("regular files only", "Remove them or export the files."),
+    "alternates": ("no alternate object stores", "Export the files."),
+    "time_limit": (f"{WORKSPACE_SNAPSHOT_SECONDS:g} s a snapshot, "
+                   f"{WORKSPACE_BUSY_SNAPSHOT_SECONDS:g} s on a busy host",
+                   "Retry when load drops; if it repeats, export."),
+    "head_unstable": ("HEAD refs must read the same twice", "Retry when load and Git work drop, or export."),
+    "unreadable": ("every entry must be read", "Retry; if it repeats, export."),
+    "baseline_deadline": (f"{WORKSPACE_SNAPSHOT_SECONDS:g} s for retries, "
+                          f"{WORKSPACE_BUSY_SNAPSHOT_SECONDS:g} s busy",
+                          "Retry when load and Git work drop, or export."),
+    "unstable_after_retries": (f"{MAX_BASELINE_SNAPSHOTS} attempts", "Retry when writes stop, or export."),
+}
 SHOWN_FILES = 50  # changed files listed in a result
 EVIDENCE_PATHS = 20
 EVIDENCE_PATH_CHARS = 160
@@ -57,6 +80,21 @@ _OBJECT_SUFFIX = re.compile(r"(?:[0-9a-f]{38}|[0-9a-f]{62})")
 # Status, fingerprint (or None), hash skipped, and for Git packs a separate stat fingerprint.
 Entry = tuple[str, str | None, bool] | tuple[str, str | None, bool, str]
 Snapshot = dict[str, Any]
+
+
+def baseline_refusal(causes: Sequence[str]) -> str:
+    """The read-only baseline refusal: the first cause in `_REFUSALS` order, its limit and one next step."""
+    named = [cause for cause in _REFUSALS if cause in causes]
+    limit, advice = _REFUSALS[named[0] if named else "unreadable"]
+    also = f" Also: {', '.join(named[1:])}." if named[1:] else ""
+    return (f"Read-only baseline refused: {named[0] if named else 'unknown'} ({limit}). {advice}"
+            f" See docs/permissions.md#read-only-reviews-of-a-checkout.{also}")
+
+
+def _read_only_deadline() -> float:
+    """Deadline of a read-only snapshot or of baseline retries, longer on a busy host; the CPU sample comes first."""
+    limit = WORKSPACE_SNAPSHOT_SECONDS * probe_timeout_factor()
+    return time.monotonic() + limit
 
 
 def _directory_identity(path: Path) -> tuple[int, int]:
@@ -458,7 +496,9 @@ def _venv_site_packages(marker: Path, deadline: float) -> tuple[Path, ...]:
     if real_directory(posix_lib):
         with os.scandir(posix_lib) as children:
             for index, child in enumerate(children):
-                if time.monotonic() >= deadline or index >= MAX_READ_ONLY_VENV_ENTRIES:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("read-only workspace snapshot limit")
+                if index >= MAX_READ_ONLY_VENV_ENTRIES:
                     raise TimeoutError("read-only virtualenv layout limit")
                 if child.name.startswith("python"):
                     version = Path(child.path)
@@ -516,13 +556,18 @@ class ReadOnlyWorkspace:
             and not parent.is_relative_to(worktree_refs)
         )
 
+        def key(path: Path) -> str:
+            return str(path).lower() if os.name == "nt" else str(path)  # as pathlib compares
+
+        exact = frozenset(key(ignored_root) for ignored_root in common_ignored)
+        under = tuple(ignored_root + os.sep for ignored_root in exact)
+
         def ignored(path: Path) -> bool:
-            return (
-                any(path.is_relative_to(ignored_root) for ignored_root in common_ignored)
-                and not path.is_relative_to(worktree_refs)
-                and path not in head_refs
-                and path not in ref_parents
-            )
+            # A string prefix test first: pathlib's ancestor walk on every entry dominated the snapshot (#1298).
+            text = key(path)
+            if text not in exact and not text.startswith(under):
+                return False
+            return not path.is_relative_to(worktree_refs) and path not in head_refs and path not in ref_parents
 
         paths = [("", root)]
         if not git_dir.is_relative_to(root) or git_dir.is_relative_to(worktrees):
@@ -541,14 +586,15 @@ class ReadOnlyWorkspace:
 
         Another lane's git activity (repack, ref update, fetch) in a shared common dir can change entries or
         make a file vanish mid-walk. Causes that a retry cannot clear return at once. One overall deadline of
-        WORKSPACE_SNAPSHOT_SECONDS stops later retries (`baseline_deadline`), but a complete first attempt always
-        gets its confirming second attempt so a slow, stable workspace is not refused. An attempt is a snapshot()
-        plus verify_head, each with its own deadline, so the worst case is about two attempts in total when the
-        first runs past the deadline, otherwise the deadline plus one attempt; never more than MAX_BASELINE_SNAPSHOTS.
+        WORKSPACE_SNAPSHOT_SECONDS (WORKSPACE_BUSY_SNAPSHOT_SECONDS on a busy host) stops later retries
+        (`baseline_deadline`), but a complete first attempt always gets its confirming second attempt so a slow,
+        stable workspace is not refused. An attempt is a snapshot() plus verify_head, each with its own deadline, so
+        the worst case is about two attempts in total when the first runs past the deadline, otherwise the deadline
+        plus one attempt; never more than MAX_BASELINE_SNAPSHOTS.
         The ask lease budgets this worst case as WORKSPACE_BASELINE_SECONDS.
         This is an interim for #1131; the snapshot scope is unchanged.
         """
-        deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+        deadline = _read_only_deadline()
         stop_cause = "unstable_after_retries"
         previous: Snapshot | None = None
         current: Snapshot = {"head": None, "entries": {}, "partial": True, "paths_complete": False,
@@ -576,7 +622,7 @@ class ReadOnlyWorkspace:
         return current
 
     def snapshot(self) -> Snapshot:
-        deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+        deadline = _read_only_deadline()
         entries: dict[str, Entry] = {}
         regular_entries = 0
         venv_entries = 0
@@ -624,8 +670,9 @@ class ReadOnlyWorkspace:
                     prefix: list[os.DirEntry[str]] = []
                     if not (tree_root or inside_git or packages):
                         for child in children:
-                            if (time.monotonic() >= deadline
-                                    or len(prefix) >= MAX_READ_ONLY_ENTRIES + MAX_READ_ONLY_VENV_ENTRIES):
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("read-only workspace snapshot limit")
+                            if len(prefix) >= MAX_READ_ONLY_ENTRIES + MAX_READ_ONLY_VENV_ENTRIES:
                                 raise TimeoutError("read-only workspace directory limit")
                             prefix.append(child)
                             if child.name == "pyvenv.cfg":

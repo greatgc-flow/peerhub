@@ -135,6 +135,17 @@ def test_git_submodule_names_root_probe_status(monkeypatch, returncode, stdout, 
     assert git_submodule_names(str(Path(__file__).parent), {}) is expected
 
 
+def test_git_submodule_names_reads_the_not_a_repository_message_under_a_translated_locale(monkeypatch, tmp_path):
+    """A translated Git still reports a non-repository folder as having no submodules, not as a failed probe."""
+    def run(argv, **kwargs):
+        message = (b"fatal: not a git repository\n" if kwargs["env"].get("LC_ALL") == "C"
+                   else b"Schwerwiegend: Kein Git-Repository\n")
+        return subprocess.CompletedProcess(argv, 128, b"", message)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_submodule_names(str(tmp_path), {"LANG": "de_DE.UTF-8"}) == ()
+
+
 def test_git_submodule_names_fails_closed_on_link_and_access_error(monkeypatch, tmp_path):
     """#1084: linked or unreadable root `.gitmodules` fails closed; confirmed absence returns ()."""
     import stat as stat_mod
