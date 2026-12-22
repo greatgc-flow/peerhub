@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -251,6 +252,46 @@ def test_coverage_footer_ignores_unknown_values_and_reports_a_partial_lead_read(
 
     context["lead_coverage"] = {"state": "partial", "unreadable": 1, "not_read": 0}
     assert footer() == "Coverage: partial"
+
+
+def _footer(groups: dict[str, Any], **payload: Any) -> str:
+    from peerhub.cli.monitor_compact import FrameFacts
+    from peerhub.cli.monitor_expanded import detail_sections
+
+    payload["groups"] = groups
+    return detail_sections(payload, FrameFacts.read(payload)).footer
+
+
+def _group(**data: Any) -> dict[str, Any]:
+    return {"status": "OK", "data": data}
+
+
+@pytest.mark.parametrize("groups,payload", [
+    ({"activity": _group(leads_read={"state": "partial", "unreadable": 2, "not_read": 0})}, {}),
+    ({"activity": _group(leads_read={"state": "error", "unreadable": 0, "not_read": 0})}, {}),
+    ({"peers": _group(peers=[{"peer_id": "api", "billing": {"status": "ERROR", "observations": []}}])}, {}),
+    ({"peers": _group(peers=[{"peer_id": "api", "billing": {"status": "OK", "truncated": True}}])}, {}),
+    ({"capacity": _group(observations=[{"state": "ERROR"}])}, {}),
+    ({"capacity": _group(observations=[{"state": "UNKNOWN", "stored_state": "UNAVAILABLE"}])}, {}),
+    ({"capacity": _group(accounts=[{"state": "STALE", "probe_error": "timeout"}])}, {}),
+    ({"capacity": _group(accounts_truncated=True)}, {}),
+    ({"system": _group(gpu_status="partial")}, {}),
+    ({"system": _group(gpu_status="unavailable", gpu_reason="probe_failed")}, {}),
+    ({"store": _group()}, {"errors": {"spikes": "DatabaseError"}}),
+    ({"store": _group()}, {"alert_sources": {"capacity": "truncated"}}),
+])
+def test_coverage_footer_is_partial_after_any_failed_or_cut_read(groups, payload):
+    assert _footer(groups, **payload) == "Coverage: partial"
+
+
+@pytest.mark.parametrize("groups", [
+    {"capacity": _group(observations=[{"state": "UNKNOWN", "stored_state": "MEASURED"}, {"state": "STALE"}])},
+    {"activity": _group(leads_read={"state": "read", "unreadable": 0, "not_read": 0},
+                        asks=[{"state": "error"}], truncated=False)},
+    {"system": _group(gpu_status="unavailable", gpu_reason="utility_unavailable")},
+])
+def test_coverage_footer_stays_complete_for_uncertain_values_and_failed_asks(groups):
+    assert _footer(groups, errors={}, alert_sources={"asks": "read", "spikes": "not_selected"}) == "Coverage: complete"
 
 
 @pytest.mark.parametrize("profile", ["cx.standard", "cx.no_such_profile"])

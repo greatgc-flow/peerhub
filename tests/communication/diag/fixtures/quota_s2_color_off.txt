@@ -46,4 +46,4 @@ POOLS 8    STATE                                            LEFT      PACE(pp)  
 oldest quota age 30s
 cc probe error (?)
 next: peerhub observation refresh --peers ag cc | last observed: ag:P-7H
-Coverage: complete
+Coverage: partial

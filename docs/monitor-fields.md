@@ -411,6 +411,11 @@ The title and DB lines, the fields around the groups, and the `overview` and `st
 | Decision read errors | - | `decision.db_read.errors{}` (when present: the display-only quota read failed) | Error name. |
 | Decision coverage | - | `decision.coverage{}` | Per group: `complete`, `sample_cap`, `query_error`, `not_selected`, `unknown`. |
 
+The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
+truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
+is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer without the NVIDIA utility. Otherwise it is `Coverage: complete`, or
+`Coverage: No scope evidence` when the coverage group holds no scope.
+
 ## diag --plan --json
 
 The entry point for AI callers: pool actions, profile cards, load and the decision board. Top-level keys only.

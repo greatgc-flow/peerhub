@@ -25,6 +25,29 @@ from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
 
+_FAILED_OR_CUT = {"error", "failed", "unavailable", "partial", "truncated", "capped"}
+_READ_REPORTS = ("errors", "alert_sources", "_decision_read_errors")  # the payload's own record of its reads
+
+
+def _read_failed_or_cut(value: object, key: str = "") -> bool:
+    """Whether any state in `value` says a read failed or was cut. An UNKNOWN or STALE value was read: its own row
+    marks it. The state of an ask is the outcome of its run, so `asks` holds no read state. Without the utility that
+    reads a value (no NVIDIA GPU, for example) there was nothing to read."""
+    if key == "asks":
+        return False
+    if key == "errors" or key == "_decision_read_errors" or key.endswith(("truncated", "probe_error")):
+        return bool(value)
+    if isinstance(value, Mapping):
+        fields = cast(Mapping[str, object], value)
+        return any(_read_failed_or_cut(child, "state" if key == "alert_sources" else str(name))
+                   for name, child in fields.items()
+                   if fields.get(str(name).removesuffix("_status") + "_reason") != "utility_unavailable")
+    if isinstance(value, Sequence) and not isinstance(value, str):
+        return any(_read_failed_or_cut(child) for child in cast(Sequence[object], value))
+    is_state = key in {"status", "state", "read", "coverage"} or key.endswith(("_status", "_state", "_read"))
+    return is_state and str(value).lower() in _FAILED_OR_CUT
+
+
 @dataclass(frozen=True)
 class DetailSections:
     selected: list[str]
@@ -42,13 +65,7 @@ def detail_sections(payload: dict[str, Any], facts: FrameFacts) -> DetailSection
     if not any(item.get("_efficiency_ref") or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
                for item in context_sessions):
         selected = [g for g in selected if g != "context"]
-    # How much was read, not how certain the values are: an UNKNOWN or STALE value is marked on its own row.
-    coverage_partial = any(as_dict(group).get("status") not in {"OK", None}
-                           or as_dict(as_dict(group).get("data")).get("truncated")
-                           or as_dict(as_dict(group).get("coverage")).get("read") == "partial"
-                           for group in groups.values())
-    lead_read = as_dict(group_data(groups, "context").get("lead_coverage")).get("state")
-    coverage_partial = coverage_partial or lead_read in {"partial", "error"}
+    coverage_partial = _read_failed_or_cut({"groups": groups, **{key: payload.get(key) for key in _READ_REPORTS}})
     coverage_data = group_data(groups, "coverage")
     scope_note = "No scope evidence" if "scopes" in coverage_data and not coverage_data["scopes"] else ""
     footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))

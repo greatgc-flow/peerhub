@@ -216,7 +216,7 @@ def test_one_db_line_at_100_columns_then_the_sections_in_the_agreed_order():
     assert lines.index(next(line for line in lines if line.startswith("── POOLS "))) > at
     assert sum(line.startswith("PeerHub ") for line in lines) == 1
     assert not any("ACTIVITY [" in line or "ok enough" in line for line in lines)
-    assert lines[-2] == "Coverage: complete"
+    assert lines[-2] == "Coverage: partial"
     assert lines[-1].startswith(f"{monitor_links.GUIDE_TEXT}: ")
 
 
