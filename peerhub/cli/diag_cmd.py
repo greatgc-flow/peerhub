@@ -539,7 +539,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from peerhub.cli.ask_cmd import resolve_peer_kind
         from peerhub.cli.view import render_plan
         from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
-        from peerhub.extensions.diag_read_model import plan_data, plan_report_after
+        from peerhub.extensions.diag_read_model import plan_data, plan_reading_windows, plan_report_after
         from peerhub.extensions.diag_running import sample_load
         from peerhub.extensions.dispatch_policy import WorkspacePact
 
@@ -630,6 +630,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                          include_top=args.tier == "top", caps=pact.caps() if pact is not None else None,
                                          pool_filter=bool(peers), ceiling=ceiling,
                                          later=lambda at: build(plan_report_after(rep, at)),
+                                         windows=partial(plan_reading_windows, rep),
                                          plan_alert_rows=[*plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
                                                                        rep.read_at), *_ag_self_update_alerts()])
                 if not args.json:

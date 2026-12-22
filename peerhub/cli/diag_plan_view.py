@@ -527,9 +527,11 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
                   include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None,
                   pool_filter: bool = False, plan_alert_rows: list[dict[str, Any]] | None = None,
                   ceiling: PaceCeiling | None = None,
-                  later: Callable[[float], Mapping[str, object]] | None = None) -> dict[str, Any]:
+                  later: Callable[[float], Mapping[str, object]] | None = None,
+                  windows: Callable[[], Sequence[Mapping[str, Any]]] = tuple) -> dict[str, Any]:
     """The design 08 decision fields, with optional (total, per-peer kind) workspace pact caps. `later` builds the
-    plan data of an instant; with it, a plan with nothing to pick names the earliest time that would have a pick."""
+    plan data of an instant; with it, a plan with nothing to pick names the earliest time that would have a pick.
+    `windows` gives all the fresh readings whose resets and thresholds that search tries."""
     read_at = float(cast(float, data["read_at"]))
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
@@ -569,7 +571,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     pick = None if best is None else {"profile": best["profile"], "pool": best["pool"],
                                      "reason": best.get("reason", "eligible"), "aged": best["aged"]}
     empty_reason = None if candidates else no_pick_reason(skipped)
-    not_before = (_not_before(data, later, pools, deferred_kinds=deferred_kinds, include_top=include_top,
+    not_before = (_not_before(data, later, windows(), pools, deferred_kinds=deferred_kinds, include_top=include_top,
                               ceiling=ceiling)
                   if later is not None and reset_profiles else None)  # empty when something is pickable
     return {
@@ -761,23 +763,60 @@ def _blockers_of(ref: str, pool: Mapping[str, Any]) -> set[str]:
     return {pool["binding_ref"], ref} if pool["own_blocked"] else {pool["binding_ref"]}
 
 
-def _later_instants(rows: Sequence[Mapping[str, Any]], read_at: float,
+def _row_reset(row: Mapping[str, Any], read_at: float) -> float | None:
+    """A pool row's reset; a window without PACE has no pace inputs and still has one."""
+    own = row["pace_inputs"]["own"]
+    if own is not None:
+        return own["resets_at"]
+    seconds = row["resets_in_seconds"]
+    return None if seconds is None else read_at + seconds
+
+
+def _ceilings_by_pool(data: Mapping[str, object], ceiling: PaceCeiling | None) -> dict[str, set[float]]:
+    """The ceiling values that test each pool's PACE: those of the peers whose profiles route on it."""
+    result: dict[str, set[float]] = {}
+    if ceiling is None:
+        return result
+    read_at = float(cast(float, data["read_at"]))
+    routed: dict[str, set[str]] = {}
+    for row in cast(list[dict[str, Any]], data["pools"]):
+        ref = row["resource_pool_ref"]
+        routed.setdefault(ref, set()).add(str(row.get("_routing_pool_ref") or ref))
+    for name, facts in cast(dict[str, dict[str, Any]], data["profiles"]).items():
+        peer = name.partition(".")[0]
+        if (limit := ceiling.limit(peer, read_at)) is not None:
+            for ref in _profile_refs(peer, facts):
+                for source in routed.get(ref, ()):
+                    result.setdefault(source, set()).add(limit)
+    return result
+
+
+def _later_instants(data: Mapping[str, object], windows: Sequence[Mapping[str, Any]],
                     ceiling: PaceCeiling | None) -> list[tuple[float, set[str]]]:
-    """The future instants at which a rule can change its answer with no more use, each with the pools it is from."""
+    """The future instants at which a rule can change its answer with no more use, each with the pools it is from.
+
+    `windows` are all the fresh readings, so a second reporter of an account is waited for too."""
+    read_at = float(cast(float, data["read_at"]))
+    rows = cast(list[dict[str, Any]], data["pools"])
     instants: dict[float, set[str]] = {}
     if ceiling is not None and ceiling.until is not None:
         instants[ceiling.until] = set()
-    limits = [] if ceiling is None else list(ceiling.limits.values())
     for row in rows:
-        own = row["pace_inputs"]["own"]
-        if row["stale"] or own is None:
+        if not row["stale"] and (reset := _row_reset(row, read_at)) is not None:
+            instants.setdefault(reset, set()).add(row["resource_pool_ref"])
+    refs = {row["resource_pool_ref"] for row in rows}
+    ceilings = _ceilings_by_pool(data, ceiling)
+    for window in windows:
+        ref, start, reset = window["resource_pool_ref"], window["window_started_at"], window["resets_at"]
+        if ref not in refs:
             continue
-        ref, start, reset = row["resource_pool_ref"], own["window_started_at"], own["resets_at"]
         instants.setdefault(reset, set()).add(ref)
-        used = exact_used_share(0.0, own["remaining_fraction"])
+        if not window["moves"]:  # its PACE stays as it is until the reset
+            continue
+        used = exact_used_share(0.0, window["remaining_fraction"])
         shares = [used - Decimal(repr(PLAN_REST_PACE_PT)) / 100,  # PACE no longer calls for rest
                   used * 100 / Decimal(repr(THREAT_PROJECTED_PERCENT)),  # the forecast no longer exhausts early
-                  *(used - Decimal(repr(limit)) / 100 for limit in limits)]  # PACE is under a ceiling
+                  *(used - Decimal(repr(limit)) / 100 for limit in ceilings.get(ref, ()))]  # PACE is under a ceiling
         for share in shares:
             crossing = Decimal(repr(start)) + Decimal(repr(reset - start)) * share
             minute = float((floor(crossing / 60) + 1) * 60)  # the first whole minute strictly after
@@ -787,13 +826,14 @@ def _later_instants(rows: Sequence[Mapping[str, Any]], read_at: float,
 
 
 def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str, object]],
-                pools: list[dict[str, Any]], *, deferred_kinds: frozenset[str], include_top: bool,
+                windows: Sequence[Mapping[str, Any]], pools: list[dict[str, Any]], *,
+                deferred_kinds: frozenset[str], include_top: bool,
                 ceiling: PaceCeiling | None) -> dict[str, Any] | None:
     """#1283: the `next` step at the earliest instant the PICK rules would choose a profile if a fresh reading then
     showed the same use. The rules are run again at each instant; none is written a second time here."""
     read_at = float(cast(float, data["read_at"]))
     rows = cast(list[dict[str, Any]], data["pools"])
-    for at, instant_refs in _later_instants(rows, read_at, ceiling):
+    for at, instant_refs in _later_instants(data, windows, ceiling):
         candidates, _ = plan_pick_scan({**later(at), "read_at": at}, deferred_kinds=deferred_kinds,
                                        include_top=include_top, ceiling=ceiling)
         winner = next((entry for entry in candidates if not entry["aged"]), None)
@@ -812,27 +852,25 @@ def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str
     raw: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         raw.setdefault(row["resource_pool_ref"], []).append(row)
-    pace_row, source = _pace_source([row for ref in refs for row in raw.get(ref, []) if row["group"] != "n/a"], raw)
-    if pace_row is not None and source is not None and _above(
-            _routing_pace(pace_row), None if ceiling is None else ceiling.limit(peer, read_at)):
-        blockers.add(source["resource_pool_ref"])
+    readings = [row for ref in refs for row in raw.get(ref, []) if row["group"] != "n/a"]
+    limit = None if ceiling is None else ceiling.limit(peer, read_at)
+    pace_row, source = _pace_source(readings, raw)
+    if pace_row is not None and source is not None:
+        if _above(_routing_pace(pace_row), limit):
+            blockers.add(source["resource_pool_ref"])
+    elif limit is not None:  # the ceiling refuses an unknown PACE: wait for the pools it is read from
+        blockers |= {next(iter(raw.get(str(row.get("_routing_pool_ref")), [])), row)["resource_pool_ref"]
+                     for row in readings}
     blockers &= by_ref.keys()
 
-    def reset_of(ref: str) -> float | None:
-        own = raw[ref][0]["pace_inputs"]["own"]
-        if own is not None:
-            return own["resets_at"]
-        seconds = by_ref[ref]["resets_in_s"]
-        return None if seconds is None else read_at + seconds
-
     def has_reset(ref: str) -> bool:
-        reset = reset_of(ref)
+        reset = _row_reset(raw[ref][0], read_at)
         return reset is not None and reset <= at
 
     pending = {ref for ref in blockers if not has_reset(ref)}
     named = min(instant_refs & blockers or pending or blockers or {winner["pool"]})
     wait = at - read_at
-    if reset_of(named) == at and all(map(has_reset, blockers - {named})):
+    if _row_reset(raw[named][0], read_at) == at and all(map(has_reset, blockers - {named})):
         reason = f"resets {_reset_text(read_at, wait)}"
     else:
         clock = datetime.fromtimestamp(at, timezone.utc).strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")

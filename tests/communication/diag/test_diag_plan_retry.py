@@ -188,13 +188,66 @@ def test_summary_and_brief_json_carry_the_same_next(monkeypatch, capsys):
         assert len(out.encode()) <= limit and json.loads(out)["next"] == full
 
 
+def test_an_empty_window_without_pace_is_tried_at_its_reset(monkeypatch, capsys):
+    items = [_five(0, None, start=NOW - AGE + 60), _seven(.5, .5)]  # its start is after the reading: no PACE
+    step = _next(monkeypatch, capsys, items)
+    _assert_wait(step, "ag:G-5H", _at("15:45:00"), "resets ")
+
+
+def test_a_late_start_window_is_not_moved_before_its_reset(monkeypatch, capsys):
+    items = [_five(), _seven(.95, start=NOW - AGE + 60)]
+    _assert_wait(_next(monkeypatch, capsys, items, *CEILING), "ag:G-7D", _at("10:45:00", 15), "resets ")
+
+
+def test_the_pool_with_the_unknown_pace_is_named_under_a_ceiling(monkeypatch, capsys):
+    items = [_seven(start=NOW - AGE + 60), _five(.5)]  # G-5H routes on the weekly PACE and has less left
+    step = _next(monkeypatch, capsys, items, *CEILING, "--pace-until", "2026-11-08T11:48:00+00:00")
+    _assert_wait(step, "ag:G-7D", _at("11:48:00"))
+
+
+def test_a_ceiling_of_another_peer_adds_no_try(monkeypatch, capsys):
+    from peerhub.cli import diag_plan_view
+
+    scan, tries = diag_plan_view.plan_pick_scan, []
+
+    def counted(data, **kwargs):
+        tries.append(data["read_at"])
+        return scan(data, **kwargs)
+
+    monkeypatch.setattr(diag_plan_view, "plan_pick_scan", counted)
+    items = [_five(), _seven(.01, .5)]
+
+    def run(*argv):
+        tries.clear()
+        _next(monkeypatch, capsys, items, *argv)
+        return list(tries)
+
+    own = run("--max-pace-pp=ag=-6")
+    assert own and run("--max-pace-pp=ag=-6", "--max-pace-pp=cx=30", "--max-pace-pp=cc=40") == own
+
+
+def _other_reporter(item):
+    """The same account pool, read by a second peer."""
+    return {**item, "subject_ref": "ag2"}
+
+
+@pytest.mark.parametrize("other,at,words", [
+    pytest.param(_five(0, _at("13:00:00"), observed=NOW - AGE - 30), _at("13:00:00"), "not before ",
+                 id="its-zero-resets-later"),
+    # used 50% at 10% elapsed: the forecast calls for rest until 47.6% of the window, 12:36:51
+    pytest.param(_five(.5, None, start=_at("10:14:00")), _at("12:37:00"), "not before ", id="it-rests-after-the-reset"),
+])
+def test_a_second_reporter_of_the_account_is_waited_for(monkeypatch, capsys, other, at, words):
+    items = [_five(0, _at("12:00:00")), _other_reporter(other), _seven(.5, .5)]
+    _assert_wait(_next(monkeypatch, capsys, items), "ag:G-5H", at, words)
+
+
 @pytest.mark.parametrize("items,argv", [
     pytest.param([_five(), _seven(age=2000.0, observed=NOW - 2000)], CEILING, id="aged-over-ceiling"),
     pytest.param([_five(0, _at("11:48:00")), _seven(.5, .5, age=2000.0, observed=NOW - 2000)], (), id="aged-weekly"),
     pytest.param([_five(0, _at("11:48:00")), _seven(state="UNKNOWN")], (), id="unknown-pool"),
     pytest.param([_five(), _seven(.01, .5)], ("--max-pace-pp=-6",), id="ceiling-not-reachable"),
     pytest.param([_five(), _seven(1.0, 0)], ("--max-pace-pp=-6",), id="unused-window-is-not-moved"),
-    pytest.param([_five(), _seven(.95, start=NOW - AGE + 60)], CEILING, id="late-start-is-not-moved"),
 ])
 def test_no_time_is_given_without_evidence_for_it(monkeypatch, capsys, items, argv):
     step = _next(monkeypatch, capsys, items, *argv)

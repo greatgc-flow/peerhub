@@ -36,15 +36,16 @@ Do not write a second formula for the rules. Ask the existing rules about later 
    - For each, `shift = at − observed_at`. It writes `window_started_at` and `resets_at` as absolute values, moved back by `shift`. PACE at `observed_at` then equals PACE at `at`. Reading age, order and `report.read_at` stay the same.
    - If the original reset is ≤ `at`, the window becomes full: `remaining_fraction` 1, start = `report.read_at`, same length.
    - A window with `remaining_fraction` 1 is not moved, only replaced after its reset: a provisional start counts as nothing elapsed (`diag_read_model.py:459-460`, `quota_projection.py:183-186`). A running unused window then gives no threshold under a negative ceiling.
-   - A used window whose start is later than the reading has no PACE and is not moved: moving it back would give it one. It too is only replaced after its reset.
-2. `_not_before` in `diag_plan_view.py` collects instants from each row that is not stale and has `pace_inputs.own`. There `used` = 1 − `remaining_fraction`, `start` = `window_started_at`, `length` = `resets_at` − `start`. The instants are:
-   - the reset;
-   - the first whole minute strictly after `start + length × share`, for share = `used − 0.20`, `used / 1.05`, and `used − ceiling/100` for every ceiling value. Keep it only if it is before the reset;
+   - A used window whose start is later than the reading has no PACE and is not moved: moving it back would give it one. It too is only replaced after its reset, so its reset must be an instant to try (step 2).
+2. `_not_before` in `diag_plan_view.py` collects these instants:
+   - the reset of every row that is not stale and knows one, with or without PACE;
+   - the reset of every fresh reading of a pool in the plan (`plan_reading_windows`), also one the row does not show. Several peers can report one account pool. The row shows one reading, but another one's zero still gates the pool, and it can be the one shown after the first resets;
+   - for each such reading that step 1 moves, the first whole minute strictly after `start + length × share`, where `used` = 1 − `remaining_fraction`, `start` = `window_started_at`, `length` = `resets_at` − `start`, for share = `used − 0.20`, `used / 1.05`, and `used − ceiling/100` for the ceilings that test this pool's PACE: those of the peers whose profiles route on it. So a short window under a weekly one gets none. Keep it only if it is before the reset;
    - the `--pace-until` time, added once, whatever the rows hold.
 3. It tries each distinct future instant once, in time order. Each try is `plan_data` on the moved report, with the data's `read_at` set to the instant for the ceiling check, then `plan_pick_scan`. The first instant with a candidate whose `aged` is false wins, and the first such candidate is the winning profile. Stale rows are candidates too (`diag_plan_view.py:61-67`). This also skips a moved window that reads as `reset` because its reset is nearer than the reading's age. A ceiling that has expired by then is ignored by the existing check.
-4. `plan_decision` takes an optional callable that builds the data for an instant. `diag_cmd.py` passes it. It runs only when there is no candidate and some profile passes the profile filters.
+4. `plan_decision` takes an optional callable that builds the data for an instant, and one that gives the readings of step 2. `diag_cmd.py` passes both. It runs only when there is no candidate and some profile passes the profile filters.
 
-Named pool: the winning profile's blockers today are what `_profile_reset` collects (`diag_plan_view.py:742-754`: each not-ready row's `binding_ref`, and the row itself if `own_blocked`), plus, when over the ceiling, the pool whose PACE the ceiling tests (`:129-131`). Name the first by ref of the winning instant's pools that is a blocker; if none is, the first by ref of the blockers that have not reset by the winning instant (if all have, the first blocker by ref). With no blocker, name the winning candidate's `pool`. "Not pick-ready" alone is no test: a resting weekly pool makes its healthy sibling not ready. The constants 0.20 and 1.05 come from `PLAN_REST_PACE_PT` and `THREAT_PROJECTED_PERCENT`.
+Named pool: the winning profile's blockers today are what `_profile_reset` collects (`diag_plan_view.py:742-754`: each not-ready row's `binding_ref`, and the row itself if `own_blocked`), plus, when over the ceiling, the pool whose PACE the ceiling tests (`:129-131`); when a ceiling applies and no PACE is known, the pools that PACE would be read from (each reading's routing parent, else itself), not the pool with the least left. Name the first by ref of the winning instant's pools that is a blocker; if none is, the first by ref of the blockers that have not reset by the winning instant (if all have, the first blocker by ref). With no blocker, name the winning candidate's `pool`. "Not pick-ready" alone is no test: a resting weekly pool makes its healthy sibling not ready. The constants 0.20 and 1.05 come from `PLAN_REST_PACE_PT` and `THREAT_PROJECTED_PERCENT`.
 
 Order in `_plan_next`: use; aged refresh; elapsed refresh, when the pool is applicable or there is neither a timed reset nor a `not_before`; this time; today's reset answer; `none known`.
 
@@ -101,7 +102,8 @@ Read 2026-11-08 10:48Z; reading 240 s old (10:44Z); 7 d = 10080 min. Threshold =
 | Case | Result |
 |---|---|
 | No instant gives a fresh candidate | today's answer, no `not_before` |
-| Reading without start or reset | never moved; an empty one can still show today's `resets in` |
+| Reading without start or reset | never moved; its row's reset, if known, is still tried |
+| Ceiling, and a used window whose start is later than the reading | no PACE until the reset, so the time is the reset at the latest. A reading taken after that start has a PACE and can clear days sooner |
 | Negative ceiling not reached before the reset | no threshold time; after a reset PACE is 0, still above it. With an empty short window, today's `resets in` can still show a reset that does not clear the ceiling |
 | A window (even a healthy one) resets within the reading's age after an instant | that instant is skipped as aged and a later one wins, at the latest that reset. `not before` can be up to 300 s late, more if such resets follow each other |
 | Every profile is top tier, alias, unverified, excluded or deferred | no time |
@@ -141,7 +143,12 @@ New file `tests/communication/diag/test_diag_plan_retry.py`. Every reading in it
 | A, G-5H empty, resets 11:00Z, `--pace-until` 11:48Z | `resets in` 12 min | G-7D (not the reset G-5H), `not before` 11:48Z |
 | Only G-7D, its window start after the reading, ceiling 10, `--pace-until` one hour ahead | `none known` | G-7D, `not before` 11:48Z |
 | G-7D unused, start at the reading's time, ceiling −6 | no field | no `not_before` (passes before the code) |
-| G-7D 5% used, its window start after the reading, ceiling 10; G-5H resets 13:00Z | no field | no `not_before` (passes before the code) |
+| G-7D 5% used, its window start after the reading, ceiling 10; G-5H resets 13:00Z | no field | G-7D, `resets` at its reset |
+| G-5H empty, its window start after the reading; G-7D 50% left, 50% elapsed | `resets in` 4h57m | G-5H, `resets` 15:45Z |
+| G-7D without PACE, G-5H 50% left, ceiling 10, `--pace-until` one hour ahead | `none known` | names G-7D, 11:48Z |
+| Ceilings of other peers added to an unreachable ag ceiling | — | the same instants are tried |
+| Two reporters of G-5H, both empty, resets 12:00Z and 13:00Z | `resets in` 1h12m | 13:00Z |
+| Two reporters of G-5H, one empty to 12:00Z, one 50% left that then rests | `resets in` 1h12m | 12:37Z |
 
 Guards that pass today and must still pass: aged G-7D over the ceiling gives no `not_before`; so does a fresh empty G-5H (reset in 1 h) with aged G-7D 50% left and no ceiling; an unknown pool gives none; 1% left with ceiling −6 gives none; the `resets in` text at `test_diag_plan_budget.py:436`, which runs the search.
 
@@ -155,7 +162,7 @@ Guards that pass today and must still pass: aged G-7D over the ceiling gives no 
 Start after the POOL table change of #1278 (both edit `diag_plan_view.py` and the `USABLE` line) and the lesson `updated` stamp of #1287. Then: failing tests; `plan_report_after`; `_not_before`, `_plan_next`, `_usable_line` and the call in `diag_cmd.py`; documents and goldens. `decision_options.py` and `quota_windows.py` do not change.
 
 ## Not known
-- Cost of the search: one plan build per distinct instant, so up to three per window, one more per window for each ceiling value, and one for `--pace-until`. Each build also resolves account scopes from local files (`diag_read_model.py:582`, `peer_kinds.py:132-156`). Measured on that fixture (stored report in memory, not a SQLite store; best of 4): 48 ms without and 115 ms with the search for 10 tries, and 63 ms and 141 ms for 13 tries under `--max-pace-pp=-999`. Pass before merge: the no-pick call at `test_diag_plan_budget.py:433-435` takes at most 500 ms more with the search than without (a chosen limit).
+- Cost of the search: one plan build per distinct instant, so up to three per reading, one more for each ceiling that tests its PACE, and one for `--pace-until`. Each build also resolves account scopes from local files (`diag_read_model.py:582`, `peer_kinds.py:132-156`). Chosen limit: the search adds at most 500 ms. Measured with 16 windows on a SQLite store in a temporary folder, a default and three per-peer ceilings (only three peers take one), and no instant succeeding: 59 tries; `diag --plan --json` took 547 ms with and 153 ms without the search, and 483 ms and 70 ms on a second run (best of 4 each), so it adds about 400 ms. Host, alert and load sampling were stubbed. More windows or more reporters of an account add tries, and no cap holds the limit.
 - Current byte size of the no-pick outputs.
 - Providers report whole percents on some pools. Half a percent moves a 7-day forecast threshold by about 48 minutes (0.005 / 1.05 × 10080).
 - Whether every provider starts a full window at reset. `docs/monitor.md:174-178` records one restart at the use of a reset credit and one unexplained restart.
