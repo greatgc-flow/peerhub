@@ -300,7 +300,7 @@ REFUSED_WITH_RUNTIME = ("profile", "add_dirs", "writable", "web", "silence_timeo
 BOUND = ("model", "effort", "profile", "writable", "add_dirs", "web", "workspace")
 PER_CALL = {"stream_id", "request_id", "timeout_s", "allow_heavy", "fresh", "session", "query_file", "probe_quota",
             "dry_run", "on_output", "on_stream_budget", "notice_alias", "claim_owner", "before_append", "on_invocation",
-            "on_settled"}
+            "on_settled", "on_closed"}
 
 
 class Flagged(World):
