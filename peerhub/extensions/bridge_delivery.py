@@ -127,8 +127,9 @@ class BridgeDelivery(BridgeSessions):
             if not reconcile_record_id:
                 return None
             after = position_of(reconcile_record_id)
-            applied = conn.execute("SELECT record_id FROM bridge_controls WHERE stream_id=? AND peer_id=? "
-                                   "AND kind='control.cancel' AND position>?", (stream, peer, after)).fetchone()
+            applied = None if "bridge_controls" not in tables else conn.execute(
+                "SELECT record_id FROM bridge_controls WHERE stream_id=? AND peer_id=? "
+                "AND kind='control.cancel' AND position>?", (stream, peer, after)).fetchone()
             return applied[0] if applied is not None else unapplied_cancel(after)
 
         def blocked(record_id: str, did: str | None, certainty: str | None, cancel: str | None = None) -> CycleResult:
@@ -146,9 +147,8 @@ class BridgeDelivery(BridgeSessions):
         if closing_tables:
             settled = [(r, did) for r, did, _, _ in cls._to_settle(conn, peer, stream, ahead, paused=pause is not None)]
         elif "bridge_deliveries" not in tables and pause is None:  # no attempt exists, so every ask prompt closes
-            settled = [(r, None) for r in takewhile(
-                lambda r: is_ask_prompt(r.kind, r.idempotency_key) or is_control_kind(r.kind), ahead)
-                if is_ask_prompt(r.kind, r.idempotency_key)]
+            settled = [(r, None) for r in takewhile(lambda r: is_ask_prompt(r.kind, r.idempotency_key),
+                                                    [r for r in ahead if not cls._passed_over(r, peer, set())])]
         dids = {did for _, did in settled}
         newest = (conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? ORDER BY seq DESC "
                                "LIMIT 1", (stream, peer)).fetchone() if "bridge_deliveries" in tables else None)
@@ -185,8 +185,7 @@ class BridgeDelivery(BridgeSessions):
             done = max((r.position for r, _ in settled), default=0)
 
             def runs_next(r: Record) -> bool:  # as `_next_record`, which writes and so is never called here
-                if (r.position <= done or r.record_id in passed or r.author_peer_id == peer or r.kind == "control.reconcile"
-                        or is_control_kind(r.kind) or projected_reply_omission(r)):
+                if r.position <= done or cls._passed_over(r, peer, passed):
                     return False
                 last = attempts(r.record_id)[:1]
                 return not (last and last[0]["acked"] and last[0]["certainty"] == NOT_STARTED
@@ -460,6 +459,12 @@ class BridgeDelivery(BridgeSessions):
                 self._advance_in(conn, token, r.position)
         return closed
 
+    @staticmethod
+    def _passed_over(r: Record, peer: str, closed: set[str]) -> bool:
+        """A record the cycle consumes without running a prompt; ``closed`` are the operator-closed records."""
+        return (r.record_id in closed or r.author_peer_id == peer or r.kind == "control.reconcile"
+                or is_control_kind(r.kind) or bool(projected_reply_omission(r)))
+
     @classmethod
     def _to_settle(cls, conn: sqlite3.Connection, peer: str, stream: str, ahead: list[Record],
                    paused: bool | None = None) -> list[tuple[Record, str | None, str | None, bool]]:
@@ -476,8 +481,7 @@ class BridgeDelivery(BridgeSessions):
         passed = cls.operator_closed_records(conn, stream, peer)
         settle: list[tuple[Record, str | None, str | None, bool]] = []
         for r in ahead:
-            if (r.record_id in passed or r.author_peer_id == peer or r.kind == "control.reconcile"
-                    or is_control_kind(r.kind) or projected_reply_omission(r)):
+            if cls._passed_over(r, peer, passed):
                 continue
             attempts = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
                                     "ORDER BY attempt DESC", (stream, peer, r.record_id)).fetchall()
@@ -516,6 +520,8 @@ class BridgeDelivery(BridgeSessions):
         self._evidence(conn, token.stream_id, token.peer_id, "offset_acked", did, NOT_STARTED, position=position)
 
     def _next_record(self, token: ClaimToken, runtime: RuntimeTarget, consumed: list[str]):
+        """What this selects is previewed by ``preview_turn``: a new condition here needs a state in
+        ``tests/communication/e2e/test_dry_run_parity.py`` (#1325)."""
         peer, stream = token.peer_id, token.stream_id
         with self.claims.snapshot() as conn:
             closed = self.operator_closed_records(conn, stream, peer)

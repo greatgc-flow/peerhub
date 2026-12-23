@@ -12,7 +12,7 @@ import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, TypeGuard, cast
 
 from peerhub._model_config import (ASK_USAGE_PHASES, STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
@@ -714,6 +714,12 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     if isinstance(background := _evidence_detail(timeout_detail).get("background_cause"), str):
         result["background_cause"] = background
     return result
+
+
+def _stores_nothing_behind(blocked: CycleResult | None) -> TypeGuard[CycleResult]:
+    """The append guard's rule, shared with the dry run: a new prompt is not stored behind a stored STARTED turn. A
+    NOT_STARTED one with an open invocation does not count: the cycle promotes it."""
+    return blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED
 
 
 _SEND_FOR_REAL = (" Send without --dry-run: that ask stores or keeps this prompt and handles {record}, not this one. "
@@ -1894,10 +1900,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             CoreStore.check_append_stream(stream)
                         conn.row_factory = sqlite3.Row
                         own_record = previous["record_id"] if previous is not None else None
-                        # The append guard stores nothing behind a STARTED turn (as `prompt_guard` below).
                         blocked = Bridge.preview_gate(conn, tables, peer_id, sid) if previous is None else None
-                        would_store = previous is None and not (
-                            blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED)
+                        would_store = previous is None and not _stores_nothing_behind(blocked)
                         if previous is not None or would_store:
                             blocked = Bridge.preview_turn(conn, tables, peer_id, sid, own_record) if stream is not None else None
                         if blocked is not None and blocked.detail.get("stored") and blocked.record_id == own_record:
@@ -1995,8 +1999,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     except ClaimHeldError as exc:
         held = exc.invocation
         requested = previous["record_id"] if previous is not None else None
-        with claims.snapshot() as conn:
-            answer = _held_answer(conn, db, sid, held, requested, orphan_receipts=orphan_receipts)
+        answer = None
+        if held is not None:  # a plain "another ask is running" reads no store before it is recorded and raised
+            with claims.snapshot() as conn:
+                answer = _held_answer(conn, db, sid, held, requested, orphan_receipts=orphan_receipts)
         if answer is None:
             # prepare_claim's raise names no holder: a downstream initial ask claims this predecessor (not a holder refusal)
             branch = ("held_invocation" if held is not None
@@ -2072,8 +2078,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     blocked = Bridge.preview_gate(conn, tables, peer_id, sid)
                 finally:
                     conn.row_factory = factory
-                # only a stored STARTED turn: a NOT_STARTED one with an open invocation is promoted by the cycle
-                if blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED:
+                if _stores_nothing_behind(blocked):
                     raise _StreamBlocked(blocked)
         if previous is None:
             bridge.validate_selector_before_append(token, target, selector)

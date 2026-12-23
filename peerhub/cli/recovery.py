@@ -151,9 +151,9 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
             },
             {
                 "processed_status": "paused / cancelled / would_run_earlier",
-                "guidance_code": "(none)",
+                "guidance_code": "(none) / ask_blocked_uncertain",
                 "meaning": "The stream is paused, the earlier record was cancelled, or (dry run only) the ask would settle or run a record without an ask key first.",
-                "safe_action": "Follow the error message; resume a paused stream, then send the same request ID again before any other ask on this stream.",
+                "safe_action": "Follow the error message; resume a paused stream, then send the same request ID again before any other ask on this stream. A pause behind a turn that may have run keeps ask_blocked_uncertain; inspect the workspace before resuming.",
             },
             {
                 "processed_status": "not_executed",

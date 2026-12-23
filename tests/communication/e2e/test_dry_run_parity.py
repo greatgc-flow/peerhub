@@ -10,7 +10,7 @@ from contextlib import closing
 
 import pytest
 
-from peerhub.core.models import Stream
+from peerhub.core.models import Peer, Stream, utc_now_iso
 from peerhub.core.store import CoreStore
 from peerhub.core.workspace import Workspace
 from peerhub.extensions.bridge import Bridge
@@ -166,6 +166,35 @@ stored_violation = _stored("stored_violation", RESPONDED, ("started", "x"), ("te
     "error": {"code": "workspace_changed", "message": "changed"}}))
 
 
+def stored_uncertain(db, mp, rt):
+    stored_reply(db, mp, rt)
+    with closing(sqlite3.connect(db)) as conn, conn:  # a lifecycle event the reply cannot settle
+        conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "SELECT delivery_id,stream_id,peer_id,'runtime_error',certainty,'{}' FROM bridge_evidence "
+                     "WHERE kind='terminal' ORDER BY seq DESC LIMIT 1")
+
+
+def stored_denied_partial(db, mp, rt):
+    with closing(sqlite3.connect(db)) as conn, conn:  # only ag goes on after an empty denial
+        conn.execute("UPDATE peers SET adapter_ref='ag' WHERE peer_id='cx'")
+    stored_denied(db, mp, rt)
+
+
+def stored_reply_paused(db, mp, rt):
+    stored_reply(db, mp, rt)
+    append(db, "control.pause", "pause")
+
+
+def uncertain_paused(db, mp, rt):
+    uncertain(db, mp, rt)
+    append(db, "control.pause", "pause")
+
+
+def never_started_paused(db, mp, rt):
+    failed_a(db, rt)
+    append(db, "control.pause", "pause")
+
+
 def hand_ahead(db, mp, rt):
     hand(db)
     store_only(db, mp, rt, "A")
@@ -314,6 +343,11 @@ CASES = [
     *table(hand_retry, B=earlier("delivered"), B_plus=earlier("delivered")),
     *table(hand_retry_cancel, B=queued("blocked_uncertain"), B_plus=queued("blocked_uncertain")),
     *table(paused, B=queued("paused")),
+    *table(never_started_paused, A=("paused",), B=queued("paused"), B_plus=queued("paused")),
+    *table(uncertain_paused, A=("paused",), B=queued("paused"), B_plus=queued("paused")),
+    *stored(stored_reply_paused, "recovered_terminal"),
+    *stored(stored_uncertain, "uncertain"),
+    *stored(stored_denied_partial, "denied_partial"),
     *table(noted_cancel, A=CANCELLED),
     *table(claimed, A=CLAIMED, B=CLAIMED),
     *table(held_job, A=BLOCKED, A_orphan=BLOCKED, B=CLAIMED, B_orphan=BLOCKED),
@@ -409,6 +443,11 @@ def test_the_dry_run_answers_as_the_ask(tmp_path, monkeypatch, builder, who, exp
     had = attempts(db, request) if own else 0
     real = answer(db, request, runtime, **options_of(who))
     kind = expected[0]
+    if kind == "earlier" or (kind == "pending_earlier_record" and builder.__name__.startswith("stored_")):
+        message = preview["error"]["message"]
+        assert "send the same request ID again, before any other ask" in message
+        if builder in (hand_retry, hand_ahead):
+            assert ("may already have run" in message) is (builder is hand_retry)
     if kind in ("delivered", "replay"):
         assert "status" not in preview, preview
         assert preview["replay"] is (kind == "replay")
@@ -440,7 +479,7 @@ def test_the_dry_run_answers_as_the_ask(tmp_path, monkeypatch, builder, who, exp
             assert preview["detail"]["cancel_record_id"] == real["detail"]["cancel_record_id"]
 
 
-def test_the_table_is_complete_about_stored_prompts():
+def test_case_ids_are_unique():
     assert len({case.id for case in CASES}) == len(CASES)
 
 
@@ -455,6 +494,48 @@ def test_the_way_on_of_a_record_without_an_ask_key_names_the_record(tmp_path, mo
 @pytest.mark.parametrize("processed", ["truncated", "incomplete", "paused", "cancelled", "would_run_earlier"])
 def test_a_prompt_that_never_ran_gets_no_recovery_code(processed):
     assert select_guidance_code(status="pending_earlier_record", processed_status=processed) == ""
+
+
+@pytest.mark.parametrize("certainty", ["STARTED", "MAY_HAVE_STARTED"])
+def test_a_pause_behind_a_turn_that_may_have_run_keeps_the_warning(certainty):
+    code = select_guidance_code(status="pending_earlier_record", processed_status="paused", certainty=certainty)
+    assert code == "ask_blocked_uncertain"
+
+
+def test_a_refused_claim_with_no_invocation_reads_no_store(tmp_path, monkeypatch):
+    db, runtime, request = build_state(tmp_path, monkeypatch, nothing, "B")
+
+    def acquire(self, *_args, **_kwargs):
+        def fail(_self):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        monkeypatch.setattr(ClaimStore, "snapshot", fail)
+        raise ClaimHeldError("another ask is running")
+
+    monkeypatch.setattr(ClaimStore, "acquire", acquire)
+    with pytest.raises(ClaimHeldError):
+        send(db, request, runtime=runtime)
+
+
+def test_a_store_without_bridge_tables_passes_over_what_the_ask_passes_over(tmp_path, monkeypatch):
+    db = tmp_path / "store" / "core.db"
+    db.parent.mkdir()
+    store = CoreStore(db)
+    for peer in ("cx", "user"):
+        store.register_peer(Peer(peer_id=peer, adapter_ref="fake"))
+    store.create_stream(Stream(stream_id=STREAM, members=["user", "cx"]))
+    store.append_record(stream_id=STREAM, author_peer_id="cx", kind="prompt", body="own", targets=["user"],
+                        idempotency_key="own", metadata={}, created_at=utc_now_iso())
+    append(db, "prompt", "ask:A", body="prompt of A")
+    runtime = FakeRuntimeTarget()
+    before = files(db)
+
+    preview = answer(db, "B", runtime, dry_run=True)
+
+    assert files(db) == before
+    assert "status" not in preview, preview
+    assert answer(db, "B", runtime)["status"] == "delivered"
+    assert delivered_ids(runtime) == [record(db, "B")]
 
 
 def test_an_unapplied_resume_over_an_applied_pause_is_seen(tmp_path, monkeypatch):
