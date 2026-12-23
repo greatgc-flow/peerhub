@@ -188,7 +188,7 @@ extension or bytecode module, no link, junction or hard link, all inside the wor
 exist (no installed namesake) and denies `-m` when PYTHONSAFEPATH is set. Device names come from one canonical set
 (`python_grant.DEVICE_NAMES`, including COM0, LPT0 and superscript digits).
 The grant covers `python -m pytest`, `python -m pyright`,
-`git status|ls-files|grep`, `git diff|log|show --no-ext-diff --no-textconv`, `gh issue view|list`,
+`git status`, `git ls-files`, `git grep PATTERN`, `git log` and the guarded Git forms below, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
 GitHub CLI use for peers. These rules apply to cc.
 
@@ -216,16 +216,25 @@ config overrides, `--output`, `--ext-diff`, `--textconv`, `--show-signature`, `-
 `git grep -O`/`--open-files-in-pager`, `git grep --untracked`, `git ls-files -o`/`--others`
 and `git status -u`/`--untracked-files`/`--ignored`, because Git for Windows walks junctions as directories when
 it lists untracked or ignored files, and `--no-index` compares any two files. The cc child environment carries
-the same Git display settings as ag (below). The grant names `git diff`, `git log` and `git show` only with the
-leading `--no-ext-diff --no-textconv` guard: their patches and log pickaxe searches (`-p`, option clusters such as
-`-wp`, `--diff-merges`, `-L`, `-G`, `-S`) otherwise run a configured `diff.external`, diff driver or textconv
-program, and a deny list of patch options cannot cover every spelling
+the same Git display settings as ag (below). Use `git diff --no-ext-diff --no-textconv ARGS` and `git show --no-ext-diff --no-textconv ARGS`.
+Use `git log --no-ext-diff --no-textconv ARGS` for log patches and pickaxe searches (`-p`, option clusters such as
+`-wp`, `--diff-merges`, `-L`, `-G`, `-S`). These operations can run a configured `diff.external`, diff driver or
+textconv program without the guard, and a deny list of patch options cannot cover every spelling
 ([#832](https://github.com/greatgc-flow/peerhub/issues/832)). `log` and guarded `show` take one `--date=NAME`
 and one named `--format`/`--pretty` value before any `--` (other Git commands take neither); cc denies `%`, so placeholders are
 ag-only. A deny glob cannot require the guard, so if Claude
 Code approves a plain read-only `git diff`, `git log` or `git show` on its own, such a program still runs: no
 environment setting can stop it, because an empty `GIT_EXTERNAL_DIFF` or `diff.external` makes `git diff` exit 128
 and any other value replaces every plain diff ([#838](https://github.com/greatgc-flow/peerhub/issues/838)).
+Use `git log -1 --format=raw` for the full HEAD hash. Use `git show --no-ext-diff --no-textconv SHA:PATH` for a
+file or folder at a commit, with a supported repository-relative path. Name revisions by hash, branch or tag.
+The cc Bash gate's Git refusal lists supported forms and gives the HEAD lookup as an example.
+
+A standalone read-only cc or ag ask warns before launch when its workspace has no `.git` entry and a direct child
+directory that is neither a link nor a junction has one. Put the commit, log and diff in the brief. If the child's
+`.git` is a directory and nothing else will change the child during the ask, you can set `-w` to that child.
+The advisory appears in JSON `stderr` and on stderr unless `--quiet` or `--response-out` is set.
+
 Bash expands an unquoted glob through a link, and Git pathspec globs match `/`, so `git status -- jlink/*` lists
 names behind a symlink or junction; a Claude rule reads `*` as a wildcard, so the grant cannot deny a literal one.
 Claude Code's native Grep and Glob may also skip Windows directory junctions.

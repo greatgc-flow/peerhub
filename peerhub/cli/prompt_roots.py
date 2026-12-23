@@ -11,6 +11,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from types import ModuleType
@@ -104,3 +105,41 @@ def outside_roots_warning(paths: Sequence[str], *, scope: str, action: str) -> s
     more = f" (+{len(paths) - OUTSIDE_ROOTS_SHOWN} more)" if len(paths) > OUTSIDE_ROOTS_SHOWN else ""
     return (f"Warning: the prompt names {len(paths)} absolute path(s) outside {scope}: {shown}{more}. "
             f"The peer may be denied them; {action}.")
+
+
+
+def nested_git_advisory(workspace: Path) -> str | None:
+    """Warn about direct child Git entries under a workspace without its own Git entry."""
+    try:
+        (workspace / ".git").lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    else:
+        return None
+
+    try:
+        children = sorted(workspace.iterdir(), key=lambda child: child.name)
+    except OSError:
+        return None
+    repositories: list[tuple[str, bool]] = []
+    for child in children:
+        try:
+            info = child.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                continue
+            git = (child / ".git").lstat()
+        except OSError:
+            continue
+        repositories.append((child.name, stat.S_ISDIR(git.st_mode)))
+
+    if not repositories:
+        return None
+    name, git_directory = repositories[0]
+    more = f" (+{len(repositories) - 1} more)" if len(repositories) > 1 else ""
+    alternative = ", or make that folder -w if nothing else changes it during the ask" if git_directory else ""
+    return (f"Warning: '{_display(name)}' below the workspace has its own .git{more}. "
+            "PeerHub grants this peer no git -C or cd to reach it: "
+            f"put the commit, log and diff in the brief{alternative}.")

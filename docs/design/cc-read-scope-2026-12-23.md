@@ -1,7 +1,7 @@
 # What a cc ask may read (#997, points 1 and 2)
 
-Status: 2026-12-23. The owner decided to build point 2 (texts and one advisory) and to keep point 1 (`--read-dir`) on hold.
-The part to build scored 93 of 100 (cc.deepthink; first score 58, for both points); the scorer's remaining points are written in. Nothing here is built. "Today" means main `0356e6c6`; #1332 there changes `cc.py` and `ask_cmd.py` outside the texts below.
+Status: 2026-12-23. Point 2 is implemented in this lane. Point 1 (`--read-dir`) is on hold.
+The part to build scored 93 of 100 (cc.deepthink; first score 58, for both points); the scorer's remaining points are written in. "Today" means main `0356e6c6`; #1332 there changes `cc.py` and `ask_cmd.py` outside the texts below.
 ## Part to build: Git and repositories below `-w`
 **Need.** A read-only cc lane has `-w` on a parent folder and wants a commit, log, tree or file from a repository below it. The
 issue counts 4 such lanes among about 40 asks. The gate runs commands only in `-w` and grants no `-C` or `cd`.
@@ -91,6 +91,11 @@ the frame "PeerHub denied this command:".
 - One lane on current main: texts 1, 2 (`cc.py`, `cc_bash_gate.py`), then 3 (`ask_cmd.py`), then 4 (`prompt_roots.py`,
   `ask_cmd.py`), each with its tests; then documents.
 
+The implementation spells the grep operand as `PATTERN` because bare `git grep` is denied. For a full HEAD hash,
+the brief and denial show `git log -1 --format=raw`, which keeps the full hash when `log.abbrevCommit` is enabled.
+The denial gives that command as a concrete replacement for the refused lookup. Both texts describe the working
+directory the gate enforces; Git can still use inherited repository settings.
+
 ## On hold: a read-only input folder (point 1)
 **Need.** A writable cc lane cannot read inputs outside `-w` (3 lanes, BLOCKED). Copies or an inline packet serve small inputs,
 read-only cc serves one-reply lanes, and `--writable --add-dir DIR` reads but also opens edits.
@@ -126,7 +131,7 @@ returned content from DIR and were denied on a sibling; without it all were deni
 
 A workspace script or test of a writable ask can read and write outside `-w` today and still could; cc has no OS boundary.
 ## Not checked
-- No test, Python or provider call was run for this revision. Of Text 1's forms only `git log -1 --format=medium` was run
+- During design scoring, no test, Python or provider call was run for this revision. Of Text 1's forms only `git log -1 --format=medium` was run
   under the cc gate, and the `SHA:PATH` folder form earlier. The rest rests on the classifier and its tests.
 - Whether agy lets the model choose a command's folder; PeerHub's ag rules match command text only.
 - The Git behaviour behind "no `git -C`" comes from Git's documentation and `docs/permissions.md`. The Claude Code statements

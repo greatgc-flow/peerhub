@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
@@ -901,13 +902,31 @@ def run_ask(args: argparse.Namespace) -> int:
                 args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), forced_warning)))
                 if not compact:  # visible before dispatch, as the outside-roots advisory
                     print(forced_warning, file=sys.stderr, flush=True)
-            from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
+            from peerhub.cli.prompt_roots import host_roots, nested_git_advisory, outside_root_paths, outside_roots_warning
+            from peerhub.extensions.adapters.profiles import enabled_launch_options
+
+            advisory_kind = None
+            with suppress(OSError, RuntimeError, sqlite3.DatabaseError):
+                advisory_kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run)
+            advisory_spec = SPECS.get(advisory_kind) if advisory_kind else None
+            # These CLIs gate added reads and Git through provider permissions.
+            policy_cli = advisory_spec if advisory_spec is not None and advisory_spec.read_only_isolation == "provider_policy" else None
             outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or [])]))
-            if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots",
-                                                action="add `--add-dir DIR` for each needed directory or inline the content"):
+            action = "inline the content"
+            if outside and policy_cli is not None:
+                # Dispatch owns launch configuration errors. Inline input can be advised without that configuration.
+                with suppress(DispatchConfigError):
+                    if "add_dir" in enabled_launch_options(policy_cli.kind, workspace):
+                        change = " (the peer may then also change it)" if args.writable else ""
+                        action = f"add `--add-dir DIR` for each needed directory{change} or inline the content"
+            if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots", action=action):
                 args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
                 if not compact:  # visible before dispatch, --json included; --quiet keeps stderr clean
                     print(warning, file=sys.stderr, flush=True)
+            if not args.writable and policy_cli is not None and (advisory := nested_git_advisory(workspace)):
+                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), advisory)))
+                if not args.quiet and not args.response_out:
+                    print(advisory, file=sys.stderr, flush=True)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],

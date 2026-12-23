@@ -241,11 +241,15 @@ class CcSpec(ProviderSpec):
     contains_read_only_checks = True
     brief_tools = ("Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg "
                    "takes a path (. for the workspace, or existing workspace-relative files or directories that are not "
-                   "links); Bash grep, findstr, cat, ls and other readers and git -C are denied. Git display, read-only "
-                   "gh, pytest (relative paths only), Pyright. "
-                   f"Write git diff, git log and git show as git log {_GIT_PATCH_GUARD} ARGS, guard first. Grep and "
-                   "Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its "
-                   "target as the search path, or Read by path.")
+                   "links); Bash grep, findstr, cat, ls and other readers are denied. Read-only gh, pytest (relative "
+                   "paths only), Pyright. Git commands run from the working directory (no -C or cd): git status, "
+                   "git ls-files, git grep PATTERN, git log; "
+                   f"git diff {_GIT_PATCH_GUARD} ARGS; git show {_GIT_PATCH_GUARD} ARGS; git log with "
+                   f"-p, -G or -S needs the same two flags first: git log {_GIT_PATCH_GUARD} ARGS. Other Git reads are "
+                   "not granted. Name a commit by hash, branch or tag: HEAD^ and HEAD~1 are not granted. Full HEAD "
+                   f"hash: git log -1 --format=raw. A file or folder at a commit: git show {_GIT_PATCH_GUARD} SHA:PATH, "
+                   "with PATH from the repository root. Grep and Glob may skip directory junctions (#854): a miss "
+                   "there proves nothing; pass the junction or its target as the search path, or Read by path.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     include_tools_in_prompt = True  # #676: the peer sees its grant, so it stops trying denied commands

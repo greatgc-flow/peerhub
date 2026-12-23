@@ -77,7 +77,8 @@ Compatible native resume uses `--conversation SESSION_ID` by default. See the [p
 Reads outside the roots: on agy 1.6.1 a read-only ask cannot read an absolute path outside the workspace and its
 `--add-dir` roots (observed 2026-12-19; agy 1.5.32 reportedly could). PeerHub warns on stderr before dispatch when the
 prompt names such a path. Add the folder with `--add-dir DIR` or inline
-the content instead. For a read-only ask an `--add-dir` root is read-only like the workspace (plan mode and the
+the content instead. On a writable ask, `--add-dir DIR` may also let the peer change that directory. For a read-only
+ask an `--add-dir` root is read-only like the workspace (plan mode and the
 per-ask deny settings). PeerHub also watches every `--add-dir` root, as it watches the workspace, for the
 read-only `workspace_changed` check: a change in any root during the ask withholds the reply. Add only roots that do
 not change while the ask runs, not a folder another process writes to.
