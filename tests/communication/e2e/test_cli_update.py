@@ -198,6 +198,51 @@ def test_plan_snapshot():
     assert not db.exists()
 
 
+@pytest.mark.parametrize("extra", [0, 2, 5])
+def test_plan_text_limits_resume_hints_by_recency_and_json_keeps_all(tmp_path, monkeypatch, capsys, extra):
+    from peerhub.cli import update
+
+    monkeypatch.setattr(update, "_scan_upgrade_processes", lambda: ([], []))
+    db = tmp_path / "core.db"
+    caller = dict(v=1, cwd=str(tmp_path), host=host_id())
+    other_hints = [
+        ("lead", "lead-z"), ("lead", "lead-y"), ("batch", "batch-x"),
+        ("lead", "lead-a"), ("batch", "batch-b"),
+    ][:extra]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        seed_plan(conn, str(tmp_path), active=False)
+        for kind, name in other_hints:
+            detail = dict(caller, tool="cc", session=name) if kind == "lead" else dict(caller, batch=name)
+            conn.execute("INSERT INTO bridge_evidence VALUES (NULL, NULL, 'other', 'cx', 'caller', ?)",
+                         (json.dumps(detail),))
+        # A newer caller receipt on the same resumable stream makes its hint recent without duplicating it.
+        conn.execute("INSERT INTO bridge_evidence VALUES (NULL, '1', 'ready-stream', 'cx', 'caller', ?)",
+                     (json.dumps(caller),))
+
+    argv = ["--db", str(db), "update", "--plan"]
+    assert main([*argv, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    stream = ("stream", "ready-stream")
+    expected_json = [stream]
+    all_hints = [("lead", "lead-1"), ("batch", "batch-1"), *other_hints]
+    for kind in ("lead", "batch"):
+        expected_json.extend(sorted(hint for hint in all_hints if hint[0] == kind))
+    assert [(row["kind"], row["id"]) for row in report["resume"]] == expected_json
+    assert all(row.keys() == {"kind", "id", "hint"} for row in report["resume"])
+
+    assert main(argv) == 0
+    output = capsys.readouterr().out
+    lines = [line for line in output.splitlines() if line.startswith("Resume ") and not line.startswith("Resume hints:")]
+    hints = {(row["kind"], row["id"]): row["hint"] for row in report["resume"]}
+    if len(expected_json) > 5:
+        expected_text = [stream, *reversed(other_hints[-4:])]
+        assert "Resume hints: 8 total (showing the 5 most recent; use --json for all)." in output
+    else:
+        expected_text = expected_json
+        assert "Resume hints:" not in output
+    assert lines == [f"Resume {kind} {name}: {hints[kind, name]}" for kind, name in expected_text]
+
+
 def test_plan_missing_and_legacy_rows(capsys):
     from peerhub.cli import update
 
