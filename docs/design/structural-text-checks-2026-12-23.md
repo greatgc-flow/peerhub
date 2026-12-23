@@ -52,7 +52,7 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 | lesson store-and-upgrade | Wait if it reports a live lease in the selected store or a potentially running local ask · Back up the store before upgrading · reopen clients after restoring · Use the flow's blocker report as the upgrade gate | D |
 | lesson report-issues | redact shared-store paths, stream names, labels and prompt or reply text | S |
 | lesson parallel-quota | qualify for the task and workspace policy | G |
-| lesson parallel-quota | Execution spends quota · advises against new launches · Pass your launcher's ceiling as `--max-pace-pp N` · Wait if no eligible route passes · Defer exhausted pools | M |
+| lesson parallel-quota | Execution spends quota · advises against new launches · Pass your launcher's ceiling as `--max-pace-pp N` · Launch if `pick` is not null. Else sleep until `next.not_before` when it is there (at least 60 s), else 5 minutes · up to your retry limit · Defer exhausted pools | M |
 | lesson parallel-quota | reconcile uncertain work before retrying · Give lanes disjoint files | R D |
 | lesson collaboration | Use one opt-in top-tier seat only when the usual stage tier falls short | M |
 | lesson collaboration | a separate worktree with a brief card and --expect-paths | D |
