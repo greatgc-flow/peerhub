@@ -974,7 +974,8 @@ _FOLLOWUP_STREAM = {"argv": ["peerhub", "diag", "health", "--stream", "STREAM"],
                     "purpose": "Check whether the stream's newest turn already carries the batch prompt or reply",
                     "prereqs": "Inspect the stream before queueing the same text again."}
 _FOLLOWUP_DRAIN = {"argv": ["peerhub", "run", "work"],
-                   "purpose": "Deliver the queue in the foreground once the stream is free",
+                   "purpose": "Deliver in the foreground once the stream is free, with the default model, read-only, "
+                              "in the current directory",
                    "prereqs": "Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only."}
 _FOLLOWUP_SAFE = "Nothing started for this hold; do not edit queue tables or the stream to force delivery."
 _FOLLOWUP_STARTED = ("The batch may have reached the provider; it is never replayed automatically. Do not queue the "
@@ -1023,9 +1024,9 @@ for _code, _meaning, _why, _recover, _avoid in (
     ("peer_changes", "Queued follow-ups for this peer wait behind an earlier entry queued for another peer.",
      "FIFO order is per stream, so a batch stops at an entry for a different peer; that peer's drain delivers it first.",
      (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not cancel the other peer's entry to jump the queue; run the drain again."),
-    ("queued_worker_unavailable", "The follow-up is durably queued, but no worker is running to deliver it.",
-     "Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.",
-     (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not resend the prompt with ask; the queued entry is delivered by the drain."),
+    ("queued_worker_unavailable", "The follow-up is durably queued and has not been delivered.",
+     "No detached worker runs. An ask with --deliver-followups on the same stream, or a foreground drain, delivers it.",
+     (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not resend the prompt with ask while the entry is open; cancel it first."),
     ("legacy_import_unproven", "An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof.",
      "The legacy queue predates these facts, and import never fills missing history from today's defaults.",
      (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), "Do not edit imported rows; owner reconciliation keeps the original auditable."),

@@ -16,6 +16,8 @@ options:
   -h, --help            show this help message and exit
   --json                Machine-readable JSON output
 
+An ask on the stream with --deliver-followups sends queued entries with its own options.
+The drain below uses default options: read-only, default model, current directory.
 Queue and inspect in the same caller and store:
   peerhub followup s1 --prompt-file next.md --request-id f1
   peerhub followup list s1

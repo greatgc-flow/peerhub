@@ -18,8 +18,10 @@ losing the CAS re-reads the proof.
 
 Only a scan creates a frontier, after checking the head anchor against the newest
 turn, and records that anchor as the frontier base. Later walks stop at the verified
-frontier for anchors it covers. An earlier undelivered record on the stream keeps the
-queue busy before any batch prompt is stored.
+frontier for anchors it covers. A head queued behind the newest clean turn needs no
+walk: the scan records a new base at that turn and moves the frontier to it, whatever
+binding the turns since the old frontier had. An earlier undelivered record on the
+stream keeps the queue busy before any batch prompt is stored.
 
 recover_stream reconciles a claimed batch only after its owner is verified gone (PID
 plus process identity or creation time). A verified receipt repairs the projection.
@@ -312,14 +314,15 @@ def _scan(claims: ClaimStore, scope: FollowupScope, stream: str, peer: str,
             return Outcome(_status(probe.held_reason), probe.held_reason)
         current = read_frontier_sql(conn, scope, stream)
         target = None if latest is None else latest.record_id
-        if current is not None and current.frontier != target:
+        fresh = head.anchor == target  # queued behind the newest (clean) turn: the proof that creates a first frontier
+        if current is not None and current.frontier != target and not fresh:
             reason = ancestry_reason(conn, stream, peer, current.frontier, latest, scope.generation,
                                      _verified(conn, scope, stream, peer))
             if reason is not None:
                 hold_stream_sql(conn, scope, stream, "frontier_unrelated")
                 return Outcome("held", "frontier_unrelated")
         if latest is not None and (current is None or current.frontier != target):
-            if current is None:  # the head anchor was just verified against latest: record it as the frontier base
+            if current is None or fresh:  # the head anchor was verified against latest: record it as the frontier base
                 conn.execute("INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) "
                              "VALUES (NULL, ?, ?, ?, NULL, ?)", (stream, peer, FRONTIER_BASE, json.dumps(
                                  {"caller": scope.caller, "generation": scope.generation, "anchor": head.anchor or NO_TURN,
