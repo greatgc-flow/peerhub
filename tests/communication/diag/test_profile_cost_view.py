@@ -634,7 +634,7 @@ def test_packaged_decision_shows_only_quota_families_and_pool_blocker(cost_cli, 
     assert main(argv) == 0
     lines = capsys.readouterr().out.splitlines()
     assert {line.split()[1] for line in lines if line.startswith("DECIDE ")} == set(QUOTA_CAPABLE_PEERS)
-    assert len(lines) == 19  # #1294: HOST, RUN, 11 POOL lines, n/a note, 3 COST lines, PICK and USABLE.
+    assert len(lines) == 21  # #1294: HOST, RUN, 11 POOL lines, legend, n/a note, 3 COST lines, PICK, SKIP and USABLE.
 
 
 def test_cost_docs():

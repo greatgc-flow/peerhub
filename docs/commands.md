@@ -312,11 +312,11 @@ The `DO` column of the plan text:
 
 | DO | Means |
 |---|---|
-| `use` | PACE at or under -10: behind even use. |
-| `ok` | No advice. |
-| `hold` | The reading is aged; the value is the last one known. |
-| `rest` | PACE above +20, or the forecast runs out before the reset, on this window or one that gates it. PICK skips the pool; PeerHub refuses no ask for it. |
-| `wait` | Empty, unknown, an aged zero, or gated by an empty window. |
+| use | PACE at or under -10: behind even use. |
+| ok | No advice. |
+| hold | The reading is aged; the value is the last one known. |
+| rest | PACE above +20, or the forecast runs out before the reset, on this window or one that gates it. PICK skips the pool; PeerHub refuses no ask for it. |
+| wait | Empty, unknown, an aged zero, or gated by an empty window. |
 
 STATE `fast` is narrower than `rest`: the forecast runs out early with two or
 more samples, so a `rest` row often has STATE `ok`. Plan JSON `action` is
