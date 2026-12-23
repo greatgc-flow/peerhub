@@ -251,7 +251,7 @@
     "plugin": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "e8896b84e9920378fd0391dae624676ceec71582ee9c3a5d115a0b3ff1a5a197"
+      "help_sha256": "54400ca4abfaee3ba986eeacbb04a66f05c1e730cae3b253983a87059112efd3"
     },
     "plugin disable": {
       "env_vars": [],
@@ -273,11 +273,6 @@
       "flags": {},
       "help_sha256": "error:ag plugin install --help: exit 1"
     },
-    "plugin link": {
-      "env_vars": [],
-      "flags": {},
-      "help_sha256": "error:ag plugin link --help: exit 1"
-    },
     "plugin list": {
       "env_vars": [],
       "flags": {},
@@ -286,7 +281,7 @@
     "plugin uninstall": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "f41f9b225c2f443105bc25c429a44ba47f8026dc030b9ba939f9507a72b2d5a1"
+      "help_sha256": "error:ag plugin uninstall --help: exit 1"
     },
     "plugin validate": {
       "env_vars": [],
@@ -301,7 +296,7 @@
     "plugins": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "e8896b84e9920378fd0391dae624676ceec71582ee9c3a5d115a0b3ff1a5a197"
+      "help_sha256": "54400ca4abfaee3ba986eeacbb04a66f05c1e730cae3b253983a87059112efd3"
     },
     "plugins disable": {
       "env_vars": [],
@@ -323,11 +318,6 @@
       "flags": {},
       "help_sha256": "error:ag plugins install --help: exit 1"
     },
-    "plugins link": {
-      "env_vars": [],
-      "flags": {},
-      "help_sha256": "error:ag plugins link --help: exit 1"
-    },
     "plugins list": {
       "env_vars": [],
       "flags": {},
@@ -336,7 +326,7 @@
     "plugins uninstall": {
       "env_vars": [],
       "flags": {},
-      "help_sha256": "f41f9b225c2f443105bc25c429a44ba47f8026dc030b9ba939f9507a72b2d5a1"
+      "help_sha256": "error:ag plugins uninstall --help: exit 1"
     },
     "plugins validate": {
       "env_vars": [],
@@ -459,5 +449,5 @@
       "help_sha256": "bbdca2d3fb1eb2fac0b6072087024885ec49016d1821fb7e1e535a8ab2035a10"
     }
   },
-  "version": "1.6.1"
+  "version": "1.6.3"
 }

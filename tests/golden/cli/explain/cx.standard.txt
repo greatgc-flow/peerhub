@@ -2,7 +2,7 @@ Profile: cx.standard (gpt-6-luna / medium)
 use_for:         cheap triage, text edits, simple checks  [packaged]
 avoid_for:       code writing (code task 111, 0, 61 of 115); arithmetic or exact computed output  [packaged]
 traits:          1/20 of the Sol rate; code 111, 0, 61 of 115 at medium; hard 51, 95, 95 of 100  [packaged]
-evidence:        docs/model-profiles/README.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/cx-terra-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/cx-terra-<DATE>.md; docs/benchmarks/profiles-hard-<DATE>/README.md; docs/benchmarks/profiles-top-<DATE>/README.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: measured <DATE>: medium costs the same as low; owner range medium to high  [packaged]
 context_window:  unknown  [packaged]

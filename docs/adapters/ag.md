@@ -61,10 +61,11 @@ inside the ask's private `peerhub-ag-*` settings directory. The turn adds only t
 by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
 `run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
-`read_url_content` with `--web`. Its prompt names the workspace folder: `excludeDefaultComponents` also drops
+`read_url_content` with `--web` (agy 1.6.3 did not offer `read_url_content` to four web asks, 2026-12-23,
+[live check](../model-profiles/live-check-2026-12-23.md#agy-163)). Its prompt names the workspace folder: `excludeDefaultComponents` also drops
 agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
 `run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,
-2026-12-19). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
+2026-12-19; 1.6.3, 2026-12-23). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
 user agent cannot take its place, and the prompt is sent only after agy's `init` names it. agy fixes a conversation's
 tools when the conversation starts: resuming a conversation that began with the default agent keeps the default tools
 even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, a read-only ask without `--web`
@@ -328,7 +329,7 @@ terminal reply, PeerHub reads agy's own conversation record
 (`~/.gemini/antigravity-cli/conversations/<conversation_id>.db`) once, read-only. It reports each bypassed command in
 `ag_sandbox_bypass` and the check itself in `ag_bypass_check`. A read-only ask then withholds its reply with status
 `ag_sandbox_bypass`; a writable ask keeps the reply and reports the evidence. Only measured agy versions (1.5.32,
-1.6.0, 1.6.1) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
+1.6.0, 1.6.1, 1.6.3) are read. Anything else, a record PeerHub cannot read in full, a truncated stream, or a database run_command
 count that differs from the stream's is `unverified`. An unverified check alone delivers the reply and reports the
 state; a bypass a readable record still proves is reported and withholds a read-only reply as above. A subagent's
 run_command calls are recorded only in the subagent's own conversation, so a turn that delegates (`invoke_subagent`
