@@ -26,68 +26,70 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 
 | Text | Exact fragments (separated by ·) | Protects |
 | --- | --- | --- |
-| lesson caller-ownership | Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams | S D R | |
-| lessons monitor-states / unknown-event-types / invalid-arguments / api-peers | does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID | R | |
-| lesson ag-recipe | omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant | G | |
-| lesson ag-recipe | after a confirmed read-only denial, retry with the content inlined on a new stream and request ID · For writable or uncertain asks, follow peerhub explain writes-and-uncertain first · inspect the old stream before creating a new independent task · Check for partial effects after an uncertain reply | R | |
-| lesson ask-timeouts | After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result | R | |
-| lesson independent-peer-votes | with a Git-free export or an inline packet and read-only permissions · omit `writable` · use a private empty folder | G | |
-| lesson cc-allow-rules | does not widen the grant · the only Bash allow path · read-only asks do not load user settings · reader asks must be launched by the orchestrator | G | |
-| lesson cc-allow-rules | keep `--db` on the original store | D | |
-| lesson caller-timeout-claim-held | If execution is unresolved, follow peerhub explain writes-and-uncertain | R | |
-| lesson parallel-quota | waits if the parent is unknown | M | |
-| guide | (same store) | R | |
-| recovery run_caller_unidentified | A caller label alone cannot authorize access to runs or the inbox | G | |
-| results pending_earlier_record | if uncertain, follow the exits the error names or abandon the stream | R | |
-| lesson cc-allow-rules | to avoid forwarding it as another ask · A runtime_error can leave partial edits · inspect receipts and partial effects before starting new work | M R | |
-| lesson caller-timeout-claim-held | Wait while the ask is active · rerun the identical command with the same request ID to replay without a new call · Claim expiry alone does not prove writes have stopped | R | |
-| lesson peer-subagents | Sub-agents spend the same peer quota · Give each a disjoint task | M D | |
-| lesson setup | Keep keys off the command line | S | |
-| lesson orchestrator-check | Leave managed settings to the owner · reconcile uncertainty before retry | G R | |
-| lesson writes-and-uncertain | Stop using the stream after a timeout, uncertain empty reply or pending_earlier_record · Reuse the same request ID only when the recovery guidance permits replay · a revised brief based on inspected effects | R | |
-| lesson writes-and-uncertain | Inspect the working tree for partial edits · Confirm process cleanup and inspect the preview before applying closure | D | |
-| lesson writes-and-uncertain | Keep secrets out of stored prompts | S | |
-| lesson store-and-upgrade | Wait if it reports a live lease in the selected store or a potentially running local ask · Back up the store before upgrading · reopen clients after restoring · Use the flow's blocker report as the upgrade gate | D | |
-| lesson report-issues | redact shared-store paths, stream names, labels and prompt or reply text | S | |
-| lesson parallel-quota | qualify for the task and workspace policy | G | |
-| lesson parallel-quota | Execution spends quota · advises against new launches · Pass your launcher's ceiling as `--max-pace-pp N` · Wait if no eligible route passes · Defer exhausted pools | M | |
-| lesson parallel-quota | reconcile uncertain work before retrying · Give lanes disjoint files | R D | |
-| lesson collaboration | Use one opt-in top-tier seat only when the usual stage tier falls short | M | |
-| lesson collaboration | a separate worktree with a brief card and --expect-paths | D | |
-| guide | Wait for the host job receipt · Stop uncertain streams · Defer if no profile fits | R M | |
-| cards cx.astra, cc.fable, ag.neon | opt-in, one seat · routine work | M | |
-| card cx.deepthink | routine escalation to xhigh | M | |
-| recovery abandoned | Apply only after inspection · Closure never authorizes a retry of the abandoned delivery | D R | |
-| recovery account_invalid | Do not overwrite or reuse a binding for another login | S D | |
-| recovery host_check | Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an interpreter into the workspace · runs only an entry the owner wrote and approved · Owner only: approve the allowlist and program digests · Review the file first · A skipped or uncertain check is not a pass | G | |
-| recovery exclusive_root_refused | Do not drop the option to get past a refusal · stay writable · a command can open a TCP connection · two asks on one DIR can change each other's | G D | |
-| recovery invalid_manifest / ask_downstream_unavailable / ask_cas_conflict / ask_idempotency_conflict | Do not change the batch identifier to bypass an uncertain earlier execution / Wait for an active or unverified predecessor / Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first / Do not change request IDs to bypass a conflict or retry uncertain execution blindly | R | |
-| recovery ask_uncertain, ask_blocked_uncertain | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims · do not retry on the same stream; start a new stream with explicit --timeout-seconds | R | |
-| recovery ask_blocked_uncertain | review the closure preview before deciding how to continue | D R | |
-| recovery ask_claim_held | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs · Wait for the active turn or lease timeout to expire · If execution is unresolved, follow peerhub explain writes-and-uncertain | D R | |
-| recovery stream_heavy | Do not pass --allow-heavy by habit | M | |
-| recovery ask_delivery_failed | Do not loop blind retries · Uncertain execution still requires stopping that stream | R M | |
-| recovery ask_schema_version_error / store_missing | Do not edit schema version metadata or downgrade the store / Do not create a substitute store | D | |
-| recovery ask_denied_empty | Do not resume this stream · do not treat the empty response as a completed answer or assume the denied action ran · do not resume this stream · check the workspace for partial effects first · outside the PeerHub grant | R G | |
-| recovery ag_sandbox_bypass, ag_subagent_unverified | Do not treat the withheld reply as a sandboxed answer, and do not resume this stream | G R | |
-| recovery ag_sandbox_bypass / ag_subagent_unverified | It detects after the fact and does not block / effects outside it are unknown | G | |
-| recovery ask_unexpected_failure | Do not retry destructive actions or invent unverified recovery commands | D R | |
-| recovery incomplete | its tools may have run, so check workspace_changes | R D | |
-| recovery invalid_web_grant | Keep --web and --writable on separate asks | G | |
-| recovery run_disabled | Leave the switch off until the operator approves detached runs · after row 101 approval | G | |
-| recovery run_generation_missing / run_submit_rejected | Keep the store's generation metadata intact / Keep an existing request key bound to the original submission | D R | |
-| recovery unknown_id / scope_changed | treating a lookup miss as proof that the ask never ran / Repeat only the read | R | |
-| recovery shared codes (C) | Do not blindly replay provider work whose execution may already have begun · inspect uncertain effects before retrying | R | |
-| recovery follow-up codes (F1) | do not edit queue tables or the stream to force delivery | D | |
-| recovery follow-up codes (F2) | Do not queue the same text again until the stream shows it did not run | R | |
-| recovery follow-up codes (F3) | Inspect the stream before queueing the same text again | R | |
-| recovery stream_claimed / queued_worker_unavailable | Do not bypass the claim or queue duplicates / Do not resend the prompt with ask while the entry is open | R | |
-| recovery peer_changes / legacy_import_unproven | Do not cancel the other peer's entry / Do not edit imported rows | D | |
-| results ag_sandbox_bypass / ag_subagent_unverified | Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace / treat effects outside it as unknown | G | |
-| results abandoned / denied_empty | Review the closure and workspace evidence before continuing / Do not resume the stream · verify the workspace | R D | |
-| results denied_partial / uncertain | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream / Do not retry or pass `--fresh` on this stream | R | |
-| results pending_earlier_record | retry this queued prompt with the same request-id, prompt, binding and selector · before sending another ask there | R | |
-| AGENTS.md | Keep secrets, credentials and personal data out of files, commits, issues and replies. | S | |
+| lesson caller-ownership | Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams | S D R |
+| lessons monitor-states / unknown-event-types / invalid-arguments / api-peers | does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID | R |
+| lesson ag-recipe | omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant · Use --writable for pyright and writing turns | G |
+| lesson ag-recipe | after a confirmed read-only denial, retry with the content inlined on a new stream and request ID · For writable or uncertain asks, follow peerhub explain writes-and-uncertain first · inspect the old stream before creating a new independent task · Check for partial effects after an uncertain reply | R |
+| lesson ask-timeouts | After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result | R |
+| lesson independent-peer-votes | with a Git-free export or an inline packet and read-only permissions · omit `writable` · use a private empty folder | G |
+| lesson cc-allow-rules | does not widen the grant · the only Bash allow path · read-only asks do not load user settings · reader asks must be launched by the orchestrator | G |
+| lesson cc-allow-rules | keep `--db` on the original store | D |
+| lesson caller-timeout-claim-held | If execution is unresolved, follow peerhub explain writes-and-uncertain | R |
+| lesson parallel-quota | waits if the parent is unknown | M |
+| guide | (same store) | R |
+| guide | Refresh and reread if a launch depends on stale quota | M |
+| lessons instruction-diet, parallel-quota | Refresh and reread if a launch depends on stale quota | M |
+| recovery run_caller_unidentified | A caller label alone cannot authorize access to runs or the inbox | G |
+| results pending_earlier_record | if uncertain, follow the exits the error names or abandon the stream | R |
+| lesson cc-allow-rules | to avoid forwarding it as another ask · A runtime_error can leave partial edits · inspect receipts and partial effects before starting new work | M R |
+| lesson caller-timeout-claim-held | Wait while the ask is active · rerun the identical command with the same request ID to replay without a new call · Claim expiry alone does not prove writes have stopped | R |
+| lesson peer-subagents | Sub-agents spend the same peer quota · Give each a disjoint task | M D |
+| lesson setup | Keep keys off the command line | S |
+| lesson orchestrator-check | Leave managed settings to the owner · reconcile uncertainty before retry | G R |
+| lesson writes-and-uncertain | Stop using the stream after a timeout, uncertain empty reply or pending_earlier_record · Reuse the same request ID only when the recovery guidance permits replay · a revised brief based on inspected effects | R |
+| lesson writes-and-uncertain | Inspect the working tree for partial edits · Confirm process cleanup and inspect the preview before applying closure | D |
+| lesson writes-and-uncertain | Keep secrets out of stored prompts | S |
+| lesson store-and-upgrade | Wait if it reports a live lease in the selected store or a potentially running local ask · Back up the store before upgrading · reopen clients after restoring · Use the flow's blocker report as the upgrade gate | D |
+| lesson report-issues | redact shared-store paths, stream names, labels and prompt or reply text | S |
+| lesson parallel-quota | qualify for the task and workspace policy | G |
+| lesson parallel-quota | Execution spends quota · advises against new launches · Pass your launcher's ceiling as `--max-pace-pp N` · Wait if no eligible route passes · Defer exhausted pools | M |
+| lesson parallel-quota | reconcile uncertain work before retrying · Give lanes disjoint files | R D |
+| lesson collaboration | Use one opt-in top-tier seat only when the usual stage tier falls short | M |
+| lesson collaboration | a separate worktree with a brief card and --expect-paths | D |
+| guide | Wait for the host job receipt · Stop uncertain streams · Defer if no profile fits | R M |
+| cards cx.astra, cc.fable, ag.neon | opt-in, one seat · routine work | M |
+| card cx.deepthink | routine escalation to xhigh | M |
+| recovery abandoned | Apply only after inspection · Closure never authorizes a retry of the abandoned delivery | D R |
+| recovery account_invalid | Do not overwrite or reuse a binding for another login | S D |
+| recovery host_check | Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an interpreter into the workspace · runs only an entry the owner wrote and approved · Owner only: approve the allowlist and program digests · Review the file first · A skipped or uncertain check is not a pass | G |
+| recovery exclusive_root_refused | Do not drop the option to get past a refusal · stay writable · a command can open a TCP connection · two asks on one DIR can change each other's | G D |
+| recovery invalid_manifest / ask_downstream_unavailable / ask_cas_conflict / ask_idempotency_conflict | Do not change the batch identifier to bypass an uncertain earlier execution / Wait for an active or unverified predecessor / Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first / Do not change request IDs to bypass a conflict or retry uncertain execution blindly | R |
+| recovery ask_uncertain, ask_blocked_uncertain | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims · do not retry on the same stream; start a new stream with explicit --timeout-seconds | R |
+| recovery ask_blocked_uncertain | review the closure preview before deciding how to continue | D R |
+| recovery ask_claim_held | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs · Wait for the active turn or lease timeout to expire · If execution is unresolved, follow peerhub explain writes-and-uncertain | D R |
+| recovery stream_heavy | Do not pass --allow-heavy by habit | M |
+| recovery ask_delivery_failed | Do not loop blind retries · Uncertain execution still requires stopping that stream | R M |
+| recovery ask_schema_version_error / store_missing | Do not edit schema version metadata or downgrade the store / Do not create a substitute store | D |
+| recovery ask_denied_empty | Do not resume this stream · do not treat the empty response as a completed answer or assume the denied action ran · do not resume this stream · check the workspace for partial effects first · outside the PeerHub grant | R G |
+| recovery ag_sandbox_bypass, ag_subagent_unverified | Do not treat the withheld reply as a sandboxed answer, and do not resume this stream | G R |
+| recovery ag_sandbox_bypass / ag_subagent_unverified | It detects after the fact and does not block / effects outside it are unknown | G |
+| recovery ask_unexpected_failure | Do not retry destructive actions or invent unverified recovery commands | D R |
+| recovery incomplete | its tools may have run, so check workspace_changes | R D |
+| recovery invalid_web_grant | Keep --web and --writable on separate asks | G |
+| recovery run_disabled | Leave the switch off until the operator approves detached runs · after row 101 approval | G |
+| recovery run_generation_missing / run_submit_rejected | Keep the store's generation metadata intact / Keep an existing request key bound to the original submission | D R |
+| recovery unknown_id / scope_changed | treating a lookup miss as proof that the ask never ran / Repeat only the read | R |
+| recovery shared codes (C) | Do not blindly replay provider work whose execution may already have begun · inspect uncertain effects before retrying | R |
+| recovery follow-up codes (F1) | do not edit queue tables or the stream to force delivery | D |
+| recovery follow-up codes (F2) | Do not queue the same text again until the stream shows it did not run | R |
+| recovery follow-up codes (F3) | Inspect the stream before queueing the same text again | R |
+| recovery stream_claimed / queued_worker_unavailable | Do not bypass the claim or queue duplicates / Do not resend the prompt with ask while the entry is open | R |
+| recovery peer_changes / legacy_import_unproven | Do not cancel the other peer's entry / Do not edit imported rows | D |
+| results ag_sandbox_bypass / ag_subagent_unverified | Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace / treat effects outside it as unknown | G |
+| results abandoned / denied_empty | Review the closure and workspace evidence before continuing / Do not resume the stream · verify the workspace | R D |
+| results denied_partial / uncertain | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream / Do not retry or pass `--fresh` on this stream | R |
+| results pending_earlier_record | retry this queued prompt with the same request-id, prompt, binding and selector · before sending another ask there | R |
+| AGENTS.md | Keep secrets, credentials and personal data out of files, commits, issues and replies. | S |
 
 - C: invalid_arguments, ask_not_found, profile_config_error, peer_not_found, stream_not_found, session_not_found, diag_unavailable, schema_version_error, storage_corrupt, storage_busy, idempotency_conflict, cas_conflict, delivery_failed.
 - F1: predecessor_unproven, predecessor_unrelated, predecessor_uncertain, generation_changed, binding_changed, frontier_unrelated, ancestry_unbounded, stream_generation_changed.
@@ -116,7 +118,7 @@ A throwaway test found 53 `peerhub` spans (guide 18, lessons 26, recovery 2, res
 | --- | --- | --- |
 | lessons | words around `--query-file` 90; 91–93, 103, 211–212, 216, 226, 231–233, 266, 268, 447, 469, 479 | 90, 93–94, 103–104, 106, 212, 231, 267, 269, 304–305 |
 | guide | 51, 215, 238–239, 258–261 | 135, 214–215, 234–236, 261 |
-| parallel quota | 79, 83, 95, 102, 158 | |
+| parallel quota | 79, 83, 95, 102, 158 |
 | cards | the words of 65–66; the words in the lesson half of 76 | 73–74, except the doc |
 
 A line shared by both columns splits by literal. What stays: commands, options, paths, links, IDs (`#547`, `spawn_agent`, `invoke_subagent`, `PEERHUB_OWNER`), code values and numbers; program output (line 179, which also guards the wrap); order anchors; history records. Line 469 keeps `peerhub explain collaboration` and `peerhub explain orchestrator-check` in the setup fix; only the words go. Docs pins stay where they are (lessons 220, 248–249, 316, 326; guide 227; parallel quota 108, 110, 166, 174–175; the doc in cards 73–74). The forbidden strings for docs pages repeat 227, 326 and 73–74. Line 102 keeps `--max-parallel n`. No function is left without an assertion on a text.
@@ -125,8 +127,8 @@ A line shared by both columns splits by literal. What stays: commands, options, 
 
 | Loss | What is left |
 | --- | --- |
-| a dropped or changed sentence outside the table | the golden diff; plain pytest still fails on a stale golden (`test_cli_snapshot.py:48`, `test_cli_lessons.py:165`), and only `ci_local` rewrites it first (`:109`, before the check at `:134`) |
-| a wrong option after `--help` in a span | nothing; `--help` exits 0 before the later words are parsed |
+| a dropped or changed sentence outside the table | the golden diff; plain pytest still fails on a stale golden (`test_cli_snapshot.py:48`, `test_cli_lessons.py:159`), and only `ci_local` rewrites it first (`:109`, before the check at `:134`) |
+| a wrong option anywhere in a span with `--help` or `--version` | nothing; the span exits 0 |
 | a link of another form (a web address, a file outside `docs/` other than README and CONTRIBUTING) | review |
 | the four texts of `test_cli_parallel_quota.py:156-158` drifting apart | only the golden diff |
 | a changed date or version | nothing; goldens mask both |

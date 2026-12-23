@@ -10,6 +10,7 @@ import re
 import shlex
 import tomllib
 from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -33,13 +34,15 @@ def guide_commands(text: str) -> list[list[str]]:
             for command in re.findall(r"`(peerhub [^`]+)`", text)]
 
 
+current_parser = cache(build_parser)  # one parser for all texts
+
+
 def command_faults(text: str) -> list[str]:
     faults: list[str] = []
-    parser = build_parser()
     for command in guide_commands(text):
         with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
             try:
-                parser.parse_args(command)
+                current_parser().parse_args(command)
             except SystemExit as exc:
                 if exc.code != 0:  # --help and --version end with 0
                     faults.append(f"command does not parse: peerhub {' '.join(command)}: {err.getvalue()}")
@@ -77,8 +80,11 @@ def strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for item in value.values():
-            yield from strings(item)
+        for key, item in value.items():
+            if key == "argv":  # one command, so an `explain` target stands behind its command
+                yield " ".join(item)
+            else:
+                yield from strings(item)
     elif isinstance(value, list):
         for item in value:
             yield from strings(item)
@@ -116,6 +122,11 @@ def test_every_shipped_command_link_and_explain_target_resolves() -> None:
 def test_a_planted_fault_is_refused(planted: str, fault: str) -> None:
     (found,) = text_faults(planted)
     assert fault in found
+
+
+def test_a_recover_step_that_names_no_topic_is_refused() -> None:
+    entry = {"recover": [{"argv": ["peerhub", "explain", "no-such-topic"], "purpose": "Read it"}]}
+    assert text_faults("\n".join(strings(entry))) == ["unknown explain target: no-such-topic"]
 
 
 @pytest.mark.parametrize("text", [

@@ -34,7 +34,7 @@ FOLLOWUP_INSPECT = ("predecessor_uncertain, frontier_unrelated, started_unreconc
 SAFETY_ROWS: tuple[tuple[str, str], ...] = (
     ("lesson caller-ownership", "Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams"),
     ("lesson monitor-states / unknown-event-types / invalid-arguments / api-peers", "does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID"),
-    ("lesson ag-recipe", "omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant"),
+    ("lesson ag-recipe", "omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant · Use --writable for pyright and writing turns"),
     ("lesson ag-recipe", "after a confirmed read-only denial, retry with the content inlined on a new stream and request ID · For writable or uncertain asks, follow peerhub explain writes-and-uncertain first · inspect the old stream before creating a new independent task · Check for partial effects after an uncertain reply"),
     ("lesson ask-timeouts", "After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result"),
     ("lesson independent-peer-votes", "with a Git-free export or an inline packet and read-only permissions · omit `writable` · use a private empty folder"),
@@ -59,6 +59,8 @@ SAFETY_ROWS: tuple[tuple[str, str], ...] = (
     ("lesson collaboration", "a separate worktree with a brief card and --expect-paths"),
     ("guide", "Wait for the host job receipt · Stop uncertain streams · Defer if no profile fits"),
     ("guide", "(same store)"),
+    ("guide", "Refresh and reread if a launch depends on stale quota"),
+    ("lesson instruction-diet, parallel-quota", "Refresh and reread if a launch depends on stale quota"),
     ("card cx.astra, cc.fable, ag.neon", "opt-in, one seat · routine work"),
     ("card cx.deepthink", "routine escalation to xhigh"),
     ("recovery abandoned", "Apply only after inspection · Closure never authorizes a retry of the abandoned delivery"),
