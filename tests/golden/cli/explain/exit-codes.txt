@@ -1,6 +1,6 @@
 exit-codes: CLI exit codes and error output
   Symptom: A command returned an exit code or error.
-  Fix: Ask returns 0 for delivery, terminal replay or a valid dry run, 2 for syntax, invalid
+  Fix: Ask returns 0 for delivery, terminal replay or a clear dry run, 2 for syntax, invalid
        selectors or idempotency conflict, 3 for a compare-and-swap conflict, 1 for uncertainty or
        delivery failure, and 1 for an unregistered peer (peer_not_found). Delivery failure includes
        denied_empty and session_lost.

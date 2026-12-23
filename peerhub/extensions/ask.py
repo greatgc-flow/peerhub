@@ -12,7 +12,7 @@ import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, Sequence, TypeGuard, cast
 
 from peerhub._model_config import (ASK_USAGE_PHASES, STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
@@ -584,33 +584,44 @@ def _stored_cause_text(detail: str | None) -> str:
     return texts[-1] if texts else ""
 
 
-def _queued_way_on(db: Path, sid: str, peer: str, blocked: CycleResult) -> str:
+def _reading(db: Path, conn: sqlite3.Connection | None) -> AbstractContextManager[sqlite3.Connection]:
+    """The dry run's connection (#1325), so that one answer reads one state; else a snapshot of the store."""
+    return nullcontext(conn) if conn is not None else closing(open_ask_snapshot(db))
+
+
+def _queued_way_on(db: Path, sid: str, peer: str, blocked: CycleResult,
+                   conn: sqlite3.Connection | None = None) -> str:
     """#1308: the way past an earlier turn for a prompt that is stored and queued behind it."""
     fresh = "put new independent work on a new, unique --stream (with a valid model if the cause names one)"
     try:
-        with closing(open_ask_snapshot(db)) as conn:
-            key = conn.execute("SELECT idempotency_key FROM records WHERE record_id=?", (blocked.record_id,)).fetchone()[0]
-            newest =conn.execute("SELECT certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
-                                  "ORDER BY attempt DESC LIMIT 1", (sid, peer, blocked.record_id)).fetchone()[0]
+        with _reading(db, conn) as conn:
+            key = str(conn.execute("SELECT idempotency_key FROM records WHERE record_id=?",
+                                   (blocked.record_id,)).fetchone()[0])
+            # The dry run states the effective certainty: an open marker is not yet promoted in the store it reads.
+            newest = blocked.detail.get("newest_certainty") or conn.execute(
+                "SELECT certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+                "ORDER BY attempt DESC LIMIT 1", (sid, peer, blocked.record_id)).fetchone()[0]
             authorized = conn.execute("SELECT 1 FROM bridge_reconciliations WHERE delivery_id=? AND consumed_attempt IS NULL",
                                       (blocked.delivery_id,)).fetchone() is not None
     except (OSError, sqlite3.Error, TypeError):
         return f"This prompt is queued behind it; {fresh}."
-    request = str(key).removeprefix(_ASK_KEY_PREFIX)
+    # A record without an ask key has no request ID.
+    target = (f"request ID {key.removeprefix(_ASK_KEY_PREFIX)}" if key.startswith(_ASK_KEY_PREFIX)
+              else f"record {blocked.record_id}")
     if blocked.detail.get("blocked_by_cancel"):  # a cancel never releases a turn that may have run
-        return f"This prompt is queued behind it. A control.cancel now blocks a retry of request ID {request}; {fresh}."
+        return f"This prompt is queued behind it. A control.cancel now blocks a retry of {target}; {fresh}."
     if newest == NOT_STARTED:  # a retry that failed before start
-        return f"This prompt is queued behind it. Retry request ID {request} to run that record, or {fresh}."
+        return f"This prompt is queued behind it. Retry {target} to run that record, or {fresh}."
     if authorized:
-        return (f"This prompt is queued behind it. Only request ID {request}, with the same prompt, binding and "
+        return (f"This prompt is queued behind it. Only {target}, with the same prompt, binding and "
                 f"selector, can run that record; otherwise {fresh}.")
     return f"This prompt is queued behind it; {fresh}."
 
 
-def _may_have_run(db: Path, sid: str, record: str) -> bool:
+def _may_have_run(db: Path, sid: str, record: str, conn: sqlite3.Connection | None = None) -> bool:
     """True unless every delivery of the stored prompt is proven never started; an unreadable store proves nothing."""
     try:
-        with closing(open_ask_snapshot(db)) as conn:
+        with _reading(db, conn) as conn:
             deliveries = conn.execute("SELECT delivery_id, certainty FROM bridge_deliveries WHERE stream_id=? AND record_id=?",
                                       (sid, record)).fetchall()
             return any(certainty != NOT_STARTED or Bridge.open_invocation(conn, delivery) is not None
@@ -619,24 +630,27 @@ def _may_have_run(db: Path, sid: str, record: str) -> bool:
         return True
 
 
-def _own_prompt_facts(db: Path, sid: str, own_record: str | None) -> str:
+def _own_prompt_facts(db: Path, sid: str, own_record: str | None, conn: sqlite3.Connection | None = None) -> str:
     """What this refused request left behind: whether its prompt is stored, and whether it may already have run."""
     if own_record is None:
         return "Nothing was stored or launched for this prompt."
     ran = (" An earlier attempt may have run: inspect the workspace before submitting it again."
-           if _may_have_run(db, sid, own_record) else "")
+           if _may_have_run(db, sid, own_record, conn) else "")
     return f"This prompt is stored as record {own_record}; this call launched nothing.{ran}"
 
 
 def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipts: bool = False,
-                     queued_peer: str | None = None, own_record: str | None = None) -> dict[str, Any]:
+                     queued_peer: str | None = None, own_record: str | None = None,
+                     conn: sqlite3.Connection | None = None, would_store: bool = False) -> dict[str, Any]:
     """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on.
 
-    `own_record` is this request's stored prompt, or None when nothing is stored for it."""
+    `own_record` is this request's stored prompt, or None when nothing is stored for it. `conn` and `would_store` are
+    the dry run's (#1325): its connection, and a prompt the ask would store before it answers this."""
     rows: list[Any] = []
     candidate = None
+    preview = conn
     try:
-        with closing(open_ask_snapshot(db)) as conn:
+        with _reading(db, preview) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
                                 "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC",
@@ -683,10 +697,15 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     event = _runtime_timeout(timeout_detail) if timeout_detail is not None else None
     blocker = dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id, certainty=blocked.certainty,
                    cause=cause if rows else None, timeout_event=event)
-    way_on = (f"{_own_prompt_facts(db, sid, own_record)} Inspect it with `{health}` and the "
-              "workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."
-              if queued_peer is None else
-              f"{_queued_way_on(db, sid, queued_peer, blocked)} Inspect it with `{health}` and the workspace.")
+    if queued_peer is None:
+        way_on = (f"{_own_prompt_facts(db, sid, own_record, preview)} Inspect it with `{health}` and the "
+                  "workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one).")
+    else:
+        queued = _queued_way_on(db, sid, queued_peer, blocked, preview)
+        if would_store:
+            queued = queued.replace("This prompt is queued behind it",
+                                    "The ask would store this prompt and queue it behind it", 1)
+        way_on = f"{queued} Inspect it with `{health}` and the workspace."
     error = dict(code="delivery_failed", message=(
         f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. {way_on}"))
     result: dict[str, Any] = dict(error=error, blocked_by=blocker)
@@ -695,6 +714,79 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     if isinstance(background := _evidence_detail(timeout_detail).get("background_cause"), str):
         result["background_cause"] = background
     return result
+
+
+def _stores_nothing_behind(blocked: CycleResult | None) -> TypeGuard[CycleResult]:
+    """The append guard's rule, shared with the dry run: a new prompt is not stored behind a stored STARTED turn. A
+    NOT_STARTED one with an open invocation does not count: the cycle promotes it."""
+    return blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED
+
+
+_SEND_FOR_REAL = (" Send without --dry-run: that ask stores or keeps this prompt and handles {record}, not this one. "
+                  "When {record} has finished, send the same request ID again, before any other ask on this stream. "
+                  "If the answer says {record} is uncertain, follow the exits it names.")
+
+
+def _preview_stored_status(conn: sqlite3.Connection, delivery_id: str, peer_id: str, kind: str | None) -> str:
+    """The `processed_status` of the ask that settles this stored, unacknowledged result (#1325)."""
+    delivery = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
+    if delivery["result_json"] is None:  # a refusal whose evidence is stored and whose result is not yet
+        return "not_executed" if delivery["certainty"] == STARTED else "recovered_terminal"
+    result = _read_delivery_result(conn, delivery, peer_id, kind)
+    if delivery["certainty"] == "TERMINAL" and delivery["response_record_id"] is None:
+        result["response"] = json.loads(delivery["result_json"]).get("response")  # no response record yet
+        _mark_empty_denial(result, peer_id, kind)
+        _mark_reply_verification(result)
+    return result["status"]
+
+
+def _preview_refusal(conn: sqlite3.Connection, db: Path, sid: str, peer_id: str, kind: str | None, blocked: CycleResult,
+                     own_record: str | None, *, would_store: bool, orphan_receipts: bool) -> dict[str, Any]:
+    """#1325: the dry run's answer for what the ask would answer instead of running this prompt."""
+    failure = asdict(blocked)
+    failure["detail"] = {key: value for key, value in blocked.detail.items()
+                         if key not in ("stored", "may_have_run", "newest_certainty")}
+    failure["response"] = None
+    if blocked.status == "pending_earlier_record":
+        target = str(blocked.record_id)
+        if blocked.detail.get("stored"):
+            processed = _preview_stored_status(conn, str(blocked.delivery_id), peer_id, kind)
+            first = f"The ask would settle record {target} first; this prompt would not run."
+        else:
+            processed = "would_run_earlier"
+            first = f"The ask would settle or run record {target} first; this prompt would not run."
+        message = first + _SEND_FOR_REAL.format(record=target)
+        if blocked.detail.get("may_have_run"):
+            message += f" {target} may already have run; the ask would run its authorized retry."
+        failure.update(processed_status=processed, error=dict(code="delivery_failed", message=message))
+        return failure
+    _mark_progress(failure, own_record)
+    if blocked.status == "blocked_uncertain":
+        # as the ask: queued behind another record; an unstored prompt is named as queued only if the ask would store it
+        queued = blocked.record_id != own_record and (own_record is not None or would_store)
+        failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=own_record,
+                                        queued_peer=peer_id if queued else None, conn=conn,
+                                        would_store=own_record is None))
+    else:
+        _set_ask_error(failure)
+    return failure
+
+
+def _held_answer(conn: sqlite3.Connection, db: Path, sid: str, held: sqlite3.Row | None, requested: str | None,
+                 *, orphan_receipts: bool) -> dict[str, Any] | None:
+    """The answer of an ask whose claim is refused over a provider job with no verified exit, for the ask and the dry
+    run (#1325); None: the ask reports `ask_claim_held` instead. Reads only. `requested` is this request's stored prompt."""
+    if held is None or (not orphan_receipts and requested != held["record_id"]):
+        return None
+    blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
+    failure = asdict(blocked)
+    failure.update(response=None, prompt_stored=requested is not None, requested_record_id=requested)
+    if requested == held["record_id"]:
+        failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
+        failure.update({key: value for key, value in Bridge._read_delivery_details(conn, held["delivery_id"]).items()  # pyright: ignore[reportPrivateUsage]
+                        if key not in REPLY_EVIDENCE_KEYS})
+    failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=requested, conn=conn))
+    return failure
 
 
 def _overridden_request(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
@@ -1774,12 +1866,23 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             session_handle = None
             stream_exists = False
             resume_cost: dict[str, Any] = {}
+            replayed: str | None = settled["delivery_id"] if settled is not None else None
             if has_store_data:
                 with storage_errors(), read_store() as conn:
                     stream = conn.execute("SELECT stream_id, state FROM streams WHERE stream_id=?", (sid,)).fetchone()
                     stream_exists = stream is not None
                     if settled is None:
-                        Bridge.check_preview_claim(conn, tables, peer_id, sid, identity_metadata["workspace_generation"])
+                        try:
+                            Bridge.check_preview_claim(conn, tables, peer_id, sid, identity_metadata["workspace_generation"])
+                        except ClaimHeldError as exc:  # a dry run records no refusal observation
+                            conn.row_factory = sqlite3.Row
+                            answer = _held_answer(conn, db, sid, exc.invocation,
+                                                  previous["record_id"] if previous is not None else None,
+                                                  orphan_receipts=orphan_receipts)
+                            if answer is None:
+                                raise
+                            return {"timeout_policy": applied_policy, "timeout_event": None, **answer,
+                                    "request_id": rid, "stream_id": sid, "peer_id": peer_id, "web": web}
                         if account_binding is not None:
                             from peerhub.extensions import accounts
                             try:
@@ -1795,24 +1898,26 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         _check_stream_peer(conn, sid, peer_id)
                         if stream is not None and previous is None:
                             CoreStore.check_append_stream(stream)
-                        blocked = Bridge.preview_gate(conn, tables, peer_id, sid)
-                        if blocked is not None:
-                            failure = asdict(blocked)
-                            failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, web=web)
-                            _mark_progress(failure, previous["record_id"] if previous is not None else None)
-                            if blocked.status == "blocked_uncertain":
-                                failure.update(_blocked_receipt(
-                                    db, sid, blocked, orphan_receipts=orphan_receipts,
-                                    own_record=previous["record_id"] if previous is not None else None))
-                            else:
-                                _set_ask_error(failure)
-                            failure.update(timeout_policy=applied_policy, timeout_event=None)
-                            if previous is not None and blocked.record_id == previous["record_id"] and blocked.delivery_id is not None:
+                        conn.row_factory = sqlite3.Row
+                        own_record = previous["record_id"] if previous is not None else None
+                        blocked = Bridge.preview_gate(conn, tables, peer_id, sid) if previous is None else None
+                        would_store = previous is None and not _stores_nothing_behind(blocked)
+                        if previous is not None or would_store:
+                            blocked = Bridge.preview_turn(conn, tables, peer_id, sid, own_record) if stream is not None else None
+                        if blocked is not None and blocked.detail.get("stored") and blocked.record_id == own_record:
+                            replayed = blocked.delivery_id  # its own stored result: the ask returns it and runs nothing
+                        elif blocked is not None:
+                            failure = _preview_refusal(conn, db, sid, peer_id, kind, blocked, own_record,
+                                                       would_store=would_store, orphan_receipts=orphan_receipts)
+                            failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, web=web,
+                                           timeout_policy=applied_policy, timeout_event=None)
+                            if blocked.delivery_id is not None and (
+                                    blocked.status != "blocked_uncertain" or blocked.record_id == own_record):
                                 failure.update(_read_delivery_timeouts(conn, blocked.delivery_id))
                             for name, value in lineage_receipt.items():
                                 failure.setdefault(name, value)
                             return failure
-                        if not preflight_exact:
+                        if not preflight_exact and replayed is None:
                             session_handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, previous)
                         if session_handle is not None and {"bridge_deliveries", "bridge_evidence"} <= tables:
                             last = conn.execute("SELECT delivery_id FROM bridge_deliveries WHERE session_handle=? "
@@ -1824,15 +1929,15 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             session_binding: Callable[[], dict[str, Any]] | None = getattr(target, "session_binding", None)
             settings: dict[str, Any] = session_binding() if callable(session_binding) else {}
             timeout_receipt = dict(timeout_policy=applied_policy, timeout_event=None)
-            if settled is not None:
+            if replayed is not None:
                 assert preview_conn is not None
-                timeout_receipt = _read_delivery_timeouts(preview_conn, settled["delivery_id"])
+                timeout_receipt = _read_delivery_timeouts(preview_conn, replayed)
             return dict(peer_id=peer_id, web=web, **settings, timeout_seconds=policy.total_seconds,
                         silence_timeout_seconds=policy.silence_seconds, workspace=str(Path(workspace or Path.cwd()).resolve()),
                         store_exists=db_exists, stream_id=sid, stream_exists=stream_exists,
-                        session_mode=None if settled is not None else ("resumed" if session_handle is not None else "fresh"),
-                        session_handle=session_handle,
-                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
+                        session_mode=None if replayed is not None else ("resumed" if session_handle is not None else "fresh"),
+                        session_handle=None if replayed is not None else session_handle,
+                        request_id=rid, replay=replayed is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
     if before_claim is not None:
         before_claim(db)
     limits = None
@@ -1866,11 +1971,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     follows: dict[str, Turn | None] = {}  # the turn this ask follows, read under its stream claim
 
     def prepare_claim(conn: sqlite3.Connection, generation: str, now: float) -> None:
-        if conn.execute("SELECT 1 FROM bridge_claims c JOIN bridge_claim_callers a "
-                        "ON a.stream_id=c.stream_id AND a.peer_id=c.peer_id AND a.claim_generation=c.generation "
-                        "WHERE c.workspace_generation=? AND c.expires_at>? "
-                        "AND json_extract(a.detail,'$.downstream_initial_from')=?", (generation, now, sid)).fetchone():
-            raise ClaimHeldError(f"an initial downstream ask holds a claim for predecessor {sid!r}")
+        claims.check_no_downstream_initial(conn, sid, generation, now)
         own = _request_record(conn, sid, author, key)
         stored = own is not None
         follows["predecessor"] = latest_turn(conn, sid, peer_id, exclude_record=own["record_id"] if own is not None else None)
@@ -1898,24 +1999,20 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     except ClaimHeldError as exc:
         held = exc.invocation
         requested = previous["record_id"] if previous is not None else None
-        if held is None or (not orphan_receipts and requested != held["record_id"]):
+        answer = None
+        if held is not None:  # a plain "another ask is running" reads no store before it is recorded and raised
+            with claims.snapshot() as conn:
+                answer = _held_answer(conn, db, sid, held, requested, orphan_receipts=orphan_receipts)
+        if answer is None:
             # prepare_claim's raise names no holder: a downstream initial ask claims this predecessor (not a holder refusal)
             branch = ("held_invocation" if held is not None
                       else "downstream_initial" if exc.owner_id is None else "claim_held")
             record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch=branch)
             raise
         record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch="blocked_uncertain")
-        blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
-        failure = asdict(blocked)
-        failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=requested is not None,
-                       requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None, web=web)
-        if requested == held["record_id"]:
-            with claims.snapshot() as conn:
-                failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
-            failure.update({key: value for key, value in bridge.delivery_details(held["delivery_id"]).items()
-                            if key not in REPLY_EVIDENCE_KEYS})
-        failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=requested))
-        return failure
+        # the receipt's own timeout facts, when it has them, stand over these defaults
+        return {"timeout_policy": applied_policy, "timeout_event": None, **answer,
+                "request_id": rid, "stream_id": sid, "peer_id": peer_id, "web": web}
     assert acquired is not None  # the unconditional acquisition either returns a token or raises
     token: ClaimToken = acquired
     started_at = time.monotonic()
@@ -1981,8 +2078,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     blocked = Bridge.preview_gate(conn, tables, peer_id, sid)
                 finally:
                     conn.row_factory = factory
-                # only a stored STARTED turn: a NOT_STARTED one with an open invocation is promoted by the cycle
-                if blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED:
+                if _stores_nothing_behind(blocked):
                     raise _StreamBlocked(blocked)
         if previous is None:
             bridge.validate_selector_before_append(token, target, selector)

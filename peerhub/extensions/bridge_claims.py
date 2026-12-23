@@ -240,6 +240,17 @@ class ClaimStore:
         return live
 
     @staticmethod
+    def check_no_downstream_initial(conn: sqlite3.Connection, stream: str, workspace_generation: str | None,
+                                    now: float) -> None:
+        """An initial downstream ask holds its predecessor `stream` while its claim is live. Reads only."""
+        if conn.execute("SELECT 1 FROM bridge_claims c JOIN bridge_claim_callers a "
+                        "ON a.stream_id=c.stream_id AND a.peer_id=c.peer_id AND a.claim_generation=c.generation "
+                        "WHERE c.workspace_generation=? AND c.expires_at>? "
+                        "AND json_extract(a.detail,'$.downstream_initial_from')=?",
+                        (workspace_generation, now, stream)).fetchone():
+            raise ClaimHeldError(f"an initial downstream ask holds a claim for predecessor {stream!r}")
+
+    @staticmethod
     def reserved_job_hold(conn: sqlite3.Connection, claim: sqlite3.Row) -> sqlite3.Row | None:
         """Keep the matching job reservation across lease expiry until verified or overridden."""
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

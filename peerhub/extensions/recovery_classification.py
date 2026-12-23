@@ -86,7 +86,12 @@ def select_guidance_code(
             or (status == "pending_earlier_record" and processed_status in ("denied_empty", "denied_partial"))):
         return "ask_denied_empty"
     if status == "pending_earlier_record":
-        if processed_status in ("delivered", "recovered_terminal"):
+        # #1325: nothing of this prompt ran; the last is the dry run's. A pause settles nothing, so it keeps the warning
+        # of the turn ahead that may have run.
+        if processed_status == "paused" and certainty in ("STARTED", "MAY_HAVE_STARTED"):
+            return "ask_blocked_uncertain"
+        if processed_status in ("delivered", "recovered_terminal", "truncated", "incomplete", "paused", "cancelled",
+                                "would_run_earlier"):
             return ""
         if processed_status == "not_executed":
             return "ask_refusal"

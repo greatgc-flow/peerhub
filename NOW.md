@@ -12,7 +12,7 @@ Updated: 2026-12-23
 - Before 0.47.14 the event-shape probe passed for cc 2.1.354; cx and ag have the versions that passed before 0.47.13. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
-- Merged for 0.47.16: #1278 (one usable share and one action in every quota view), #1286 (shipped texts are checked by structure; one golden per lesson), #1267 and #1328 (unknown IDs, busy stores and refusals say what happened; receipt facts), class statistics read only their class (#1331).
+- Merged for 0.47.16: #1278 (one usable share and one action in every quota view), #1286 (shipped texts are checked by structure; one golden per lesson), #1267 and #1328 (unknown IDs, busy stores and refusals say what happened; receipt facts), class statistics read only their class (#1331), the dry run of an ask answers as the ask would (#1325).
 - Open part of #1295: part 1 (cost of resuming a session) is released.
 - #681: `ask --deliver-followups` (opt-in) is in; live check for cc only, cx and ag are open.
 - Known defect in 0.47.15, fixed on main: `update --plan` can call a store that is being written corrupt; run it again (#1328).
@@ -20,6 +20,6 @@ Updated: 2026-12-23
 
 ## Next (ordered)
 
-1. The dry run of an ask answers as the ask would (#1325); open parts of #1289 and #997. #1285 (temp-directory reaper) waits for the owner's decision.
+1. Git forms and an advisory for read-only peers (#997 point 2, design scored 93), then probe limits (#1333), lessons (#1334) and the open parts of #1289. #1285 (temp-directory reaper) waits for the owner's decision.
 2. Rerun `ag.read_only_tools` for the remaining agy executables (NW and Engram hosts).
 3. Parked, each with a trigger: #843 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).

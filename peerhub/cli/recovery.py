@@ -144,6 +144,18 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
                 "safe_action": "Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector before sending another ask there (that ask would close this unstarted prompt); compatible retained sessions can be reused.",
             },
             {
+                "processed_status": "truncated / incomplete",
+                "guidance_code": "(none)",
+                "meaning": "Earlier record was settled without a complete reply; this prompt did not run.",
+                "safe_action": "The earlier turn is settled without a complete reply. Send the same request ID again before any other ask on this stream.",
+            },
+            {
+                "processed_status": "paused / cancelled / would_run_earlier",
+                "guidance_code": "(none) / ask_blocked_uncertain",
+                "meaning": "The stream is paused, the earlier record was cancelled, or (dry run only) the ask would settle or run a record without an ask key first.",
+                "safe_action": "Follow the error message; resume a paused stream, then send the same request ID again before any other ask on this stream. A pause behind a turn that may have run keeps ask_blocked_uncertain; inspect the workspace before resuming.",
+            },
+            {
                 "processed_status": "not_executed",
                 "guidance_code": "ask_refusal",
                 "meaning": "Earlier record was refused by the provider (quota, auth, invalid model).",
@@ -266,9 +278,10 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "a TCP connection; two asks on one DIR can change each other's "
             "files.",
         recover=[{"argv": ["peerhub", "ask", "cx", "--writable", "--exclusive-writable-root", "DIR", "--dry-run",
-                           "--query-file", "BRIEF.md"],
+                           "--stream", "NEW_STREAM_ID", "--query-file", "BRIEF.md"],
                   "purpose": "Fix what the message names, then run every static check without starting anything",
-                  "prereqs": "DIR is an existing folder outside Git checkouts, not an owner-only one."},
+                  "prereqs": "DIR is an existing folder outside Git checkouts, not an owner-only one. A new stream keeps "
+                             "earlier work on the default stream out of the preview."},
                  {"argv": ["peerhub", "ask", "cx", "--capabilities", "--json"],
                   "purpose": "Read whether a peer has the option on this platform",
                   "prereqs": "Use the intended peer and selected store."}],

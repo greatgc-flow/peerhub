@@ -262,14 +262,19 @@ class BridgeControl(ABC):
         """A cancel accepted AFTER this attempt was created (and, for a reconcile retry, positioned after the RETRY Record) cancels
         this attempt before it runs. Earlier unread Records are NOT affected (D-W4-7). Deterministic from persisted rows."""
         with self.claims.transaction() if conn is None else nullcontext(conn) as conn:
-            d = conn.execute("SELECT reconcile_record_id FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
-            thr = rec.position
-            if d is not None and d["reconcile_record_id"]:
-                pr = conn.execute("SELECT position FROM records WHERE record_id=?", (d["reconcile_record_id"],)).fetchone()
-                thr = max(thr, pr[0] if pr else 0)
-            ev = conn.execute("SELECT seq FROM bridge_evidence WHERE delivery_id=? AND kind='attempt_created'", (did,)).fetchone()
-            hit = conn.execute("SELECT record_id FROM bridge_controls WHERE stream_id=? AND peer_id=? AND kind='control.cancel' "
-                               "AND position>? AND accepted_seq>=?", (token.stream_id, token.peer_id, thr, ev[0] if ev else 0)).fetchone()
+            return self._accepted_cancel(conn, token.peer_id, token.stream_id, rec.position, did)
+
+    @staticmethod
+    def _accepted_cancel(conn: sqlite3.Connection, peer: str, stream: str, position: int, did: str) -> str | None:
+        """The query of `_cancel_applies`, shared with the dry run (#1325): reads only."""
+        d = conn.execute("SELECT reconcile_record_id FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
+        thr = position
+        if d is not None and d["reconcile_record_id"]:
+            pr = conn.execute("SELECT position FROM records WHERE record_id=?", (d["reconcile_record_id"],)).fetchone()
+            thr = max(thr, pr[0] if pr else 0)
+        ev = conn.execute("SELECT seq FROM bridge_evidence WHERE delivery_id=? AND kind='attempt_created'", (did,)).fetchone()
+        hit = conn.execute("SELECT record_id FROM bridge_controls WHERE stream_id=? AND peer_id=? AND kind='control.cancel' "
+                           "AND position>? AND accepted_seq>=?", (stream, peer, thr, ev[0] if ev else 0)).fetchone()
         return hit[0] if hit else None
 
     def _retry_blocked_by_cancel(self, token: ClaimToken, reconcile_record_id: str | None) -> str | None:
