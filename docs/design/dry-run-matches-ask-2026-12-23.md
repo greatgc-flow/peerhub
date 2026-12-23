@@ -1,6 +1,6 @@
 # The dry run answers as the ask would (#1325)
 
-Status: draft, nothing built. Build after #1332: its texts in `_blocked_receipt` are used here. File lines are those of `6692f908`; paths without a folder are in `peerhub/extensions/`.
+Status: ready to build, nothing built. Second score 88 of 100 (cc.deepthink); the reviewer calls it ready (91 or more) with five text changes, which are written in below. Build after #1332: its texts in `_blocked_receipt` are used here. File lines are those of `6692f908`; paths without a folder are in `peerhub/extensions/`.
 
 ## Cause and choice
 
@@ -20,16 +20,17 @@ The claim decides what a stream does next in `_run_cycle` (`bridge_delivery.py:1
 
 `preview_turn(conn, tables, peer, stream, own_record)`, called at `ask.py:1772`. `own_record=None` is a prompt not stored yet, placed after every record. It returns clear, or what refuses or runs first. In the order of the claim:
 
+0. **Append guard** (`ask.py:1949-1958`): for `own_record=None`, ask `preview_gate` as `prompt_guard` does. `blocked_uncertain` with `STARTED`: the ask stores nothing, so pass no `queued_peer`. Else pass `queued_peer` with the "would store" wording.
 1. **Effective certainty:** an unacknowledged `NOT_STARTED` attempt with an open marker counts as `MAY_HAVE_STARTED`.
 2. **Unapplied controls:** unread, addressed to the peer, not by it, with no `bridge_controls` row. A pause or resume counts. A cancel applies only to attempts that exist and are positioned before it (for a retry: before its `control.reconcile`).
 3. **Simulated close** of never-started ask prompts ahead (`_to_settle`), none if paused. Closing a record that has no attempt inserts one that is newest and acknowledged, so then nothing is in flight.
 4. **Noted cancel** on an in-flight `NOT_STARTED` attempt.
 5. **Stored result** not acknowledged (terminal, refusal, incomplete), then **pause**.
 6. **Retry and cancel:** no authorization is blocked; a cancel after the authorization is blocked.
-7. **Other record:** another ask's prompt is blocked; else the next record not passed over (as `_next_record`) is `run_other`.
+7. **Other record:** another ask's prompt is blocked; else the next record not passed over (as `_next_record`, which is re-read here and never called: it writes) is `run_other`. A hand record with an unused `reconcile.retry` is `run_other` too: the claim takes the retry (`bridge_delivery.py:163-172`) and lets a record without an `ask:` key through (`:185`).
 8. **Own pending cancel** (as `_gate`): `cancelled`, or blocked if an attempt of it may have run.
 
-**Read-only contract.** Every bridge table is guarded by `tables` (a fresh or old store has none). No call that takes a write lock: not `control_state` or `_retry_blocked_by_cancel`, and `_cancel_applies` never without a connection (`bridge_control.py:70, 264, 279`). No `CoreStore` or `ClaimStore` is constructed and `reap_dead_asks` is not called. Records, `_blocked_receipt`, `_queued_way_on` and #1332's `_may_have_run` use the dry run's connection, so one answer is one state. The way on gets the effective certainty and the authorization from the function: the stored `NOT_STARTED` of an open marker would print `Retry request ID A`.
+**Read-only contract.** Every bridge table is guarded by `tables` (a fresh or old store has none). No call that takes a write lock: not `control_state` or `_retry_blocked_by_cancel`, and `_cancel_applies` never without a connection (`bridge_control.py:70, 264, 279`). No `CoreStore` or `ClaimStore` is constructed and `reap_dead_asks` is not called. Records, `_blocked_receipt`, `_queued_way_on` and #1332's `_may_have_run` use the dry run's connection, so one answer is one state; `ahead` comes from `CoreStore.projected_records_from(conn, ...)`, which needs no instance. The way on gets the effective certainty and the authorization from the function: the stored `NOT_STARTED` of an open marker would print `Retry request ID A`.
 
 **Touched in the claim's files, no condition changed:** `_to_settle` takes peer and stream and needs no Bridge; the query of `_cancel_applies` moves into a static helper that both use.
 
@@ -60,13 +61,16 @@ A is the earlier request asked again, B a new request, B+ a request stored and q
 | Same, B stored before an authorized retry started | B+ | queued behind it | **"Nothing was stored"** | as ask |
 | Uncertain, any of the above | A | `blocked_uncertain` | same answer | as #1332 |
 | Stored result not acknowledged: reply, refusal, incomplete | B, B+* | queued, `processed_status` of the result | **clear** | as ask |
+| Same, terminal result with no response record yet | B | queued, reply from `result_json` | **clear** | as ask |
 | Same, denied reply | B | queued, `denied_empty` or `denied_partial`* | **clear** | as ask |
 | Same, read-only violation or unproven lifecycle* | B | queued, that error or `uncertain` | **clear** | as ask |
 | Stored result not acknowledged | A | that result | **`replay: false`** | clear, `replay: true` |
-| Hand record ahead, also behind a closable prompt | B | queued, runs it | **clear** | `would_run_earlier` |
-| Hand record with a failed start and a pending cancel | B | queued, `cancelled` | **clear** | `would_run_earlier` |
+| Hand record ahead, also behind a closable prompt | A, B, B+ | queued, runs it | **clear** | `would_run_earlier` |
+| Hand record with a failed start and a pending cancel | A, B, B+ | queued, `cancelled` | **clear** | `would_run_earlier` |
+| Hand record with an unused `reconcile.retry`* | B, B+ | queued, runs its retry | **clear** | `would_run_earlier` |
+| Same, cancel after the retry* | B, B+ | blocked or queued | **clear** | as ask, naming `a retry of record R` |
 | Stream paused, nothing stored to finish | B | `paused` | same | unchanged |
-| Cancel noted by an older version, unacknowledged* | A | `cancelled` | clear | as ask |
+| Cancel noted by an older version, unacknowledged* | A | `cancelled` | **clear** | as ask |
 | Stream claimed by a live ask | A, B | `ask_claim_held` | same | unchanged |
 | Lease over, provider job with no verified exit* | any | held answer (above) | ignores the hold | as ask |
 | Initial downstream ask claims this stream* | any | `ask_claim_held` | not checked | as ask |
@@ -77,14 +81,14 @@ Not rows: API peers have only A rows (B is refused, `ask.py:82-91`). A changed w
 
 The shape is today's dry-run refusal. `blocked_by` is present for `blocked_uncertain` only, not for paused or cancelled.
 
-- **Blocked:** `status`, `processed_status`, `record_id`, `delivery_id`, `certainty`, `blocked_by` and `error.message` as the ask. The dry run passes `_blocked_receipt` what the ask passes: `queued_peer` when the record is another one, `own_record` for the asker's stored prompt. "Nothing was stored" only for an unstored prompt behind `STARTED`. One new variant: for an unstored prompt the ask would store, `This prompt is queued behind it` reads `The ask would store this prompt and queue it behind it`.
+- **Blocked:** `status`, `processed_status`, `record_id`, `delivery_id`, `certainty`, `blocked_by` and `error.message` as the ask. The dry run passes `_blocked_receipt` what the ask passes: `queued_peer` when the record is another one, `own_record` for the asker's stored prompt. "Nothing was stored" only for an unstored prompt behind `STARTED`, and in the held answer for an unstored prompt at any certainty, because the claim refuses before the append. One new variant: for an unstored prompt the ask would store, `This prompt is queued behind it` reads `The ask would store this prompt and queue it behind it`. For an earlier record without an `ask:` key, `_queued_way_on` (`ask.py:597-598`) says `a retry of record R`, not `a retry of request ID`: such a record has no request ID.
 - **Own record:** #1332 already says that the prompt is stored and that an earlier attempt may have run. The dry run calls it; no new text.
-- **`cancelled`:** `status`, `certainty`, `detail.cancel_record_id`, `error` as the ask.
-- **Stored result ahead:** `queued`, `processed_status` derived by the rules of `_read_delivery_result`, `_mark_empty_denial` and `_mark_reply_verification` on the dry run's connection. A terminal result with no response record yet takes its reply from `result_json`. `error`: `The ask would settle record R first; this prompt would not run.`
-- **`run_other`:** `processed_status: would_run_earlier`, `certainty: null`, `error`: `The ask would settle or run record R first; this prompt would not run. Send without --dry-run: that ask handles R, not this prompt, and its answer says what to do next.`
+- **`cancelled`:** `status`, `record_id`, `delivery_id`, `certainty`, `detail.cancel_record_id`, `error` as the ask.
+- **Stored result ahead:** `queued`, `processed_status` derived by the rules of `_read_delivery_result`, `_mark_empty_denial` and `_mark_reply_verification` on the dry run's connection. A terminal result with no response record yet takes its reply from `result_json`. `error`: `The ask would settle record R first; this prompt would not run.` and the way on of `run_other`.
+- **`run_other`:** `processed_status: would_run_earlier`, `certainty: null`, `error`: `The ask would settle or run record R first; this prompt would not run. Send without --dry-run: that ask stores or keeps this prompt and handles R, not this one. When R has finished, send the same request ID again, before any other ask on this stream. If the answer says R is uncertain, follow the exits it names.` The answer itself gives no next step when R succeeds (`ask.py:520`), so the preview does. `delivery_id` is null. When R has an attempt that may have run, add: `R may already have run; the ask would run its authorized retry.`
 - **Own stored result:** clear with `replay: true`, a flag of its own. It does not set `settled`, so the claim check still runs.
 
-`select_guidance_code` (`recovery_classification.py:95-104`) calls `processed_status` `paused`, `cancelled`, `truncated` and `incomplete` uncertain. In the same change: `truncated` and `incomplete` get their own code; `paused`, `cancelled` and `would_run_earlier` get none. Register the values in the `pending_earlier_record` cases of `cli/recovery.py:139`.
+`select_guidance_code` (`recovery_classification.py:95-104`) calls `processed_status` `paused`, `cancelled`, `truncated` and `incomplete` uncertain. In the same change, under `pending_earlier_record`, `truncated`, `incomplete`, `paused`, `cancelled` and `would_run_earlier` get no code, as `delivered`: the advice for `truncated` and `incomplete` (`cli/recovery.py:650-668`: a new stream, narrower) is wrong for a stored prompt that never ran. Case text for these two: `The earlier turn is settled without a complete reply. Send the same request ID again before any other ask on this stream.` The codes for `status` itself stay. Register the values in the `pending_earlier_record` cases of `cli/recovery.py:139`.
 
 ## Compatibility
 
@@ -102,9 +106,9 @@ Later changes; a failed start, refusal, `session_unavailable`, pact deferral or 
 One parity module. The table above is its data: state, role, how to build it. Each case builds a fresh store, runs the dry run, checks that every file of the store is unchanged in name and bytes and no runtime was called, then runs the ask.
 
 - **Clear** means the ask delivers its own record, or, with `replay: true`, returns a stored result without a runtime call (that result may exit 1).
-- **Refusal:** status, processed status, record, delivery, certainty and the way-on tokens are equal: `nothing_stored`, `stored`, `queued`, `may_have_run`, `retry <id>`, `control.cancel`, `new_stream`. `would_run_earlier` matches any processed status of an earlier record that had no stored result.
+- **Refusal:** status, processed status, record, delivery, certainty and the way-on tokens are equal: `nothing_stored`, `stored`, `queued`, `may_have_run`, `retry <id>`, `control.cancel`, `new_stream`. For `would_run_earlier` compare status and record id only (the preview's `delivery_id` and `certainty` are null), and assert that the asker's prompt got no delivery. "Would store this prompt and queue it" counts as `queued`, not `stored`.
 - **Red first:** the bold rows, among them A with a delivery and a pending cancel, B+ behind `STARTED`, an open marker on a retry (no `retry A`), stored result for A (`replay: true`), the held job, the downstream claim, the guidance codes, and an own-record refusal behind a failed retry with a cancel.
-- **Green from the start:** A without a delivery stays clear under a cancel; a stored result of A under a live claim is `ask_claim_held` in both.
+- **Green from the start:** A without a delivery stays clear under a cancel; an unacknowledged stored result of A under a live claim is `ask_claim_held` in both. A settled result replays in both before any claim (`ask.py:1695-1696`).
 
 ## Order of work
 
@@ -120,7 +124,7 @@ One parity module. The table above is its data: state, role, how to build it. Ea
 |---|---|---|
 | Source digest test over the claim's functions | parity test, named in the docstring | decided: it fails on right edits too and teaches updating without looking |
 | New own-record text (3) | #1332's `_own_prompt_facts` | it states "stored" and "may have run" already |
-| "... then send the same request ID again" (11) | "its answer says what to do next" | if R ends uncertain, the same ID is refused |
+| "... then send the same request ID again" (11) | the same, with the condition "when R has finished" and the uncertain exit | if R ends uncertain, the same ID is refused |
 
 ## Not known
 
