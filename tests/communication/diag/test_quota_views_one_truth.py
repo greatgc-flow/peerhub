@@ -10,6 +10,7 @@ import pytest
 
 from peerhub.cli import diag_cmd, diag_plan_view, monitor
 from peerhub.cli.app import main
+from peerhub.extensions import diag_quota
 from peerhub.extensions.diag_readiness import compose
 from peerhub.extensions.dispatch_policy import PACT_PATH_ENV
 from tests.communication.diag.test_diag_plan_339 import NOW, _report
@@ -235,6 +236,18 @@ def test_diag_quota_keeps_the_cap_of_a_filtered_out_parent(monkeypatch, capsys, 
     shown = _quota(monkeypatch, capsys, [parent, _f7()], *argv)
     assert list(shown) == ["quota:cc:F-7D"]
     assert shown["quota:cc:F-7D"]["effective"]["remaining_fraction"] == .22
+
+
+def test_diag_quota_takes_no_cap_from_a_historical_parent(monkeypatch, capsys):
+    row = {"subject_ref": "cc", "account_scope": None, "state": "MEASURED", "age_seconds": 1.0}
+    groups = {ref: [{**row, "resource_pool_ref": ref, "measurements": {"remaining_fraction": left},
+                     "window": {"resets_at": NOW + 3600}}]
+              for ref, left in (("quota:cc:C-7D", .22), ("quota:cc:F-7D", .4))}
+    diag_quota._limit_scoped(groups, NOW)
+    assert groups["quota:cc:F-7D"][0].pop("effective")["remaining_fraction"] == .22
+    groups["quota:cc:C-7D"][0]["historical_only"] = True
+    diag_quota._limit_scoped(groups, NOW)
+    assert "effective" not in groups["quota:cc:F-7D"][0]
 
 
 def test_guard_diag_quota_takes_no_cap_from_an_aged_parent_or_another_account(monkeypatch, capsys):

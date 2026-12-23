@@ -319,13 +319,16 @@ The `DO` column of the plan text:
 | `wait` | Empty, unknown, an aged zero, or gated by an empty window. |
 
 STATE `fast` is narrower than `rest`: the forecast runs out early with two or
-more samples, so a `rest` row often has STATE `ok`. Summary and monitor actions
-are `use`, `ok`, `rest`, `wait` and `refresh` (aged, unknown or reset). Plan JSON
-`action` is `spend`, `hold`, `rest` or `blocked`. In the `--monitor summary`
-rows, `action` is the plan row's unless the monitor's is `refresh`.
+more samples, so a `rest` row often has STATE `ok`. Plan JSON `action` is
+`spend`, `hold`, `rest` or `blocked`. Monitor actions are `use`, `ok`, `rest`,
+`wait` and `refresh` (aged, unknown or reset). In the `--monitor summary` rows,
+`action` is the plan row's unless the monitor's is `refresh`. Summary rows built
+without a monitor frame (no `parent` in `pool_cols`) never say `refresh`: read
+`state` there, because an aged row can say `ok`.
 
 LEFT in a `POOL` row is the usable share: the pool's own share, lowered by a
-fresh scoped parent (`cc C-7D` over `cc F-7D`). A note under the row names the
+fresh scoped parent (`cc C-7D` over `cc F-7D`) when the row itself is fresh; an
+aged row is not capped. A note under the row names the
 parent, or says that an aged parent's lower share is not applied. It is not all a
 caller can use: a short window under an empty or unknown weekly pool shows its own
 share, and `DO` and PICK carry that. When a child's profiles are not all among
