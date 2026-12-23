@@ -202,12 +202,12 @@ details recorded at the time. A dash means the source has no value for that fiel
 
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | 2026-12-19 | 1.6.1 | gemini-4-neon-medium | PONG | - | 246f8ef08e5b |
-| ag.effort | 2026-12-19 | 1.6.1 | gemini-helium-medium | PONG | - | 28a279008f4d |
-| ag.neon | 2026-12-19 | 1.6.1 | gemini-4-neon-high | PONG | - | 0343afb5beae |
-| ag.opus | 2026-12-19 | 1.6.1 | claude-opus-5-5-medium | PONG | - | fea16b5cff21 |
-| ag.sonnet | 2026-12-19 | 1.6.1 | claude-sonnet-5-5-medium | PONG | - | ef25df8d9d00 |
-| ag.standard | 2026-12-22 | 1.6.1 | gemini-helium-low | PONG | - | c0696a53b905 |
+| ag.deepthink | 2026-12-23 | 1.6.3 | gemini-4-neon-medium | PONG | - | 735478dfd9b5 |
+| ag.effort | 2026-12-23 | 1.6.3 | gemini-helium-medium | PONG | - | ca25f2b80df8 |
+| ag.neon | 2026-12-23 | 1.6.3 | gemini-4-neon-high | PONG | - | fa2fe1e2ac92 |
+| ag.opus | 2026-12-23 | 1.6.3 | claude-opus-5-5-medium | PONG | - | b7fbc98c983c |
+| ag.sonnet | 2026-12-23 | 1.6.3 | claude-sonnet-5-5-medium | PONG | - | 0b6ee5af3c84 |
+| ag.standard | 2026-12-23 | 1.6.3 | gemini-helium-low | PONG | - | 67cf10dfc65d |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
