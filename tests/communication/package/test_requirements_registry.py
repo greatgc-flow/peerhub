@@ -23,6 +23,7 @@ def test_requirements_registry_names_existing_tests() -> None:
     for requirement_id in ids:  # legacy numbers, or a topic slug so parallel lanes never pick the same next number
         assert re.fullmatch(r"R[1-9]\d*|R-[a-z0-9]+(?:-[a-z0-9]+)*", requirement_id), (
             f"{requirement_id}: use R<number> (existing rows) or a unique topic slug R-<topic> for new rows")
+    tests_in: dict[Path, set[str]] = {}  # each file is parsed once; the registry names some of them many times
     for row in rows[2:]:
         requirement_id, _, references = (cell.strip() for cell in row)
         if re.fullmatch(r"MISSING \(tracked #[1-9]\d*\)", references):
@@ -39,9 +40,11 @@ def test_requirements_registry_names_existing_tests() -> None:
             assert path.is_relative_to(ROOT / "tests") and path.suffix == ".py" and path.is_file(), (
                 f"{requirement_id} names a missing test file: {filename}"
             )
-            module = ast.parse(path.read_text(encoding="utf-8"), filename=filename)
-            assert any(isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)) and definition.name == name
-                       for definition in module.body), f"{requirement_id} names a missing test: {node}"
+            if path not in tests_in:
+                module = ast.parse(path.read_text(encoding="utf-8"), filename=filename)
+                tests_in[path] = {definition.name for definition in module.body
+                                  if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            assert name in tests_in[path], f"{requirement_id} names a missing test: {node}"
 
 
 def test_owner_requirements_keep_their_wording() -> None:
