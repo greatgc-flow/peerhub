@@ -1,2 +1,0 @@
-- `ask --deliver-followups` (opt-in): after a successful turn, the ask sends this caller's queued follow-ups for the stream as one more turn with the same options and within the same total limit, and prints a `FOLLOWUP-RESULT` line. Without the flag nothing changes for an ask (#681).
-- `run work` now delivers an entry queued behind the newest clean turn even when an earlier delivery ran under another binding; such an entry was held `frontier_unrelated` before.

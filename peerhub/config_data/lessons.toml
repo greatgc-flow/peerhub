@@ -199,7 +199,7 @@ symptom = "A caller needs the reuse pattern, the tier choice, the long-ask behav
 fix = """Use the same stream for follow-up turns in one task, with a new request ID per turn. Start a new stream for each new task or independent vote. Use --query-file for file prompts and --dry-run to preview the ask. For tier choice, see peerhub explain parallel-quota and peerhub profile show PROFILE. For long asks, see peerhub explain ask-timeouts. To have an ask send follow-ups you queue for its stream while it runs, pass --deliver-followups at launch (opt-in; one more turn only when something is queued). See docs/commands.md#ask for flags, transport and timeouts.
 - Image asks: one fresh stream per brief, at most 20 images, each output named after its image ID; a resumed image stream loses the image-to-output pairing (40/40 on the first brief, about 5/40 later). For bulk images, read numbered 3x3 contact sheets first. Peer processes get PEERHUB_PEER (cc, cx or ag) and PEERHUB_STREAM, so project hooks can skip lead-only output: `[ -n "$PEERHUB_PEER" ] && exit 0`."""
 issue = "0.25.0 plan D5, #513, #514, #681"
-updated = "unreleased"
+updated = "0.47.15"
 
 [[lessons]]
 id = "writes-and-uncertain"
@@ -258,7 +258,7 @@ updated = "0.30.0"
 
 [[lessons]]
 id = "parallel-quota"
-updated = "unreleased"
+updated = "0.47.15"
 guide_order = 6
 title = "Route eligible parallel work by lowest PACE"
 aliases = ["quota-aware-peer-runs", "multi-peer-quota-shaping", "batch-and-load", "stream-reuse-cost", "lane-briefs", "handoff", "lane-rules"]
