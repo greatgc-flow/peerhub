@@ -73,7 +73,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag_running": {"caller", "delivery_reads", "diag", "diag_reapers", "liveness", "workspace_changes"},
     "diag_reapers": {"bridge_ledger", "liveness", "win_job"},  # #1140: display-only scan of live reapers (argv, job membership)
     "dispatch_policy": {"accounts", "adapters", "caller", "diag", "diag_read_model", "liveness"},
-    "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
+    "diag_quota": {"diag", "observation_model", "pool_health", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "diag_quota", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "quota_projection": {"observation_model"},
     "quota_read_model": {"observation_model", "pool_health", "quota_windows"},
