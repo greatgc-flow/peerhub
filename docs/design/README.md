@@ -11,7 +11,6 @@
 - **Active** — [Clear outcomes](clear-outcomes-2026-12-23.md) sets general rules so that one answer says what happened and what to do next: unknown IDs, usage hints, busy stores and receipt facts (#1267, #1328).
 - **Draft** — [An ask runs only its own prompt](prelaunch-failure-record-2026-12-23.md) closes a never-started prompt left on a stream in place of running it for the next ask (#1308).
 - **Active** — [The dry run answers as the ask would](dry-run-matches-ask-2026-12-23.md) gives `ask --dry-run` its own read-only reading of the stream and compares it with the ask in every listed state; the claim's decisions do not change (#1325).
-- **Draft** — [What a cc ask may read](cc-read-scope-2026-12-23.md) proposes a read-only input folder (`--read-dir`) behind live checks and declines `git -C`, with the threat model for both; awaits the owner (#997 points 1 and 2).
 - **Draft** — [What a cc ask may read](cc-read-scope-2026-12-23.md) specifies the Git texts and the nested-repository advisory the owner chose to build (no `git -C`; not yet built) and keeps the read-only input folder (`--read-dir`) on hold (#997 points 1 and 2).
 - **Active** — [Read-only baseline on a busy host](baseline-time-limit-2026-12-22.md) names the cause of a refused baseline, speeds up the walk and gives busy hosts more time (#1298).
 - **Active** — [One exclusive writable folder for an ask](exclusive-writable-root-2026-12-22.md) limits a cx ask to one folder and reports whether a peer enforces it (#1301).
