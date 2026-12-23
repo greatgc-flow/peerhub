@@ -64,7 +64,7 @@ def _binding(raw: str) -> tuple[str | None, str | None, str | None]:
 
 
 def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = None, *,
-              include_launch_options: bool = False) -> Iterable[sqlite3.Row]:
+              task_class: str | None = None, include_launch_options: bool = False) -> Iterable[sqlite3.Row]:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "records" not in tables:
         return
@@ -130,6 +130,8 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
         where, params = f"{where} AND r.record_id=?", [ask_id]
     if since is not None:  # ISO-8601 UTC, the format records.created_at uses
         where, params = f"{where} AND r.created_at >= ?", [*params, since]
+    if task_class is not None:  # in SQL, so the evidence of other classes is never read
+        where, params = f"{where} AND json_extract(r.metadata_json,'$.task_class')=?", [*params, task_class]
     yield from conn.execute(f"SELECT {', '.join(fields)} FROM records r {' '.join(joins)} WHERE {where}", params)
 
 
@@ -213,7 +215,7 @@ def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
 
-def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None,
+def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None, task_class: str | None = None,
                      include_launch_options: bool = False) -> Iterable[dict[str, Any]]:
     path = Path(db)
     if not path.is_file() or not path.stat().st_size:
@@ -222,7 +224,7 @@ def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = 
     with storage_errors(), closing(create_connection(path, readonly=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")  # schema discovery and evidence reads share one snapshot
-        for row in _ask_rows(conn, ask_id, since, include_launch_options=include_launch_options):
+        for row in _ask_rows(conn, ask_id, since, task_class=task_class, include_launch_options=include_launch_options):
             profile, model, effort = _binding(row["binding"])
             session = json_object(row["session"])
             telemetry = json_object(row["telemetry"])
@@ -356,11 +358,7 @@ def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
                        task_class: str | None = None, *, include_launch_options: bool = False) -> list[dict[str, Any]]:
     """Per-profile aggregates; with `task_class`, only asks recorded with that class (`ask --class`)."""
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    rows_with_measurements = (ask_measurements(db, include_launch_options=True) if include_launch_options
-                              else ask_measurements(db))
-    for row in rows_with_measurements:
-        if task_class is not None and row["task_class"] != task_class:
-            continue
+    for row in ask_measurements(db, task_class=task_class, include_launch_options=include_launch_options):
         if row["profile"] is not None:
             cohorts[row["profile"]].append(row)
     benchmarks = _benchmarks(workspace)

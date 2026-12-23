@@ -502,7 +502,7 @@ def test_stats_marks_changed_bindings_and_reads_latest_benchmark(monkeypatch):
 
     workspace = Path.cwd()
     profile = next(p for p in list_profiles(workspace, include_meta=True) if p["profile"] == "cx.standard")
-    monkeypatch.setattr(profile_stats, "ask_measurements", lambda db: iter([]))
+    monkeypatch.setattr(profile_stats, "ask_measurements", lambda db, **_: iter([]))
     monkeypatch.setattr(Path, "glob", lambda self, suffix: [self / "results.jsonl"])
     monkeypatch.setattr(Path, "open", lambda self, **opts: StringIO(
         '{"profile":"cx.standard","model":"gpt-old","effort":"low","finished_at":"2026-11-18T00:00:00Z"}\n'
