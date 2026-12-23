@@ -155,7 +155,18 @@ base and stays documented. B is deferred until a lane shows that `SHA:PATH` is n
 | 8 | The advisory appears for a non-repository `-w` with a repository child, and not for a repository `-w` | CLI |
 | 9 | Guards, passing at base: the gate denies `rg` and Git operands that name DIR; an ask without `--read-dir` keeps its argv, settings and environment | unit |
 
-## Live checks (short turns, one or two each; none was run)
+## Live checks (short turns, one or two each; only L1 was run)
+
+**L1 passed**, 2026-12-23, Claude Code 2.1.354, Windows, one turn with the rule and one control turn without it. Launch arguments
+and settings came from PeerHub's cc adapter for a read-only ask (`--setting-sources=`, permission mode `default`, no `--add-dir`),
+on a lower-case drive rule `Read(//d/.../inputs/**)` and a path without spaces.
+
+| Call | With the rule | Control |
+|---|---|---|
+| Read, Grep, Glob on DIR | all three returned the content | all three denied |
+| Read, Grep, Glob on a sibling of DIR | all three denied | all three denied |
+
+Not covered by L1: a writable ask, D8, links, spaces, a resumed turn (L2 to L5).
 
 | # | Check | Decides |
 |---|---|---|
@@ -182,10 +193,10 @@ base and stays documented. B is deferred until a lane shows that `SHA:PATH` is n
 
 ## Not checked
 
-- No Claude Code, Codex or agy turn was run. D1 to D8 are documentation, not measurements. The pages state "best-effort" for
-  Read deny rules and do not say whether a Read allow rule opens Grep and Glob outside the working directories (L1).
-- Whether an allow rule or D8 in a `--settings` file applies in `-p` without a trust step; drive-letter case in rules (L1, L2, L5).
-- The Claude Code version installed on this host, and whether 2.1.354 behaves as the pages read on 2026-12-23 say.
+- Only L1 was run; no Codex or agy turn. D1 to D8 are documentation, not measurements. The pages state "best-effort" for
+  Read deny rules and do not say whether a Read allow rule opens Grep and Glob outside the working directories; L1 shows that it does in 2.1.354.
+- Whether D8 in a `--settings` file applies in `-p` without a trust step (L2; an allow rule does, L1); an upper-case drive letter in rules (L5).
+- Whether 2.1.354, the version on this host, behaves as the pages read on 2026-12-23 say.
 - The Git behaviour in the `git -C` table comes from Git's documented behaviour and `docs/permissions.md`; none was reproduced.
   `git show SHA:PATH` for a folder was run on one repository with the Git on this host; its version was not recorded.
 - What a writable cx turn can read outside `-w` on Windows (L8); whether agy honours a path-scoped `write_file` deny (L7).
