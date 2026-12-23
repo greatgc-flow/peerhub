@@ -3,8 +3,6 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from threading import Barrier
 
 import pytest
@@ -16,6 +14,7 @@ from peerhub.extensions import bridge_schema
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, LaunchBusyError
 from peerhub.extensions.bridge_ledger import BridgeLedger
 from peerhub.extensions.caller import detect_caller
+from tests.communication.bridge_helpers import temp_db
 from tests.communication.fakes import FakeRuntimeTarget
 from tests.communication.harness.bridge import BridgeHarness
 
@@ -99,9 +98,7 @@ def test_ask_cli_waits_for_an_active_claim_under_load(tmp_path, monkeypatch, cap
 
 
 def test_two_busy_asks_on_distinct_streams_cannot_both_reserve_the_store():
-    with NamedTemporaryFile(suffix=".db", delete=False) as file:
-        db = Path(file.name)
-    try:
+    with temp_db() as db:
         with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("CREATE TABLE streams (stream_id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO streams VALUES ('one'),('two')")
@@ -127,8 +124,6 @@ def test_two_busy_asks_on_distinct_streams_cannot_both_reserve_the_store():
         waiting_stream = "one" if first is None else "two"
         # After the bounded wait, the override can reserve while the winner is still active.
         assert claims.acquire("cx", waiting_stream, waiting_stream, 60, caller=identity).stream_id == waiting_stream
-    finally:
-        db.unlink()
 
 
 def test_cpu_warning_survives_an_earlier_ram_warning(capsys):

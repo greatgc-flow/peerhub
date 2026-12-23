@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import pytest
 
@@ -14,17 +12,13 @@ from peerhub.extensions import ask, ask_budgets, bridge_ledger, bridge_registry,
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, read_snapshot
 from peerhub.extensions.observation import ObservationStore
-from tests.communication.bridge_helpers import downgrade_registry
+from tests.communication.bridge_helpers import downgrade_registry, temp_db
 
 
 @pytest.fixture
 def db_path():
-    with NamedTemporaryFile(suffix=".db", delete=False) as handle:
-        db = Path(handle.name)
-    try:
+    with temp_db() as db:
         yield db
-    finally:
-        db.unlink()
 
 
 @pytest.fixture

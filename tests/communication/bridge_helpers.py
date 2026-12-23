@@ -2,12 +2,27 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from tests.communication.helpers import req
 
 
 FAKE_CLI_DELIVERY_TIMEOUT_S = 60.0
+
+
+@contextmanager
+def temp_db() -> Iterator[Path]:
+    """A store file outside tmp_path (cx cannot use that); its WAL side files go with it."""
+    with NamedTemporaryFile(suffix=".db", delete=False) as handle:
+        db = Path(handle.name)
+    try:
+        yield db
+    finally:
+        for suffix in ("", "-wal", "-shm"):
+            db.with_name(db.name + suffix).unlink(missing_ok=True)
 
 
 def sql(h, query: str, args: tuple = ()) -> list[tuple]:
