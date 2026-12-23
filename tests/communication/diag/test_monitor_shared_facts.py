@@ -86,11 +86,16 @@ def test_monitor_shared_facts(monkeypatch, capsys):
     summary = json.loads(output)
     assert summary["run"] == [2, None] and summary["run_open"] == 4
     assert summary["leads"] == [1, 2] and summary["lead_coverage"] == "partial"
+    assert main([*argv, "diag", "--plan", "--json"]) == 0
+    planned = {row["resource_pool_ref"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
+    words = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
     for row in summary["pools"]:
         decoded = dict(zip(summary["pool_cols"], row, strict=True))
         expected = next(pool for pool in decision["pools"] if pool["ref"] == decoded["ref"])
-        for key in ("ref", "parent", "left_pct", "pace_pp", "state", "action"):
+        for key in ("ref", "parent", "left_pct", "pace_pp", "state"):
             assert decoded[key] == expected[key]
+        assert decoded["action"] == ("refresh" if expected["action"] == "refresh"
+                                     else words[planned[decoded["ref"]]["action"]])
 
     static = {**raw, "configured_profiles": profiles}
     text = render_grouped_frame(static, view="plain", unicode=False, width=118)

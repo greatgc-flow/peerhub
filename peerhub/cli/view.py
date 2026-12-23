@@ -314,7 +314,7 @@ def _credit_lines(items: list[Obj], read_at: float, alerts: list[str], tz: tzinf
         count = available_credit_count(p.get("available_count")) if state in ("MEASURED", "STALE") else None
         exp = report_number(p.get("nearest_expires_at")) if count else None
         expiry = quota_fact_stamp(exp, tz, full_date=True)
-        line = f"Credits {peer}:" + (f"{count} available" if count is not None else "unknown")
+        line = f"Reset credits {peer}:" + (f"{count} available" if count is not None else "unknown")
         if exp is not None and expiry is not None:
             line += f"; expiry {expiry} (in {human_duration(max(0, exp - read_at))})"
         if state != "MEASURED":

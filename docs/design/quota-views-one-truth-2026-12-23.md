@@ -1,6 +1,6 @@
 # Quota views state one truth (#1278, #1279 item 1)
 
-Status: draft, design only, second version after an independent score of 52. Two of its 19 points are refused in part (table at the end); the others were checked and taken, points 1, 2, 4, 9, 10 and 13 by reading, the rest by the runs named below. Line references are to main `864769a5` (v0.47.15).
+Status: Active. Second version after an independent score of 52; it then scored 93, and the ten trivial changes of that score are applied. Two of the first score's 19 points are refused in part (table at the end); the others were checked and taken, points 1, 2, 4, 9, 10 and 13 by reading, the rest by the runs named below. Line references are to main `864769a5` (v0.47.15).
 
 ## Problem
 On 2026-12-20 a lead moved nine lanes between pools on what `diag --plan`, `diag quota` and `monitor` showed. The views disagreed about one pool and did not show what the caller's own pace limit would refuse (#1278). Since then #1294, #1296, #1283 and #1299 added the DECIDE board, `--max-pace-pp`, `--pace-until` and `next.not_before`. This paper says what is still wrong and decides only that.
@@ -25,7 +25,7 @@ Found while checking:
 - An aged C-7D at 0 with F-7D at 40%: the F-7D row reads `ok  40% ... ok`, no note, and PICK refuses `cc.fable` (run: `PICK  -  aged quota 2, ...`).
 
 ## Requirements
-1. For one account's fresh readings, the plan POOL row, the summary row, `diag quota` and the monitor give the same usable share and own share of a pool. Not promised: the same `limited_by` when the parent only worsens the state (the quota read has no sample count, so no parent is `fast` there, `diag.py:410-414`); profile sets where the child's users are not inside the parent's (plan and monitor then apply no cap, `quota_windows.py:111-113`; `diag quota` has no profiles and still caps).
+1. For one account's fresh readings, the plan POOL row, the summary row, `diag quota` and the monitor give the same usable share and own share of a pool. Not promised: the same `limited_by` when the parent only worsens the state (the quota read has no sample count, so no parent is `fast` there, `diag.py:410-414`); profile sets where the child's users are not inside the parent's (plan and monitor then apply no cap, `quota_windows.py:111-113`; `diag quota` has no profiles and still caps); two reporters of one account (`diag quota` finds the parent by subject, `diag_quota.py:517`, plan and monitor by ref, `quota_windows.py:99-100`, so only the latter cap across them; unchanged behaviour).
 2. LEFT in the POOL row is the usable share: the own share, lowered by a fresh scoped parent. It is not all a caller can use. A short window under an empty or unknown weekly pool shows its own share; DO and PICK carry that.
 3. For a fresh pool, the summary row and the POOL row give the same action.
 4. The plan text says what `rest` and `wait` mean, and why profiles were skipped when a pick exists.
@@ -33,7 +33,7 @@ Found while checking:
 6. JSON keys keep their names and meanings. `rest`, `hold`, `fast` stay. New text lines fit 80 columns.
 
 ## Decisions
-**D1. The plan text shows the fields its rows already hold.** No new type and no new projection. `_design_pool` adds display-only fields from the plan row: usable share (`effective_left_pct`), `own_left_pct`, `limited_by`, and the reset of the usable share (`health.effective_reset_in_seconds`). The POOL row and the no-frame summary row print these. `left_pct` and `resets_*` of that row stay as they are: `next` and the refresh choice read them (`diag_plan_view.py:881-896`, `:910`). Rejected: the first version's `usable_share` type with `age_s` and `aged` (no view reads them), and changing the row's `resets_in_s` (with F-7D blocked by its own pace and a lower C-7D that resets first, `next` would wait for C-7D only).
+**D1. The plan text shows the fields its rows already hold.** No new type and no new projection. `_design_pool` adds display-only fields from the plan row: usable share (`effective_left_pct`), `own_left_pct`, `limited_by`, and the reset of the usable share (`health.effective_reset_in_seconds`). The POOL row and the no-frame summary row print these. The aged note takes its data from the table row at `scoped_parent_ref(ref)`, only when this row's `parent` names it (`limited_by` is null there); it prints when that row is stale and its share is below this row's own, whether or not this row is aged. `left_pct` and `resets_*` of that row stay as they are: `next` and the refresh choice read them (`diag_plan_view.py:881-896`, `:910`). Rejected: the first version's `usable_share` type with `age_s` and `aged` (no view reads them), and changing the row's `resets_in_s` (with F-7D blocked by its own pace and a lower C-7D that resets first, `next` would wait for C-7D only).
 
 **D2. `diag quota` corrects only its cap rule.** `_limit_scoped` keeps its matching by subject and account scope (`diag_quota.py:517`) and its row text. Three changes: (a) parents are looked up among all rows of the read, and `--pool` and `--max-age-seconds` filter the output afterwards; (b) a `historical_only` row is no parent; (c) the test "both MEASURED" becomes `pool_health(child, parent, now)`, with each reading built from the item's shown state, age, measurements and window and no TTL, so the shown state decides staleness. `effective` is set only when the result is lower than the own share. Rejected: `project_pool_rows` here. Without profiles it finds no parent at all (`quota_windows.py:113`), and it matches by pool ref only, so another account's C-7D could cap this account's F-7D. `diag readiness` is not touched: it already refuses a reset parent and a non-subset (`diag_readiness.py:111-127`).
 
@@ -71,7 +71,7 @@ cc C-7D    ok         22%     +6.36  in 1d23h (11-10 10:22Z)  rest
     limited by C-7D (own 40%)
 ag G-7D    ok      80.53%    +11.47  in 6d10h (11-14 21:17Z)  ok
   ag G-5H  ok         80%    +11.47  in 2h12m (13:00Z)       ok
-(rest: PICK skips it, a named ask still runs; wait: empty, gated or unknown)
+(rest: PICK skips it, it blocks no ask; wait: empty, gated or unknown)
 PICK  ag.default  pool=quota:ag:G-5H  left=80%  pace=+11.47pp
 SKIP  quota pace calls for rest 2
 USABLE 2/4 profiles: ag.default cx.default
@@ -96,7 +96,7 @@ The monitor prints `(own N%)` in the third case too (`monitor_format.py:324-326`
 reset credits (spare window restarts; not quota left)
   cx       MEASURED  age=2m     reset_credits=0 nearest=-
 ```
-JSON meanings to state in the documents; none changes except the summary share without a frame:
+JSON meanings to state in the documents; none changes except the summary share without a frame and the summary `action` with a frame (D3):
 
 | Key | Meaning | Null |
 |---|---|---|
@@ -124,10 +124,10 @@ Readers of the texts that do change (search of `peerhub`, `tests`, `tools`, `doc
 | Text | Readers | Effect for a user who does nothing |
 |---|---|---|
 | POOL row LEFT and RESET of a capped pool; summary share without a frame | no test pins the capped row; `test_diag_plan_budget.py` byte budgets | 40% becomes 22%, the number PICK used |
-| Summary and brief `action` with a frame | `test_monitor_shared_facts.py`, `test_diag_plan_budget.py`, `cli_extension_effects.py` use the rows | `ok` or `use` can become `rest`, `wait` or `ok`; never a looser word than the POOL row. `refresh` rows are unchanged |
+| Summary and brief `action` with a frame | `test_monitor_shared_facts.py` (it asserts summary `action` equals the monitor's: drop `action` from that key list and compare it with the plan row), `test_diag_plan_budget.py`, `cli_extension_effects.py` use the rows | `ok` or `use` can become `rest`, `wait` or `ok`; never a looser word than the POOL row. `refresh` rows are unchanged |
 | New lines: note, legend, `SKIP` | scripts that take "the line before USABLE" as PICK | match the `PICK` prefix; USABLE stays last |
 | `available=N` in `diag quota`; `Credits cx:` in bare `diag` | `test_cli_diag_reset_credits.py:120`, `:138`; `test_cli_view_snapshots.py:485`, `:501`, `:517`; `lessons.toml:268`, `docs/lessons.md:211`, eight goldens in `tests/golden/cli/explain/` | a script that matches either stops matching |
-| `diag quota` `effective` | `test_monitor_sampling_394_store.py:225`, `:232` | absent when the parent has reset or is aged; present under `--pool` |
+| `diag quota` `effective` | `test_monitor_sampling_394_store.py:225`, `:232` | absent when the parent has reset, or when the child's own window has reset (`pool_health` returns its own facts); present under `--pool`. An aged parent already gives none (`diag_quota.py:519`) |
 
 `--pick`, `--by value`, DECIDE, PICK, USABLE, `diag readiness`, monitor text and monitor JSON do not change.
 
@@ -139,14 +139,14 @@ New file `tests/communication/diag/test_quota_views_one_truth.py`.
 | Plan text, F-7D 40% under C-7D 22%: 22%, the parent's reset, the note | 40%, own reset, no note |
 | Summary with the frame fallback forced: F-7D share 22.0 | 40.0 |
 | Summary with a frame: C-7D and F-7D `rest`, G-5H `ok`; for fresh rows the action equals the DO cell, and ref, share and action equal the no-frame rows | `ok`, `ok`, `use` |
-| `diag quota`, parent reset 60 s ago: no `effective` | `effective` 0.22 |
+| `diag quota`, parent reset 60 s ago, and the child's own window reset: no `effective` | `effective` 0.22 |
 | `diag quota --pool quota:cc:F-7D`, and `--max-age-seconds` hiding the parent: `effective` present | absent |
-| Aged C-7D at 0, F-7D 40%: the `not applied` note. Parent only worsens the state: note without `(own ...)` | no note |
+| Aged C-7D at 0, F-7D 40%: the `not applied` note. Parent only worsens the state: note without `(own ...)`. C-7D out, F-7D 40%: `C-7D out (own 40%)`, row STATE `blocked` | no note |
 | `SKIP` with a pick; the widest reasons stay within 80 columns with `+N more` | no line |
 | Legend with a `rest` row, with a `wait` row that is unknown, and absent otherwise | no line |
-| `diag quota` footer and bare `diag` credit line; the glossary in `docs/commands.md` names the five DO words, `fast`, usable and own share, reset credits | old texts; no glossary |
+| `diag quota` footer (with `reset_credits=UNKNOWN`; no blank line or heading when there are no credits) and bare `diag` credit line; the glossary in `docs/commands.md` names the five DO words, `fast`, usable and own share, reset credits | old texts; no glossary |
 
-Guards that pass today: `diag quota` gives no `effective` for an aged parent whose stored row has a TTL (D2 c); with F-7D blocked by its own pace and a lower C-7D that is out and resets first, `next` is as today (D1); two accounts with one pool name do not cap each other in `diag quota`; a reset row keeps its share; plan, `diag quota` and readiness give equal usable and own share on the store above; ceiling 10 gives no pick and 15 picks ag; the aged row's refresh hint; `fixtures/monitor/main-80.txt`.
+Guards that pass today: `diag quota` gives no `effective` for an aged parent whose stored row has a TTL (D2 c); with F-7D blocked by its own pace and a lower C-7D that is out and resets first, `next` is as today (D1; call `plan_decision` with `later=None`, else `not_before` wins and row resets are not read); in the framed summary the aged row stays `refresh`; two accounts with one pool name do not cap each other in `diag quota`; a reset row keeps its share; plan, `diag quota` and readiness give equal usable and own share on the store above; ceiling 10 gives no pick and 15 picks ag; the aged row's refresh hint; `fixtures/monitor/main-80.txt`.
 
 ## Documents to update
 `docs/commands.md` (glossary, JSON table, the D7 loop after `:237-245`); `docs/monitor-fields.md` (summary action, `own_left_pct`); lesson `parallel-quota` (the D7 loop, `reset_credits=0`), then `docs/lessons.md` and the eight goldens; `changelog.d/` with the Compatibility table; `docs/design/README.md`. Close #1278 when merged; answer #1279 item 1 with D7.

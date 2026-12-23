@@ -91,7 +91,7 @@ Monitor JSON has no decision board. `diag --plan --json` has it under `decision.
 | Forecast and reset | `EXH/RESET` | - | Time until forecast exhaustion and until reset. |
 | Reset time | `reset` | `decision.pools[].resets_at`, `decision.pools[].resets_in_s` | Reset moment and seconds until it. |
 | Reading age | `age` | `decision.pools[].age_s` | Seconds since the reading. |
-| Action | - | `decision.pools[].action` | `use`, `ok`, `rest`, `wait` or `refresh`. |
+| Action | - | `decision.pools[].action` | `use`, `ok`, `rest`, `wait` or `refresh`. `diag --plan --json --monitor summary` rows take the [plan row's action](commands.md#quota-words) unless this one is `refresh`. |
 | Reason | - | `decision.pools[].reason` | For example `parent_limit`; null when none applies. |
 | Family and profiles | `FAMILY` | - | Model family and the profiles that use the pool. Wide terminals. |
 | Pools left out of JSON | - | `decision.pools_omitted` | Count over the list cap. |

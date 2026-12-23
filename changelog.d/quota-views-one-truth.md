@@ -1,0 +1,5 @@
+- `diag --plan`: a `POOL` row under a scoped parent shows the usable share and its reset, with a note below (#1278). The summary without a monitor frame shows the same share.
+- `diag --plan --json --monitor summary` and `--brief`: `action` is the plan row's unless the monitor says `refresh`, so `ok` or `use` can become `rest`, `wait` or `ok`.
+- `diag --plan` adds three kinds of line: the parent note, a legend for `rest` and `wait`, and `SKIP` with the reasons profiles were skipped beside a pick. Match the `PICK` prefix; `USABLE` stays last.
+- `diag quota`: `effective` is absent when the parent or the pool's own window has reset, and present under `--pool` and `--max-age-seconds`.
+- The reset-credit text changed: `diag quota` prints `reset_credits=N` in place of `available=N` under a new heading, and bare `diag` prints `Reset credits cx:N available`. A script that matches the old text stops matching. JSON is unchanged.

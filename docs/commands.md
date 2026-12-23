@@ -205,7 +205,7 @@ configuration produces a `profile_config_error` for value PICK.
 
 Quota collection and diagnostics match Codex and Claude readings by the local authenticated account fingerprint when the CLI state supplies an account ID. Two config roots for the same account can share measurements. If the ID is unavailable, PeerHub uses the config-root fingerprint. When a reader switches to an account fingerprint, previous root-scoped readings are historical. The plan shows them as aged with unknown reserve until a scoped refresh records new evidence.
 
-`diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
+`diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. When PICK names a profile and others were skipped, a `SKIP` line gives the counts by reason. [Quota words](#quota-words) explains the `POOL` table. With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
 
 `diag --json` reports stream totals, counts by state and up to five stream IDs in `streams`. Use `diag --json --all` to include the full list at `sections.streams.data.streams`.
 
@@ -243,6 +243,20 @@ stored readings, so at that time run `peerhub observation refresh --peers PEER` 
 the plan again. No time is given from aged, unknown or missing readings. `not_before` is
 about PeerHub's `PICK`; a caller's own limit can clear earlier. For example, a pace
 ceiling can clear in two hours while the forecast still calls for rest for 16 hours.
+
+There is no wait command. A script that waits for quota runs this loop, here for
+Codex with a ceiling of 15:
+
+1. `peerhub observation refresh --peers cx`
+2. `peerhub diag --plan --json --monitor summary --peer cx --max-pace-pp cx=15`.
+   Without `--peer`, other peers are picked with no ceiling.
+3. If `pick` is not null, launch. Else, if `next.not_before` is there, sleep until
+   then, at least 60 seconds. Else sleep 5 minutes: `refresh`, `unknown` and a
+   plain reset wait carry no `not_before`. Go to step 1, up to your retry limit.
+
+The first refresh is needed because the summary `pick` does not say when it comes
+from an aged reading. `not_before` is PeerHub's time; a ceiling tests the routing
+pool's PACE, so your own limit can clear sooner.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 The [monitor field catalog](monitor-fields.md) lists the plan's top-level keys and every `monitor --json` path.
@@ -291,6 +305,44 @@ Bare `diag --json` preserves the observation payload's reporting step and relati
 | `observation refresh` | Write refreshed quota and account evidence. This may contact providers. |
 
 Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale pool that would change your decision. Use the refresh command printed in the plan, such as `peerhub observation refresh --peers <peer>`, then reread `peerhub diag --plan`. A pool marked `not reported by the last refresh` has no refresh command: the newest refresh answered without it, so another would most likely omit it again. `--system-dir PATH` points to a portable provider installation. The probe timeout defaults to 15 seconds and doubles at 80% CPU load or higher. See [what each probe consumes](implementation/OBSERVATION_PROBES.md).
+
+### Quota words
+
+The `DO` column of the plan text:
+
+| DO | Means |
+|---|---|
+| `use` | PACE at or under -10: behind even use. |
+| `ok` | No advice. |
+| `hold` | The reading is aged; the value is the last one known. |
+| `rest` | PACE above +20, or the forecast runs out before the reset, on this window or one that gates it. PICK skips the pool; PeerHub refuses no ask for it. |
+| `wait` | Empty, unknown, an aged zero, or gated by an empty window. |
+
+STATE `fast` is narrower than `rest`: the forecast runs out early with two or
+more samples, so a `rest` row often has STATE `ok`. Summary and monitor actions
+are `use`, `ok`, `rest`, `wait` and `refresh` (aged, unknown or reset). Plan JSON
+`action` is `spend`, `hold`, `rest` or `blocked`. In the `--monitor summary`
+rows, `action` is the plan row's unless the monitor's is `refresh`.
+
+LEFT in a `POOL` row is the usable share: the pool's own share, lowered by a
+fresh scoped parent (`cc C-7D` over `cc F-7D`). A note under the row names the
+parent, or says that an aged parent's lower share is not applied. It is not all a
+caller can use: a short window under an empty or unknown weekly pool shows its own
+share, and `DO` and PICK carry that. When a child's profiles are not all among
+the parent's, the plan and monitor apply no cap, and `diag quota`, which has no
+profiles, still caps. `diag quota` also matches a parent only from the same
+reporter, while the plan and monitor match it by pool.
+
+The footer of `diag quota` counts reset credits: spare window restarts, not quota
+left.
+
+| JSON key | Meaning | Null or absent |
+|---|---|---|
+| plan `pools[].left_pct` | Own share; a reset or parent-unknown row keeps its last one. | No measured reading. |
+| plan `pools[].effective_left_pct` | Usable share. | No measured reading. |
+| plan `pools[].own_left_pct`, `limited_by` | Set when a parent lowers the share or worsens the state. The monitor's `decision.pools[].own_left_pct` is always the own share. | Neither applies. |
+| summary and brief `pools[][2]` | Usable share, with or without a monitor frame. | No measured reading. |
+| `diag quota` `items[].effective` | Present only when the share is lowered. | Key absent. |
 
 ## Monitor
 

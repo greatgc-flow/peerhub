@@ -42,6 +42,7 @@ from peerhub.extensions.observation_model import (
     row_to_observation,
     valid_epoch_seconds,
 )
+from peerhub.extensions.pool_health import pool_health
 from peerhub.extensions.quota_windows import quota_observations, quota_reset_at
 from peerhub.extensions.quota_projection import (
     limit_by_parent,
@@ -362,16 +363,9 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             continue
         if it["kind"] not in QUOTA_KINDS:
             continue
-        if (peer is not None and it["subject_ref"] != peer) or (pool is not None and it["resource_pool_ref"] != pool):
+        if peer is not None and it["subject_ref"] != peer:
             continue
         items = groups.setdefault(it["resource_pool_ref"], [])
-        if max_age_seconds is not None:
-            age = _num(it["age_seconds"])
-            if age is None:
-                continue
-            if age > max_age_seconds:
-                out["hidden_count"] += 1
-                continue
         meas = _measurements(it["payload"])
         der = _derived(meas)
         evidence_state = it["state"]
@@ -398,6 +392,14 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
                or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {}),
             **({REFRESH_OMITTED_KEY: it[REFRESH_OMITTED_KEY]} if it.get(REFRESH_OMITTED_KEY) is not None else {})})
+    _limit_scoped(groups, now)  # before the output filters, so a filtered-out parent still caps its child
+    for ref, items in list(groups.items()):
+        if pool is not None and ref != pool:
+            del groups[ref]
+        elif max_age_seconds is not None:  # an emptied group stays as a key until after the synthesis below
+            ages = [(item, _num(item["age_seconds"])) for item in items]
+            out["hidden_count"] += sum(age is not None and age > max_age_seconds for _, age in ages)
+            groups[ref] = [item for item, age in ages if age is not None and age <= max_age_seconds]
     if peer is None:  # a registered pool with no quota/rate_limit evidence is explicit UNKNOWN (never unlimited)
         for p in rep.sections["resource_pools"].data.get("pools", []):
             pid = p["resource_pool_id"]
@@ -407,7 +409,6 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
                                 "projection": project_exhaustion(None, None, None, None, now, evidence_state="UNKNOWN")}]
     # A pool with filtered evidence must not be synthesized as a pool with no evidence.
     groups = {ref: items for ref, items in groups.items() if items}
-    _limit_scoped(groups)
     pools: list[dict[str, Any]] = [{"resource_pool_ref": k, "items": groups[k]} for k in sorted(groups, key=lambda x: (x is None, x or ""))]
     out["pools"] = pools
     out["reset_credits"] = resets
@@ -507,16 +508,22 @@ def _num(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def _limit_scoped(groups: dict[str | None, list[dict[str, Any]]]) -> None:
-    """A scoped weekly pool (cc F-7D) is also limited by its parent (C-7D) of the same subject: when both are MEASURED and the
-    parent has less left, the item gets an additive `effective` (left = the parent's, reset = the nearer, `limited_by`).
+def _scoped_reading(item: Mapping[str, Any]) -> dict[str, Any]:
+    """An item as `pool_health` reads it. No TTL: the shown state decides staleness."""
+    return {"resource_pool_ref": item["resource_pool_ref"], "state": item["state"], "age_seconds": item["age_seconds"],
+            "payload": {**item["measurements"], **item["window"]}}
+
+
+def _limit_scoped(groups: dict[str | None, list[dict[str, Any]]], now: float) -> None:
+    """A scoped weekly pool (cc F-7D) is also limited by its parent (C-7D) of the same subject: when `pool_health` applies
+    the cap (both current and measured, neither window reset) and the parent has less left, the item gets an additive `effective` (left = the parent's, reset = the nearer, `limited_by`).
     The pool's own `measurements` and `window` stay as measured; nothing is added when the parent is not lower."""
     for ref, items in groups.items():
         parent_ref = scoped_parent_ref(ref) if ref else None
         for item in items:
             parent = next((p for p in groups.get(parent_ref, []) if p["subject_ref"] == item["subject_ref"]
-                           and p.get("account_scope") == item.get("account_scope")), None)
-            if parent is None or item["state"] != "MEASURED" or parent["state"] != "MEASURED":
+                           and p.get("account_scope") == item.get("account_scope") and not p.get("historical_only")), None)
+            if parent is None or pool_health(_scoped_reading(item), _scoped_reading(parent), now)["limited_by"] is None:
                 continue
             left, reset = _num(item["measurements"].get("remaining_fraction")), _num(item["window"].get("resets_at"))
             parent_left = _num(parent["measurements"].get("remaining_fraction"))
@@ -591,7 +598,9 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
                 verdict += f" ({i['quota_reason']})"
             lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  "
                          f"{meas}{der}{limit}{verdict}{refresh}")
-    lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (read-only; durations computed at read time)", "  "))
+    if rep["reset_credits"]:
+        lines.append("")
+    lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (spare window restarts; not quota left)", "  "))
     return "\n".join(lines)
 
 
@@ -619,11 +628,11 @@ def _reset_credit_lines(items: list[dict[str, Any]], header: str, indent: str) -
     for i in items:
         age = "-" if i["age_seconds"] is None else human_duration(i["age_seconds"])
         if i["available_count"] is None:
-            detail = f"available=UNKNOWN{' condition=' + i['condition'] if i['condition'] else ''}"
+            detail = f"reset_credits=UNKNOWN{' condition=' + i['condition'] if i['condition'] else ''}"
         else:
             hrs = i["hours_until_nearest_expiry"]
             exp_dur = f" ({human_duration(max(0.0, hrs * _SECONDS_PER_HOUR))})" if hrs is not None else ""
-            detail = f"available={i['available_count']} nearest={i['nearest_expires_at'] or '-'}{exp_dur}"
+            detail = f"reset_credits={i['available_count']} nearest={i['nearest_expires_at'] or '-'}{exp_dur}"
             detail += " WARN: expires in <72h" if i["warn"] else ""
         lines.append(f"{indent}{i['subject_ref']:<8} {i['state']:<9} age={age:<6} {detail}")
         for c in i["credits"]:

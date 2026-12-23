@@ -24,10 +24,12 @@ from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
 from peerhub.extensions.monitor_alerts import FACT_ALERT_FIELDS
 from peerhub.extensions.observation_model import NOT_REPORTED_REASON, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL
-from peerhub.extensions.quota_projection import THREAT_PROJECTED_PERCENT, exact_used_share
+from peerhub.extensions.quota_projection import THREAT_PROJECTED_PERCENT, exact_used_share, scoped_parent_ref
 from peerhub.extensions.quota_windows import pool_family
 
 PLAN_DO = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
+PLAN_DO_LEGEND = "(rest: PICK skips it, it blocks no ask; wait: empty, gated or unknown)"
+SKIP_REASONS_SHOWN = 3
 USABLE_SHOWN = 6
 SUMMARY_POOLS_CAP = 12
 SUMMARY_POOL_COLS = ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action"]
@@ -437,12 +439,18 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
     countdown = None if reset is None or reset <= 0 else int(reset)
+    usable_reset = finite_number(cast(dict[str, Any], plan["health"]).get("effective_reset_in_seconds"))
     forecast = plan.get("forecast")
     own_action, _ = plan_action(plan["left_pct"], plan.get("pace_pt"), forecast if isinstance(forecast, str) else "")
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": row["pace_pt"],
             "resets_at": None if reset is None else _utc(read_at + reset),
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
+            # Shown only: `next` and the refresh choice read the window's own `left_pct` and `resets_*` above.
+            "effective_left_pct": plan.get("effective_left_pct"), "own_left_pct": plan.get("own_left_pct"),
+            "limited_by": plan.get("limited_by"), "stale": bool(plan.get("stale")),
+            "effective_resets_at": None if usable_reset is None else _utc(read_at + usable_reset),
+            "effective_resets_in_s": None if usable_reset is None or usable_reset <= 0 else int(usable_reset),
             "pick_ready": _pick_ready(plan), "age_seconds": plan.get("age_seconds"),
             "binding_ref": f"{row['pool_ref'].rpartition(':')[0]}:{plan['binding']}",
             "own_blocked": own_action in {"blocked", "rest"},
@@ -646,9 +654,9 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
     pick = decision["pick"]
 
     def pool_row(pool: dict[str, Any]) -> list[Any]:
-        reset = pool["resets_in_s"]
-        return [pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
-                None if reset is None else format_duration(reset), pool["resets_at"], pool["action"]]
+        reset = pool["effective_resets_in_s"]
+        return [pool["ref"], pool["state"], pool["effective_left_pct"], pool["pace_pp"],
+                None if reset is None else format_duration(reset), pool["effective_resets_at"], pool["action"]]
 
     shown = pools[:SUMMARY_POOLS_CAP]
     evidence = {pool["ref"]: {key: pool[key] for key in ("quota_reason", "last_observation", "probe_reason") if key in pool}
@@ -669,13 +677,17 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
         order = {row["ref"]: index for index, row in enumerate(pools)}
         shared_pools = [row for row in shared["pools"] if not decision["pool_filter"] or row["ref"] in order]
         shared_pools.sort(key=lambda row: order.get(row["ref"], len(order)))
+        # One place decides the action: the plan row has the forecast and the gates PICK uses. An aged, unknown or
+        # reset row keeps the monitor's `refresh`.
+        actions = {row["ref"]: row["action"] for row in pools}
         rows: list[list[str | float | None]] = []
         for pool in shared_pools:
             reset = pool["resets_in_s"]
             rows.append([pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
                          None if reset is None else format_duration(reset),
                          None if pool["resets_at"] is None else _utc(pool["resets_at"]),
-                         pool["action"], pool["parent"]])
+                         pool["action"] if pool["action"] == "refresh" else actions.get(pool["ref"], pool["action"]),
+                         pool["parent"]])
         summary.update(pool_cols=[*SUMMARY_POOL_COLS, "parent"], pools=rows[:SUMMARY_POOLS_CAP],
                        pools_omitted=shared["pools_omitted"] + max(0, len(rows) - SUMMARY_POOLS_CAP),
                        lead_coverage=cast(Mapping[str, Any], shared["leads"] or {}).get("coverage", "unknown"),
@@ -712,11 +724,12 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
     states = [clean_text(pool["state"]) for pool in pools]
     state_width = max([len("STATE"), *map(len, states)])
     lines = [f"{'POOL':<{width}}  {'STATE':<{state_width}}  {'LEFT':>7}  {'PACE(pp)':>8}  {'RESET':<22}  DO"]
+    by_ref = {pool["ref"]: pool for pool in pools}
     for label, state, pool in zip(labels, states, pools):
-        left = finite_number(pool["left_pct"])
+        left = finite_number(pool["effective_left_pct"])
         pace = "?" if finite_number(pool["pace_pp"]) is None else format_pace(pool["pace_pp"])
-        reset = ("passed" if pool["resets_in_s"] is None and pool["resets_at"] is not None
-                 else _reset_text(read_at, pool["resets_in_s"]))
+        reset = ("passed" if pool["effective_resets_in_s"] is None and pool["effective_resets_at"] is not None
+                 else _reset_text(read_at, pool["effective_resets_in_s"]))
         action = pool["action"]
         if pool["group"] == "stale" and action == "ok":
             action = "hold"
@@ -726,7 +739,43 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
                      f"{'?' if left is None else format_left_percent(left / 100):>7}  "
                      f"{pace:>8}  {reset:<22}  {action}"
                      f"{_pool_evidence_text(pool)}{refresh}")
+        if note := _parent_note(pool, by_ref):
+            lines.append("  " * (pool["depth"] + 1) + note)
+    if any(pool["action"] in ("rest", "wait") for pool in pools):
+        lines.append(PLAN_DO_LEGEND)
     return lines
+
+
+def _parent_note(pool: Mapping[str, Any], by_ref: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """What a scoped parent does to the row above, or that its aged reading is not applied."""
+    if limited_by := pool["limited_by"]:
+        name = clean_text(limited_by.rsplit(":", 1)[-1])
+        note = f"{name} out" if pool["state"] == "blocked" else f"limited by {name}"
+        own = pool["own_left_pct"]
+        if own is None or own == pool["effective_left_pct"]:
+            return note
+        return f"{note} (own {format_left_percent(own / 100)})"
+    ref = scoped_parent_ref(pool["ref"])
+    parent = None if ref is None else by_ref.get(ref)
+    if (parent is None or pool["parent"] != parent["ref"].rsplit(":", 1)[-1] or not parent["stale"]
+            or parent["state"] in {"?", "reset", "n/a"}):
+        return None
+    last, own = parent["left_pct"], pool["left_pct"]
+    if last is None or own is None or last >= own:
+        return None
+    return f"{clean_text(pool['parent'])} aged (last {format_left_percent(last / 100)}); not applied"
+
+
+def _skip_line(skipped: Mapping[str, int]) -> str:
+    """Why profiles were skipped beside a pick: whole reasons, most frequent first, while the line fits 80 columns."""
+    counts = sorted(skipped.items(), key=lambda item: (-item[1], item[0]))
+    line = ""
+    for shown in range(min(SKIP_REASONS_SHOWN, len(counts)), 0, -1):
+        more = sum(count for _, count in counts[shown:])
+        line = f"SKIP  {no_pick_reason(dict(counts[:shown]))}" + (f" +{more} more" if more else "")
+        if len(line) <= 80:
+            break
+    return line
 
 
 def _pool_evidence_text(pool: Mapping[str, Any]) -> str:
@@ -979,6 +1028,8 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
                      f"left={format_left_percent(best['left_pct'] / 100)}{pace}"
                      + (f"  {best['reason']}" if best.get("reason") else "")
                      + ("  aged; refresh" if best.get("aged") else ""))
+        if decision["pick_blockers"]:
+            lines.append(_skip_line(decision["pick_blockers"]))
     else:
         blockers = decision["pick_blockers"]
         hints: list[str] = []
