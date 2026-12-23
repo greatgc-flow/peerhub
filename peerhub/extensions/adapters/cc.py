@@ -245,8 +245,8 @@ class CcSpec(ProviderSpec):
                    "paths only), Pyright. Git commands run from the working directory (no -C or cd): git status, "
                    "git ls-files, git grep PATTERN, git log; "
                    f"git diff {_GIT_PATCH_GUARD} ARGS; git show {_GIT_PATCH_GUARD} ARGS; git log with "
-                   f"-p, -G or -S needs the same two flags first: git log {_GIT_PATCH_GUARD} ARGS. Other Git reads are "
-                   "not granted. Name a commit by hash, branch or tag: HEAD^ and HEAD~1 are not granted. Full HEAD "
+                   f"-p, -G WORD or -S WORD needs the same two flags first: git log {_GIT_PATCH_GUARD} ARGS. ARGS and git log take "
+                   "common flags only (such as --oneline, --stat or -3). Other Git reads are not granted. Name a commit by hash, branch or tag: HEAD^ and HEAD~1 are not granted. Full HEAD "
                    f"hash: git log -1 --format=raw. A file or folder at a commit: git show {_GIT_PATCH_GUARD} SHA:PATH, "
                    "with PATH from the repository root. Grep and Glob may skip directory junctions (#854): a miss "
                    "there proves nothing; pass the junction or its target as the search path, or Read by path.")

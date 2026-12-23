@@ -231,7 +231,7 @@ file or folder at a commit, with a supported repository-relative path. Name revi
 The cc Bash gate's Git refusal lists supported forms and gives the HEAD lookup as an example.
 
 A standalone read-only cc or ag ask warns before launch when its workspace has no `.git` entry and a direct child
-directory that is neither a link nor a junction has one. Put the commit, log and diff in the brief. If the child's
+directory that is not a link, junction or other reparse point has one. Put the commit, log and diff in the brief. If the child's
 `.git` is a directory and nothing else will change the child during the ask, you can set `-w` to that child.
 The advisory appears in JSON `stderr` and on stderr unless `--quiet` or `--response-out` is set.
 

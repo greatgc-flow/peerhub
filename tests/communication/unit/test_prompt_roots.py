@@ -276,3 +276,38 @@ def test_ask_nested_git_advisory(peer: str, scenario: str, tmp_path: Path, monke
                f"to reach it: put the commit, log and diff in the brief{alternative}.")
     assert warning in captured.err.splitlines()
     assert warning in stderr.splitlines()
+
+
+def test_ask_advice_follows_the_registered_adapter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workspace = tmp_path / "ws"
+    (workspace / "repo" / ".git").mkdir(parents=True)
+    db = str(tmp_path / "core.db")
+    assert main(["--db", db, "peer", "register", "--peer", "reviewer", "--adapter", "cc"]) == 0
+    capsys.readouterr()
+    assert main(["--db", db, "ask", "reviewer", f'Read "{OUTSIDE}"', "-w", str(workspace), "--dry-run", "--json"]) == 0
+    stderr = json.loads(capsys.readouterr().out)["stderr"]
+    assert "add `--add-dir DIR` for each needed directory or inline the content" in stderr
+    assert "'repo' below the workspace has its own .git" in stderr
+
+
+def test_nested_git_advisory_names_the_first_readable_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("a-locked", "b\u202ex", "c"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+    iterdir, lstat = Path.iterdir, Path.lstat
+
+    def locked(path: Path) -> os.stat_result:
+        if path.parent.name == "a-locked":
+            raise PermissionError(path)
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "iterdir", lambda path: iter(sorted(iterdir(path), reverse=True)))
+    monkeypatch.setattr(Path, "lstat", locked)
+    advisory = prompt_roots.nested_git_advisory(tmp_path)
+    assert advisory is not None and "\u202e" not in advisory
+    assert advisory.startswith("Warning: 'b\\u202ex' below the workspace has its own .git (+1 more).")
+
+    def denied(path: Path) -> None:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert prompt_roots.nested_git_advisory(tmp_path) is None

@@ -1,3 +1,3 @@
 - cc briefs and Bash denials now give supported Git commands, including a full HEAD lookup.
 - Read-only cc and ag asks warn before launch when a direct child has its own .git entry and the workspace has none.
-- Outside-root warnings suggest `--add-dir` when it can extend access and mention possible writes on writable asks.
+- Outside-root warnings suggest `--add-dir` when it can open reads and mention possible writes on writable asks.

@@ -905,13 +905,14 @@ def run_ask(args: argparse.Namespace) -> int:
             from peerhub.cli.prompt_roots import host_roots, nested_git_advisory, outside_root_paths, outside_roots_warning
             from peerhub.extensions.adapters.profiles import enabled_launch_options
 
+            outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or [])]))
             advisory_kind = None
-            with suppress(OSError, RuntimeError, sqlite3.DatabaseError):
-                advisory_kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run)
+            if outside or not args.writable:  # the only asks whose advice depends on the peer
+                with suppress(OSError, RuntimeError, sqlite3.DatabaseError):
+                    advisory_kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run)
             advisory_spec = SPECS.get(advisory_kind) if advisory_kind else None
             # These CLIs gate added reads and Git through provider permissions.
             policy_cli = advisory_spec if advisory_spec is not None and advisory_spec.read_only_isolation == "provider_policy" else None
-            outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or [])]))
             action = "inline the content"
             if outside and policy_cli is not None:
                 # Dispatch owns launch configuration errors. Inline input can be advised without that configuration.

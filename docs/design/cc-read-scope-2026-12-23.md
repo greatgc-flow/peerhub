@@ -1,6 +1,6 @@
 # What a cc ask may read (#997, points 1 and 2)
 
-Status: 2026-12-23. Point 2 is implemented in this lane. Point 1 (`--read-dir`) is on hold.
+Status: 2026-12-23. Point 2 is implemented for 0.47.17. Point 1 (`--read-dir`) is on hold.
 The part to build scored 93 of 100 (cc.deepthink; first score 58, for both points); the scorer's remaining points are written in. "Today" means main `0356e6c6`; #1332 there changes `cc.py` and `ask_cmd.py` outside the texts below.
 ## Part to build: Git and repositories below `-w`
 **Need.** A read-only cc lane has `-w` on a parent folder and wants a commit, log, tree or file from a repository below it. The
@@ -19,21 +19,26 @@ ask still gets `git mv` from them. The whole new string (line breaks here are sp
 ```text
 Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg takes a path (. for the workspace, or
 existing workspace-relative files or directories that are not links); Bash grep, findstr, cat, ls and other readers are denied.
-Read-only gh, pytest (relative paths only), Pyright. Git runs only in the working directory's repository (no -C or cd): git status,
-git ls-files, git grep, git log; git diff --no-ext-diff --no-textconv ARGS; git show --no-ext-diff --no-textconv ARGS; git log with
--p, -G or -S needs the same two flags first: git log --no-ext-diff --no-textconv ARGS. Other Git reads are not granted. Name a
-commit by hash, branch or tag: HEAD^ and HEAD~1 are not granted. Full HEAD hash: git log -1 --format=medium. A file or folder at a commit: git show --no-ext-diff --no-textconv SHA:PATH, with PATH from the
-repository root. Grep and Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its target as
-the search path, or Read by path.
+Read-only gh, pytest (relative paths only), Pyright. Git commands run from the working directory (no -C or cd): git status, git
+ls-files, git grep PATTERN, git log; git diff --no-ext-diff --no-textconv ARGS; git show --no-ext-diff --no-textconv ARGS; git log
+with -p, -G WORD or -S WORD needs the same two flags first: git log --no-ext-diff --no-textconv ARGS. ARGS and git log take common
+flags only (such as --oneline, --stat or -3). Other Git reads are not granted. Name a commit by hash, branch or tag: HEAD^ and
+HEAD~1 are not granted. Full HEAD hash: git log -1 --format=raw. A file or folder at a commit: git show --no-ext-diff --no-textconv
+SHA:PATH, with PATH from the repository root. Grep and Glob may skip directory junctions (#854): a miss there proves nothing; pass
+the junction or its target as the search path, or Read by path.
 ```
+Why these words: a bare `git grep` is denied, so the operand is spelled `PATTERN`; `-Gfoo` and `-Sfoo` are denied, so `WORD` stands
+apart. `--format=raw` keeps the full hash also when `log.abbrevCommit` is on. "Run from the working directory" is what the gate
+enforces; Git can still use inherited repository settings.
 ### Text 2: the gate's reason for a Git command
 `cc_bash_gate.decide` gives it when `allows` refuses and `command.split()[:1] == ["git"]` (an empty command must not raise); other refusals
 keep today's reason. It needs no parsed words, which a `%`, quote or absolute path leaves absent. It stays inside today's
 stderr frame `PeerHub denied this command: ... No approval is possible; continue without it and report.`, exit 2.
 ```text
-this Git command is not granted. Git runs only in the working directory's repository. Write one plain command without quotes, % or
-absolute paths, and name a commit by hash, branch or tag, not HEAD^ or HEAD~1. Git reads are git status, ls-files, grep and log, with
-common flags only (such as --oneline, --stat or -3); diff and show need --no-ext-diff --no-textconv first, as does log -p, -G or -S
+this Git command is not granted. Git commands run from the working directory. Write one plain command without quotes, % or absolute
+paths, and name a commit by hash, branch or tag, not HEAD^ or HEAD~1. For the full HEAD hash, use git log -1 --format=raw. Git reads
+are git status, ls-files, grep and log, with common flags only (such as --oneline, --stat or -3); diff and show need --no-ext-diff
+--no-textconv first, as does log -p, -G WORD or -S WORD
 ```
 ### Text 3: the action in the outside-roots warning
 The warning of `ask` (stderr before dispatch and JSON `stderr`) keeps its first sentences; the text after "The peer may be
@@ -78,7 +83,7 @@ with its own `.git` gets none, even with nested repositories below it.
 | T3 | exact warning action on stderr and in JSON `stderr` for cc writable, ag writable, cx, ca and cc with `add_dir` off | all five print today's action |
 | T4 | read-only cc and ag `--dry-run --json` over `ws/repo/.git/`: advisory in `stderr`; a `.git` file drops "or make that folder -w ..."; two children give "(+1 more)"; without `-w` the current folder is used | no advisory exists |
 | G1 | guards: `cd x` keeps the old reason; cc and ag read-only keep their action; no advisory with `ws/.git` (folder or file), a link or junction child, a writable ask, cx, a batch worker, or on stderr with `--quiet` | passes today |
-| G2 | `allows(..., bash_only=True, read_only_checks=True)`, both modes. Allowed: each form of Text 1, with `git log -1 --format=medium`, guarded `log -p` and `show SHA:PATH` for a folder. Refused: `git -C x log`, `cd x`, plain `git diff`, `git show HEAD`, `git log -p`, `git rev-parse HEAD`, `git log HEAD^` | passes today; ties Text 1 to the classifier |
+| G2 | `allows(..., bash_only=True, read_only_checks=True)`, both modes. Allowed: each form of Text 1, with `git log -1 --format=raw`, guarded `log -p` and `show SHA:PATH` for a folder. Refused: `git -C x log`, `cd x`, plain `git diff`, `git show HEAD`, `git log -p`, `git rev-parse HEAD`, `git log HEAD^` | passes today; ties Text 1 to the classifier |
 
 Pinned today (found by search): `CC_GRANT_TOOLS` is also read by `test_cc_rules.py`; `test_prompt_roots.py`'s
 `test_ask_warns_on_stderr_before_dispatch_and_in_json` asks cx and asserts `--add-dir DIR`, so it must change. No golden holds
@@ -90,11 +95,6 @@ the frame "PeerHub denied this command:".
   forms; the advisory), `docs/adapters/ag.md` (`--add-dir` on a writable ask may open writing), a `changelog.d` fragment.
 - One lane on current main: texts 1, 2 (`cc.py`, `cc_bash_gate.py`), then 3 (`ask_cmd.py`), then 4 (`prompt_roots.py`,
   `ask_cmd.py`), each with its tests; then documents.
-
-The implementation spells the grep operand as `PATTERN` because bare `git grep` is denied. For a full HEAD hash,
-the brief and denial show `git log -1 --format=raw`, which keeps the full hash when `log.abbrevCommit` is enabled.
-The denial gives that command as a concrete replacement for the refused lookup. Both texts describe the working
-directory the gate enforces; Git can still use inherited repository settings.
 
 ## On hold: a read-only input folder (point 1)
 **Need.** A writable cc lane cannot read inputs outside `-w` (3 lanes, BLOCKED). Copies or an inline packet serve small inputs,
@@ -131,8 +131,8 @@ returned content from DIR and were denied on a sibling; without it all were deni
 
 A workspace script or test of a writable ask can read and write outside `-w` today and still could; cc has no OS boundary.
 ## Not checked
-- During design scoring, no test, Python or provider call was run for this revision. Of Text 1's forms only `git log -1 --format=medium` was run
-  under the cc gate, and the `SHA:PATH` folder form earlier. The rest rests on the classifier and its tests.
+- During design scoring, no test, Python or provider call was run for this revision. Of Text 1's forms only `git log -1 --format=medium` (an earlier wording) was run
+  under the cc gate, and the `SHA:PATH` folder form earlier. The rest, `--format=raw` included, rests on the classifier and its tests.
 - Whether agy lets the model choose a command's folder; PeerHub's ag rules match command text only.
 - The Git behaviour behind "no `git -C`" comes from Git's documentation and `docs/permissions.md`. The Claude Code statements
   behind point 1 come from unversioned documentation read 2026-12-23; only L1 was measured.
