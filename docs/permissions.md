@@ -162,7 +162,8 @@ PeerHub refuses `--web` with `--writable` before launch because fetched content 
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
 the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
 agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and, for a read-only ask, gives its
-per-ask agent the `search_web` and `read_url_content` tools; without `--web` that agent has neither. A writable ag ask
+per-ask agent the `search_web` and `read_url_content` tools (agy 1.6.3 did not offer `read_url_content` to four web asks,
+[live check](model-profiles/live-check-2026-12-23.md#agy-163)); without `--web` that agent has neither. A writable ag ask
 keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
 [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
 

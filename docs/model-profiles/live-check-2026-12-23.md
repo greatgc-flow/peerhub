@@ -38,21 +38,26 @@ Packaged defaults `2026-12-23.1` advance the three observed versions. No model, 
 - `python -m tools.cli_option_probe --live --only ag.read_only_tools` passed with the unchanged probe (policy 12), then
   `python -m tools.event_shape_probe --yes --peer ag` passed. An event-shape run before it was refused because it used an
   empty configuration folder without the saved PASS.
-- `python -m tools.cli_surface check` reported that `plugin link` is gone and that plugin help texts changed. No flag
-  PeerHub passes changed. The model catalog was not read again, so each ag `source` still names the 1.6.1 catalog.
+- `python -m tools.cli_surface check` reported that `plugin link` is gone, that `plugin uninstall --help` now exits 1
+  and that the plugin help text changed. No flag PeerHub passes changed. The model catalog was not read again, so each ag `source` still names the 1.6.1 catalog.
 - The bypass check's database layout is the 1.6.1 one: the same schema in 24 conversation databases from before and after
   the update, `run_command` calls in `steps.metadata`, finished status 3. With 1.6.3 measured, five sandboxed asks gave
   `verified` with equal stream and database counts (fresh 1, resumed 1, none 0, denied 1, writable 2).
 - A `BypassSandbox` run was reported and withheld on a fresh and on a resumed read-only turn. A writable ask kept its reply
   and reported it.
-- `tests/communication/live/test_ag_bypass_live.py` ran four times: two passes and two failures. In both failures the
-  model ran the command without the requested bypass (the recorded argument was missing once and `false` once), so there
-  was nothing to detect. The check agreed with the record all four times.
-- Writable turns that used `invoke_subagent` or `swarm` were `unverified` with the tool named. A `BypassSandbox` run inside a
-  subagent was reported with the subagent's conversation. The read-only withholding of a delegating turn was not run live:
-  a read-only ask is offered no delegating tool.
-- A read-only ask is offered `read_file`, `run_command` and `manage_task`. With `--web` it is also offered `search_web`, but
-  not `read_url_content`, although PeerHub's agent file names it: three asks listed or reported it missing, so on 1.6.3 a
-  web ask can search but not open a page. Whether 1.6.1 behaved the same was not measured.
+- `tests/communication/live/test_ag_bypass_live.py` ran four times: two passes and two failures. In both failures agy's
+  record shows the command without the requested bypass (the argument was missing once and `false` once), so the record
+  held nothing to detect.
+- Writable turns that used `invoke_subagent` or `swarm` were `unverified` with the tool named. In the `invoke_subagent` turn
+  the subagent ran a command, and both the asking conversation's database and its stream held no `run_command`. A
+  `BypassSandbox` run inside a subagent was reported with the subagent's conversation.
+- The stream's `init` event lists 60 tools, the same for writable and read-only asks. Every name is also in the 1.6.1
+  binary, and `swarm` is still missing from the list. Asked for its tools, a writable model named `invoke_subagent`,
+  `manage_subagents`, `run_workflow`, `send_message` and `swarm`, all on PeerHub's list of delegating tools, and a
+  read-only model named none of them. So the withholding of a read-only turn that
+  delegates was not run live on 1.6.3.
+- By the model's own answer, a read-only ask has `read_file`, `run_command` and `manage_task`. With `--web` it also has
+  `search_web`, but not `read_url_content`, although PeerHub's agent file names it: in four of four asks it was missing,
+  so on 1.6.3 a web ask can search but not open a page. Whether 1.6.1 behaved the same was not measured.
 - Two read-only asks received PeerHub's Git guidance (#997) and ran one plain `git log`, without `git -C`. In a folder above
   a repository Git answered `not a git repository`, and PeerHub had printed the nested-repository warning before launch.

@@ -61,7 +61,7 @@ inside the ask's private `peerhub-ag-*` settings directory. The turn adds only t
 by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
 `run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
-`read_url_content` with `--web` (agy 1.6.3 did not offer `read_url_content` to three web asks, 2026-12-23,
+`read_url_content` with `--web` (agy 1.6.3 did not offer `read_url_content` to four web asks, 2026-12-23,
 [live check](../model-profiles/live-check-2026-12-23.md#agy-163)). Its prompt names the workspace folder: `excludeDefaultComponents` also drops
 agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
 `run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,

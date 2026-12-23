@@ -19,5 +19,5 @@ Updated: 2026-12-23
 ## Next (ordered)
 
 1. Lessons (#1334, #1335) and the open parts of #1289. One store per project (#1341), not before the end of December. #1285 (temp-directory reaper) waits for the owner's decision.
-2. agy 1.6.3: each other host's agy executable needs its own `ag.read_only_tools` PASS. Read-only `--web` asks are not offered `read_url_content` on 1.6.3 (search works, opening a page does not); find out why ([live check](docs/model-profiles/live-check-2026-12-23.md#agy-163)).
+2. Each other host's agy executable (1.6.3 or older) needs its own `ag.read_only_tools` PASS. Read-only `--web` asks are not offered `read_url_content` on 1.6.3 (search works, opening a page does not); find out why ([live check](docs/model-profiles/live-check-2026-12-23.md#agy-163)).
 3. Parked, each with a trigger: #843 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
