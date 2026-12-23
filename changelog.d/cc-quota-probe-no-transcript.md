@@ -1,1 +1,0 @@
-- The cc quota probe runs `/usage` with `--no-session-persistence` to avoid saving a Claude Code transcript (#1344). PeerHub leaves earlier transcript files in place.

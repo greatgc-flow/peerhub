@@ -8,6 +8,21 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.17] - 2026-12-23
+
+- Maintainer tools (#1333): the pre-release report, the CLI surface scan, the event-shape version check and the model ping give a provider version or help command 60 seconds and one retry after a timeout. The first two show the limit when both attempts time out.
+- A cc peer can again search for words with a capital O after an option, such as `git grep -n TODO`. The rule against `git grep -O` matched them too (#1342).
+- `ask` prints its warnings before dispatch about inlined queries over 64 KB, Python site imports, an unreadable `.venv` base interpreter, paths outside readable roots, nested Git repositories and stale pool readings by one rule (#1342; machine load notices are unchanged): on stderr, except with `--quiet` or `--response-out`. Plain `--json` also prints them on stderr and records them in the JSON `stderr` field. `--json --quiet` keeps them in that field only. `--final-only` always prints them, because its output has no field for them. The warning about an unreadable `.venv` base interpreter is now printed too, not only stored in the JSON.
+- The cc quota probe runs `/usage` with `--no-session-persistence` to avoid saving a Claude Code transcript (#1344). PeerHub leaves earlier transcript files in place.
+- Documented Codex 0.180.0's automatic approval review default for eligible workspace-write sessions and PeerHub's existing `approval_policy='never'` pin. [Codex adapter](docs/adapters/cx.md)
+- Recorded one writable ask in the elevated Windows sandbox on Codex 0.180.0. It ran pytest and Git status inside the workspace, and an outside write was refused. The approval reviewer setting was not tested on 0.180.0. [Live check](docs/model-profiles/live-check-2026-12-23.md)
+- cc briefs and Bash denials now give supported Git commands, including a full HEAD lookup.
+- Standalone read-only cc and ag asks warn before launch when the workspace has no `.git` entry and a direct child directory has one. Symlinks and other reparse points are excluded.
+- Outside-root warnings suggest `--add-dir` when it can open reads and mention possible writes on writable asks.
+- Packaged model defaults `2026-12-23.1`: the observed versions are now Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3, which clears their version drift alerts. All three passed the event-shape probe and every packaged cc, cx and ag profile answered on them; no model, effort or pool changed ([live check](docs/model-profiles/live-check-2026-12-23.md)).
+- The ag sandbox bypass check now reads agy 1.6.3 conversation records. It was measured live, so sandboxed asks on 1.6.3 can be `verified` again instead of `unverified`.
+- In four read-only `--web` asks on agy 1.6.3, the model listed `search_web` and omitted the configured page reader (`read_url_content`). [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+
 ## [0.47.16] - 2026-12-23
 
 - `diag --plan --class` and `profile stats --class` read the evidence of that class only. On a store with 17,000 asks the statistics for a rare class take 0.7 s in place of 8.4 s.
