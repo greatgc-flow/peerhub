@@ -25,14 +25,14 @@ from pathlib import Path
 from typing import Any
 
 from peerhub.extensions.adapters import registry
-from peerhub.extensions.adapters.common import launch_environment, run_version_probe
+from peerhub.extensions.adapters.common import launch_environment
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.mcp import mask_secrets
 from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT
+from tools.provider_probe import run_provider_version
 
 FAMILIES = ("cc", "cx", "ag")
 TIMEOUT_S = 600
-VERSION_TIMEOUT_S = 30
 MIN_FIRST_OUTPUT_TOKENS = 300  # the numbers 1 to 300 take at least one output token each
 OK_STATUSES = frozenset({"delivered", "ok"})
 PROMPT = ("Use your file-reading tool to read the two files {first} and {second} in the current directory. "
@@ -179,8 +179,7 @@ def resolve_binary(peer: str) -> list[str] | None:
 def run_version(peer: str, argv: list[str], cwd: Path) -> str | None:
     """`argv --version`, parsed by the helper `profile check` uses; no cache, so a replaced binary is re-read."""
     try:
-        result = run_version_probe(argv, env=launch_environment(registry.SPECS[peer], os.environ), cwd=str(cwd),
-                                   timeout_s=VERSION_TIMEOUT_S, max_bytes=4096)
+        result = run_provider_version(argv, env=launch_environment(registry.SPECS[peer], os.environ), cwd=str(cwd))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None
     return result.version if result.failure is None else None

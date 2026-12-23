@@ -98,6 +98,7 @@
         "--config": "<key=value>",
         "--disable": "<FEATURE>",
         "--enable": "<FEATURE>",
+        "--forced-login-method": "<METHOD>",
         "--help": null,
         "--listen": "<URL>",
         "--log-dir": "<DIR>",
@@ -117,7 +118,7 @@
         "-c": "<key=value>",
         "-h": null
       },
-      "help_sha256": "9ba48cae6df1395ad38714df427f5d810020852b2275a9b9cccbdc0995019ffa"
+      "help_sha256": "78d243cccca38b0d096e03fdc1225c3e3d5bfe7371846d3d783f9ca9359ac7a7"
     },
     "app-server daemon": {
       "env_vars": [],
@@ -307,7 +308,6 @@
         "--remote-auth-token-env": "<ENV_VAR>",
         "--sandbox": "<SANDBOX_MODE>",
         "--strict-config": null,
-        "--worktree": null,
         "-C": "<DIR>",
         "-c": "<key=value>",
         "-h": null,
@@ -316,7 +316,7 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "f059c65c00a4cb422053f45d46857d0a98bf5082a75d46ca6f38437a050287cf"
+      "help_sha256": "3fce18c51c3b956c78df5735d6a5a2fba74396dcfc537db4780eb0edaf123b4f"
     },
     "completion": {
       "env_vars": [],
@@ -423,7 +423,6 @@
         "--remote-auth-token-env": "<ENV_VAR>",
         "--sandbox": "<SANDBOX_MODE>",
         "--strict-config": null,
-        "--worktree": null,
         "-C": "<DIR>",
         "-c": "<key=value>",
         "-h": null,
@@ -432,7 +431,7 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "a0be93e6c8299c05c9d44d3d719fb660d25ceb78ab25052ee9bf45da9049fb95"
+      "help_sha256": "0bc177fb13dcdf318073b7f5a62c363e449857db0d4f8fae354f758f477bfc60"
     },
     "doctor": {
       "env_vars": [],
@@ -454,15 +453,18 @@
     },
     "e": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "CONFIG_PROFILE_V2",
         "ENV_ID",
         "ENV_VAR",
         "OSS_PROVIDER",
+        "REASONING_SUMMARY",
         "SANDBOX_MODE"
       ],
       "flags": {
         "--add-dir": "<DIR>",
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--approve-for-me": null,
         "--cd": "<DIR>",
         "--cloud": null,
@@ -472,6 +474,7 @@
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -482,20 +485,26 @@
         "--json": null,
         "--local-provider": "<OSS_PROVIDER>",
         "--model": "<MODEL>",
+        "--no-read-memories": null,
         "--no-subagents": null,
         "--oss": null,
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
         "--profile": "<CONFIG_PROFILE_V2>",
+        "--read-memories": null,
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
         "--sandbox": "<SANDBOX_MODE>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--subagents": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
+        "--verbosity": "<VERBOSITY>",
         "--version": null,
+        "--web-search": "<MODE>",
         "--worktree": null,
         "-C": "<DIR>",
         "-V": null,
@@ -507,22 +516,26 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "b601fdba412d62bb3ae4fb5bad735900d4a31d78161af213fb1c1f9318407a7f"
+      "help_sha256": "760c7acc7764846080424afebe89b3a12df509d120ed89bd805c63925d83f807"
     },
     "e fork": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "ENV_ID",
         "ENV_VAR",
+        "REASONING_SUMMARY",
         "SESSION_ID"
       ],
       "flags": {
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--cloud": null,
         "--config": "<key=value>",
         "--cyber-access-program": "<PROGRAM>",
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -534,12 +547,16 @@
         "--model": "<MODEL>",
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
+        "--verbosity": "<VERBOSITY>",
+        "--web-search": "<MODE>",
         "--worktree": null,
         "-c": "<key=value>",
         "-h": null,
@@ -547,23 +564,27 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "32c6e1bd105bf0b1533fcbeef8bab32e330aaf73a30c7be4416d15d13cbc37cb"
+      "help_sha256": "515e05872badb9e7f646088df665918323c14d408302f4c8f7acab0d6ae4387f"
     },
     "e resume": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "ENV_ID",
         "ENV_VAR",
+        "REASONING_SUMMARY",
         "SESSION_ID"
       ],
       "flags": {
         "--all": null,
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--cloud": null,
         "--config": "<key=value>",
         "--cyber-access-program": "<PROGRAM>",
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -576,26 +597,29 @@
         "--model": "<MODEL>",
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
-        "--worktree": null,
+        "--verbosity": "<VERBOSITY>",
+        "--web-search": "<MODE>",
         "-c": "<key=value>",
         "-h": null,
         "-i": "<FILE>",
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "f3ba695cf083f80e3f6510ef5dad56b61f48f5fdca58cba242854794e0e9241c"
+      "help_sha256": "a8802cc2b7ce331a4b1f2155435e0d675f7bb4572afb6193d2e3a375d31fe2eb"
     },
     "e review": {
       "env_vars": [
         "CODEX_HOME",
         "ENV_ID",
-        "ENV_VAR"
+        "ENV_VAR",
+        "REASONING_SUMMARY"
       ],
       "flags": {
         "--base": "<BRANCH>",
@@ -606,6 +630,7 @@
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -614,35 +639,42 @@
         "--ignore-user-config": null,
         "--json": null,
         "--model": "<MODEL>",
+        "--no-read-memories": null,
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--read-memories": null,
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--title": "<TITLE>",
         "--trust": null,
         "--uncommitted": null,
-        "--worktree": null,
+        "--verbosity": "<VERBOSITY>",
         "-c": "<key=value>",
         "-h": null,
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "af8f2cc5fb391272c88118798857ce36da26582905c8f2a704f99ace80d1903f"
+      "help_sha256": "6ce72e43506609a61f84f66c0eb7e41447e3e4de0f39d36c903a020cfbe8d49f"
     },
     "exec": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "CONFIG_PROFILE_V2",
         "ENV_ID",
         "ENV_VAR",
         "OSS_PROVIDER",
+        "REASONING_SUMMARY",
         "SANDBOX_MODE"
       ],
       "flags": {
         "--add-dir": "<DIR>",
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--approve-for-me": null,
         "--cd": "<DIR>",
         "--cloud": null,
@@ -652,6 +684,7 @@
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -662,20 +695,26 @@
         "--json": null,
         "--local-provider": "<OSS_PROVIDER>",
         "--model": "<MODEL>",
+        "--no-read-memories": null,
         "--no-subagents": null,
         "--oss": null,
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
         "--profile": "<CONFIG_PROFILE_V2>",
+        "--read-memories": null,
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
         "--sandbox": "<SANDBOX_MODE>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--subagents": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
+        "--verbosity": "<VERBOSITY>",
         "--version": null,
+        "--web-search": "<MODE>",
         "--worktree": null,
         "-C": "<DIR>",
         "-V": null,
@@ -687,22 +726,26 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "b601fdba412d62bb3ae4fb5bad735900d4a31d78161af213fb1c1f9318407a7f"
+      "help_sha256": "760c7acc7764846080424afebe89b3a12df509d120ed89bd805c63925d83f807"
     },
     "exec fork": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "ENV_ID",
         "ENV_VAR",
+        "REASONING_SUMMARY",
         "SESSION_ID"
       ],
       "flags": {
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--cloud": null,
         "--config": "<key=value>",
         "--cyber-access-program": "<PROGRAM>",
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -714,12 +757,16 @@
         "--model": "<MODEL>",
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
+        "--verbosity": "<VERBOSITY>",
+        "--web-search": "<MODE>",
         "--worktree": null,
         "-c": "<key=value>",
         "-h": null,
@@ -727,23 +774,27 @@
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "32c6e1bd105bf0b1533fcbeef8bab32e330aaf73a30c7be4416d15d13cbc37cb"
+      "help_sha256": "515e05872badb9e7f646088df665918323c14d408302f4c8f7acab0d6ae4387f"
     },
     "exec resume": {
       "env_vars": [
+        "APPROVALS_REVIEWER",
         "CODEX_HOME",
         "ENV_ID",
         "ENV_VAR",
+        "REASONING_SUMMARY",
         "SESSION_ID"
       ],
       "flags": {
         "--all": null,
+        "--approvals-reviewer": "<APPROVALS_REVIEWER>",
         "--cloud": null,
         "--config": "<key=value>",
         "--cyber-access-program": "<PROGRAM>",
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -756,26 +807,29 @@
         "--model": "<MODEL>",
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--trust": null,
-        "--worktree": null,
+        "--verbosity": "<VERBOSITY>",
+        "--web-search": "<MODE>",
         "-c": "<key=value>",
         "-h": null,
         "-i": "<FILE>",
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "f3ba695cf083f80e3f6510ef5dad56b61f48f5fdca58cba242854794e0e9241c"
+      "help_sha256": "a8802cc2b7ce331a4b1f2155435e0d675f7bb4572afb6193d2e3a375d31fe2eb"
     },
     "exec review": {
       "env_vars": [
         "CODEX_HOME",
         "ENV_ID",
-        "ENV_VAR"
+        "ENV_VAR",
+        "REASONING_SUMMARY"
       ],
       "flags": {
         "--base": "<BRANCH>",
@@ -786,6 +840,7 @@
         "--dangerously-bypass-approvals-and-sandbox": null,
         "--dangerously-bypass-hook-trust": null,
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--env": "<ENV_ID>",
         "--ephemeral": null,
@@ -794,23 +849,27 @@
         "--ignore-user-config": null,
         "--json": null,
         "--model": "<MODEL>",
+        "--no-read-memories": null,
         "--output-last-message": "<FILE>",
         "--output-schema": "<FILE>",
+        "--read-memories": null,
+        "--reasoning-summary": "<REASONING_SUMMARY>",
         "--remote": "<ADDR>",
         "--remote-auth-token-env": "<ENV_VAR>",
+        "--service-tier": "<TIER>",
         "--skip-git-repo-check": null,
         "--strict-config": null,
         "--thread-source": "<SOURCE>",
         "--title": "<TITLE>",
         "--trust": null,
         "--uncommitted": null,
-        "--worktree": null,
+        "--verbosity": "<VERBOSITY>",
         "-c": "<key=value>",
         "-h": null,
         "-m": "<MODEL>",
         "-o": "<FILE>"
       },
-      "help_sha256": "af8f2cc5fb391272c88118798857ce36da26582905c8f2a704f99ace80d1903f"
+      "help_sha256": "6ce72e43506609a61f84f66c0eb7e41447e3e4de0f39d36c903a020cfbe8d49f"
     },
     "exec-server": {
       "env_vars": [
@@ -1413,7 +1472,6 @@
         "--search": null,
         "--strict-config": null,
         "--version": null,
-        "--worktree": null,
         "-C": "<DIR>",
         "-V": null,
         "-a": "<APPROVAL_POLICY>",
@@ -1424,25 +1482,33 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "b5b80b9850832a7b14ae9d832db78d2385109cd266d73542d9a4af83dfb15cfd"
+      "help_sha256": "9845dcbaf25622dea1488ec5fcbe5c523f49fcfb8f5e1d7acafc1b971c346c2b"
     },
     "review": {
-      "env_vars": [],
+      "env_vars": [
+        "REASONING_SUMMARY"
+      ],
       "flags": {
         "--base": "<BRANCH>",
         "--commit": "<SHA>",
         "--config": "<key=value>",
         "--disable": "<FEATURE>",
+        "--effort": "<LEVEL>",
         "--enable": "<FEATURE>",
         "--help": null,
+        "--no-read-memories": null,
+        "--read-memories": null,
+        "--reasoning-summary": "<REASONING_SUMMARY>",
+        "--service-tier": "<TIER>",
         "--strict-config": null,
         "--title": "<TITLE>",
         "--trust": null,
         "--uncommitted": null,
+        "--verbosity": "<VERBOSITY>",
         "-c": "<key=value>",
         "-h": null
       },
-      "help_sha256": "e429787214f4b039b418d4704c59ca5c413524a24719cecec32658c17d174a1f"
+      "help_sha256": "20830ce0a790b36a54ba5144511c84c2e5224eccdd7b66e461989ddb27a392cb"
     },
     "sandbox": {
       "env_vars": [
@@ -1509,7 +1575,6 @@
         "--remote-auth-token-env": "<ENV_VAR>",
         "--sandbox": "<SANDBOX_MODE>",
         "--strict-config": null,
-        "--worktree": null,
         "-C": "<DIR>",
         "-c": "<key=value>",
         "-h": null,
@@ -1518,7 +1583,7 @@
         "-p": "<CONFIG_PROFILE_V2>",
         "-s": "<SANDBOX_MODE>"
       },
-      "help_sha256": "b40d17ba17865b8cdff33a4cdab56fe90e8567ba6e68a1521e82c62a17c6247b"
+      "help_sha256": "eb52f209326060aa44781e0f9044803712f779e18ddcbf78f1a2b0e0b83c107b"
     },
     "update": {
       "env_vars": [],
@@ -1533,5 +1598,5 @@
       "help_sha256": "1521c0687a44316d6c6e4218e3920a862ad5bd437cfc6f46e8b9f946c82b2c4a"
     }
   },
-  "version": "0.179.0"
+  "version": "0.180.0"
 }

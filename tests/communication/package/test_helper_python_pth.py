@@ -301,6 +301,23 @@ def test_ask_start_warns_once_not_in_batch_worker(tmp_path, monkeypatch, capsys,
     assert captured.err.count("WARNING helper_python_site_forced:") == (0 if worker else 1)  # shown live too
 
 
+def test_quiet_json_ask_keeps_early_warnings_in_the_json_field_only(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import ask_cmd
+    from peerhub.cli.app import main
+    from peerhub.extensions import venv_base
+
+    _force(monkeypatch, True)
+    monkeypatch.setattr(venv_base, "base_interpreter_issue", lambda workspace: {"class": "venv_base_unreadable", "path": "X"})
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: lambda *args, **kwargs: {
+        "status": "error", "error": {"code": "spy", "message": "spy"}, "session": None, "response": None})
+    for flags, printed in ((["--json"], 1), (["--json", "--quiet"], 0)):
+        main(["--db", str(tmp_path / "core.db"), "ask", "cx", "x", "--class", "review", "-p", "cx.standard", "-w", str(tmp_path), *flags])
+        captured = capsys.readouterr()
+        stderr = json.loads(captured.out)["stderr"]
+        for text in ("WARNING helper_python_site_forced:", "venv_base_unreadable"):
+            assert (stderr.count(text), captured.err.count(text)) == (1, printed), (flags, text)
+
+
 def _hook_command(settings: dict) -> dict:
     return settings["hooks"][hooks.CC_METHOD][0]["hooks"][0]
 

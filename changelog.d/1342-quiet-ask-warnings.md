@@ -1,0 +1,1 @@
+- `ask` prints its warnings before dispatch by one rule (#1342): on stderr, except with `--quiet` or `--response-out`. `--json --quiet` no longer prints them. `--final-only` always prints them, because its output has no field for them. The warning about an unreadable `.venv` base interpreter is now printed too, not only stored in the JSON.

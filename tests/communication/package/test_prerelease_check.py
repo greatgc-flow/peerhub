@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from tools import cli_surface, prerelease_check
+from peerhub.core.load_limits import ResourceSample
+from peerhub.extensions import quota_probes
+from peerhub.extensions.adapters import common, profiles
+from peerhub.extensions.adapters.process import ProcessResult
+from tools import cli_surface, prerelease_check, provider_probe
 from tools.prerelease_check import Report, SurfaceRun
 
 pytestmark = pytest.mark.package
@@ -19,6 +23,34 @@ CHECK_OUTPUT = (
     "USED-BY\n"
     "cx exec: - flag --sandbox <MODE> (peerhub/extensions/adapters/cx.py)\n"
 )
+
+
+@pytest.mark.parametrize("outcomes, expected", [
+    ((True, False), "match"),
+    ((True, True), "timed_out"),
+    ((False,), "exit 1"),
+])
+def test_provider_versions_retries_only_timeouts(monkeypatch, outcomes, expected):
+    calls = []
+    results = iter(outcomes)
+
+    def fake_probe(base, args, *, timeout_s, **kwargs):
+        assert args == ["--version"]
+        calls.append(timeout_s)
+        timed_out = next(results)
+        return ProcessResult(1, None if timed_out else (1 if expected == "exit 1" else 0),
+                             b"agy 1.2.3", b"", timed_out, False, 0)
+
+    monkeypatch.setattr(profiles, "packaged_defaults_meta", lambda: {"observed_versions": {"ag": "1.2.3"}})
+    monkeypatch.setattr(quota_probes, "real_command", lambda peer: ["fake"])
+    monkeypatch.setattr(common, "probe_cli", fake_probe)
+    monkeypatch.setattr(provider_probe, "read_resources", lambda: ResourceSample(cpu_busy_pct=100))
+    rows = prerelease_check.provider_versions(False)
+    report = prerelease_check.render(_report(versions=rows))
+    assert expected in rows[0][-1]
+    if expected == "timed_out":
+        assert "timed_out (60s per attempt, CPU 100% when sampled)" in report
+    assert calls == [60] * len(outcomes)
 
 
 def test_cli_surface_check_and_status_are_reused_with_used_by_impacts(monkeypatch: pytest.MonkeyPatch) -> None:

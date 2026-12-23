@@ -222,7 +222,7 @@ def poll_claude_usage(
     try:
         proc = common.spawn_probe(
             cancellation,
-            [*claude_cmd, "/usage"],
+            [*claude_cmd, "--no-session-persistence", "/usage"],
             cwd=str(workspace_root),
             env=env,
             stdin=subprocess.DEVNULL,

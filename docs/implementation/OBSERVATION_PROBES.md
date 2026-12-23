@@ -4,7 +4,7 @@ Explicit collection uses `peerhub observation refresh`. Automatic collection use
 
 | Peer | Probe | Consumes model quota? |
 |------|-------|-----------------------|
-| cc | `claude /usage` (terminal screen scrape) | No model turn |
+| cc | `claude --no-session-persistence /usage` (printed text; the option keeps the probe from leaving a transcript file, #1344) | No model turn |
 | cx | Codex app-server JSON-RPC `initialize` + `account/rateLimits/read` | No model turn; the same response also carries `rateLimitResetCredits` (see below) |
 | ag | `agy -p /usage` for quota and `agy -p /credits` for account status, both with `--output-format json --print-timeout Ns` from the workspace root | No model turn when agy recognises the slash command |
 

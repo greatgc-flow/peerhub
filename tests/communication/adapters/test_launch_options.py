@@ -155,7 +155,7 @@ def test_structured_ping_resolves_options_for_the_selected_workspace(monkeypatch
 
     standard = packaged["profiles"]["cx.standard"]
     model, effort = (standard["model"], standard["reasoning_effort"]) if selectors == ["cx.standard"] else ("example", "low")
-    monkeypatch.setattr(model_ping, "run_version_probe", version)
+    monkeypatch.setattr(model_ping, "run_provider_version", version)
     monkeypatch.setattr(model_ping, "run_bounded", run)
     monkeypatch.setattr(model_ping, "_codex_selection", lambda thread: (model, effort))
     attempts = []

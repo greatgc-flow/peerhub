@@ -233,7 +233,7 @@ The cc Bash gate's Git refusal lists supported forms and gives the HEAD lookup a
 A standalone read-only cc or ag ask warns before launch when its workspace has no `.git` entry and a direct child
 directory that is not a link, junction or other reparse point has one. Put the commit, log and diff in the brief. If the child's
 `.git` is a directory and nothing else will change the child during the ask, you can set `-w` to that child.
-The advisory appears in JSON `stderr` and on stderr unless `--quiet` or `--response-out` is set.
+See [pre-dispatch warnings](commands.md) for where it is printed.
 
 Bash expands an unquoted glob through a link, and Git pathspec globs match `/`, so `git status -- jlink/*` lists
 names behind a symlink or junction; a Claude rule reads `*` as a wildcard, so the grant cannot deny a literal one.

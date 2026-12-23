@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from peerhub.core.load_limits import ResourceSample
+from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult
-from tools import cli_surface as scan
+from tools import cli_surface as scan, provider_probe
 
 
 def test_cli_surface_normalizes_help_and_parses_clap_and_commander() -> None:
@@ -97,12 +99,15 @@ def test_cli_surface_probe_timeout_names_only_the_invocation(monkeypatch: pytest
     def timeout(base: list[str], args: list[str], **kwargs: object) -> ProcessResult:
         assert base == ["fake", "-c", "check_for_update_on_startup=false"]
         assert args == ["debug", "--help"]
-        assert kwargs["timeout_s"] == 20
-        return ProcessResult(1, None, b"excluded from diagnostics", b"", True, False, 20)
+        calls.append(kwargs["timeout_s"])
+        return ProcessResult(1, None, b"excluded from diagnostics", b"", True, False, 0)
 
-    monkeypatch.setattr(scan, "probe_cli", timeout)
-    with pytest.raises(scan.ScanError, match=r"^cx debug --help: timed out after 20s$"):
+    calls: list[object] = []
+    monkeypatch.setattr(common, "probe_cli", timeout)
+    monkeypatch.setattr(provider_probe, "read_resources", ResourceSample)
+    with pytest.raises(scan.ScanError, match=r"^cx debug --help: timed_out \(60s per attempt\)$"):
         scan._probe("cx", ["fake"], ("debug", "--help"))
+    assert calls == [60, 60]
 
 
 def test_claude_subcommand_help_uses_flag_form_not_help_prompt(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,16 +8,16 @@ Updated: 2026-12-23
 
 - Released [v0.47.16](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.16) on 2026-12-23 via release-prep #1337 and the test fix #1338 (PyPI run 51277419086): one usable share and one action in every quota view (#1278); unknown IDs, busy stores and refusals say what happened (#1267, #1328); the dry run of an ask answers as the ask would (#1325); shipped texts are checked by structure (#1286).
 - Earlier releases (v0.47.1 to v0.47.15): see [CHANGELOG.md](CHANGELOG.md). v0.47.9 policy 12 needs a new `ag.read_only_tools` PASS per agy executable (PkgDev host agy 1.6.1 has one).
-- Venvs: PkgDev host on 0.47.16. The other hosts upgrade when they have no running ask. Host cc 2.1.354, codex 0.179.0, agy 1.6.1. Codex 0.180.0: one small read-only ask was delivered on another host folder (2026-12-23); no writable ask and no event-shape probe yet.
-- The event-shape probe passed for cc 2.1.354; cx and ag have the versions that passed before 0.47.13. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
+- Venvs: PkgDev host on 0.47.16. The other hosts upgrade when they have no running ask. Host cc 2.1.357, codex 0.180.0, agy 1.6.1.
+- The event-shape probe passed for cc 2.1.357 and codex 0.180.0 (2026-12-23, read-only asks; no writable ask on codex 0.180.0 yet); the packaged observed versions follow with the profile pings of the next release. ag has the version that passed before 0.47.13. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
-- On main for 0.47.17: Git forms and a launch advisory for read-only peers (#997 point 2). Point 1 (`--read-dir`) is on hold until live checks L2 to L5 of its [design](docs/design/cc-read-scope-2026-12-23.md) pass.
+- On main for 0.47.17: Git forms and a launch advisory for read-only peers (#997 point 2), no transcript files from the cc quota probe (#1344), searches with a capital O and one rule for warnings (#1342), longer probe limits in the maintainer tools (#1333). #997 point 1 (`--read-dir`) is on hold until live checks L2 to L5 of its [design](docs/design/cc-read-scope-2026-12-23.md) pass.
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
 - Open part of #1295: part 1 (cost of resuming a session) is released. #681: `ask --deliver-followups` (opt-in) is in; live check for cc only, cx and ag are open.
 - Closed as low value or vendor-bound, with the reason and the trigger to reopen on each issue: #1258, #1263, #1259, #1218, #1201, #1042, #1067, #504, PRs #1093 and #1227. #1236 residuals: the owner decided to document them. The Low-integrity host check (#1213) is closed; its measured spike result is on the issue.
 
 ## Next (ordered)
 
-1. Probe limits on a loaded host (#1333), lessons (#1334, #1335) and the open parts of #1289. #1285 (temp-directory reaper) waits for the owner's decision.
+1. Lessons (#1334, #1335) and the open parts of #1289. One store per project (#1341), not before the end of December. #1285 (temp-directory reaper) waits for the owner's decision.
 2. Rerun `ag.read_only_tools` for the remaining agy executables (NW and Engram hosts).
 3. Parked, each with a trigger: #843 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).

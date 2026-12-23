@@ -8,9 +8,26 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from peerhub.extensions.adapters import common
+from peerhub.extensions.adapters.process import ProcessResult
 from tools import event_shape_probe as probe
 
 NONCES = ["aaaa1111", "bbbb2222"]
+
+
+def test_run_version_retries_a_timeout(monkeypatch):
+    calls = []
+
+    def fake_probe(base, args, *, timeout_s, **kwargs):
+        assert args == ["--version"]
+        calls.append(timeout_s)
+        if len(calls) == 1:
+            return ProcessResult(1, None, b"", b"", True, False, 0)
+        return ProcessResult(1, 0, b"agy 1.2.3", b"", False, False, 0)
+
+    monkeypatch.setattr(common, "probe_cli", fake_probe)
+    assert probe.run_version("ag", ["fake"], Path.cwd()) == "1.2.3"
+    assert calls == [60, 60]
 
 
 def _ask(**over):

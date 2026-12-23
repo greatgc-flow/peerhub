@@ -1,13 +1,14 @@
 """Write the read-only pre-release review report (docs/release-workflow.md#pre-release-review-checklist).
 
 Provider CLIs are read only through `tools.cli_surface status` and `check` (`--help` and `--version` scans) and
-the `peerhub profile check` version probe: no model prompt runs and no quota is spent.
+uncached version probes: no model prompt runs and no quota is spent.
 """
 from __future__ import annotations
 
 import argparse
 import difflib
 import io
+import os
 import re
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from tools.provider_probe import run_provider_version, timeout_detail
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = "tests/golden/cli"
@@ -87,14 +90,33 @@ def unified(previous: str, current: str, old: str, new: str) -> str:
     return "".join(line if line.endswith("\n") else line + "\n" for line in lines)
 
 
+def _provider_version(peer: str) -> tuple[str | None, str | None]:
+    from peerhub.extensions.adapters.common import PROBE_TIMEOUT_FLAGS, launch_environment
+    from peerhub.extensions.adapters.registry import SPECS
+    from peerhub.extensions.quota_probes import real_command
+
+    try:
+        command = real_command(peer)
+        if command is None:
+            return None, "CLI not found"
+        spec = SPECS[peer]
+        result = run_provider_version([*command, *spec.launch_prefix(ROOT)],
+                                      env=launch_environment(spec, os.environ), cwd=str(ROOT))
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        return None, type(exc).__name__
+    failure = result.failure
+    if failure is not None:
+        return None, timeout_detail(failure) if failure in PROBE_TIMEOUT_FLAGS else failure
+    return result.version, None if result.version is not None else "no version reported"
+
+
 def provider_versions(offline: bool) -> list[tuple[str, str | None, str, str]]:
-    """(peer, installed, packaged observed, result), via the `peerhub profile check` version path (`--version`)."""
+    """Return the installed and packaged observed versions with their comparison."""
     from peerhub.extensions.adapters.profiles import packaged_defaults_meta
-    from peerhub.extensions.profile_stats import _installed_version  # pyright: ignore[reportPrivateUsage]
 
     rows = []
     for peer, expected in packaged_defaults_meta()["observed_versions"].items():
-        installed, failure = (None, "offline") if offline else _installed_version(peer, ROOT)
+        installed, failure = (None, "offline") if offline else _provider_version(peer)
         result = failure or ("match" if installed == expected else "drift")
         rows.append((peer, installed, str(expected), result))
     return rows
