@@ -1058,6 +1058,20 @@ def test_real_binary_default_and_overrides(monkeypatch, tmp_path):
     assert _real_binary("cx", sys_dir) == str(direct_cx)
 
 
+def test_poll_claude_usage_leaves_no_transcript(monkeypatch, tmp_path):
+    """#1344: every probe added one transcript file to the project folder of its working directory."""
+    commands: list[list[str]] = []
+
+    def spawn(_cancellation, command, **_kwargs):
+        commands.append(command)
+        raise OSError("spy")
+
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.spawn_probe", spawn)
+    monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda _peer, _sys_dir=None: ["dummy.exe"])
+    poll_claude_usage(DummyIdSource(), "inst-1", "prof-1", sys_dir=tmp_path)
+    assert commands == [["dummy.exe", "--no-session-persistence", "/usage"]]
+
+
 def test_poll_claude_usage_config_dir_override(monkeypatch, tmp_path):
     captured_envs = []
 
