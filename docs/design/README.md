@@ -10,6 +10,7 @@
 - **Draft** — [An ask runs only its own prompt](prelaunch-failure-record-2026-12-23.md) closes a never-started prompt left on a stream in place of running it for the next ask (#1308).
 - **Active** — [Read-only baseline on a busy host](baseline-time-limit-2026-12-22.md) names the cause of a refused baseline, speeds up the walk and gives busy hosts more time (#1298).
 - **Active** — [One exclusive writable folder for an ask](exclusive-writable-root-2026-12-22.md) limits a cx ask to one folder and reports whether a peer enforces it (#1301).
+- **Draft** — [Quota views state one truth](quota-views-one-truth-2026-12-23.md) lists what is left of the quota-view defects, puts every view on one usable-share function and declines a wait command (#1278, #1279 item 1).
 - **Active** — [Retry time for blocked pools](retry-time-for-blocked-pools-2026-12-22.md) gives `diag --plan` the earliest time PICK would choose a profile when nothing is pickable (#1283).
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
