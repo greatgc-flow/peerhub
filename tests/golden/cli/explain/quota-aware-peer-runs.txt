@@ -13,15 +13,18 @@ parallel-quota: Route eligible parallel work by lowest PACE
        - `STATE fast` with `DO rest` advises against new launches. Running asks continue. For a
          confirmed parent and current measured readings, effective LEFT is `min(own, parent)`. Read
          `limited by` in `diag quota` or `monitor`. For example, F-7D at 40% with C-7D at 22% has
-         22% effective LEFT, and both `cc.deepthink` and `cc.fable` spend C-7D. `reset credits ...
-         available=0` is a count of reset credits, not of quota left.
+         22% effective LEFT, and both `cc.deepthink` and `cc.fable` spend C-7D. `reset_credits=0` in
+         `diag quota` counts spare window restarts, not quota left.
        - Refresh and reread if a launch depends on stale quota: run `peerhub observation refresh
          --peers PEER` and reread the plan. Pass your launcher's ceiling as `--max-pace-pp N`
          (expiry: `--pace-until TIME`). PICK chooses by value within the first family; see
-         docs/commands.md#diagnostics-and-observation. Wait if no eligible route passes: when `next`
-         has `not_before`, wait until then, refresh and reread. Profiles that share a pool add no
-         quota. Defer exhausted pools, reconcile uncertain work before retrying, and use spare quota
-         near reset for needed review or preparation. See
+         docs/commands.md#diagnostics-and-observation. To wait in a script: refresh the peer, then
+         read `peerhub diag --plan --json --monitor summary --peer PEER --max-pace-pp PEER=N`
+         (without `--peer`, other peers are picked with no ceiling). Launch if `pick` is not null.
+         Else sleep until `next.not_before` when it is there (at least 60 s), else 5 minutes, and
+         repeat from the refresh up to your retry limit. Profiles that share a pool add no quota.
+         Defer exhausted pools, reconcile uncertain work before retrying, and use spare quota near
+         reset for needed review or preparation. See
          docs/batch.md#parallel-work-over-the-least-quota for load thresholds and wave sizing.
        - Use `peerhub profile show PROFILE` for the resolved model and pools. Verify mappings with
          measured evidence before editing configuration. See docs/model-profiles/README.md.

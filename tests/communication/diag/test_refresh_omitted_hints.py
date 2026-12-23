@@ -105,7 +105,8 @@ def test_diag_views_drop_the_refresh_hint_for_a_left_out_pool(monkeypatch, scope
     assert "3P-5H (not reported by the last refresh)" in plan and "refresh --peers ag" not in plan
 
     pool = {"ref": OMITTED, "peer": "ag", "depth": 0, "state": "aged", "left_pct": 96.0, "pace_pp": None,
-            "resets_in_s": None, "resets_at": None, "action": "hold", "group": "stale"}
+            "resets_in_s": None, "resets_at": None, "action": "hold", "group": "stale", "effective_left_pct": 96.0,
+            "effective_resets_in_s": None, "effective_resets_at": None, "limited_by": None}
     assert _pool_lines([{**pool, REFRESH_OMITTED_KEY: PARTIAL_AGE}], NOW)[1].endswith(REFRESH_OMITTED_TEXT)
     assert _pool_lines([pool], NOW)[1].endswith("| peerhub observation refresh --peers ag")
 

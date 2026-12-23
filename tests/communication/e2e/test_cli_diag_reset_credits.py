@@ -117,7 +117,7 @@ def test_no_evidence_gives_empty_list(h):
 def test_table_and_cli_json_and_no_full_ids(h, tmp_path, capsys):
     seed(h.db_path, [("cx", "MEASURED", payload({}, {"id": "soon", "exp": int(READ_AT) + 3600}))], captured=int(READ_AT) - 10)
     table = diag_quota.format_quota_table(report(h))
-    assert "reset credits" in table and "cx" in table and "available=2" in table and "WARN" in table
+    assert "reset credits" in table and "cx" in table and "reset_credits=2" in table and "WARN" in table
     assert "nearest=" in table and "2026-10-25T" in table and ID_HASH in table
     assert RID not in table and "soon" not in table
     import time
@@ -135,7 +135,7 @@ def test_table_and_cli_json_and_no_full_ids(h, tmp_path, capsys):
     assert "reset credits" in capsys.readouterr().out
     assert main(["--db", str(h.db_path), "diag"]) == 0
     dashboard = capsys.readouterr().out
-    assert "Credits cx:1 available; expiry " in dashboard
+    assert "Reset credits cx:1 available; expiry " in dashboard
     assert "credit expiry<72h cx" in " ".join(dashboard.split())
     assert RID not in dashboard  # dashboard summary keeps the credit identity private
     assert "Threats: unknown" in dashboard and "No threats" not in dashboard
