@@ -2,7 +2,8 @@
 
 `claude` 2.1.357 (from 2.1.354) and `codex` 0.180.0 (from 0.179.0) are on the host. Both passed
 `python -m tools.event_shape_probe --yes` for their family, and their CLI surface baselines were updated in #1345.
-agy 1.6.1 is unchanged and was not pinged.
+agy replaced itself on the host with 1.6.3 at 18:43 KST ([self-update](../adapters/ag.md#self-update)). It was not probed
+or pinged on that version, so the packaged observed version stays 1.6.1 and the ag version drift alert is expected.
 
 One writable `cx.standard` ask on Codex 0.180.0 (Windows, `elevated` sandbox, a new small repository) edited a file, ran
 pytest with `tmp_path` and read `git status`. A write outside the folder was refused.
