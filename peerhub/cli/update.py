@@ -18,7 +18,7 @@ from heapq import nlargest
 from http.client import HTTPException
 from importlib.resources import files
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.request import Request, urlopen
 
 import psutil
@@ -372,14 +372,7 @@ ORDER BY h.last_seen DESC, h.stream_id, h.peer_id
 """
 
 
-class _ResumeHint(TypedDict):
-    kind: str
-    id: str
-    hint: str
-    caller_seq: int
-
-
-def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, now: float) -> list[_ResumeHint]:
+def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, now: float) -> list[dict[str, Any]]:
     from peerhub.extensions.caller import host_id
     from peerhub.extensions.bridge_registry import eligible
 
@@ -413,12 +406,12 @@ def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, no
         if isinstance(batch, str) and _BATCH_ID.fullmatch(batch):
             batches.setdefault(batch, (seq, f"From {cwd}, rerun {_shell(*cli, 'batch', 'run')} with the original manifest, "
                                        f"{_shell('--batch-id', batch)} and the original task bindings after resolving uncertain tasks."))
-    return [_ResumeHint(kind=kind, id=key, hint=hint, caller_seq=seq)
+    return [dict(kind=kind, id=key, hint=hint, caller_seq=seq)
             for kind, hints in (("stream", streams), ("lead", leads), ("batch", batches))
             for key, (seq, hint) in sorted(hints.items())]
 
 
-def _store_plan(conn: sqlite3.Connection, db: Path, generation: str | None) -> tuple[list[dict[str, str]], list[_ResumeHint]]:
+def _store_plan(conn: sqlite3.Connection, db: Path, generation: str | None) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     conn.row_factory = sqlite3.Row
     conn.execute("BEGIN")
     version: int = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -455,7 +448,7 @@ def _check_unchanged(db: Path, before: tuple[int, int, int] | None) -> None:
         raise StoreChangedError("Store changed during the read")
 
 
-def _read_once(db: Path) -> tuple[list[dict[str, str]], list[_ResumeHint]]:
+def _read_once(db: Path) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     marker = db.parent / "workspace.generation"  # read on every try: a restore can change it between tries
     generation = marker.read_text(encoding="utf-8") if marker.is_file() else None
     present = _sidecars(db)
@@ -483,7 +476,7 @@ def _read_once(db: Path) -> tuple[list[dict[str, str]], list[_ResumeHint]]:
     return snapshot
 
 
-def _read_store_plan(db: Path) -> tuple[list[dict[str, str]], list[_ResumeHint]]:
+def _read_store_plan(db: Path) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     """Read the plan's facts from one consistent state, retrying a busy or changing store. The last cause is reported."""
     for attempt in range(1, _SNAPSHOT_TRIES + 1):
         try:
@@ -580,7 +573,7 @@ def run_update(args: argparse.Namespace) -> int:
         return 0
 
     report, code = _plan(Path(args.db))
-    hints: list[_ResumeHint] = report["resume"]
+    hints = report["resume"]
     if args.json:
         report["resume"] = [dict(kind=row["kind"], id=row["id"], hint=row["hint"]) for row in hints]
         print(json.dumps(report, indent=2))
@@ -623,5 +616,6 @@ def register_update_parser(subparsers: Subparsers) -> None:
     update_mode = update_parser.add_mutually_exclusive_group()
     update_mode.add_argument("--check", dest="update_check", action="store_true", help="Check versions and packaged model defaults")
     update_mode.add_argument("--plan", action="store_true",
-                             help=f"Show blockers, upgrade commands and up to {_TEXT_RESUME_LIMIT} recent resume hints "
+                             help=f"Show blockers and upgrade commands. With more than {_TEXT_RESUME_LIMIT} resume hints, "
+                                  f"show the total and the {_TEXT_RESUME_LIMIT} most recent, newest first "
                                   "(use --json for all hints)")

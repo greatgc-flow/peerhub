@@ -7,6 +7,6 @@ and 6 for an unsupported store schema.
 options:
   -h, --help  show this help message and exit
   --check     Check versions and packaged model defaults
-  --plan      Show blockers, upgrade commands and up to 5 recent resume hints (use --json for all
-              hints)
+  --plan      Show blockers and upgrade commands. With more than 5 resume hints, show the total
+              and the 5 most recent, newest first (use --json for all hints)
   --json      Machine-readable JSON output

@@ -210,7 +210,8 @@ def test_explain_names_a_retired_profile(tmp_path, monkeypatch, capsys):
     assert json.loads(result.out) == {"error": f"retired profile: {name}"}
 
 
-def test_explain_names_a_retired_alias_target(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["text", "json"])
+def test_explain_names_a_retired_alias_target(tmp_path, monkeypatch, capsys, flags):
     from peerhub.cli.app import main
 
     target = TOML["retired_profiles"][0]
@@ -222,10 +223,12 @@ def test_explain_names_a_retired_alias_target(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(workspace)
     assert main(["explain", alias]) == 2
     assert f"unknown model profile {target!r} (retired by a release): {alias!r}" in capsys.readouterr().err
-    assert main(["explain", other]) == 2
-    message = capsys.readouterr().err
-    assert f"unknown model profile {unknown!r}: {other!r}" in message
-    assert "retired" not in message
+    assert main(["explain", other, *flags]) == 2
+    result = capsys.readouterr()
+    if flags:
+        assert json.loads(result.out) == {"error": f"unknown profile: {other}"}
+    assert f"unknown profile: {other!r}" in result.err
+    assert "retired" not in result.err
 
 
 def test_explain_precedence_profile_id_then_lesson_id_then_keywords(tmp_path, monkeypatch, capsys):

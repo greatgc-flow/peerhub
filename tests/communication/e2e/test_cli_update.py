@@ -218,6 +218,11 @@ def test_plan_text_limits_resume_hints_by_recency_and_json_keeps_all(tmp_path, m
         # A newer caller receipt on the same resumable stream makes its hint recent without duplicating it.
         conn.execute("INSERT INTO bridge_evidence VALUES (NULL, '1', 'ready-stream', 'cx', 'caller', ?)",
                      (json.dumps(caller),))
+        if extra == 5:
+            detail = dict(caller, tool="cc", session="lead-newest")
+            conn.execute("INSERT INTO bridge_evidence VALUES (NULL, NULL, 'other', 'cx', 'caller', ?)",
+                         (json.dumps(detail),))
+            other_hints.append(("lead", "lead-newest"))
 
     argv = ["--db", str(db), "update", "--plan"]
     assert main([*argv, "--json"]) == 0
@@ -235,8 +240,10 @@ def test_plan_text_limits_resume_hints_by_recency_and_json_keeps_all(tmp_path, m
     lines = [line for line in output.splitlines() if line.startswith("Resume ") and not line.startswith("Resume hints:")]
     hints = {(row["kind"], row["id"]): row["hint"] for row in report["resume"]}
     if len(expected_json) > 5:
-        expected_text = [stream, *reversed(other_hints[-4:])]
-        assert "Resume hints: 8 total (showing the 5 most recent; use --json for all)." in output
+        expected_text = [
+            ("lead", "lead-newest"), stream, ("batch", "batch-b"), ("lead", "lead-a"), ("batch", "batch-x"),
+        ]
+        assert "Resume hints: 9 total (showing the 5 most recent; use --json for all)." in output
     else:
         expected_text = expected_json
         assert "Resume hints:" not in output

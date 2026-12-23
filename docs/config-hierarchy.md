@@ -252,7 +252,7 @@ without the pact. The people or leads who share the host agree on the file and o
 
 - `peer_caps` (by adapter, for example `cc`, `cx` or `ag`) and `total_cap` limit the asks of the listed workspaces that
   run at one time. An ask over a cap, or with less free RAM than `min_free_ram_gib` (a whole number, at least 1), is
-  deferred. A workspace name uses letters, digits, `.`, `_` and `-`.
+  deferred. A workspace name can use up to 128 characters: letters, digits, `.`, `_` and `-`.
 - All seven fields are required. A missing file, an unknown field or a bad value defers every ask of the sessions that
   use the pact, so write a new file beside it and move it over the old one in one step.
 - `pause_reason` stops every new ask of every listed workspace, yours too, until someone sets it back to `null`. It does

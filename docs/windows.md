@@ -89,10 +89,10 @@ run that file. Use forward slashes in Windows paths and `newline="\n"` in
 Python text writes that require LF. Re-read generated JSON to catch unintended
 control characters.
 
-Git Bash turns an argument such as `/usage` into a Windows path, and a provider CLI then starts a model turn with it. Set
-`MSYS_NO_PATHCONV=1` for that call or start it from PowerShell. In Git Bash, write a `PATH` entry as `/d/tools/bin`: the
-colon of `D:/tools/bin` splits the entry, and an older program can answer without a word. Read the version in a probe's
-result.
+In three runs on 2026-12-23, Git Bash converted the `/usage` argument in `claude /usage` to a Windows path, and
+Claude Code received that path and started a model turn. Set `MSYS_NO_PATHCONV=1` for that call or start it from
+PowerShell. In Git Bash, write a `PATH` entry as `/d/tools/bin` because the colon in `D:/tools/bin` splits the entry.
+Read the version in a probe's result.
 
 ## Non-ASCII and Unicode Paths
 

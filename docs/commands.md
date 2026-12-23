@@ -264,7 +264,7 @@ Codex with a ceiling of 15:
    plain reset wait carry no `not_before`. Go to step 1, up to your retry limit.
 
 Scripts that wait for the same pool wake at the same time. Add a random delay of some minutes to each sleep, so that one
-launch can show in the next script's reading.
+script's launch shows in the pool reading before the next script checks it.
 
 The first refresh is needed because the summary `pick` does not say when it comes
 from an aged reading. `not_before` is PeerHub's time; a ceiling tests the routing

@@ -66,7 +66,8 @@ def _explain_profile(profile: str, *, json_output: bool) -> int:
         if reason.startswith(f"unknown model profile {profile!r}"):
             reason = "retired profile" if "(retired by a release)" in reason else "unknown profile"
         elif reason.startswith("unknown model profile"):  # the target of an alias
-            reason = reason.partition(";")[0]
+            target = reason.partition(";")[0]
+            reason = target if "(retired by a release)" in target else "unknown profile"
         if json_output:
             print(json.dumps({"error": f"{reason}: {profile}"}, indent=2, ensure_ascii=True))
         error_line("invalid_arguments", f"{reason}: {profile!r}", "peerhub profile list")

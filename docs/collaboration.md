@@ -37,11 +37,11 @@ writes, resolve the findings from the permissions check.
   is missed. Use quotation marks only for text copied from the source. A temporary rule lives in one file and other
   pages link to it; when it changes, search for the old wording. Check a wording against its source before copying it
   to many files, and change status words line by line.
-- **Do not pay for waiting.** An agent reads its context again at every check of a long job. Where the tool wakes the
-  session when the job ends, end the turn. Otherwise wait in the foreground, in as few calls as the tool's time limit
-  allows: a headless ask is not woken after its turn ends. Ask a writing peer to run only the tests of the modules it
+- **Do not pay for waiting.** A check after the cache expires writes the agent's context to the cache again.
+  Where the tool wakes the session when the job ends, end the turn. A headless ask cannot wake after its turn ends,
+  so wait in the foreground in as few calls as the tool allows. Ask a writing peer to test only the modules it
   changed and run the wide sets yourself, because in the peer those sets use up the ask's time limit.
-  In one measured run, 255 waits across 98 agents accounted for 73 million of 102 million written tokens.
+  In one measured run, 255 waits across 98 agents wrote 73 million of the 102 million tokens written to the cache.
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
   Handle jobs that take only a few tool calls directly. One measured ask for a short note used 42,000 tokens.
@@ -294,7 +294,7 @@ can be read half-written or after the part it affects.
   status` does not.
 - Age alone is not enough. Before you remove a file, check that no current text names it and that nothing which stays
   calls it.
-- An empty folder can be a live lock. Remove only folders that you emptied yourself.
+- One bulk deletion of empty folders removed live locks. Remove only folders that you emptied yourself.
 - Before deleting a branch or folder, look for results that are in no issue or document. After squash merges, compare
   content: every lane commit looks unmerged. Keep a list of the names and commits of deleted branches.
 - Archive what cannot be rebuilt, restore the archive once into an empty folder, compare, then delete. Keep the tools a
@@ -341,10 +341,10 @@ can run the missing check.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Give the author the passing score and checklist before drafting, and use the scorer's final verdict to close the
   gate. In one scoring round, all three drafts prepared without the score or checklist missed the first pass.
-- Keep a sealed test (one whose answers the builder must not see) sealed. Whoever holds it shares the method and a
-  separate practice set, says that results exist and holds them back. Fix inputs, settings, the success rule and
-  hashes before the run, let readers who have not seen the answers check the answer key, and confirm the best of
-  several variants once on fresh questions.
+- Keep a sealed test (one whose answers the builder must not see) sealed. The holder shares the method and a
+  separate practice set. The holder says that sealed results exist and keeps them back. Fix inputs, settings, the
+  success rule and hashes before the run. Let readers who have not seen the answers check the answer key, and
+  confirm the best of several variants once on fresh questions.
 - When a design must be good and not only correct, let one fresh scorer write down their own solution before reading it.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied. Collect
   questions in one file with a recommendation and an answer column, and ask in chat only what blocks work or cannot be

@@ -21,6 +21,7 @@ def test_retired_packaged_profile_is_identified(name, tmp_path):
     assert str(excinfo.value).startswith(f"unknown model profile {name!r} (retired by a release);")
     assert "run 'peerhub profile list' to see valid profiles" in str(excinfo.value)
 
+
 def test_user_profile_and_retirement_key_do_not_inherit_packaged_retirement(tmp_path, monkeypatch):
     home = tmp_path / "config"
     home.mkdir()
