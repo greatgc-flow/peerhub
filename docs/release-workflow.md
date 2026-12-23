@@ -95,7 +95,9 @@ peer review before the lead ticks its box.
    (add `--since vA.B.C` when the latest tag is not the last cut). Pass: exit 0
    and the report lists sections 1 to 6.
 2. **Provider versions.** Read report section 1. Pass: each of cc, cx and ag is
-   `match`; a `drift` or failure row is explained in item 6. As a manual checklist
+   `match`; a `drift` or failure row is explained in item 6. The report, CLI surface
+   scan and event-shape version check give provider version and help commands
+   60 seconds per attempt and retry once after a timeout. As a manual checklist
    step, a new provider CLI version should become the packaged observed version only after
    `python -m tools.event_shape_probe --yes --peer FAMILY` passes for that family on that
    version (it spends a little quota and only reports; save `--evidence DIR` on a FAIL).

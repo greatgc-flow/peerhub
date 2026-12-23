@@ -14,6 +14,7 @@ from peerhub._model_config import BATCH_TIMEOUT_ENV, batch_timeout_scope, encode
 from peerhub.cli import ask_cmd, prompt_roots
 from peerhub.cli.app import main
 from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
+from peerhub.extensions.runtime_contract import reply_evidence
 
 OUTSIDE = "Z:/my dir (1)/notes.md"  # a drive path is outside every POSIX root and every other drive on any host
 
@@ -120,6 +121,26 @@ def test_ask_warns_on_stderr_before_dispatch_and_in_json(tmp_path: Path, monkeyp
     main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--role-file", str(role), "--query-file", str(query), "--json"])
     assert seen[2].err.count("Warning: the prompt names 3 absolute path(s)") == 1 and "Z:/role/r.md" in seen[2].err
     assert "Z:/role/r.md" in json.loads(capsys.readouterr().out)["stderr"]
+
+
+@pytest.mark.parametrize("mode", ["plain", "quiet", "response-out"])
+def test_cc_json_outside_roots_warning_respects_output_mode(mode, tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def dispatch(*args, **kwargs):
+        seen.append(capsys.readouterr().err)
+        return {"status": "delivered", "certainty": "TERMINAL", "record_id": "p", "requested_record_id": "p",
+                "response": "done", **reply_evidence(terminal=True, answer_loss=False)}
+
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: dispatch)
+    flags = {"plain": [], "quiet": ["--quiet"], "response-out": ["--response-out", str(tmp_path / "reply.txt")]}[mode]
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cc", f'Read "{OUTSIDE}"',
+                 "-w", str(tmp_path), "--json", *flags]) == 0
+    captured = capsys.readouterr()
+    warning = json.loads(captured.out)["stderr"]
+    assert OUTSIDE in warning
+    assert not captured.err
+    assert seen == ([warning + "\n"] if mode == "plain" else [""])
 
 
 @pytest.mark.parametrize("worker", [False, True], ids=["batch-id-alone-warns", "validated-worker-is-quiet"])
@@ -300,14 +321,15 @@ def test_nested_git_advisory_names_the_first_readable_child(tmp_path: Path, monk
             raise PermissionError(path)
         return lstat(path)
 
-    monkeypatch.setattr(Path, "iterdir", lambda path: iter(sorted(iterdir(path), reverse=True)))
-    monkeypatch.setattr(Path, "lstat", locked)
-    advisory = prompt_roots.nested_git_advisory(tmp_path)
-    assert advisory is not None and "\u202e" not in advisory
-    assert advisory.startswith("Warning: 'b\\u202ex' below the workspace has its own .git (+1 more).")
-
     def denied(path: Path) -> None:
         raise PermissionError(path)
 
-    monkeypatch.setattr(Path, "iterdir", denied)
-    assert prompt_roots.nested_git_advisory(tmp_path) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", lambda path: iter(sorted(iterdir(path), reverse=True)))
+        patch.setattr(Path, "lstat", locked)
+        advisory = prompt_roots.nested_git_advisory(tmp_path)
+        assert advisory is not None and "\u202e" not in advisory
+        assert advisory.startswith("Warning: 'b\\u202ex' below the workspace has its own .git (+1 more).")
+
+        patch.setattr(Path, "iterdir", denied)
+        assert prompt_roots.nested_git_advisory(tmp_path) is None

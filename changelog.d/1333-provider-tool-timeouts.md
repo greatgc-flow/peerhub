@@ -1,0 +1,1 @@
+- Maintainer tools give provider version and help commands 60 seconds per attempt, retry once after a timeout, and show the limit if both attempts time out.

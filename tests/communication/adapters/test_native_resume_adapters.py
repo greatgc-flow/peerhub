@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 from string import ascii_letters
 from types import SimpleNamespace
@@ -97,7 +98,8 @@ CC_BASE_DENY = [
     "Bash(grep:*)", "Bash(findstr:*)",
     "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
     "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
-    "Bash(git grep -*O*)", "Bash(git grep * -*O*)", "Bash(git grep *--open-files-in-pager*)",
+    "Bash(git grep* -O*)", *(f"Bash(git grep* -{flag}O*)" for flag in "aIiwvhHEGPFnlLczopWqr"),
+    "Bash(git grep *--open-files-in-pager*)",
     # #831: untracked listings and searches walk junctions; --show-signature runs a configured gpg.program.
     "Bash(git grep *--u*)", "Bash(git grep *--no-i*)", "Bash(git *--no-index*)", "Bash(git *--show-signature*)",
     "Bash(git status* --ig*)",
@@ -276,11 +278,27 @@ def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
 @pytest.mark.parametrize("command", [
     'git grep "-Osh" .', "git grep -'O'sh .", r"git grep \-Osh .",
     'rg --"pre"=sh .', "rg '--pre'=sh .", r"rg --p\re=sh .",
-    "rg --pre=sh .", "git grep -Osh .",
+    "rg --pre=sh .", "git grep -Osh .", "git grep -nO x", "git grep -inOsh x", "git grep -n x -O",
 ])
 def test_cc_denies_shell_helper_flags(command):
     assert not _cc_grant_allows(command, writable=False)
     assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cc_pager_denies_leave_capital_o_searches(writable, tmp_path):
+    """#1342: Claude Code refused `git grep -n TODO`, which the gate grants, because a deny glob matched its capital O."""
+    settings = CcSpec().launch_settings(writable=writable, workspace=tmp_path)
+    assert settings is not None
+    denies = [rule.removeprefix("Bash(").removesuffix(")") for rule in settings["permissions"]["deny"] if rule.startswith("Bash(")]
+
+    def denied(command: str) -> bool:
+        return any(fnmatchcase(command, rule) for rule in denies)
+
+    for command in ("git grep -n TODO", "git grep TODO", "git grep -n x -- OLD.md", "git grep -c Popen"):
+        assert _cc_grant_allows(command, writable=writable) and not denied(command), command
+    for command in ("git grep -O x", "git grep -Oless x", "git grep -nO x", "git grep -n x -O", "git grep -i x -lOless"):
+        assert denied(command), command
 
 
 @pytest.mark.parametrize("command", [

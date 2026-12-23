@@ -820,6 +820,11 @@ def run_ask(args: argparse.Namespace) -> int:
         if not json_output and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
+    def pre_dispatch_warning(message: str) -> None:
+        args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
+        if not args.quiet and not args.response_out:
+            print(message, file=sys.stderr, flush=True)
+
     closed_unstarted: list[dict[str, str]] = []
 
     def report_closed(rows: list[dict[str, str]]) -> None:
@@ -898,10 +903,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if batch_timeouts is None:  # a validated batch worker leaves the advisory to its parent
             from peerhub.core.helper_python import format_site_forced_issue, site_forced_issue
             if (forced_issue := site_forced_issue()) is not None:  # #1188: warn only, no launch changes
-                forced_warning = format_site_forced_issue(forced_issue)
-                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), forced_warning)))
-                if not compact:  # visible before dispatch, as the outside-roots advisory
-                    print(forced_warning, file=sys.stderr, flush=True)
+                pre_dispatch_warning(format_site_forced_issue(forced_issue))
             from peerhub.cli.prompt_roots import host_roots, nested_git_advisory, outside_root_paths, outside_roots_warning
             from peerhub.extensions.adapters.profiles import enabled_launch_options
 
@@ -921,13 +923,9 @@ def run_ask(args: argparse.Namespace) -> int:
                         change = " (the peer may then also change it)" if args.writable else ""
                         action = f"add `--add-dir DIR` for each needed directory{change} or inline the content"
             if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots", action=action):
-                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
-                if not compact:  # visible before dispatch, --json included; --quiet keeps stderr clean
-                    print(warning, file=sys.stderr, flush=True)
+                pre_dispatch_warning(warning)
             if not args.writable and policy_cli is not None and (advisory := nested_git_advisory(workspace)):
-                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), advisory)))
-                if not args.quiet and not args.response_out:
-                    print(advisory, file=sys.stderr, flush=True)
+                pre_dispatch_warning(advisory)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],

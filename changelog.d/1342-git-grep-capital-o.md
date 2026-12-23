@@ -1,0 +1,1 @@
+- A cc peer can again search for words with a capital O after an option, such as `git grep -n TODO`. The rule against `git grep -O` matched them too (#1342).

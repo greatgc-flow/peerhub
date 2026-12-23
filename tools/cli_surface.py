@@ -12,15 +12,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict, cast
 
-from peerhub.extensions.adapters.common import PROBE_TIMEOUT_FLAGS, launch_environment, parse_cli_version, probe_cli
+from peerhub.extensions.adapters.common import PROBE_TIMEOUT_FLAGS, launch_environment, parse_cli_version
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.registry import SPECS, resolve_binary
+from tools.provider_probe import run_provider_probe, timeout_detail
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "docs" / "adapters" / "cli-surface"
 PEERS = ("cx", "ag", "cc")
 MAX_DEPTH = 4
-TIMEOUT_S = 20
 
 ANSI = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 HEADING = re.compile(r"[A-Za-z][A-Za-z /-]*:")
@@ -134,12 +134,12 @@ def _probe(peer: str, base: list[str], args: tuple[str, ...]) -> str:
     env = launch_environment(spec, os.environ)
     label = f"{peer} {' '.join(args)}"
     try:
-        result = probe_cli([*base, *spec.launch_args], list(args), env=env, cwd=os.getcwd(),
-                           timeout_s=TIMEOUT_S, max_bytes=DEFAULT_MAX_BYTES)
+        result = run_provider_probe([*base, *spec.launch_args], list(args), env=env, cwd=os.getcwd(),
+                                    max_bytes=DEFAULT_MAX_BYTES)
     except OSError:
         raise ScanError(f"{label}: could not launch executable") from None
     if any(getattr(result, flag) for flag in PROBE_TIMEOUT_FLAGS):
-        raise ScanError(f"{label}: timed out after {TIMEOUT_S}s")
+        raise ScanError(f"{label}: {timeout_detail('timed_out')}")
     if result.output_exceeded or result.stdout_truncated or result.output_truncated or result.aborted:
         raise ScanError(f"{label}: incomplete output")
     if result.returncode != 0:

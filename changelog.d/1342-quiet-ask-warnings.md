@@ -1,0 +1,1 @@
+- Ask warnings about Python site imports, paths outside readable roots, and nested Git repositories stay in JSON output and are hidden from the terminal with `--quiet` or `--response-out`.
