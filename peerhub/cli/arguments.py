@@ -12,10 +12,29 @@ WORKSPACE_OPTIONS = ("-w", "--workspace")
 
 class ArgumentParser(argparse.ArgumentParser):
     _chosen: ArgumentParser | None = None  # the subcommand this parse chose
+    _parent: ArgumentParser | None = None  # the parser that chose this one
 
     def parse_known_args(self, *args: Any, **kwargs: Any) -> Any:
         self._chosen = None
         return super().parse_known_args(*args, **kwargs)
+
+    def _elsewhere(self, value: str) -> str | None:
+        """The full command when exactly one listed subcommand of another level has this name."""
+        top = self
+        while top._parent is not None:
+            top = top._parent
+        found: list[str] = []
+        todo = [(top, top.prog)]
+        while todo:
+            parser, path = todo.pop()
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):  # pyright: ignore[reportPrivateUsage]
+                    group = cast("Subparsers", action)
+                    for listed in group._choices_actions:  # pyright: ignore[reportPrivateUsage]
+                        if listed.dest == value:
+                            found.append(f"{path} {listed.dest}")
+                        todo.append((group.choices[listed.dest], f"{path} {listed.dest}"))
+        return found[0] if len(found) == 1 else None
 
     def _check_value(self, action: argparse.Action, value: str) -> None:
         choice_action = action
@@ -28,11 +47,13 @@ class ArgumentParser(argparse.ArgumentParser):
             super()._check_value(action, value)  # pyright: ignore[reportPrivateUsage]
         except argparse.ArgumentError as exc:
             if choices is not None:
-                command = f"{self.prog} {next(iter(choices))}" if len(choices) == 1 else self.prog
+                command = self._elsewhere(value) or (
+                    f"{self.prog} {next(iter(choices))}" if len(choices) == 1 else self.prog)
                 self.error(str(exc), hint=f"{command} --help")
             raise
         if choices is not None:
             choices[value].prog = f"{self.prog} {value}"  # The shared parser advertises the name used on this invocation.
+            choices[value]._parent = self
             self._chosen = choices[value]
 
     def error(self, message: str, hint: str | None = None) -> NoReturn:
