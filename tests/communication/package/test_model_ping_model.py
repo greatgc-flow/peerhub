@@ -16,7 +16,7 @@ def fake_probe_environment(monkeypatch):
     monkeypatch.setattr(model_ping, "enabled_launch_options", lambda peer, workspace: frozenset())
     monkeypatch.setattr(model_ping, "real_command", lambda peer, root: [peer])
     monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: "test-executable")
-    monkeypatch.setattr(model_ping, "run_version_probe", lambda *args, **kwargs: CliVersion("1.2.3"))
+    monkeypatch.setattr(model_ping, "run_provider_version", lambda *args, **kwargs: CliVersion("1.2.3"))
     monkeypatch.setattr(model_ping.tempfile, "TemporaryDirectory", lambda **kwargs: nullcontext("."))
     monkeypatch.setattr(model_ping, "record_attempt", lambda path, attempt: attempts.append(attempt))
     return attempts
@@ -96,7 +96,7 @@ def test_cx_quota_refusal_preserves_observed_effort_mismatch(monkeypatch, observ
 ])
 def test_quota_pending_requires_cli_identity_and_version(monkeypatch, identity, version, expected):
     monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: identity)
-    monkeypatch.setattr(model_ping, "run_version_probe", lambda *args, **kwargs: CliVersion(version))
+    monkeypatch.setattr(model_ping, "run_provider_version", lambda *args, **kwargs: CliVersion(version))
     monkeypatch.setitem(model_ping.PINGS, "cx", lambda *args: model_ping.Observation(
         "model-x", "high", quota=True, cause="429: Third-party quota reached",
     ))
@@ -305,7 +305,7 @@ def test_attempts_append_to_one_evidence_file(tmp_path):
 
 def test_missing_cli_identity_retains_quota_cause(monkeypatch):
     monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: None)
-    monkeypatch.setattr(model_ping, "run_version_probe", lambda *args, **kwargs: CliVersion("1.2.3"))
+    monkeypatch.setattr(model_ping, "run_provider_version", lambda *args, **kwargs: CliVersion("1.2.3"))
     monkeypatch.setitem(model_ping.PINGS, "cx", lambda *args: model_ping.Observation(
         "model-x", "high", quota=True, cause="429: Third-party quota reached",
     ))

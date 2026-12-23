@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from peerhub.core.text import one_line_cause, strip_terminal_controls
 from peerhub.extensions.adapters.common import (
-    classify_refusal_text, executable_fingerprint, launch_environment, run_version_probe,
+    classify_refusal_text, executable_fingerprint, launch_environment,
 )
 from peerhub.extensions.adapters.cx import NO_APPROVAL
 from peerhub.extensions.adapters.cx_rules import RulesRefusal, ignore_rules_args
@@ -25,6 +25,7 @@ from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
 from tools.profile_evidence import EVIDENCE, PROBE_VERSION, record_attempt
+from tools.provider_probe import run_provider_version
 
 PROMPT = "Reply with exactly: PONG"
 TIMEOUT_S = 240
@@ -275,8 +276,7 @@ def probe(peer: str, profile: str | None, model: str, effort: str | None, *,
             spec = SPECS[peer]
             env = launch_environment(spec, os.environ)
             identity = executable_fingerprint(command, env)
-            version = run_version_probe([*command, *spec.launch_prefix(options=options)], env=env, cwd=tmp, timeout_s=5,
-                                        max_bytes=4096).version
+            version = run_provider_version([*command, *spec.launch_prefix(options=options)], env=env, cwd=tmp).version
             observed = PINGS[peer](model, effort, cwd, command, options)
             outcome, cause = _classify(peer, model, effort, observed)
             if identity and executable_fingerprint(command, env) != identity:

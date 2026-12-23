@@ -1,1 +1,1 @@
-- Maintainer tools give provider version and help commands 60 seconds per attempt, retry once after a timeout, and show the limit if both attempts time out.
+- Maintainer tools (#1333): the pre-release report, the CLI surface scan, the event-shape version check and the model ping give a provider version or help command 60 seconds and one retry after a timeout. The first two show the limit when both attempts time out.

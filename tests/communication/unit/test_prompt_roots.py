@@ -123,6 +123,21 @@ def test_ask_warns_on_stderr_before_dispatch_and_in_json(tmp_path: Path, monkeyp
     assert "Z:/role/r.md" in json.loads(capsys.readouterr().out)["stderr"]
 
 
+@pytest.mark.parametrize("flags", [["--quiet"], ["--response-out", "reply.txt"], ["--json", "--quiet"]])
+def test_final_only_keeps_the_outside_roots_warning_on_stderr(flags, tmp_path, monkeypatch, capsys):
+    """Its output has no stderr field, so a warning that is not printed would be lost."""
+    monkeypatch.chdir(tmp_path)
+    seen: list[str] = []
+
+    def dispatch(*args: object, **kwargs: object) -> dict[str, Any]:
+        seen.append(capsys.readouterr().err)
+        return {"status": "error", "error": {"code": "spy", "message": "spy"}, "session": None, "response": None}
+
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: dispatch)
+    main(["--db", str(tmp_path / "core.db"), "ask", "cc", f'Read "{OUTSIDE}"', "-w", str(tmp_path), "--final-only", *flags])
+    assert len(seen) == 1 and OUTSIDE in seen[0]
+
+
 @pytest.mark.parametrize("mode", ["plain", "quiet", "response-out"])
 def test_cc_json_outside_roots_warning_respects_output_mode(mode, tmp_path, monkeypatch, capsys):
     seen = []

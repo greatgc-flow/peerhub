@@ -1,1 +1,1 @@
-- Ask warnings about Python site imports, paths outside readable roots, and nested Git repositories stay in JSON output and are hidden from the terminal with `--quiet` or `--response-out`.
+- `ask` prints its warnings before dispatch by one rule (#1342): on stderr, except with `--quiet` or `--response-out`. `--json --quiet` no longer prints them. `--final-only` always prints them, because its output has no field for them. The warning about an unreadable `.venv` base interpreter is now printed too, not only stored in the JSON.

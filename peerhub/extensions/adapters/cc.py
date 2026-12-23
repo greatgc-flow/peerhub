@@ -6,7 +6,7 @@ import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from string import ascii_letters
+from string import ascii_letters, digits
 from typing import Any, Mapping, cast
 
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
@@ -66,13 +66,13 @@ def _short_clusters(command: str, letters: str) -> tuple[str, ...]:
 
 _LINK_READERS = ("grep", "findstr")  # rg: the gate checks each path operand for links (#787)
 _LS_FILES_SHORT = "cdmiskutvfz"  # boolean short options of git ls-files; a cluster may end in -o
-_GREP_SHORT = "aIiwvhHEGPFnlLczopWqr"  # boolean short options of git grep; a cluster may end in -O
+_GREP_SHORT = "aIiwvhHEGPFnlLczopWqr"  # boolean short options of git grep; a cluster may end in -O, also after -NUM
 _STATUS_SHORT = "sbvz"  # boolean short options of git status; a cluster may end in -u
 _BASH_DENIES = (
     *(f"{command}:*" for command in _LINK_READERS),
     "git -c*", "git --config-env*", "git *--output*", "git *--ext-diff*", "git *--textconv*",
     # #1342: `-*O*` also refused `git grep -n TODO`. Longer clusters than two letters are left to the gate, which refuses all.
-    "git grep* -O*", *(f"git grep* -{first}O*" for first in _GREP_SHORT), "git grep *--open-files-in-pager*",
+    "git grep* -O*", *(f"git grep* -{first}O*" for first in _GREP_SHORT + digits), "git grep *--op*",
     # #831: Git for Windows walks junctions as directories, so listing or searching untracked files reads outside the
     # workspace. Status, ls-files and grep accept unique long-option prefixes (--unt, --oth, --no-ind); log and diff
     # options do not. A config gpg.program runs on --show-signature.

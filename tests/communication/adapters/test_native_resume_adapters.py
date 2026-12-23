@@ -98,8 +98,8 @@ CC_BASE_DENY = [
     "Bash(grep:*)", "Bash(findstr:*)",
     "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
     "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
-    "Bash(git grep* -O*)", *(f"Bash(git grep* -{flag}O*)" for flag in "aIiwvhHEGPFnlLczopWqr"),
-    "Bash(git grep *--open-files-in-pager*)",
+    "Bash(git grep* -O*)", *(f"Bash(git grep* -{flag}O*)" for flag in "aIiwvhHEGPFnlLczopWqr0123456789"),
+    "Bash(git grep *--op*)",
     # #831: untracked listings and searches walk junctions; --show-signature runs a configured gpg.program.
     "Bash(git grep *--u*)", "Bash(git grep *--no-i*)", "Bash(git *--no-index*)", "Bash(git *--show-signature*)",
     "Bash(git status* --ig*)",
@@ -279,6 +279,7 @@ def _cc_grant_allows(command: str, *, writable: bool, workspace=None) -> bool:
     'git grep "-Osh" .', "git grep -'O'sh .", r"git grep \-Osh .",
     'rg --"pre"=sh .', "rg '--pre'=sh .", r"rg --p\re=sh .",
     "rg --pre=sh .", "git grep -Osh .", "git grep -nO x", "git grep -inOsh x", "git grep -n x -O",
+    "git grep -3Oless x", "git grep --op=less x",
 ])
 def test_cc_denies_shell_helper_flags(command):
     assert not _cc_grant_allows(command, writable=False)
@@ -297,7 +298,8 @@ def test_cc_pager_denies_leave_capital_o_searches(writable, tmp_path):
 
     for command in ("git grep -n TODO", "git grep TODO", "git grep -n x -- OLD.md", "git grep -c Popen"):
         assert _cc_grant_allows(command, writable=writable) and not denied(command), command
-    for command in ("git grep -O x", "git grep -Oless x", "git grep -nO x", "git grep -n x -O", "git grep -i x -lOless"):
+    for command in ("git grep -O x", "git grep -Oless x", "git grep -nO x", "git grep -n x -O", "git grep -i x -lOless",
+                    "git grep -3Oless x", "git grep --op=less x", "git grep --open-files-in-pager x"):
         assert denied(command), command
 
 

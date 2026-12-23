@@ -822,7 +822,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def pre_dispatch_warning(message: str) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not args.quiet and not args.response_out:
+        if args.final_only or not (args.quiet or args.response_out):  # final-only output has no stderr field
             print(message, file=sys.stderr, flush=True)
 
     closed_unstarted: list[dict[str, str]] = []
@@ -892,8 +892,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if spec is not None and spec.checks_venv_base and args.task_class in ("implement", "review"):
             from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
             if (venv_issue := base_interpreter_issue(workspace)) is not None:
-                warning = "WARNING " + format_issue(venv_issue)
-                args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), warning)))
+                pre_dispatch_warning("WARNING " + format_issue(venv_issue))
         caller_text = "\n".join(filter(None, (args.brief_role if args.role_file is not None else None, args.prompt)))
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
