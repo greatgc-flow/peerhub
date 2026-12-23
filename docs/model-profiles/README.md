@@ -164,7 +164,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-22.2`.
+Defaults revision `2026-12-23.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -211,14 +211,14 @@ details recorded at the time. A dash means the source has no value for that fiel
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-22 | 2.1.354 | claude-sonnet-5-6 | PONG | - | 21130f8f4485 |
-| cc.effort | 2026-12-22 | 2.1.354 | claude-sonnet-5-6 | PONG | - | 7cb50fd0f4e3 |
-| cc.fable | 2026-12-22 | 2.1.354 | claude-fable-5-2 | PONG | - | 1747610a706c |
-| cc.standard | 2026-12-22 | 2.1.354 | claude-haiku-5-5 | PONG | - | 0e735ae671a4 |
-| cx.astra | 2026-12-18 | 0.179.0 | gpt-6.3-astra/medium | PONG | - | 3ec4b30b9e15 |
-| cx.deepthink | 2026-12-18 | 0.179.0 | gpt-6.2-sol/high | PONG | - | 21ac9a10b686 |
-| cx.effort | 2026-12-18 | 0.179.0 | gpt-6.2-sol/medium | PONG | - | 1e4b29fc4521 |
-| cx.standard | 2026-12-22 | 0.179.0 | gpt-6-luna/medium | PONG | - | 3c72be949819 |
+| cc.deepthink | 2026-12-23 | 2.1.357 | claude-sonnet-5-6 | PONG | - | a2c45747930d |
+| cc.effort | 2026-12-23 | 2.1.357 | claude-sonnet-5-6 | PONG | - | 8571376b4959 |
+| cc.fable | 2026-12-23 | 2.1.357 | claude-fable-5-2 | PONG | - | 701bda3c3f68 |
+| cc.standard | 2026-12-23 | 2.1.357 | claude-haiku-5-5 | PONG | - | da535e294e15 |
+| cx.astra | 2026-12-23 | 0.180.0 | gpt-6.3-astra/medium | PONG | - | 02b42b767cd3 |
+| cx.deepthink | 2026-12-23 | 0.180.0 | gpt-6.2-sol/high | PONG | - | 29eb871f9278 |
+| cx.effort | 2026-12-23 | 0.180.0 | gpt-6.2-sol/medium | PONG | - | df6c34a749f4 |
+| cx.standard | 2026-12-23 | 0.180.0 | gpt-6-luna/medium | PONG | - | daae02ed01bd |
 | ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
 | oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
