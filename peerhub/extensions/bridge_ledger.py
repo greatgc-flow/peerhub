@@ -34,6 +34,7 @@ from peerhub._reply_completeness import (
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, scope_attribution, usage_scope
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
+from peerhub.extensions.ask_budgets import is_ask_prompt as is_ask_prompt
 from peerhub.extensions.bridge_claims import (
     JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError,
     open_ask_snapshot, read_snapshot, serialize_terminal_result,
@@ -367,8 +368,12 @@ def _turns(conn: sqlite3.Connection, where: str, args: tuple[Any, ...]) -> Turn 
 
 
 def latest_turn(conn: sqlite3.Connection, stream_id: str, peer_id: str, *, exclude_record: str | None = None) -> Turn | None:
-    """The newest delivery on (stream, peer), optionally ignoring one record's own attempts."""
-    return _turns(conn, "d.stream_id=? AND d.peer_id=? AND d.record_id IS NOT ?", (stream_id, peer_id, exclude_record))
+    """The newest delivery on (stream, peer), optionally ignoring one record's own attempts.
+
+    A prompt closed because it never started (#1308) was never a turn."""
+    return _turns(conn, "d.stream_id=? AND d.peer_id=? AND d.record_id IS NOT ? AND NOT EXISTS (SELECT 1 FROM "
+                  "bridge_evidence s WHERE s.delivery_id=d.delivery_id AND s.kind='request_superseded')",
+                  (stream_id, peer_id, exclude_record))
 
 
 def record_turn(conn: sqlite3.Connection, stream_id: str, peer_id: str, record_id: str) -> Turn | None:
@@ -425,6 +430,13 @@ def request_invocation(conn: sqlite3.Connection, stream_id: str, key: str) -> tu
                        "WHERE r.stream_id=? AND r.idempotency_key=? ORDER BY d.seq DESC, i.invocation_no DESC LIMIT 1",
                        (stream_id, key)).fetchone()
     return None if row is None else (int(row[0]), str(row[1]))
+
+
+def request_superseded(conn: sqlite3.Connection, stream_id: str, key: str) -> bool:
+    """Whether a later ask closed the never-started prompt stored under this request key (#1308)."""
+    return conn.execute("SELECT 1 FROM records r JOIN bridge_deliveries d ON d.record_id=r.record_id "
+                        "JOIN bridge_evidence e USING(delivery_id) WHERE r.stream_id=? AND r.idempotency_key=? "
+                        "AND e.kind='request_superseded'", (stream_id, key)).fetchone() is not None
 
 
 def turn_lineage(conn: sqlite3.Connection, stream_id: str, peer_id: str, record_id: str) -> dict[str, Any] | None:
@@ -922,9 +934,10 @@ class BridgeLedger(BridgeControl):
 
     @staticmethod
     def operator_closed_records(conn: sqlite3.Connection, stream: str, peer: str) -> set[str]:
+        """Records no later cycle runs or sends as history: an operator closed them, or a later ask did (#1308)."""
         return {r[0] for r in conn.execute(
             "SELECT d.record_id FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) "
-            "WHERE e.stream_id=? AND e.kind='operator_closed' AND e.peer_id=?", (stream, peer))}
+            "WHERE e.stream_id=? AND e.kind IN ('operator_closed','request_superseded') AND e.peer_id=?", (stream, peer))}
 
     def _note(self, token: ClaimToken, delivery_id: str | None, kind: str, certainty: str | None = None,
               **detail: Any) -> str | None:

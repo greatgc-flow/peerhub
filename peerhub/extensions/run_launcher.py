@@ -11,7 +11,8 @@ also requires the delivery to carry the run's own request key, because a marker
 whose transaction rolled back after the run store committed leaves its invocation ID
 free for another ask. Before appending, an earlier undelivered record on the stream
 refuses the launch, and a stored run prompt that another ask already delivered is
-adopted instead of relaunched.
+adopted instead of relaunched. One that a later ask closed because it never started
+(#1308) reserves NO_INVOCATION, so the run is held instead of relaunched for ever.
 
 owner_alive is the owner check: a recorded process identity must match the live
 process, so a reused PID reads as gone. Without an identity a recorded creation time
@@ -32,12 +33,13 @@ from peerhub.extensions.ask import ask
 from peerhub.extensions.bridge_claims import ClaimHeldError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
     ASK_KEY_PREFIX, InvocationReservationRefused, delivery_request_key, earlier_pending_record, invocation_turn,
-    request_invocation,
+    request_invocation, request_superseded,
 )
 from peerhub.extensions.process_tree import process_created, process_identity
 from peerhub.extensions.run_worker import Claim, ReceiptLookup
 
 RUN_REQUEST_PREFIX = "run-"
+NO_INVOCATION = 0  # bridge invocation IDs start at 1: a run reserved with this one can only be held
 ASK_OPTIONS = frozenset({"model", "effort", "writable", "web", "allow_heavy", "fresh", "session", "task_class",
                          "usage_phase"})
 _CREATED = "created:"
@@ -139,6 +141,9 @@ class BridgeLauncher:
             # (nothing new starts) so the run settles from its receipt or holds, instead of relaunching forever.
             with read_snapshot(self._db) as conn:
                 found = request_invocation(conn, claim.stream, key)
+                closed = found is None and request_superseded(conn, claim.stream, key)
+            if closed:  # #1308: a later ask closed the prompt, so nothing can start; the next drain holds the run
+                reserve(NO_INVOCATION)
             if found is None or not reserve(found[0]):
                 return None
             reserved.append(found[0])

@@ -5,6 +5,7 @@ import json
 import sqlite3
 import uuid
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable, cast
 
@@ -257,10 +258,10 @@ class BridgeControl(ABC):
                     self._apply_control({"record_id": r.record_id, "stream_id": stream, "position": r.position, "kind": r.kind},
                                         peer, runtime, token)
 
-    def _cancel_applies(self, token: ClaimToken, rec: Record, did: str) -> str | None:
+    def _cancel_applies(self, token: ClaimToken, rec: Record, did: str, conn: sqlite3.Connection | None = None) -> str | None:
         """A cancel accepted AFTER this attempt was created (and, for a reconcile retry, positioned after the RETRY Record) cancels
         this attempt before it runs. Earlier unread Records are NOT affected (D-W4-7). Deterministic from persisted rows."""
-        with self.claims.transaction() as conn:
+        with self.claims.transaction() if conn is None else nullcontext(conn) as conn:
             d = conn.execute("SELECT reconcile_record_id FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
             thr = rec.position
             if d is not None and d["reconcile_record_id"]:
@@ -473,11 +474,7 @@ class BridgeControl(ABC):
             if open_row is None:
                 return
             if not open_row["acked"] and conn.execute(has_cancel_sql, (did,)).fetchone() is None:
-                detail: dict[str, Any] = {"record_id": rec.record_id, "cancel_record_id": cancel_id}
-                ws = self.persisted_probe_changes(conn, token.stream_id, token.peer_id, did)
-                if ws is not None:
-                    detail["workspace_changes"] = ws
-                self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None, **detail)
+                self._note_cancel(conn, token, rec.record_id, did, cancel_id)
         self._fire("bridge.cancel_skip_before_ack")
         with self.claims.fenced(token) as conn:
             settled = conn.execute(
@@ -490,9 +487,21 @@ class BridgeControl(ABC):
             if settled is None:
                 return
             self._fire("bridge.cancel_ack_before_offset")
-            conn.execute(
-                "INSERT INTO offsets(peer_id,stream_id,read_through_position,revision) VALUES (?,?,?,2) "
-                "ON CONFLICT(peer_id,stream_id) DO UPDATE SET read_through_position=excluded.read_through_position,"
-                "revision=offsets.revision+1 WHERE offsets.read_through_position<excluded.read_through_position",
-                (token.peer_id, token.stream_id, settled["record_position"]),
-            )
+            self._advance_in(conn, token, settled["record_position"])
+
+    def _note_cancel(self, conn: sqlite3.Connection, token: ClaimToken, record_id: str, did: str, cancel_id: str) -> None:
+        detail: dict[str, Any] = {"record_id": record_id, "cancel_record_id": cancel_id}
+        ws = self.persisted_probe_changes(conn, token.stream_id, token.peer_id, did)
+        if ws is not None:
+            detail["workspace_changes"] = ws
+        self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None, **detail)
+
+    @staticmethod
+    def _advance_in(conn: sqlite3.Connection, token: ClaimToken, position: int) -> None:
+        """Move the peer's offset forward inside the caller's fenced transaction."""
+        conn.execute(
+            "INSERT INTO offsets(peer_id,stream_id,read_through_position,revision) VALUES (?,?,?,2) "
+            "ON CONFLICT(peer_id,stream_id) DO UPDATE SET read_through_position=excluded.read_through_position,"
+            "revision=offsets.revision+1 WHERE offsets.read_through_position<excluded.read_through_position",
+            (token.peer_id, token.stream_id, position),
+        )

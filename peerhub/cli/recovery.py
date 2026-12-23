@@ -121,7 +121,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         exit_code=1,
         guidance_code="ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
         meaning="Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check).",
-        safe_action="For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`.",
+        safe_action="For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; if the error says so, send it again with a new request-id.",
     ),
     "not_executed": ResultStatusEntry(
         status="not_executed",
@@ -135,13 +135,13 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         exit_code=1,
         guidance_code="context-dependent",
         meaning="Cycle processed an earlier record on the stream rather than this prompt. Meaning and guidance depend on processed_status (earlier may have delivered, refused, failed, or ended uncertain).",
-        safe_action="Inspect processed_status: if earlier delivered, retry this queued prompt with the same request-id, prompt, binding and selector; check quota/health if refused/failed; abandon stream if uncertain.",
+        safe_action="Inspect processed_status: if earlier delivered, retry this queued prompt with the same request-id, prompt, binding and selector; check quota/health if refused/failed; if uncertain, follow the exits the error names or abandon the stream. A queued prompt is kept only until another ask arrives on the stream.",
         processed_status_cases=[
             {
                 "processed_status": "delivered / recovered_terminal",
                 "guidance_code": "(none)",
                 "meaning": "Earlier record delivered successfully; prompt was queued behind it and remains unexecuted in this cycle.",
-                "safe_action": "Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector to advance the queued prompt; compatible retained sessions can be reused.",
+                "safe_action": "Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector before sending another ask there (that ask would close this unstarted prompt); compatible retained sessions can be reused.",
             },
             {
                 "processed_status": "not_executed",
@@ -158,8 +158,8 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
             {
                 "processed_status": "uncertain / blocked_uncertain",
                 "guidance_code": "ask_blocked_uncertain",
-                "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false).",
-                "safe_action": "Inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action.",
+                "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is normally not stored (prompt_stored: false). Behind a retry of an uncertain ask that failed or has not started, the error says the prompt is queued.",
+                "safe_action": "Follow the exits the error names (a retry of that request ID, or a new stream; a control.cancel does not release it); otherwise inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action.",
             },
         ],
     ),
@@ -175,7 +175,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         exit_code=2,
         guidance_code="ask_selector_error",
         meaning="Session selector or handle validation failed before invocation could begin.",
-        safe_action="List valid sessions via `peerhub session list` or pass `--fresh` to allocate a fresh session.",
+        safe_action="List valid sessions via `peerhub session list` or pass `--fresh` to allocate a fresh session, with a new request-id: a later ask on the stream closes this unstarted prompt. Only the unchanged request can reuse the request-id, before another ask arrives.",
     ),
     "truncated": ResultStatusEntry(
         status="truncated",
@@ -515,7 +515,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
                 "prereqs": "None.",
             },
         ],
-        avoid="Do not loop blind retries or pass --fresh without verifying adapter flags and availability. After a proven pre-spawn failure, retry unchanged binding with the same request-id; a corrected binding requires a new request-id and supersedes the failed request. Uncertain execution still requires stopping that stream.",
+        avoid="Do not loop blind retries or pass --fresh without verifying adapter flags and availability. After a proven pre-spawn failure, retry the unchanged request with the same request-id before another ask arrives on the stream; any later ask closes a prompt that never started, so a corrected prompt or binding takes a new request-id. Uncertain execution still requires stopping that stream.",
         docs="docs/remote-ask.md",
         exits=[
             {"code": 1, "context": "Adapter invocation failure, rejected pre-spawn execution policy, or general execution error (failed_not_started status or adapter exception)."},

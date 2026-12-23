@@ -77,6 +77,30 @@ def test_operator_closes_only_the_named_ask_and_handles_the_previewed_queue(tmp_
         assert all(queued.record_id not in history for history in runtime.catch_ups)
 
 
+def test_a_kept_prompt_is_closed_by_an_ask_with_another_id(tmp_path: Path, capsys):
+    db = tmp_path / "store" / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
+    def turn(prompt: str, request: str):
+        return ask(db, "worker", prompt, stream_id="work", request_id=request, workspace=tmp_path, runtime=runtime)
+
+    first = turn("first", "one")
+    prompt = CoreStore(db).read_records("work", 0, 1)[0]
+    queued = CoreStore(db).append_record(
+        stream_id="work", author_peer_id=prompt.author_peer_id, kind="prompt", body="second", metadata=prompt.metadata,
+        targets=prompt.targets, idempotency_key=ASK_KEY_PREFIX + "two", created_at=prompt.created_at)
+    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", first["record_id"],
+                 "--apply", "--queue", "keep", "--cause", "caller lost"]) == 0
+    capsys.readouterr()
+    runtime.calls.clear()
+
+    third = turn("third", "three")
+
+    assert third["status"] == "delivered"
+    assert third["closed_unstarted"] == [{"record_id": queued.record_id, "request_id": "two"}]
+    assert turn("second", "two")["status"] == "failed_not_started"
+    assert [call[2] for call in runtime.calls if call[0] == "deliver"] == [third["record_id"]]
+
+
 @pytest.mark.parametrize("stat", [None, {"files": 1, "insertions": 3, "deletions": 1, "binary_files": 0}])
 def test_operator_abandon_persists_the_stat_at_application(tmp_path, capsys, monkeypatch, stat):
     from peerhub.extensions import workspace_changes

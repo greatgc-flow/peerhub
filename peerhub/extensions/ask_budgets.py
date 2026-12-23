@@ -34,7 +34,14 @@ ASK_METRIC_DDL = (
 # The prompt Record is the ask identity. An idempotent replay or a reconciled delivery
 # never adds another ask to this cohort.
 ASK_KEY_PREFIX = "ask:"
-ASK_RECORD = (f"r.kind='prompt' AND r.idempotency_key GLOB '{ASK_KEY_PREFIX}*' "
+
+
+def is_ask_prompt(kind: str, key: object) -> bool:
+    """#1308: whether a Record counts as an ask's own, however it was stored: a prompt with an ask key."""
+    return kind == "prompt" and str(key).startswith(ASK_KEY_PREFIX)
+
+
+ASK_RECORD =(f"r.kind='prompt' AND r.idempotency_key GLOB '{ASK_KEY_PREFIX}*' "
               "AND json_type(r.metadata_json,'$.binding')='text' AND json_type(r.metadata_json,'$.runtime_kind')='text'")
 
 # Legacy prompts can have non-text metadata values. Leave unclassified JSON
