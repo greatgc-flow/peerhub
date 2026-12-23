@@ -19,9 +19,10 @@ Exit Codes:    Context-dependent:
 Avoid:         Do not drop the option to get past a refusal when the caller relies on the single
                writable folder.
 Recovery Steps:
-  1. Command: peerhub ask cx --writable --exclusive-writable-root DIR --dry-run --query-file BRIEF.md
+  1. Command: peerhub ask cx --writable --exclusive-writable-root DIR --dry-run --stream NEW_STREAM_ID --query-file BRIEF.md
      Purpose: Fix what the message names, then run every static check without starting anything
-     Prereqs: DIR is an existing folder outside Git checkouts, not an owner-only one.
+     Prereqs: DIR is an existing folder outside Git checkouts, not an owner-only one. A new stream
+              keeps earlier work on the default stream out of the preview.
   2. Command: peerhub ask cx --capabilities --json
      Purpose: Read whether a peer has the option on this platform
      Prereqs: Use the intended peer and selected store.

@@ -1,6 +1,6 @@
 # The dry run answers as the ask would (#1325)
 
-Status: ready to build, nothing built. Second score 88 of 100 (cc.deepthink); the reviewer calls it ready (91 or more) with five text changes, which are written in below. Build after #1332: its texts in `_blocked_receipt` are used here. File lines are those of `6692f908`; paths without a folder are in `peerhub/extensions/`.
+Status: built (all five steps of "Order of work"). Second score before the build 88 of 100 (cc.deepthink); the reviewer called it ready (91 or more) with five text changes, which are written in below. It was built after #1332, whose texts in `_blocked_receipt` are used here. File lines are those of `6692f908`, before the build; paths without a folder are in `peerhub/extensions/`.
 
 ## Cause and choice
 

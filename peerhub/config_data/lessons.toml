@@ -276,7 +276,7 @@ id = "exit-codes"
 title = "CLI exit codes and error output"
 keywords = ["exit", "code", "error", "stderr", "json"]
 symptom = "A command returned an exit code or error."
-fix = """Ask returns {ask[delivered]} for delivery, terminal replay or a valid dry run, \
+fix = """Ask returns {ask[delivered]} for delivery, terminal replay or a clear dry run, \
 {error[ask_idempotency_conflict]} for syntax, invalid selectors or idempotency conflict, \
 {error[ask_cas_conflict]} for a compare-and-swap conflict, \
 {ask[uncertain]} for uncertainty or delivery failure, \

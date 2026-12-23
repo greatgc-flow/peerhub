@@ -278,9 +278,10 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "a TCP connection; two asks on one DIR can change each other's "
             "files.",
         recover=[{"argv": ["peerhub", "ask", "cx", "--writable", "--exclusive-writable-root", "DIR", "--dry-run",
-                           "--query-file", "BRIEF.md"],
+                           "--stream", "NEW_STREAM_ID", "--query-file", "BRIEF.md"],
                   "purpose": "Fix what the message names, then run every static check without starting anything",
-                  "prereqs": "DIR is an existing folder outside Git checkouts, not an owner-only one."},
+                  "prereqs": "DIR is an existing folder outside Git checkouts, not an owner-only one. A new stream keeps "
+                             "earlier work on the default stream out of the preview."},
                  {"argv": ["peerhub", "ask", "cx", "--capabilities", "--json"],
                   "purpose": "Read whether a peer has the option on this platform",
                   "prereqs": "Use the intended peer and selected store."}],

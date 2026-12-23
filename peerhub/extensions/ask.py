@@ -766,6 +766,23 @@ def _preview_refusal(conn: sqlite3.Connection, db: Path, sid: str, peer_id: str,
     return failure
 
 
+def _held_answer(conn: sqlite3.Connection, db: Path, sid: str, held: sqlite3.Row | None, requested: str | None,
+                 *, orphan_receipts: bool) -> dict[str, Any] | None:
+    """The answer of an ask whose claim is refused over a provider job with no verified exit, for the ask and the dry
+    run (#1325); None: the ask reports `ask_claim_held` instead. Reads only. `requested` is this request's stored prompt."""
+    if held is None or (not orphan_receipts and requested != held["record_id"]):
+        return None
+    blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
+    failure = asdict(blocked)
+    failure.update(response=None, prompt_stored=requested is not None, requested_record_id=requested)
+    if requested == held["record_id"]:
+        failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
+        failure.update({key: value for key, value in Bridge._read_delivery_details(conn, held["delivery_id"]).items()  # pyright: ignore[reportPrivateUsage]
+                        if key not in REPLY_EVIDENCE_KEYS})
+    failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=requested, conn=conn))
+    return failure
+
+
 def _overridden_request(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
     return conn.execute("SELECT d.delivery_id,d.certainty FROM bridge_deliveries d JOIN bridge_evidence e USING(delivery_id) "
                         "WHERE d.stream_id=? AND d.peer_id=? AND d.record_id=? AND d.acked=0 "
@@ -1849,7 +1866,17 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     stream = conn.execute("SELECT stream_id, state FROM streams WHERE stream_id=?", (sid,)).fetchone()
                     stream_exists = stream is not None
                     if settled is None:
-                        Bridge.check_preview_claim(conn, tables, peer_id, sid, identity_metadata["workspace_generation"])
+                        try:
+                            Bridge.check_preview_claim(conn, tables, peer_id, sid, identity_metadata["workspace_generation"])
+                        except ClaimHeldError as exc:  # a dry run records no refusal observation
+                            conn.row_factory = sqlite3.Row
+                            answer = _held_answer(conn, db, sid, exc.invocation,
+                                                  previous["record_id"] if previous is not None else None,
+                                                  orphan_receipts=orphan_receipts)
+                            if answer is None:
+                                raise
+                            return {"timeout_policy": applied_policy, "timeout_event": None, **answer,
+                                    "request_id": rid, "stream_id": sid, "peer_id": peer_id, "web": web}
                         if account_binding is not None:
                             from peerhub.extensions import accounts
                             try:
@@ -1940,11 +1967,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     follows: dict[str, Turn | None] = {}  # the turn this ask follows, read under its stream claim
 
     def prepare_claim(conn: sqlite3.Connection, generation: str, now: float) -> None:
-        if conn.execute("SELECT 1 FROM bridge_claims c JOIN bridge_claim_callers a "
-                        "ON a.stream_id=c.stream_id AND a.peer_id=c.peer_id AND a.claim_generation=c.generation "
-                        "WHERE c.workspace_generation=? AND c.expires_at>? "
-                        "AND json_extract(a.detail,'$.downstream_initial_from')=?", (generation, now, sid)).fetchone():
-            raise ClaimHeldError(f"an initial downstream ask holds a claim for predecessor {sid!r}")
+        claims.check_no_downstream_initial(conn, sid, generation, now)
         own = _request_record(conn, sid, author, key)
         stored = own is not None
         follows["predecessor"] = latest_turn(conn, sid, peer_id, exclude_record=own["record_id"] if own is not None else None)
@@ -1972,24 +1995,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     except ClaimHeldError as exc:
         held = exc.invocation
         requested = previous["record_id"] if previous is not None else None
-        if held is None or (not orphan_receipts and requested != held["record_id"]):
+        with claims.snapshot() as conn:
+            answer = _held_answer(conn, db, sid, held, requested, orphan_receipts=orphan_receipts)
+        if answer is None:
             # prepare_claim's raise names no holder: a downstream initial ask claims this predecessor (not a holder refusal)
             branch = ("held_invocation" if held is not None
                       else "downstream_initial" if exc.owner_id is None else "claim_held")
             record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch=branch)
             raise
         record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch="blocked_uncertain")
-        blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
-        failure = asdict(blocked)
-        failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=requested is not None,
-                       requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None, web=web)
-        if requested == held["record_id"]:
-            with claims.snapshot() as conn:
-                failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
-            failure.update({key: value for key, value in bridge.delivery_details(held["delivery_id"]).items()
-                            if key not in REPLY_EVIDENCE_KEYS})
-        failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=requested))
-        return failure
+        # the receipt's own timeout facts, when it has them, stand over these defaults
+        return {"timeout_policy": applied_policy, "timeout_event": None, **answer,
+                "request_id": rid, "stream_id": sid, "peer_id": peer_id, "web": web}
     assert acquired is not None  # the unconditional acquisition either returns a token or raises
     token: ClaimToken = acquired
     started_at = time.monotonic()

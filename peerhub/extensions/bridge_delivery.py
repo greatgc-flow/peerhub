@@ -15,7 +15,7 @@ from peerhub.core.peer_kinds import API_PEER_KINDS
 from peerhub.core.store import CoreStore
 from peerhub.extensions import ask_budgets, session_receipts
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
+from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, is_control_kind
 from peerhub.extensions.bridge_errors import (
     InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError, TerminalConflictError,
@@ -45,10 +45,19 @@ class BridgeDelivery(BridgeSessions):
     @staticmethod
     def check_preview_claim(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str,
                             workspace_generation: str | None) -> None:
+        """What `prepare_claim` and `acquire` would refuse, in their order; reads only (#1325). Releasing a dead holder
+        or a finished job probes processes and writes, so the dry run may refuse where the ask goes on."""
         if "bridge_claims" in tables:
+            now = time.time()
+            if "bridge_claim_callers" in tables:
+                ClaimStore.check_no_downstream_initial(conn, stream, workspace_generation, now)
             row = ClaimStore.read_claim(conn, peer, stream)
             if row is not None:
-                ClaimStore.check_available(row, peer, stream, None, workspace_generation, time.time())
+                ClaimStore.check_available(row, peer, stream, None, workspace_generation, now)
+                if (row["workspace_generation"] == workspace_generation
+                        and (held := ClaimStore.reserved_job_hold(conn, row)) is not None):
+                    raise ClaimHeldError("The reserved invocation has no verified exit", owner_id=row["owner_id"],
+                                         invocation=held)
 
     @staticmethod
     def preview_gate(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str) -> CycleResult | None:

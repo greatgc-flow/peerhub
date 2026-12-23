@@ -1,0 +1,4 @@
+- Changed: `ask --dry-run` answers what the ask would answer on a stream with earlier work, and writes nothing. Where it previewed a clear run for an ask that is refused, the exit code is now 1 (before: 0): a failed or unused retry, a cancel, a stored result not yet acknowledged, a record without an `ask:` key ahead, a provider job with no verified exit, or a claim by an initial downstream ask.
+- Changed: the preview says that the ask would store a prompt and queue it, where it said that nothing was stored; `processed_status: would_run_earlier` is new and comes only from a preview.
+- A preview of a request whose stored result is not yet acknowledged reports `replay: true`.
+- `pending_earlier_record` with `processed_status` `truncated`, `incomplete`, `paused` or `cancelled` carries no recovery code: this prompt did not run.

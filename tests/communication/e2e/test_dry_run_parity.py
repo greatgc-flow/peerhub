@@ -2,12 +2,15 @@
 
 The state table of docs/design/dry-run-matches-ask-2026-12-23.md is the data below. A is the earlier request asked again,
 B a new request, B+ a request stored and queued earlier, asked again."""
+import json
+import os
 import re
 import sqlite3
 from contextlib import closing
 
 import pytest
 
+from peerhub.core.models import Stream
 from peerhub.core.store import CoreStore
 from peerhub.core.workspace import Workspace
 from peerhub.extensions.bridge import Bridge
@@ -18,8 +21,7 @@ from tests.communication.e2e.test_ask_own_prompt import (
 )
 from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
 
-# Not here, part 2 of the design: the rows "held answer" (a lease over a provider job with no verified exit) and
-# "initial downstream ask claims this stream".
+JOB_NAME = r"Local\PeerHubAsk-0123456789abcdef0123456789abcdef"
 
 # --- how the states are built
 
@@ -210,6 +212,48 @@ def claimed(db, mp, rt):
     ClaimStore(db, Workspace(db.parent).generation).acquire("cx", STREAM, "live", 600)
 
 
+def reserve_job(db):
+    """A's lease is over and its provider job has no verified exit: the launch evidence names the job."""
+    detail = json.dumps({"invocation_no": 1, "provider_job": JOB_NAME, "provider_pid": os.getpid(),
+                         "provider_created": 123.0, "deadline_monotonic": 50.0, "limit_seconds": 5})
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "SELECT delivery_id,stream_id,peer_id,'launch_reserved',certainty,? FROM bridge_evidence "
+                     "WHERE kind='about_to_invoke' ORDER BY seq DESC LIMIT 1", (detail,))
+
+
+def held_job(db, mp, rt):
+    crash_at(db, mp, "bridge.before_runtime_invoke", rt)
+    reserve_job(db)
+
+
+def held_job_behind_b(db, mp, rt):
+    crash_at(db, mp, "bridge.before_runtime_invoke", rt)
+    store_only(db, mp, rt, "B")
+    with closing(sqlite3.connect(db)) as conn, conn:  # B was stored under A's claim: a later one would drop the hold
+        conn.execute("UPDATE bridge_claims SET generation=(SELECT MAX(claim_generation) FROM bridge_invocations)")
+    reserve_job(db)
+
+
+def claim_downstream(db):
+    CoreStore(db).create_stream(Stream(stream_id="child", members=["user", "cx"]))
+    ClaimStore(db, Workspace(db.parent).generation).acquire(
+        "cx", "child", "child-ask", 600, caller={"downstream_initial_from": STREAM})
+
+
+def downstream(db, mp, rt):
+    failed_a(db, rt)
+    claim_downstream(db)
+
+
+def downstream_behind_b(db, mp, rt):
+    failed_a(db, rt)
+    store_only(db, mp, rt, "B")
+    claim_downstream(db)
+
+
+STORES_B_ITSELF = (started_behind_b, held_job_behind_b, downstream_behind_b)
+
 # --- the table: the ask's answer per state and asker
 
 DELIVERS = ("delivered",)
@@ -232,6 +276,7 @@ def earlier(processed):
 
 
 def table(builder, **askers):
+    # A who ending in `_orphan` asks with `orphan_receipts`, as `peerhub ask` does.
     return [pytest.param(builder, who.replace("_plus", "+"), expected, id=f"{builder.__name__}-{who}")
             for who, expected in askers.items()]
 
@@ -271,6 +316,10 @@ CASES = [
     *table(paused, B=queued("paused")),
     *table(noted_cancel, A=CANCELLED),
     *table(claimed, A=CLAIMED, B=CLAIMED),
+    *table(held_job, A=BLOCKED, A_orphan=BLOCKED, B=CLAIMED, B_orphan=BLOCKED),
+    *table(held_job_behind_b, B_plus=CLAIMED, B_plus_orphan=BLOCKED),
+    *table(downstream, A=CLAIMED, B=CLAIMED),
+    *table(downstream_behind_b, B_plus=CLAIMED),
 ]
 
 # --- the two answers
@@ -282,10 +331,15 @@ def build_state(tmp_path, monkeypatch, builder, who):
     runtime = FakeRuntimeTarget()
     assert send(db, "seed", runtime=runtime)["status"] == "delivered"
     builder(db, monkeypatch, runtime)
-    if who == "B+" and builder is not started_behind_b:
+    asker = who.removesuffix("_orphan")
+    if asker == "B+" and builder not in STORES_B_ITSELF:
         store_only(db, monkeypatch, runtime, "B")
     runtime.calls.clear()
-    return db, runtime, "A" if who == "A" else "B"
+    return db, runtime, "A" if asker == "A" else "B"
+
+
+def options_of(who):
+    return {"orphan_receipts": True} if who.endswith("_orphan") else {}
 
 
 def files(db):
@@ -327,7 +381,7 @@ def delivered_ids(runtime):
 def test_the_asks_answer(tmp_path, monkeypatch, builder, who, expected):
     db, runtime, request = build_state(tmp_path, monkeypatch, builder, who)
 
-    result = answer(db, request, runtime)
+    result = answer(db, request, runtime, **options_of(who))
 
     kind = expected[0]
     if kind == "delivered":
@@ -348,12 +402,12 @@ def test_the_dry_run_answers_as_the_ask(tmp_path, monkeypatch, builder, who, exp
     db, runtime, request = build_state(tmp_path, monkeypatch, builder, who)
     before = files(db)
 
-    preview = answer(db, request, runtime, dry_run=True)
+    preview = answer(db, request, runtime, dry_run=True, **options_of(who))
 
     assert files(db) == before and runtime.calls == []
     own = own_record(db, request)
     had = attempts(db, request) if own else 0
-    real = answer(db, request, runtime)
+    real = answer(db, request, runtime, **options_of(who))
     kind = expected[0]
     if kind in ("delivered", "replay"):
         assert "status" not in preview, preview
@@ -378,6 +432,10 @@ def test_the_dry_run_answers_as_the_ask(tmp_path, monkeypatch, builder, who, exp
             assert preview["blocked_by"] == real["blocked_by"]
         else:
             assert "blocked_by" not in preview
+        if builder in (held_job, held_job_behind_b) and real["status"] == "blocked_uncertain":
+            fields = ("prompt_stored", "requested_record_id", "reason", "next", "invocation_no", "recovery_command")
+            assert {f: preview.get(f) for f in fields} == {f: real.get(f) for f in fields}
+            assert preview["error"] == real["error"]
         if real.get("detail", {}).get("cancel_record_id"):
             assert preview["detail"]["cancel_record_id"] == real["detail"]["cancel_record_id"]
 

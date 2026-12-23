@@ -51,7 +51,7 @@ This departs from expected behaviour 1 on one point: the record is closed when a
 
 **No cancel releases such a stream.** The walk settles a record only when every attempt is unstarted. The pre-invoke gate answers `blocked_by_cancel` instead of cancelling a retry whose earlier attempt may have run; before this change a cancel arriving during preparation released the stream. A `control.cancel` appended there also blocks the retry of the same id (`bridge_control.py:274-282`), which leaves only a new stream. No command creates this state; only the library's `reconcile_uncertain` does.
 
-The blocked message names the ways on that exist and says this prompt is queued, not "Nothing was stored" (`ask.py:636-639`). `--dry-run` still reports these states clear, because `preview_gate` reads only the newest attempt.
+The blocked message names the ways on that exist and says this prompt is queued, not "Nothing was stored" (`ask.py:636-639`). `--dry-run` answers these states as the ask does since [the dry run design](dry-run-matches-ask-2026-12-23.md) (#1325); `preview_gate`, which reads only the newest attempt, still serves the append guard and `diag health`.
 
 **D5. A settled own record runs nothing.** `ask()` returns the stored receipt for any own delivery that is acknowledged `NOT_STARTED` (`ask.py:1950-1964` returns only operator-closed or cancelled). It reads that under the same claim as the cycle, so the cycle needs no check of its own.
 
