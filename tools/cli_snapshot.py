@@ -52,6 +52,7 @@ def normalize(output: str, paths: dict[Path, str]) -> str:
 def capture() -> dict[str, str]:
     from peerhub.cli.app import build_parser
     from peerhub.cli.explain_cmd import run_explain
+    from peerhub.cli.guide import run_guide
     from peerhub.cli.lessons import load_lessons
     from peerhub.cli.recovery import REGISTRY
     from peerhub.cli.recovery_render import RESULT_GUIDANCE_CODES
@@ -75,16 +76,30 @@ def capture() -> dict[str, str]:
                     raise RuntimeError(f"help did not exit for peerhub {' '.join(path)}")
             name = "-".join(path) or "peerhub"
             outputs[f"help/{name}.txt"] = normalize(output.getvalue(), paths)
+        aliases = {alias: lesson["id"] for lesson in load_lessons() for alias in lesson.get("aliases", ())}
         topics = {
-            *inventory["explain_topics"], *REGISTRY, *RESULT_GUIDANCE_CODES, "lessons", "list",
-            *(alias for lesson in load_lessons() for alias in lesson.get("aliases", ())),
+            *inventory["explain_topics"], *REGISTRY, *RESULT_GUIDANCE_CODES, "lessons", "list", *aliases,
             *(profile["profile"] for profile in profiles.list_profiles(ROOT)),
         }
-        for topic in sorted(topics):
+
+        def explain(topic: str, *flags: str) -> str:
             with redirect_stdout(io.StringIO()) as output:
-                if run_explain(parser.parse_args(["explain", *topic.split()])) != 0:
+                if run_explain(parser.parse_args(["explain", *topic.split(), *flags])) != 0:
                     raise RuntimeError(f"could not capture peerhub explain {topic}")
-            outputs[f"explain/{topic.replace(' ', '-')}.txt"] = normalize(output.getvalue(), paths)
+            return output.getvalue()
+
+        for topic in sorted(topics):
+            text = explain(topic)
+            if lesson_id := aliases.get(topic):
+                # One line per alias: the lesson's own golden holds the text, so the sameness is checked here.
+                if text != explain(lesson_id) or explain(topic, "--json") != explain(lesson_id, "--json"):
+                    raise RuntimeError(f"peerhub explain {topic} differs from explain {lesson_id}")
+                text = f"same output as explain {lesson_id}\n"
+            outputs[f"explain/{topic.replace(' ', '-')}.txt"] = normalize(text, paths)
+        with redirect_stdout(io.StringIO()) as output:
+            if run_guide(parser.parse_args(["guide"])) != 0:
+                raise RuntimeError("could not capture peerhub guide")
+        outputs["guide.txt"] = normalize(output.getvalue(), paths)
     return outputs
 
 

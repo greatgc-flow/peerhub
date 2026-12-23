@@ -20,6 +20,9 @@ class Lesson(TypedDict):
     updated: NotRequired[str]  # the release that last changed the lesson (#518), or "unreleased" (#1287)
 
 
+DOC_PATH = re.compile(r"(?<![\w/])(?:docs/[\w./-]+|README|CONTRIBUTING)\.md(?:#[\w-]+)?")
+
+
 def load_lessons() -> list[Lesson]:
     data = tomllib.loads(files("peerhub.config_data").joinpath("lessons.toml").read_text(encoding="utf-8"))
     lessons = cast(list[Lesson], data["lessons"])
@@ -130,9 +133,8 @@ def render_lessons_reference() -> str:
         "Use `peerhub explain <free words>` for offline, case-insensitive AND-token lookup over titles and keywords.",
         "Guidance codes and result labels take priority, followed by exact profile IDs (`peerhub explain <profile>`), the index (bare `peerhub explain`, `lessons` or `list`), exact lesson IDs and aliases, and keyword lookup. Each alias opens its lesson in full. Keyword matches list recipes first, then sort by ID. A single match prints in full. Open one of several matches with `peerhub explain <id>`.",
     ]
-    doc_path = re.compile(r"(?<![\w/])(?:docs/[\w./-]+|README|CONTRIBUTING)\.md(?:#[\w-]+)?")
     for lesson in load_lessons():
-        fix = doc_path.sub(lambda m: f"[{m[0]}]({m[0][5:] if m[0].startswith('docs/') else '../' + m[0]})", lesson["fix"])
+        fix = DOC_PATH.sub(lambda m: f"[{m[0]}]({m[0][5:] if m[0].startswith('docs/') else '../' + m[0]})", lesson["fix"])
         fix = fix.replace("\n", "\n  ")
         lines.extend([
             "", f"## {lesson['title']} (`{lesson['id']}`)", "",

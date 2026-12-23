@@ -77,6 +77,33 @@ def test_help_rows_from_issue_877_stay_fixed():
     assert all(line.count("`") % 2 == 0 for line in lines)
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_alias_that_differs_from_its_lesson_fails_capture(monkeypatch, json_output):
+    """D8: an alias golden is one line, so capture itself compares the alias with its lesson."""
+    from peerhub.cli import explain_cmd
+
+    real = explain_cmd.run_explain
+
+    def differs(args):
+        status = real(args)
+        if args.code == ["onboarding"] and args.json is json_output:
+            print("planted difference")
+        return status
+
+    monkeypatch.setattr(explain_cmd, "run_explain", differs)
+    with pytest.raises(RuntimeError, match="peerhub explain onboarding differs from explain setup"):
+        cli_snapshot.capture()
+
+
+def test_capture_holds_the_guide_and_one_line_per_alias():
+    from peerhub.cli.guide import render_guide
+
+    outputs = cli_snapshot.capture()
+    assert outputs["guide.txt"] == cli_snapshot.normalize(render_guide(), {})
+    assert outputs["explain/onboarding.txt"] == "same output as explain setup\n"
+    assert outputs["explain/setup.txt"].startswith("setup:")
+
+
 def test_check_prints_only_changed_outputs(monkeypatch, capsys):
     outputs = cli_snapshot.capture()
     outputs["help/peerhub.txt"] = "Changed root help\n"

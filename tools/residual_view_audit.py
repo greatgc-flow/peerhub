@@ -327,7 +327,8 @@ def _inventory() -> dict[str, list[str]]:
     paths = sorted(" ".join(path) for path in help_paths(parser))
     expected = {f"help/{path.replace(' ', '-') or 'peerhub'}.txt" for path in paths}
     expected.update(f"explain/{topic.replace(' ', '-')}.txt" for topic in topics)
-    if expected != snapshots.keys() or len(expected) != len(paths) + len(topics):
+    expected.add("guide.txt")
+    if expected != snapshots.keys() or len(expected) != len(paths) + len(topics) + 1:
         raise ValueError("parser and snapshot inventories disagree")
     return {"help": paths, "explain": topics}
 

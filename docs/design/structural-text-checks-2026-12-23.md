@@ -1,6 +1,6 @@
 # Structural checks in place of sentence pins (#1286)
 
-Status: draft, design only, reduced after review to the smallest part with most of the gain. Goal: a lesson, guide, card or recovery sentence can be reworded without a test edit, unless it is safety wording. A command, link or `explain` target that stops working still fails.
+Status: Active, reduced after review to the smallest part with most of the gain. Goal: a lesson, guide, card or recovery sentence can be reworded without a test edit, unless it is safety wording. A command, link or `explain` target that stops working still fails.
 
 Scope: the four files of the issue, `test_cli_lessons.py`, `test_cli_guide.py`, `test_cli_parallel_quota.py` (in `tests/communication/e2e/`) and `adapters/test_profile_cards.py`. There are no new writing rules, no docs pages as targets and no help epilogues. `_HELP_SHA256` stays.
 
@@ -15,15 +15,17 @@ The speed fixes (parse each test file once; give the profile guidance test an ab
 **Commands, links, targets.** Extend `test_guide_currency.py` from the guide to lessons (after `load_lessons()`), cards and recovery texts.
 
 - Commands: the existing extractor (`` `peerhub ...` `` spans) and the real parser. Two general additions stop false failures: exit 0 passes (`--help`, `--version`), and spaces inside `<...>` are removed before splitting.
-- Links: the pattern in `peerhub/cli/lessons.py:133`; file and anchor must exist (`tools.check_doc_links.anchors`).
-- `peerhub explain X`: X is a guidance code, profile ID, lesson ID or alias, `lessons` or `list`. Placeholders and options are skipped.
+- Links: `DOC_PATH` in `peerhub/cli/lessons.py`; file and anchor must exist (`tools.check_doc_links.anchors`).
+- `peerhub explain X`: X is a guidance code, profile ID, lesson ID or alias, `lessons` or `list`. A target in `<...>` or all capitals is skipped, as is an option; trailing `.,;:)` is removed.
 
 Links and targets are read wherever they stand. None of the 122 links is in a code span, so a span-only check would check no link. Both forms end by themselves and need no writing rule.
 
 **Safety table (D6)**, `test_safety_wording.py`. A row fails when its fragment is missing from the named text, compared with whitespace folded and case kept. Backticks are part of a fragment. Protects: D data, M money or quota, S secret, G wider grant, R second run of uncertain work. Where a row names texts with `/`, its fragments are split by `/` in the same order; texts joined by commas each hold every fragment.
 
-| Text | Exact fragments (separated by ·) | Protects | Before |
-| --- | --- | --- | --- |
+The named text is: for a lesson, the `fix` after `load_lessons()`; for a recovery or result entry, every string in `to_dict()`, joined; for a card, `use_for`, `avoid_for` and traits; for the guide, `render_guide()`. Docs sentences have no row except AGENTS.md: their pins stay where they are.
+
+| Text | Exact fragments (separated by ·) | Protects |
+| --- | --- | --- |
 | lesson caller-ownership | Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams | S D R | |
 | lessons monitor-states / unknown-event-types / invalid-arguments / api-peers | does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID | R | |
 | lesson ag-recipe | omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant | G | |
@@ -31,6 +33,12 @@ Links and targets are read wherever they stand. None of the 122 links is in a co
 | lesson ask-timeouts | After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result | R | |
 | lesson independent-peer-votes | with a Git-free export or an inline packet and read-only permissions · omit `writable` · use a private empty folder | G | |
 | lesson cc-allow-rules | does not widen the grant · the only Bash allow path · read-only asks do not load user settings · reader asks must be launched by the orchestrator | G | |
+| lesson cc-allow-rules | keep `--db` on the original store | D | |
+| lesson caller-timeout-claim-held | If execution is unresolved, follow peerhub explain writes-and-uncertain | R | |
+| lesson parallel-quota | waits if the parent is unknown | M | |
+| guide | (same store) | R | |
+| recovery run_caller_unidentified | A caller label alone cannot authorize access to runs or the inbox | G | |
+| results pending_earlier_record | if uncertain, follow the exits the error names or abandon the stream | R | |
 | lesson cc-allow-rules | to avoid forwarding it as another ask · A runtime_error can leave partial edits · inspect receipts and partial effects before starting new work | M R | |
 | lesson caller-timeout-claim-held | Wait while the ask is active · rerun the identical command with the same request ID to replay without a new call · Claim expiry alone does not prove writes have stopped | R | |
 | lesson peer-subagents | Sub-agents spend the same peer quota · Give each a disjoint task | M D | |
@@ -79,11 +87,7 @@ Links and targets are read wherever they stand. None of the 122 links is in a co
 | results abandoned / denied_empty | Review the closure and workspace evidence before continuing / Do not resume the stream · verify the workspace | R D | |
 | results denied_partial / uncertain | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream / Do not retry or pass `--fresh` on this stream | R | |
 | results pending_earlier_record | retry this queued prompt with the same request-id, prompt, binding and selector · before sending another ask there | R | |
-| docs/windows.md, Upgrade | printed backup command · exact path · must exit 0 · new modified time | D | `pip install -U peerhub` |
-| AGENTS.md / README.md | Keep secrets, credentials and personal data out of files, commits, issues and replies. / never downloads or runs an installer | S G | |
-| docs/batch.md | never a default · do not reroute · reduce concurrency · refresh only if the next launch depends on a stale pool · same batch ID replays | M R | |
-| docs/adapters/ag.md | Reviews and votes need no `--writable` · workspace-wide edit approval · After an empty or `denied_partial` reply from a confirmed read-only denial, use a new stream and request ID | G R | |
-| docs/adapters/cx.md / docs/collaboration.md | Never add shims or temporary folders / A read-only peer's reply is its verdict. | G | |
+| AGENTS.md | Keep secrets, credentials and personal data out of files, commits, issues and replies. | S | |
 
 - C: invalid_arguments, ask_not_found, profile_config_error, peer_not_found, stream_not_found, session_not_found, diag_unavailable, schema_version_error, storage_corrupt, storage_busy, idempotency_conflict, cas_conflict, delivery_failed.
 - F1: predecessor_unproven, predecessor_unrelated, predecessor_uncertain, generation_changed, binding_changed, frontier_unrelated, ancestry_unbounded, stream_generation_changed.
@@ -93,35 +97,38 @@ Links and targets are read wherever they stand. None of the 122 links is in a co
 Forbidden strings:
 
 - `Bash(` in lesson cc-allow-rules.
-- `irm `, `iex`, `curl`, `| sh`, `| bash`, `brew `, `go install`, `npm `, `winget `, `pip install`, `pipx ` in lesson setup and README "What each peer needs".
+- `irm `, `iex`, `curl`, `| sh`, `| bash`, `brew `, `go install`, `npm `, `winget `, `pip install`, `pipx ` in the `fix` of lesson setup and in README "What each peer needs".
 - `unsandboxed` and `route it` in card cx.effort `avoid_for`, lesson cc-allow-rules and `docs/adapters/cx.md`.
-- `--max-parallel` followed by a digit, unless the command has `--dry-run`: guide, `lessons.toml`, `docs/lessons.md`, `docs/batch.md`.
+- A digit after `--max-parallel` is allowed only in `tasks.json --batch-id ID --max-parallel 1 --dry-run`: guide, `lessons.toml`, `docs/lessons.md`, `docs/batch.md`.
 
 ## Spans the check would refuse today: 0
 
-A throwaway test found 53 `peerhub` spans (guide 18, lessons 26, recovery 2, result statuses 7, cards 0) and refused none; the list is empty. All 122 links and 31 `explain` targets resolve. Other code spans (bare options, `diag quota`, other programs, file names) are not selected and stay unchecked.
+A throwaway test found 53 `peerhub` spans (guide 18, lessons 26, recovery 2, result statuses 7, cards 0) and refused none; the list is empty. All 122 links and 31 `explain` targets resolve (one of the 31 is `CODE`, which is skipped). Other code spans (bare options, `diag quota`, other programs, file names) are not selected and stay unchecked.
 
 ## Steps, each green on its own
 
-1. D8 and D7, with the audit change and new goldens. No pin moves.
+1. D8 and D7, with the audit change and new goldens. No pin moves. `tools/cli_snapshot.py` is release tooling (`release_classify.py:34`), so this step needs the independent review at PR time.
 2. Commands, links and targets, with planted faults that must fail: wrong subcommand, option, choice, missing argument, file, anchor, `explain` target. A reworded paragraph, a `--version` span and a two-word `<...>` pass. No pin moves.
 3. The safety table and forbidden strings, with one planted rewording and one planted forbidden string. They duplicate today's pins. No pin moves.
 4. Delete assertions, never test functions (requirement rows name them). By line, at this commit:
 
 | File | Deleted, golden covers it | Deleted, table covers it |
 | --- | --- | --- |
-| lessons | words around `--query-file` 90; 91–93, 103, 179, 211–212, 216, 226, 231–233, 266, 268, 447, 469, 479 | 90, 93–94, 103–104, 106, 212, 220, 231, 248–249, 267, 269, 304–305, 316, 326 |
-| guide | 51, 215, 238–239, 258–261 | 135, 214–215, 227, 234–236, 261 |
-| parallel quota | 79, 83, 95, 102, 158 | 108, 110, 166, 174–175 |
-| cards | 65–66; lesson half of 76 | 73–74 |
+| lessons | words around `--query-file` 90; 91–93, 103, 211–212, 216, 226, 231–233, 266, 268, 447, 469, 479 | 90, 93–94, 103–104, 106, 212, 231, 267, 269, 304–305 |
+| guide | 51, 215, 238–239, 258–261 | 135, 214–215, 234–236, 261 |
+| parallel quota | 79, 83, 95, 102, 158 | |
+| cards | the words of 65–66; the words in the lesson half of 76 | 73–74, except the doc |
 
-A line shared by both columns splits by literal. What stays: commands, options, paths, links, IDs, code values and numbers; program output; order anchors; history records; docs sentences, which no golden holds.
+A line shared by both columns splits by literal. What stays: commands, options, paths, links, IDs (`#547`, `spawn_agent`, `invoke_subagent`, `PEERHUB_OWNER`), code values and numbers; program output (line 179, which also guards the wrap); order anchors; history records. Line 469 keeps `peerhub explain collaboration` and `peerhub explain orchestrator-check` in the setup fix; only the words go. Docs pins stay where they are (lessons 220, 248–249, 316, 326; guide 227; parallel quota 108, 110, 166, 174–175; the doc in cards 73–74). The forbidden strings for docs pages repeat 227, 326 and 73–74. Line 102 keeps `--max-parallel n`. No function is left without an assertion on a text.
 
 ## What no test catches after this
 
 | Loss | What is left |
 | --- | --- |
-| a dropped or changed sentence outside the table | the golden diff; `ci_local.py:109` updates goldens before the check at `:134`, so nothing fails |
+| a dropped or changed sentence outside the table | the golden diff; plain pytest still fails on a stale golden (`test_cli_snapshot.py:48`, `test_cli_lessons.py:165`), and only `ci_local` rewrites it first (`:109`, before the check at `:134`) |
+| a wrong option after `--help` in a span | nothing; `--help` exits 0 before the later words are parsed |
+| a link of another form (a web address, a file outside `docs/` other than README and CONTRIBUTING) | review |
+| the four texts of `test_cli_parallel_quota.py:156-158` drifting apart | only the golden diff |
 | a changed date or version | nothing; goldens mask both |
 | `peerhub` outside a code span (48 today), or a command or option without `peerhub` (`diagg --plan`) | review |
 | an abbreviated option, a valid but wrong command, a rule a handler applies after `argparse` | review |

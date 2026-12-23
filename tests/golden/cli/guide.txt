@@ -1,0 +1,20 @@
+PeerHub guide (decisions only)
+`peerhub diag --plan` once per turn. Refresh and reread if a launch depends on stale quota.
+`peerhub --db DB ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 --verbose`
+Eligible peers: freshness, task fit (capability and minimum tier), then PACE for similar pools.
+PICK - with ok pools? Unverified mappings or top-tier exclusion? `peerhub profile show PROFILE`.
+Votes: `peerhub batch run --to <peer1>:<profile1> --to <peer2>:<profile2>
+       --prompt-file F --batch-id ID --max-parallel n --class vote --responses`
+For up to 8 tasks: `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`
+Batch: Larger batch? Omit --receipt-only or use --responses. --max-parallel n = up to n at once.
+Wait for the host job receipt. Notices vary. Lost caller? `peerhub diag running` (same store).
+Ask --response-out FILE? Read FILE. `peerhub result ID --full` uses receipt response_record_id.
+Mark a reply when you discard it as unusable. An unused but sound reply is not marked.
+OK% is an upper bound on usefulness and cannot establish correctness.
+More: `peerhub explain setup` | `peerhub explain ask-basics` |
+      `peerhub explain independent-peer-votes` | `peerhub explain orchestrator-check` |
+      `peerhub explain parallel-quota` | `peerhub explain api-peers` |
+      `peerhub explain ask-timeouts`
+Full index: `peerhub explain lessons`
+Stop uncertain streams. See `peerhub explain writes-and-uncertain`. Defer if no profile fits.
+`peerhub diag readiness`. DECIDE shows value and blockers. Human watch: `peerhub monitor`.
