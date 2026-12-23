@@ -159,7 +159,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
                 "processed_status": "uncertain / blocked_uncertain",
                 "guidance_code": "ask_blocked_uncertain",
                 "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is normally not stored (prompt_stored: false). Behind a retry of an uncertain ask that failed or has not started, the error says the prompt is queued.",
-                "safe_action": "Follow the exits the error names (retry that request ID, or cancel its failed retry); otherwise inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action.",
+                "safe_action": "Follow the exits the error names (a retry of that request ID, or a new stream; a control.cancel does not release it); otherwise inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action.",
             },
         ],
     ),

@@ -1,2 +1,4 @@
 - An ask runs only its own prompt (#1308). A prompt whose ask stopped before the provider started is now closed, not run, by the next ask on its stream: that ask reports the record and request ID on stderr (and `closed_unstarted` in `--json`), and the closed request ID replays `failed_not_started`. This also applies to a prompt queued by `paused`: the first ask after the resume closes it, so send it again with a new request ID.
 - Behind a retry of an uncertain ask that failed before start, or an unused `reconcile.retry`, a new ask now waits (`pending_earlier_record`, `blocked_uncertain`) instead of running that attempt; its message names the ways on.
+- A `control.cancel` no longer releases a stream whose earlier attempt may have run: a retry that receives one while being prepared now reads `blocked_uncertain`, not `cancelled`.
+- A prompt kept by `monitor abandon --queue keep` runs only on a retry of its own request ID; an ask with another ID closes it unrun.

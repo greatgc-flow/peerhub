@@ -1,6 +1,5 @@
 """#1308: an ask runs only its own prompt; a never-started one ahead of it is closed."""
 import json
-import shlex
 import sqlite3
 import time
 from contextlib import closing
@@ -8,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub.cli.app import main
 from peerhub.core.models import utc_now_iso
 from peerhub.core.store import CoreStore
 from peerhub.core.workspace import Workspace
@@ -162,31 +160,127 @@ def test_the_same_request_id_runs_until_another_ask_closes_it(db):
     assert replay["status"] == "failed_not_started" and runtime.calls == []
 
 
-def test_another_ask_neither_runs_nor_closes_a_failed_retry_until_a_cancel(db):
-    runtime = FakeRuntimeTarget()
+def uncertain_then_authorized(db, runtime):
     runtime.script_deliver(("timeout", 5))
     first = send(db, "A", runtime=runtime)
     assert first["status"] == "uncertain"
     reconcile(db, first)
+    return first
+
+
+def failed_retry(db, runtime):
+    """Attempt 1 may have run; the authorized attempt 2 failed before start."""
+    first = uncertain_then_authorized(db, runtime)
     runtime.script_deliver(PREPARATION)
-    assert send(db, "A", runtime=runtime)["status"] == "failed_not_started"  # attempt 2 failed before start
+    assert send(db, "A", runtime=runtime)["status"] == "failed_not_started"
     runtime.calls.clear()
+    return first
+
+
+def attempts_of_a(db):
+    return rows(db, "SELECT attempt, certainty, acked FROM bridge_deliveries WHERE record_id=? ORDER BY attempt",
+                record(db, "A"))
+
+
+def assert_held_behind_a(result, runtime, db):
+    assert (result["status"], result["processed_status"]) == ("pending_earlier_record", "blocked_uncertain")
+    assert runtime.calls == [] and superseded(db) == []
+    assert "queued" in result["error"]["message"] and "Nothing was stored" not in result["error"]["message"]
+
+
+def test_another_ask_neither_runs_nor_closes_a_failed_retry(db):
+    runtime = FakeRuntimeTarget()
+    first = failed_retry(db, runtime)
 
     second = send(db, "B", runtime=runtime)
 
-    assert (second["status"], second["processed_status"]) == ("pending_earlier_record", "blocked_uncertain")
+    assert_held_behind_a(second, runtime, db)
     assert (second["certainty"], second["delivery_id"]) == ("MAY_HAVE_STARTED", first["delivery_id"])
-    assert runtime.calls == [] and superseded(db) == []
     message = second["error"]["message"]
-    assert "queued" in message and "control.cancel" in message and "Nothing was stored" not in message
+    assert "Retry request ID A" in message and "new, unique --stream" in message
+    assert "control.cancel" not in message
+    assert send(db, "A", runtime=runtime)["status"] == "delivered"  # the named way on works
 
-    command = shlex.split(message.split("`")[1])  # the message's own command, through the real CLI
-    assert command[0] == "peerhub" and main(command[1:]) == 0
-    third = send(db, "C", runtime=runtime)
 
-    assert (third["status"], third["record_id"]) == ("delivered", record(db, "C"))
-    assert delivered(runtime) == [record(db, "C")]
-    assert send(db, "A", runtime=runtime)["status"] == "cancelled"
+def test_a_cancel_never_releases_a_failed_retry(db):
+    runtime = FakeRuntimeTarget()
+    failed_retry(db, runtime)
+    append(db, "control.cancel", "cancel")
+
+    second = send(db, "B", runtime=runtime)
+
+    assert_held_behind_a(second, runtime, db)
+    message = second["error"]["message"]
+    assert "Retry request ID" not in message and "new, unique --stream" in message
+    assert attempts_of_a(db) == [(1, "MAY_HAVE_STARTED", 0), (2, "NOT_STARTED", 0)]
+    assert send(db, "A", runtime=runtime)["status"] == "blocked_uncertain" and runtime.calls == []
+
+
+def test_a_cancel_that_arrives_while_a_retry_is_prepared_does_not_release_the_stream(db, monkeypatch):
+    runtime = FakeRuntimeTarget()
+    uncertain_then_authorized(db, runtime)
+    runtime.calls.clear()
+    fire = Bridge._fire
+
+    def cancel_during_preparation(self, point):
+        if point == "bridge.before_session_resolve":
+            append(db, "control.cancel", "cancel")
+        return fire(self, point)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Bridge, "_fire", cancel_during_preparation)
+        retry = send(db, "A", runtime=runtime)
+
+    assert retry["status"] == "blocked_uncertain"
+    assert_held_behind_a(send(db, "B", runtime=runtime), runtime, db)
+    assert delivered(runtime) == [] and attempts_of_a(db) == [(1, "MAY_HAVE_STARTED", 0), (2, "NOT_STARTED", 0)]
+
+
+def test_an_ordinary_ask_takes_no_write_transaction_to_look_for_records_to_close(db, monkeypatch):
+    runtime = FakeRuntimeTarget()
+    writer = ClaimStore._writer
+    taken = []
+
+    def counting(path, *, uri=False):
+        taken.append(path)
+        return writer(path, uri=uri)
+
+    monkeypatch.setattr(ClaimStore, "_writer", staticmethod(counting))
+
+    def cost(request):
+        taken.clear()
+        assert send(db, request, runtime=runtime)["status"] == "delivered"
+        return len(taken)
+
+    send(db, "seed", runtime=runtime)  # the previous reply now sits between the offset and the next prompt
+    cycle = Bridge.run_cycle
+
+    def cycle_before_1308(self, *args, own_record=None, on_closed=None, **options):
+        return cycle(self, *args, **options)  # no own record: the cycle looks for nothing to close
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Bridge, "run_cycle", cycle_before_1308)
+        before = cost("P")
+
+    assert cost("Q") == before
+
+
+@pytest.mark.parametrize("kind", ["prompt", "note"])
+def test_only_a_prompt_with_an_ask_key_counts_as_an_asks(db, kind):
+    runtime = FakeRuntimeTarget()
+    send(db, "seed", runtime=runtime)
+    hand = append(db, kind, "ask:hand", body="by hand", session_selector="latest")
+    runtime.calls.clear()
+
+    result = send(db, "B", runtime=runtime)
+
+    if kind == "prompt":  # closed like any ask's prompt that never started
+        assert (result["status"], delivered(runtime)) == ("delivered", [record(db, "B")])
+        assert result["closed_unstarted"] == [{"record_id": hand.record_id, "request_id": "hand"}]
+    else:  # not an ask's: delivered as before, and the stream moves on
+        assert (result["status"], result["record_id"]) == ("pending_earlier_record", hand.record_id)
+        assert delivered(runtime) == [hand.record_id] and superseded(db) == []
+        assert send(db, "B", runtime=runtime)["status"] == "delivered"
 
 
 def reconcile(db, first):

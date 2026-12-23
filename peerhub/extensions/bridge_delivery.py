@@ -18,7 +18,8 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_errors import (
     InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError, TerminalConflictError,
 )
-from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX, CycleResult, DeadlineLaunch, PersistedRecord, arm_ask_reaper
+from peerhub.extensions.bridge_ledger import (
+    ASK_KEY_PREFIX, CycleResult, DeadlineLaunch, PersistedRecord, arm_ask_reaper, is_ask_prompt)
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
 from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
@@ -124,7 +125,7 @@ class BridgeDelivery(BridgeSessions):
         peer, stream = token.peer_id, token.stream_id
         self._promote_unresolved(token)  # D-OWN-A4: recovery never re-invokes; a dangling invocation marker is MAY_HAVE_STARTED
         self._handle_unread_controls(token, runtime)  # durable intent first: before any session/runtime side effect
-        if own_record is not None and not self.control_state(peer, stream)["paused"]:
+        if own_record is not None:
             closed = self._close_unstarted(token, own_record)
             if closed and on_closed is not None:
                 on_closed(closed)
@@ -181,7 +182,7 @@ class BridgeDelivery(BridgeSessions):
             rec = self._next_record(token, runtime, consumed)
             if rec is None:
                 return CycleResult("idle", detail={"consumed_controls": consumed} if consumed else {})
-        if own_record is not None and rec.record_id != own_record and str(rec.idempotency_key).startswith(ASK_KEY_PREFIX):
+        if own_record is not None and rec.record_id != own_record and is_ask_prompt(rec.kind, rec.idempotency_key):
             # #1308: an ask never runs another ask's attempt. Name the turn that keeps it open.
             with self.claims.snapshot() as conn:
                 unsure = conn.execute("SELECT delivery_id,certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? "
@@ -274,8 +275,8 @@ class BridgeDelivery(BridgeSessions):
     def _close_unstarted(self, token: ClaimToken, own_record: str) -> list[dict[str, str]]:
         """#1308: in one fenced transaction, settle the never-started ask prompts ahead of this ask's own.
 
-        Walks every record from the offset and stops at the first it may neither pass over nor close. A cancel that
-        applies to a never-started attempt is honoured in place of the close."""
+        Looks first without writing, so an ask with nothing to settle takes no write transaction, then looks again
+        inside the transaction."""
         peer, stream = token.peer_id, token.stream_id
         after = self.store.get_offset(peer, stream).read_through_position
         ahead: list[Record] = []
@@ -290,40 +291,57 @@ class BridgeDelivery(BridgeSessions):
         closed: list[dict[str, str]] = []
         if not found or not ahead:
             return closed
+        with self.claims.snapshot() as conn:
+            if not self._to_settle(conn, token, ahead):
+                return closed
         with self.claims.fenced(token) as conn:
-            passed = self.operator_closed_records(conn, stream, peer)
-            for r in ahead:
-                if (r.record_id in passed or r.author_peer_id == peer or r.kind == "control.reconcile"
-                        or is_control_kind(r.kind) or projected_reply_omission(r)):
+            for r, did, cancel, noted in self._to_settle(conn, token, ahead):
+                if cancel is None:
+                    if did is None:
+                        did = self.insert_attempt(conn, token, PersistedRecord(r.record_id, r.position), 1)
+                    self._supersede(conn, token, r.position, did, own_record)
+                    closed.append(dict(record_id=r.record_id,
+                                       request_id=str(r.idempotency_key).removeprefix(ASK_KEY_PREFIX)))
                     continue
-                attempts = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
-                                        "ORDER BY attempt DESC", (stream, peer, r.record_id)).fetchall()
-                last = attempts[0] if attempts else None
-                noted = None if last is None else conn.execute(
-                    "SELECT json_extract(detail,'$.cancel_record_id') FROM bridge_evidence WHERE delivery_id=? "
-                    "AND kind='cancelled_before_invoke'", (last["delivery_id"],)).fetchone()
-                if last is not None and noted is not None and last["acked"]:
-                    continue  # already cancelled; only the offset is behind
-                key = str(r.idempotency_key)
-                if r.kind != "prompt" or not key.startswith(ASK_KEY_PREFIX):
-                    break
-                unstarted = [d["certainty"] == NOT_STARTED and not d["acked"] and d["result_json"] is None
-                             and self.open_invocation(conn, d["delivery_id"]) is None for d in attempts]
-                if last is not None and unstarted[0]:
-                    cancel = noted[0] if noted else self._cancel_applies(token, r, last["delivery_id"], conn)
-                    if cancel is not None:
-                        if noted is None:
-                            self._note_cancel(conn, token, r.record_id, last["delivery_id"], cancel)
-                        conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (last["delivery_id"],))
-                        self._advance_in(conn, token, r.position)
-                        continue
-                if not all(unstarted):
-                    break
-                did = last["delivery_id"] if last is not None else self.insert_attempt(
-                    conn, token, PersistedRecord(r.record_id, r.position), 1)
-                self._supersede(conn, token, r.position, did, own_record)
-                closed.append(dict(record_id=r.record_id, request_id=key.removeprefix(ASK_KEY_PREFIX)))
+                assert did is not None  # a cancel applies only to an attempt
+                if not noted:
+                    self._note_cancel(conn, token, r.record_id, did, cancel)
+                conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (did,))
+                self._advance_in(conn, token, r.position)
         return closed
+
+    def _to_settle(self, conn: sqlite3.Connection, token: ClaimToken,
+                   ahead: list[Record]) -> list[tuple[Record, str | None, str | None, bool]]:
+        """Read only: the records to settle as (record, newest delivery, cancel to honour, cancel already noted).
+
+        Walks in order and stops at the first record it may neither pass over nor settle. A record is settled only
+        when every attempt of it is NOT_STARTED with no open marker, so no cancel releases a turn that may have run."""
+        peer, stream = token.peer_id, token.stream_id
+        pause = self._latest_pause_control(conn, peer, stream)
+        if pause is not None and pause["kind"] == "control.pause":
+            return []
+        passed = self.operator_closed_records(conn, stream, peer)
+        settle: list[tuple[Record, str | None, str | None, bool]] = []
+        for r in ahead:
+            if (r.record_id in passed or r.author_peer_id == peer or r.kind == "control.reconcile"
+                    or is_control_kind(r.kind) or projected_reply_omission(r)):
+                continue
+            attempts = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+                                    "ORDER BY attempt DESC", (stream, peer, r.record_id)).fetchall()
+            last = attempts[0] if attempts else None
+            noted = None if last is None else conn.execute(
+                "SELECT json_extract(detail,'$.cancel_record_id') FROM bridge_evidence WHERE delivery_id=? "
+                "AND kind='cancelled_before_invoke'", (last["delivery_id"],)).fetchone()
+            if last is not None and noted is not None and last["acked"]:
+                continue  # already cancelled; only the offset is behind
+            if not is_ask_prompt(r.kind, r.idempotency_key) or not all(
+                    d["certainty"] == NOT_STARTED and not d["acked"] and d["result_json"] is None
+                    and self.open_invocation(conn, d["delivery_id"]) is None for d in attempts):
+                break
+            did = None if last is None else str(last["delivery_id"])
+            cancel = None if did is None else noted[0] if noted else self._cancel_applies(token, r, did, conn)
+            settle.append((r, did, cancel, noted is not None))
+        return settle
 
     def _supersede(self, conn: sqlite3.Connection, token: ClaimToken, position: int, did: str, closing_record: str) -> None:
         """Settle one never-started delivery as failed, so its own request id replays the failure."""
@@ -737,5 +755,11 @@ class BridgeDelivery(BridgeSessions):
             return CycleResult("paused", rec.record_id, did, NOT_STARTED, detail={"pause_record_id": st["pause_record_id"]})
         if cancel is None:  # not reachable (not paused and no cancel returned above); keeps the narrowing explicit
             return None
+        with self.claims.snapshot() as conn:
+            may_have_run = conn.execute(
+                "SELECT 1 FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? AND certainty!=?",
+                (token.stream_id, token.peer_id, rec.record_id, NOT_STARTED)).fetchone()
+        if may_have_run:  # #1308: a cancel never releases a turn an earlier attempt of which may have run
+            return CycleResult("blocked_uncertain", rec.record_id, did, NOT_STARTED, detail={"blocked_by_cancel": cancel})
         self._cancel_attempt(token, rec, did, cancel)
         return CycleResult("cancelled", rec.record_id, did, NOT_STARTED, detail={"cancel_record_id": cancel})

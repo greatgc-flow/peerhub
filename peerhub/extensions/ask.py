@@ -586,22 +586,18 @@ def _queued_way_on(db: Path, sid: str, peer: str, blocked: CycleResult) -> str:
     fresh = "put new independent work on a new, unique --stream (with a valid model if the cause names one)"
     try:
         with closing(open_ask_snapshot(db)) as conn:
-            key, author = conn.execute("SELECT idempotency_key,author_peer_id FROM records WHERE record_id=?",
-                                       (blocked.record_id,)).fetchone()
-            newest = conn.execute("SELECT certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+            key = conn.execute("SELECT idempotency_key FROM records WHERE record_id=?", (blocked.record_id,)).fetchone()[0]
+            newest =conn.execute("SELECT certainty FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
                                   "ORDER BY attempt DESC LIMIT 1", (sid, peer, blocked.record_id)).fetchone()[0]
             authorized = conn.execute("SELECT 1 FROM bridge_reconciliations WHERE delivery_id=? AND consumed_attempt IS NULL",
                                       (blocked.delivery_id,)).fetchone() is not None
     except (OSError, sqlite3.Error, TypeError):
         return f"This prompt is queued behind it; {fresh}."
     request = str(key).removeprefix(_ASK_KEY_PREFIX)
-    if newest == NOT_STARTED:  # a retry that failed before start: an operator cancel may close it
-        cancel = format_shell_command(["peerhub", "--db", os.path.abspath(db), "record", "append",
-                                       *stream_option("--stream", sid), "--author-peer", str(author), "--kind",
-                                       "control.cancel", "--body", "{}", "--targets", peer, "--idempotency-key",
-                                       f"cancel-{blocked.record_id}"])
-        return (f"This prompt is queued behind it. Retry request ID {request} to run that record, or cancel it with "
-                f"`{cancel}` and then retry this request.")
+    if blocked.detail.get("blocked_by_cancel"):  # a cancel never releases a turn that may have run
+        return f"This prompt is queued behind it. A control.cancel now blocks a retry of request ID {request}; {fresh}."
+    if newest == NOT_STARTED:  # a retry that failed before start
+        return f"This prompt is queued behind it. Retry request ID {request} to run that record, or {fresh}."
     if authorized:
         return (f"This prompt is queued behind it. Only request ID {request}, with the same prompt, binding and "
                 f"selector, can run that record; otherwise {fresh}.")
@@ -2086,7 +2082,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         result.setdefault("timeout_event", None)
         if result["status"] == "blocked_uncertain":
             result.update(_blocked_receipt(db, sid, CycleResult("blocked_uncertain", result.get("record_id"),
-                                                                result.get("delivery_id"), result.get("certainty")),
+                                                                result.get("delivery_id"), result.get("certainty"),
+                                                                detail=result.get("detail") or {}),
                                            orphan_receipts=orphan_receipts,
                                            queued_peer=None if result.get("record_id") == rec.record_id else peer_id))
         for name, value in lineage_receipt.items():

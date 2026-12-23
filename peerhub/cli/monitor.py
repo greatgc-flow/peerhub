@@ -109,7 +109,7 @@ def register_monitor_parser(subparsers: Any) -> None:
     abandon.add_argument("--ask", required=True, metavar="RECORD_ID", help="Prompt record ID from diag health")
     abandon.add_argument("--apply", action="store_true", help="Record the closure. Without this flag, show a read-only preview.")
     abandon.add_argument("--cause", metavar="TEXT", help="Cause to record with --apply")
-    abandon.add_argument("--queue", choices=("keep", "cancel"), help="Disposition of the listed queued prompts with --apply")
+    abandon.add_argument("--queue", choices=("keep", "cancel"), help="With --apply, for the listed queued prompts. keep: an ask prompt waits for a retry of its own request ID; an ask with another ID closes it unrun. cancel: cancel them.")
     abandon.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     override = actions.add_parser("orphan-override", help="Preview or release a fenced orphan hold", allow_abbrev=False)
     override.add_argument("--delivery", required=True, metavar="DELIVERY", help="Delivery holding the stream")

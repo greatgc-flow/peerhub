@@ -8,5 +8,7 @@ options:
   --apply               Record the closure. Without this flag, show a read-only preview.
   --cause TEXT          Cause to record with --apply
   --queue {keep,cancel}
-                        Disposition of the listed queued prompts with --apply
+                        With --apply, for the listed queued prompts. keep: an ask prompt waits for
+                        a retry of its own request ID; an ask with another ID closes it unrun.
+                        cancel: cancel them.
   --json                Machine-readable JSON output

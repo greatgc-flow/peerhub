@@ -34,6 +34,7 @@ from peerhub._reply_completeness import (
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, scope_attribution, usage_scope
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
+from peerhub.extensions.ask_budgets import is_ask_prompt as is_ask_prompt
 from peerhub.extensions.bridge_claims import (
     JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError,
     open_ask_snapshot, read_snapshot, serialize_terminal_result,

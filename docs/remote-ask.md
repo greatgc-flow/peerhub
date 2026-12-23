@@ -91,8 +91,9 @@ For a stranded STARTED ask, `peerhub diag health --stream STREAM_ID` prints the 
 prompt record. `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID` shows the recorded and current workspace
 HEAD, observed changed files, and queued prompt IDs. A missing observation appears as `null`. Other writers can
 contribute to the same changes. To close the delivery, add `--apply --cause TEXT` and either `--queue keep` or
-`--queue cancel`. Kept prompts remain eligible for later dispatch. The closure records the cause, preserves STARTED
-execution certainty and returns `abandoned` on a later lookup of the same ask.
+`--queue cancel`. A kept ask prompt waits for a retry of its own request ID; an ask with another ID on the stream
+closes it as never started and reports it, like any [unstarted prompt](commands.md#ask). The closure records the cause,
+preserves STARTED execution certainty and returns `abandoned` on a later lookup of the same ask.
 
 `--json` returns the result object, including status, certainty, request/stream/
 peer IDs, record references and response; delivery details and usage are included
