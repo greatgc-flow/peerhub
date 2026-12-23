@@ -105,8 +105,8 @@ peer review before the lead ticks its box.
    (cc) or the whole session (cx, ag); `FAIL usage_scope: ...` means that changed or could
    not be measured.
 3. **Provider CLI surface.** Read report section 2, which runs
-   `python -m tools.cli_surface status` and `python -m tools.cli_surface check`
-   against `docs/adapters/cli-surface/{cc,cx,ag}.json` (help-only scans) and
+   `python -m tools.cli_surface status` (versions only) and `python -m tools.cli_surface check`
+   (versions and command help) against `docs/adapters/cli-surface/{cc,cx,ag}.json` and
    lists the USED-BY impacts. Pass: both are `unchanged`, or every USED-BY
    impact is fixed or filed and `python -m tools.cli_surface update` refreshes
    the baseline in the same PR. Run `update` for a new version only after the

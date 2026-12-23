@@ -313,7 +313,8 @@ and the effective `model` and `effort` (`null` for provider defaults).
 When stderr is a terminal and text output is selected, `ask` prints a receipt with the
 per-ask token counts and cache-read percentage. Alias notices use the same conditions.
 Set `PEERHUB_NO_RECEIPT=1` to silence both.
-Inlined query files over 64 KB produce one warning and are passed in full.
+Inlined query files over 64 KB are passed in full and produce one warning under the shared
+[pre-dispatch warning rule](commands.md).
 
 Set these keys in `models.toml` at the same workspace or global scope as profiles.
 The workspace value wins per key. Both values are positive integers.

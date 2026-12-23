@@ -54,8 +54,8 @@ flag and stay. Resolve the kind for Texts 3 and 4 into its own variable inside t
 | every other ask: cx, ca, oa, ga, unknown peer, or `add_dir` off | `inline the content` |
 
 ### Text 4: a launch advisory
-`ask` (not `batch run` or its workers) prints it where the outside-roots warning goes: stderr and JSON `stderr`, not on stderr
-with `--quiet` or `--response-out`. It never refuses. It needs all of: a read-only ask of a cc or ag peer; a workspace (`-w`, else the current
+`ask` (not `batch run` or its workers) follows the shared [pre-dispatch warning rule](../commands.md),
+including its `--final-only` exception. It never refuses. It needs all of: a read-only ask of a cc or ag peer; a workspace (`-w`, else the current
 folder) with no `.git` entry of its own; a direct child folder, not a link or junction, with a `.git` entry (one `lstat` each).
 ```text
 Warning: 'NAME' below the workspace has its own .git (+N more). PeerHub grants this peer no git -C or cd to reach it:

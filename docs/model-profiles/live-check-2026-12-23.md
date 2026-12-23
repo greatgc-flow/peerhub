@@ -56,8 +56,8 @@ Packaged defaults `2026-12-23.1` advance the three observed versions. No model, 
   `manage_subagents`, `run_workflow`, `send_message` and `swarm`, all on PeerHub's list of delegating tools, and a
   read-only model named none of them. So the withholding of a read-only turn that
   delegates was not run live on 1.6.3.
-- By the model's own answer, a read-only ask has `read_file`, `run_command` and `manage_task`. With `--web` it also has
-  `search_web`, but not `read_url_content`, although PeerHub's agent file names it: in four of four asks it was missing,
-  so on 1.6.3 a web ask can search but not open a page. Whether 1.6.1 behaved the same was not measured.
+- The model listed `read_file`, `run_command` and `manage_task` for a read-only ask. In all four read-only `--web` asks
+  on agy 1.6.3 it listed `search_web` and omitted `read_url_content`, which PeerHub names in the agent file. The page
+  reader observation rests on the model's own answers. [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
 - Two read-only asks received PeerHub's Git guidance (#997) and ran one plain `git log`, without `git -C`. In a folder above
   a repository Git answered `not a git repository`, and PeerHub had printed the nested-repository warning before launch.

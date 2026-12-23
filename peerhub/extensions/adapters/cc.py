@@ -72,7 +72,7 @@ _BASH_DENIES = (
     *(f"{command}:*" for command in _LINK_READERS),
     "git -c*", "git --config-env*", "git *--output*", "git *--ext-diff*", "git *--textconv*",
     # #1342: `-*O*` also refused `git grep -n TODO`. Longer clusters than two letters are left to the gate, which refuses all.
-    "git grep* -O*", *(f"git grep* -{first}O*" for first in _GREP_SHORT + digits), "git grep *--op*",
+    "git grep* -O*", *(f"git grep* -{first}O*" for first in _GREP_SHORT + digits), "git grep* --op*",
     # #831: Git for Windows walks junctions as directories, so listing or searching untracked files reads outside the
     # workspace. Status, ls-files and grep accept unique long-option prefixes (--unt, --oth, --no-ind); log and diff
     # options do not. A config gpg.program runs on --show-signature.

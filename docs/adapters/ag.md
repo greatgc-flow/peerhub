@@ -61,8 +61,10 @@ inside the ask's private `peerhub-ag-*` settings directory. The turn adds only t
 by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
 `run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
-`read_url_content` with `--web` (agy 1.6.3 did not offer `read_url_content` to four web asks, 2026-12-23,
-[live check](../model-profiles/live-check-2026-12-23.md#agy-163)). Its prompt names the workspace folder: `excludeDefaultComponents` also drops
+`read_url_content` with `--web`. In four read-only web asks on agy 1.6.3 the model omitted `read_url_content` from its
+own tool list. [Live check](../model-profiles/live-check-2026-12-23.md#agy-163) · [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+
+The agent's prompt names the workspace folder: `excludeDefaultComponents` also drops
 agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,
 `run_workflow`, `send_message` or `define_subagent`, and no web search without `--web` (live, agy 1.6.0 and 1.6.1,
 2026-12-19; 1.6.3, 2026-12-23). A writable ask keeps agy's default agent, so it can still search without `--web`. The name is unique to the settings directory, so a workspace or
@@ -77,8 +79,8 @@ Compatible native resume uses `--conversation SESSION_ID` by default. See the [p
 
 Reads outside the roots: on agy 1.6.1 a read-only ask cannot read an absolute path outside the workspace and its
 `--add-dir` roots (observed 2026-12-19; agy 1.5.32 reportedly could). PeerHub warns on stderr before dispatch when the
-prompt names such a path. Add the folder with `--add-dir DIR` or inline
-the content instead. On a writable ask, `--add-dir DIR` may also let the peer change that directory. For a read-only
+prompt names such a path. If `launch_options.ag.add_dir` is enabled, use `--add-dir DIR` or inline the content.
+If it is disabled, inline the content. On a writable ask, `--add-dir DIR` may also let the peer change that directory. For a read-only
 ask an `--add-dir` root is read-only like the workspace (plan mode and the
 per-ask deny settings). PeerHub also watches every `--add-dir` root, as it watches the workspace, for the
 read-only `workspace_changed` check: a change in any root during the ask withholds the reply. Add only roots that do

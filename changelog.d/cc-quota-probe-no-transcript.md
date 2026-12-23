@@ -1,1 +1,1 @@
-- The cc quota probe no longer leaves a Claude Code transcript file per call (#1344). Files of earlier probes stay: they lie under `projects` in the Claude config folder, are about 4 KB, and their only prompt is `/usage`. PeerHub deletes none of them.
+- The cc quota probe runs `/usage` with `--no-session-persistence` to avoid saving a Claude Code transcript (#1344). PeerHub leaves earlier transcript files in place.
