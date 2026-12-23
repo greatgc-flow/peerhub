@@ -109,7 +109,8 @@ def test_ask_warns_on_stderr_before_dispatch_and_in_json(tmp_path: Path, monkeyp
     main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--query-file", str(query), "--json"])
     assert not seen[0].out and OUTSIDE in seen[0].err and "Z:/esc/\\x1bc" in seen[0].err and "\x1b" not in seen[0].err
     stderr = json.loads(capsys.readouterr().out)["stderr"]
-    assert OUTSIDE in stderr and "Z:/esc/\\x1bc" in stderr and "README.md" not in stderr and "--add-dir DIR" in stderr
+    assert OUTSIDE in stderr and "Z:/esc/\\x1bc" in stderr and "README.md" not in stderr
+    assert "The peer may be denied them; inline the content." in stderr
 
     main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--query-file", str(query), "--quiet"])
     assert not seen[1].err
@@ -161,3 +162,152 @@ def test_batch_warns_once_per_affected_task_with_mode_specific_action(
         "may be denied them; set the manifest row's `workspace` field to a directory that holds them, or inline the content."]
     assert main([*db, "--prompt-file", "review.md", "--to", "cx", "--batch-id", "c1", *tail]) == 0
     assert capsys.readouterr().err.count("denied them; inline the content.") == 1
+
+
+@pytest.mark.parametrize("peer,writable,add_dir,action", [
+    ("cc", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
+    ("ag", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
+    ("cx", False, "on", "inline the content"),
+    ("ca", False, "on", "inline the content"),
+    ("cc", False, "off", "inline the content"),
+    ("cc", False, "on", "add `--add-dir DIR` for each needed directory or inline the content"),
+    ("ag", False, "on", "add `--add-dir DIR` for each needed directory or inline the content"),
+])
+def test_ask_outside_roots_action(peer: str, writable: bool, add_dir: str, action: str,
+                                  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                  capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("peerhub.extensions.adapters.ag.require_read_only_probe", lambda *_: None)
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(config))
+    (config / "models.toml").write_text(f'[launch_options.cc]\nadd_dir = "{add_dir}"\n', encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    mode = ["--writable"] if writable else ["--profile", "ca.standard"] if peer == "ca" else []
+    assert main(["--db", str(tmp_path / "core.db"), "ask", peer, f'Read "{OUTSIDE}"', "-w", str(workspace),
+                 "--dry-run", "--json", *mode]) == 0
+    captured = capsys.readouterr()
+    warning = (f"Warning: the prompt names 1 absolute path(s) outside the workspace and --add-dir roots: {OUTSIDE}. "
+               f"The peer may be denied them; {action}.")
+    assert warning in captured.err.splitlines()
+    assert warning in json.loads(captured.out)["stderr"].splitlines()
+
+
+def test_ask_outside_roots_advice_does_not_validate_launch_options(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "models.toml").write_text('[launch_options.cc]\nadd_dir = "invalid"\n', encoding="utf-8")
+    seen: list[str] = []
+
+    def dispatch(*args: object, **kwargs: object) -> dict[str, Any]:
+        seen.append(capsys.readouterr().err)
+        return {"status": "error", "error": {"code": "spy", "message": "spy"}, "session": None, "response": None}
+
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: dispatch)
+    main(["--db", str(tmp_path / "core.db"), "ask", "cc", f'Read "{OUTSIDE}"', "-w", str(tmp_path), "--json"])
+    assert len(seen) == 1 and "The peer may be denied them; inline the content." in seen[0]
+
+
+@pytest.mark.parametrize("peer,scenario", [
+    ("cc", "ordinary"), ("ag", "ordinary"), ("cc", "gitfile"), ("cc", "multiple"), ("cc", "cwd"),
+    ("cc", "root-dir"), ("ag", "root-file"), ("cc", "linked"), ("cc", "writable"), ("cx", "ordinary"),
+    ("cc", "worker"), ("cc", "quiet"), ("cc", "response-out"),
+])
+def test_ask_nested_git_advisory(peer: str, scenario: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                 capsys: pytest.CaptureFixture[str]) -> None:
+    workspace = tmp_path / "ws"
+    monkeypatch.setattr("peerhub.extensions.adapters.ag.require_read_only_probe", lambda *_: None)
+    child = workspace / "repo"
+    if scenario == "linked":
+        actual = tmp_path / "actual"
+        (actual / ".git").mkdir(parents=True)
+        workspace.mkdir()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(actual), str(child))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+        else:
+            child.symlink_to(actual, target_is_directory=True)
+    else:
+        child.mkdir(parents=True)
+        if scenario == "gitfile":
+            (child / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        else:
+            (child / ".git").mkdir()
+    if scenario == "multiple":
+        (workspace / "z-repo" / ".git").mkdir(parents=True)
+    if scenario == "root-dir":
+        (workspace / ".git").mkdir()
+    if scenario == "root-file":
+        (workspace / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    db = str(tmp_path / "core.db")
+    flags = ["-w", str(workspace)]
+    if scenario == "cwd":
+        monkeypatch.chdir(workspace)
+        flags = []
+    elif scenario == "worker":
+        monkeypatch.setenv("PEERHUB_BATCH_ID", "b1")
+        monkeypatch.setenv("PEERHUB_BATCH_TASK", "t1")
+        scope = batch_timeout_scope("b1", "t1", db, "s1", "r1", peer, workspace)
+        monkeypatch.setenv(BATCH_TIMEOUT_ENV, encode_batch_timeouts(scope, resolve_ask_timeouts(None, peer, workspace)))
+        flags += ["--stream", "s1", "--request-id", "r1"]
+    elif scenario in ("writable", "quiet"):
+        flags += [f"--{scenario}"]
+    elif scenario == "response-out":
+        flags += ["--response-out", str(tmp_path / "reply.txt")]
+    if scenario in ("quiet", "response-out"):
+        def dispatch(*args: object, **kwargs: object) -> dict[str, Any]:
+            return {"status": "error", "error": {"code": "spy", "message": "spy"}, "session": None, "response": None}
+
+        monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: dispatch)
+        main(["--db", db, "ask", peer, "Read the log", *flags, "--json"])
+    else:
+        assert main(["--db", db, "ask", peer, "Read the log", *flags, "--dry-run", "--json"]) == 0
+    captured = capsys.readouterr()
+    stderr = json.loads(captured.out)["stderr"]
+    if peer == "cx" or scenario in ("root-dir", "root-file", "linked", "writable", "worker"):
+        assert "has its own .git" not in captured.err and "has its own .git" not in stderr
+        return
+    if scenario in ("quiet", "response-out"):
+        assert "has its own .git" not in captured.err
+        return
+    more = " (+1 more)" if scenario == "multiple" else ""
+    alternative = "" if scenario == "gitfile" else ", or make that folder -w if nothing else changes it during the ask"
+    warning = (f"Warning: 'repo' below the workspace has its own .git{more}. PeerHub grants this peer no git -C or cd "
+               f"to reach it: put the commit, log and diff in the brief{alternative}.")
+    assert warning in captured.err.splitlines()
+    assert warning in stderr.splitlines()
+
+
+def test_ask_advice_follows_the_registered_adapter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workspace = tmp_path / "ws"
+    (workspace / "repo" / ".git").mkdir(parents=True)
+    db = str(tmp_path / "core.db")
+    assert main(["--db", db, "peer", "register", "--peer", "reviewer", "--adapter", "cc"]) == 0
+    capsys.readouterr()
+    assert main(["--db", db, "ask", "reviewer", f'Read "{OUTSIDE}"', "-w", str(workspace), "--dry-run", "--json"]) == 0
+    stderr = json.loads(capsys.readouterr().out)["stderr"]
+    assert "add `--add-dir DIR` for each needed directory or inline the content" in stderr
+    assert "'repo' below the workspace has its own .git" in stderr
+
+
+def test_nested_git_advisory_names_the_first_readable_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("a-locked", "b\u202ex", "c"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+    iterdir, lstat = Path.iterdir, Path.lstat
+
+    def locked(path: Path) -> os.stat_result:
+        if path.parent.name == "a-locked":
+            raise PermissionError(path)
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "iterdir", lambda path: iter(sorted(iterdir(path), reverse=True)))
+    monkeypatch.setattr(Path, "lstat", locked)
+    advisory = prompt_roots.nested_git_advisory(tmp_path)
+    assert advisory is not None and "\u202e" not in advisory
+    assert advisory.startswith("Warning: 'b\\u202ex' below the workspace has its own .git (+1 more).")
+
+    def denied(path: Path) -> None:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert prompt_roots.nested_git_advisory(tmp_path) is None

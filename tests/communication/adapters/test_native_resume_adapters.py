@@ -172,10 +172,15 @@ _GATE_SCRIPT = gate_snapshot.gate_script()
 CC_GRANT_TOOLS = (
     "Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg takes a path (. "
     "for the workspace, or existing workspace-relative files or directories that are not links); Bash grep, findstr, "
-    "cat, ls and other readers and git -C are denied. Git display, read-only gh, pytest (relative paths only), "
-    "Pyright. Write git diff, git log and git show as git log --no-ext-diff --no-textconv ARGS, guard first. Grep "
-    "and Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its target as "
-    "the search path, or Read by path.")
+    "cat, ls and other readers are denied. Read-only gh, pytest (relative paths only), Pyright. "
+    "Git commands run from the working directory (no -C or cd): git status, git ls-files, git grep PATTERN, "
+    "git log; git diff --no-ext-diff --no-textconv ARGS; git show --no-ext-diff --no-textconv ARGS; git log with "
+    "-p, -G WORD or -S WORD needs the same two flags first: git log --no-ext-diff --no-textconv ARGS. ARGS and git log "
+    "take common flags only (such as --oneline, --stat or -3). Other Git reads are not granted. Name a commit by hash, branch or tag: HEAD^ and HEAD~1 are not granted. Full HEAD hash: "
+    "git log -1 --format=raw. "
+    "A file or folder at a commit: git show --no-ext-diff --no-textconv SHA:PATH, with PATH from the repository root. "
+    "Grep and Glob may skip directory junctions (#854): a miss there proves nothing; pass the junction or its target "
+    "as the search path, or Read by path.")
 
 
 def cc_settings(*, writable: bool, packages: tuple[str, ...] = (), workspace=None) -> dict:
@@ -1178,3 +1183,42 @@ def test_resume_capability_is_static_and_controls_remain_unsupported(kind, monke
         assert caps["resume"]["status"] == "supported"
         assert caps["resume"]["cli_status"] == cli_support
         assert caps["interrupt"]["status"] == caps["steer"]["status"] == "unsupported"
+
+
+@pytest.mark.parametrize("writable", [False, True])
+@pytest.mark.parametrize("command, reason", [
+    ("git -C D:/w/repo log --format=%h",
+     "this Git command is not granted. Git commands run from the working directory. Write one plain command "
+     "without quotes, % or absolute paths, and name a commit by hash, branch or tag, not HEAD^ or HEAD~1. "
+     "For the full HEAD hash, use "
+     "git log -1 --format=raw. Git reads are git status, ls-files, grep and log, with common flags only "
+     "(such as --oneline, --stat or -3); diff and show need --no-ext-diff --no-textconv first, as does log -p, "
+     "-G WORD or -S WORD"),
+    ("cd x", "the command is outside this ask's grant (one plain command, unquoted relative arguments)"),
+    ("", "no command"),
+])
+def test_cc_gate_command_denial_reason(writable, command, reason, capsys):
+    cwd = Path.cwd()
+    assert _gate_run(cc_settings(writable=writable, workspace=cwd),
+                     _bash_event(command, cwd)) == (2, "")
+    assert capsys.readouterr().err == (
+        f"PeerHub denied this command: {reason}. No approval is possible; continue without it and report.\n")
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cc_brief_git_forms_match_grant(writable):
+    guard = "--no-ext-diff --no-textconv"
+    granted = (
+        "git status", "git ls-files", "git grep PATTERN", "git log", "git log --oneline", "git log --stat", "git log -3",
+        "git log -1 --format=medium", "git log -1 --format=raw",
+        f"git diff {guard} HEAD", f"git show {guard} HEAD",
+        f"git log {guard} -p", f"git log {guard} -G word", f"git log {guard} -S word",
+        f"git show {guard} abc123:docs/guide.md", f"git show {guard} abc123:docs",
+    )
+    refused = ("git -C x log", "cd x", "git diff", "git show HEAD", "git log -p", "git rev-parse HEAD",
+               "git log HEAD^", "git log HEAD~1", "git log --format=%h", "git log --all", "git log --graph",
+               f"git log {guard} -Sword", f"git log {guard} -Gword", f"git show {guard} -p HEAD", f"git diff {guard} -U5")
+    for command in granted:
+        assert allows(command, writable=writable, bash_only=True, read_only_checks=True), command
+    for command in refused:
+        assert not allows(command, writable=writable, bash_only=True, read_only_checks=True), command

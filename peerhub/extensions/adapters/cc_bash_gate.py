@@ -114,6 +114,13 @@ def decide(event: object, *, writable: bool, workspace: str, packages: tuple[str
     present = tuple(name for name in workspace_packages(workspace) if name in packages)
     if not allows(command, writable=writable, packages=present, read_only_checks=True, bash_only=True,
                   path_ok=path_check(workspace)):
+        if command.split(maxsplit=1)[:1] == ["git"]:
+            return (
+                "this Git command is not granted. Git commands run from the working directory. Write one plain "
+                "command without quotes, % or absolute paths, and name a commit by hash, branch or tag, not HEAD^ or "
+                "HEAD~1. For the full HEAD hash, use git log -1 --format=raw. Git reads are git status, ls-files, grep "
+                "and log, with common flags only (such as --oneline, --stat or -3); diff and show need "
+                "--no-ext-diff --no-textconv first, as does log -p, -G WORD or -S WORD")
         return "the command is outside this ask's grant (one plain command, unquoted relative arguments)"
     words = command_words(command, bash_only=True)
     if words is None:
