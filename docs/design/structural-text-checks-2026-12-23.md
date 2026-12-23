@@ -1,138 +1,150 @@
 # Structural checks in place of sentence pins (#1286)
 
-Status: draft, design only. Goal: a lesson or guide sentence can be reworded without editing a test. A wrong command, option, link or step order still fails, and safety wording stays exact. Regenerating `docs/lessons.md` and the goldens is not a test edit.
+Status: draft, design only, reduced after review to the smallest part with most of the gain. Goal: a lesson, guide, card or recovery sentence can be reworded without a test edit, unless it is safety wording. A command, link or `explain` target that stops working still fails.
 
-## Problem and counts
+Scope: the four files of the issue, `test_cli_lessons.py`, `test_cli_guide.py`, `test_cli_parallel_quota.py` (in `tests/communication/e2e/`) and `adapters/test_profile_cards.py`. There are no new writing rules, no docs pages as targets and no help epilogues. `_HELP_SHA256` stays.
 
-A sentence pin here is a literal of three or more words that a test looks for, with `in` or `not in`, in a lesson, the guide, a profile card, recovery advice or a document. The count is a script's reading of the test source, so read it as close, not exact.
+The speed fixes (parse each test file once; give the profile guidance test an absent `--db`) are committed on another branch.
 
-| Test file (under `tests/communication/`) | Pins | What they protect | Safety |
+## What is built
+
+**Alias goldens (D8).** `tools.cli_snapshot.capture()` compares each alias's text and `--json` output with its lesson's, raises on a mismatch (in `--update` too), and stores one line, `same output as explain <id>`. All 43 aliases of the 26 lessons are equal today.
+
+**Guide golden (D7).** `capture()` adds `guide.txt`. `tools/residual_view_audit.py:328-330` must expect it too, or `test_residual_view_audit.py:20` fails.
+
+**Commands, links, targets.** Extend `test_guide_currency.py` from the guide to lessons (after `load_lessons()`), cards and recovery texts.
+
+- Commands: the existing extractor (`` `peerhub ...` `` spans) and the real parser. Two general additions stop false failures: exit 0 passes (`--help`, `--version`), and spaces inside `<...>` are removed before splitting.
+- Links: the pattern in `peerhub/cli/lessons.py:133`; file and anchor must exist (`tools.check_doc_links.anchors`).
+- `peerhub explain X`: X is a guidance code, profile ID, lesson ID or alias, `lessons` or `list`. Placeholders and options are skipped.
+
+Links and targets are read wherever they stand. None of the 122 links is in a code span, so a span-only check would check no link. Both forms end by themselves and need no writing rule.
+
+**Safety table (D6)**, `test_safety_wording.py`. A row fails when its fragment is missing from the named text, compared with whitespace folded and case kept. Backticks are part of a fragment. Protects: D data, M money or quota, S secret, G wider grant, R second run of uncertain work. Where a row names texts with `/`, its fragments are split by `/` in the same order; texts joined by commas each hold every fragment.
+
+| Text | Exact fragments (separated by ·) | Protects | Before |
 | --- | --- | --- | --- |
-| `e2e/test_cli_lessons.py` | 48 | ag, cc and cx recipes, votes, setup, README, adapter docs, some CLI output | 5 |
-| `e2e/test_cli_recovery.py` | 26 | retry and stream advice, exit text, guidance reference | 6 |
-| `package/test_role_files.py` | 21 | role files and collaboration guide | 1 |
-| `e2e/test_cli_guide.py` | 19 | guide decisions, vote policy, old changelog text, Windows and remote docs | 2 |
-| `e2e/test_cli_parallel_quota.py` | 19 | wave procedure, batch guide, upgrade backup | 5 |
-| `e2e/test_cli_profiles.py` | 15 | profile card wording, benchmark notes | 0 |
-| `adapters/test_api_peers_wiring.py` | 10 | API peer pages and cards | 0 |
-| `package/test_co_change.py`, `package/test_user_docs.py` | 9, 8 | document facts | 0 |
-| `adapters/test_cc_permission_denials.py` | 7 | denied-action advice | 0 |
-| `diag/test_monitor_order_docs.py`, `e2e/test_wait_job_views.py` | 6, 6 | monitor pages, guide lines | 0 |
-| `package/test_guide_currency.py`, `package/test_profile_checklist.py` | 5, 5 | marking rule, tier rule | 0 |
-| `adapters/test_ag_stdin_stream.py` | 5 | advice after a denied ag command | 2 |
-| `e2e/test_cli_exit_codes_doc.py`, `package/test_lead_output_contract.py` | 3, 3 | exit codes, release procedure | 0 |
-| `adapters/test_profile_cards.py` | 2 | the cx clone limitation | 0 |
+| lesson caller-ownership | Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams | S D R | |
+| lessons monitor-states / unknown-event-types / invalid-arguments / api-peers | does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID | R | |
+| lesson ag-recipe | omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant | G | |
+| lesson ag-recipe | after a confirmed read-only denial, retry with the content inlined on a new stream and request ID · For writable or uncertain asks, follow peerhub explain writes-and-uncertain first · inspect the old stream before creating a new independent task · Check for partial effects after an uncertain reply | R | |
+| lesson ask-timeouts | After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result | R | |
+| lesson independent-peer-votes | with a Git-free export or an inline packet and read-only permissions · omit `writable` · use a private empty folder | G | |
+| lesson cc-allow-rules | does not widen the grant · the only Bash allow path · read-only asks do not load user settings · reader asks must be launched by the orchestrator | G | |
+| lesson cc-allow-rules | to avoid forwarding it as another ask · A runtime_error can leave partial edits · inspect receipts and partial effects before starting new work | M R | |
+| lesson caller-timeout-claim-held | Wait while the ask is active · rerun the identical command with the same request ID to replay without a new call · Claim expiry alone does not prove writes have stopped | R | |
+| lesson peer-subagents | Sub-agents spend the same peer quota · Give each a disjoint task | M D | |
+| lesson setup | Keep keys off the command line | S | |
+| lesson orchestrator-check | Leave managed settings to the owner · reconcile uncertainty before retry | G R | |
+| lesson writes-and-uncertain | Stop using the stream after a timeout, uncertain empty reply or pending_earlier_record · Reuse the same request ID only when the recovery guidance permits replay · a revised brief based on inspected effects | R | |
+| lesson writes-and-uncertain | Inspect the working tree for partial edits · Confirm process cleanup and inspect the preview before applying closure | D | |
+| lesson writes-and-uncertain | Keep secrets out of stored prompts | S | |
+| lesson store-and-upgrade | Wait if it reports a live lease in the selected store or a potentially running local ask · Back up the store before upgrading · reopen clients after restoring · Use the flow's blocker report as the upgrade gate | D | |
+| lesson report-issues | redact shared-store paths, stream names, labels and prompt or reply text | S | |
+| lesson parallel-quota | qualify for the task and workspace policy | G | |
+| lesson parallel-quota | Execution spends quota · advises against new launches · Pass your launcher's ceiling as `--max-pace-pp N` · Wait if no eligible route passes · Defer exhausted pools | M | |
+| lesson parallel-quota | reconcile uncertain work before retrying · Give lanes disjoint files | R D | |
+| lesson collaboration | Use one opt-in top-tier seat only when the usual stage tier falls short | M | |
+| lesson collaboration | a separate worktree with a brief card and --expect-paths | D | |
+| guide | Wait for the host job receipt · Stop uncertain streams · Defer if no profile fits | R M | |
+| cards cx.astra, cc.fable, ag.neon | opt-in, one seat · routine work | M | |
+| card cx.deepthink | routine escalation to xhigh | M | |
+| recovery abandoned | Apply only after inspection · Closure never authorizes a retry of the abandoned delivery | D R | |
+| recovery account_invalid | Do not overwrite or reuse a binding for another login | S D | |
+| recovery host_check | Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an interpreter into the workspace · runs only an entry the owner wrote and approved · Owner only: approve the allowlist and program digests · Review the file first · A skipped or uncertain check is not a pass | G | |
+| recovery exclusive_root_refused | Do not drop the option to get past a refusal · stay writable · a command can open a TCP connection · two asks on one DIR can change each other's | G D | |
+| recovery invalid_manifest / ask_downstream_unavailable / ask_cas_conflict / ask_idempotency_conflict | Do not change the batch identifier to bypass an uncertain earlier execution / Wait for an active or unverified predecessor / Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first / Do not change request IDs to bypass a conflict or retry uncertain execution blindly | R | |
+| recovery ask_uncertain, ask_blocked_uncertain | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims · do not retry on the same stream; start a new stream with explicit --timeout-seconds | R | |
+| recovery ask_blocked_uncertain | review the closure preview before deciding how to continue | D R | |
+| recovery ask_claim_held | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs · Wait for the active turn or lease timeout to expire · If execution is unresolved, follow peerhub explain writes-and-uncertain | D R | |
+| recovery stream_heavy | Do not pass --allow-heavy by habit | M | |
+| recovery ask_delivery_failed | Do not loop blind retries · Uncertain execution still requires stopping that stream | R M | |
+| recovery ask_schema_version_error / store_missing | Do not edit schema version metadata or downgrade the store / Do not create a substitute store | D | |
+| recovery ask_denied_empty | Do not resume this stream · do not treat the empty response as a completed answer or assume the denied action ran · do not resume this stream · check the workspace for partial effects first · outside the PeerHub grant | R G | |
+| recovery ag_sandbox_bypass, ag_subagent_unverified | Do not treat the withheld reply as a sandboxed answer, and do not resume this stream | G R | |
+| recovery ag_sandbox_bypass / ag_subagent_unverified | It detects after the fact and does not block / effects outside it are unknown | G | |
+| recovery ask_unexpected_failure | Do not retry destructive actions or invent unverified recovery commands | D R | |
+| recovery incomplete | its tools may have run, so check workspace_changes | R D | |
+| recovery invalid_web_grant | Keep --web and --writable on separate asks | G | |
+| recovery run_disabled | Leave the switch off until the operator approves detached runs · after row 101 approval | G | |
+| recovery run_generation_missing / run_submit_rejected | Keep the store's generation metadata intact / Keep an existing request key bound to the original submission | D R | |
+| recovery unknown_id / scope_changed | treating a lookup miss as proof that the ask never ran / Repeat only the read | R | |
+| recovery shared codes (C) | Do not blindly replay provider work whose execution may already have begun · inspect uncertain effects before retrying | R | |
+| recovery follow-up codes (F1) | do not edit queue tables or the stream to force delivery | D | |
+| recovery follow-up codes (F2) | Do not queue the same text again until the stream shows it did not run | R | |
+| recovery follow-up codes (F3) | Inspect the stream before queueing the same text again | R | |
+| recovery stream_claimed / queued_worker_unavailable | Do not bypass the claim or queue duplicates / Do not resend the prompt with ask while the entry is open | R | |
+| recovery peer_changes / legacy_import_unproven | Do not cancel the other peer's entry / Do not edit imported rows | D | |
+| results ag_sandbox_bypass / ag_subagent_unverified | Inspect what the commands in ag_sandbox_bypass could have touched outside the workspace / treat effects outside it as unknown | G | |
+| results abandoned / denied_empty | Review the closure and workspace evidence before continuing / Do not resume the stream · verify the workspace | R D | |
+| results denied_partial / uncertain | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream / Do not retry or pass `--fresh` on this stream | R | |
+| results pending_earlier_record | retry this queued prompt with the same request-id, prompt, binding and selector · before sending another ask there | R | |
+| docs/windows.md, Upgrade | printed backup command · exact path · must exit 0 · new modified time | D | `pip install -U peerhub` |
+| AGENTS.md / README.md | Keep secrets, credentials and personal data out of files, commits, issues and replies. / never downloads or runs an installer | S G | |
+| docs/batch.md | never a default · do not reroute · reduce concurrency · refresh only if the next launch depends on a stale pool · same batch ID replays | M R | |
+| docs/adapters/ag.md | Reviews and votes need no `--writable` · workspace-wide edit approval · After an empty or `denied_partial` reply from a confirmed read-only denial, use a new stream and request ID | G R | |
+| docs/adapters/cx.md / docs/collaboration.md | Never add shims or temporary folders / A read-only peer's reply is its verdict. | G | |
 
-That is 217 pins in 18 files, about 21 of them safety wording. The four files of the issue hold 88. A further 190 literals in 67 files are mostly screen output, reports and CI YAML; they were not read one by one and are out of scope. Two examples in the issue ("once per turn", "Validation makes no provider calls") and the fixed `updated` version are no longer pinned.
+- C: invalid_arguments, ask_not_found, profile_config_error, peer_not_found, stream_not_found, session_not_found, diag_unavailable, schema_version_error, storage_corrupt, storage_busy, idempotency_conflict, cas_conflict, delivery_failed.
+- F1: predecessor_unproven, predecessor_unrelated, predecessor_uncertain, generation_changed, binding_changed, frontier_unrelated, ancestry_unbounded, stream_generation_changed.
+- F2: started_unreconciled, prompt_appended_unreserved, delivered_outside_reservation, legacy_import_claimed, legacy_import_unknown_state.
+- F3: predecessor_uncertain, frontier_unrelated, started_unreconciled, prompt_appended_unreserved, delivered_outside_reservation, stream_claimed, legacy_import_claimed, legacy_import_unknown_state.
 
-What exists already:
+Forbidden strings:
 
-- `tools.command_inventory` derives commands and options from the real parser.
-- `tools.check_doc_links` checks relative Markdown links and anchors in `docs/` and `README.md`. CI runs it on changed files. Lesson links are covered only through the generated `docs/lessons.md`.
-- Command parsing is checked for the guide (`test_guide_currency.py`), recovery argv (`test_cli_recovery.py`), five chosen lesson examples (`test_cli_lessons.py`) and the README and Windows pages (`test_readme_first_use.py`, `test_windows_docs.py`). There is no general check over lessons, cards or the other pages.
-- `tests/golden/cli` holds every `--help` and `explain` output. It does not hold `peerhub guide` or `docs/`.
-- `peerhub/config_data/lessons.toml` writes `peerhub <word>` 67 times, 26 of them in backticks (a few of the others are prose).
+- `Bash(` in lesson cc-allow-rules.
+- `irm `, `iex`, `curl`, `| sh`, `| bash`, `brew `, `go install`, `npm `, `winget `, `pip install`, `pipx ` in lesson setup and README "What each peer needs".
+- `unsandboxed` and `route it` in card cx.effort `avoid_for`, lesson cc-allow-rules and `docs/adapters/cx.md`.
+- `--max-parallel` followed by a digit, unless the command has `--dry-run`: guide, `lessons.toml`, `docs/lessons.md`, `docs/batch.md`.
 
-## Requirements
+## Spans the check would refuse today: 0
 
-1. Rewording a sentence needs no test edit.
-2. An unknown subcommand, unknown or shortened option, or wrong argument fails.
-3. A missing file, anchor or `explain` target fails.
-4. Swapped steps fail where order matters.
-5. A change to safety wording fails until its pin is edited on purpose.
-6. No exception list per lesson. No provider call. No read of a real ask store.
+A throwaway test found 53 `peerhub` spans (guide 18, lessons 26, recovery 2, result statuses 7, cards 0) and refused none; the list is empty. All 122 links and 31 `explain` targets resolve. Other code spans (bare options, `diag quota`, other programs, file names) are not selected and stay unchecked.
 
-## Decisions
+## Steps, each green on its own
 
-**D1. One general check, built from the two existing tools.** Add `check_command(parser, words)` to `tools.command_inventory` and `broken_targets(text, base)` to `tools.check_doc_links` (it reuses `anchors()`). Extend `test_guide_currency.py` from the guide to the source texts of the guide, lessons, profile cards, recovery entries, help epilogues and the current `docs/` pages plus `README.md`. `docs/history` and `docs/design` are records and are not read. Rejected: a new checker beside these two, or a required-command list per lesson in TOML, which becomes the list that needs upkeep.
+1. D8 and D7, with the audit change and new goldens. No pin moves.
+2. Commands, links and targets, with planted faults that must fail: wrong subcommand, option, choice, missing argument, file, anchor, `explain` target. A reworded paragraph, a `--version` span and a two-word `<...>` pass. No pin moves.
+3. The safety table and forbidden strings, with one planted rewording and one planted forbidden string. They duplicate today's pins. No pin moves.
+4. Delete assertions, never test functions (requirement rows name them). By line, at this commit:
 
-**D2. Commands are written in code spans.** Every `peerhub ...` command goes in backticks, or in a shell fence in a document. A `peerhub <subcommand>` outside one fails. A `--flag` anywhere in these texts must be a PeerHub option, unless its span starts with another program (`git`, `rg`, `claude`, `pytest`). Rejected: guessing where an unquoted command ends inside a sentence, which needs exceptions.
-
-**D3. The real parser decides.** Placeholders (`<...>`, upper-case words, `n`, `N`) become the first allowed choice, else `1`. A span with only a command path is a mention: the path must exist. A span with arguments is an example: it must parse. A placeholder in the subcommand position ends the check there. Each option must also be spelled in full, because `argparse` accepts abbreviations. Rejected: comparing with `command_inventory.json`, which has no choices or argument rules.
-
-**D4. Targets.** Every `docs/*.md`, `README.md` and `CONTRIBUTING.md` path, with its anchor, must exist. Every `peerhub explain X` must name a guidance code, profile ID, lesson ID or alias. A keyword match does not count. Web addresses are not fetched.
-
-**D5. Order by anchors.** One helper, `assert_in_order(text, *spans)`, used only where order is the point: the setup steps, the parallel wave, run-and-await, stranded-ask recovery. The anchors are commands and links, never prose. Rejected: inferring order from the whole text.
-
-**D6. Safety wording lives in one table** (`test_safety_wording.py`: text, sentence, what it protects). It covers:
-
-- retry: "Do not retry", "do not pass --fresh", "do not delete claims", "a changed prompt needs a new request-id", "do not resume this stream", "Stop uncertain streams", "do not reroute";
-- spend: "Execution spends quota";
-- secrets: "Keep secrets, ... out of files", "Keep keys off the command line", "never downloads or runs an installer";
-- grants: "does not widen the grant", "only Bash allow path", "read-only asks do not load user settings", "only if the brief grants WRITE", "edits may already have landed";
-- backup before upgrade: "printed backup command", "exact path", "must exit 0", "new modified time".
-
-Rejected: relying on goldens only. `cli_snapshot --update` rewrites them without saying which sentence mattered.
-
-**D7. Add `guide.txt` to the goldens,** so that guide pins repeat a golden too.
-
-**D8. One golden per lesson, not per alias.** The parallel-quota body already has one source. It shows in 8 goldens because 7 aliases print it and the snapshot stores each (the ninth hit, `instruction-diet`, shares one sentence). `cli_snapshot` should check that an alias prints the same bytes as its lesson, then store one line, `same output as explain <id>`. This covers 43 aliases; readers lose nothing. Rejected: printing "see parallel-quota" at run time. A caller would need a second call, `--json` would change, and old pointers would no longer print the advice.
-
-**D9. A sentence that two code texts must share is one constant,** filled into both, as `{pool_states}` is now. This fits the stale-quota rule (guide, `diag` help, two lessons) and the marking rule (guide, two lessons; documents compare with the constant).
-
-## What goes and what replaces it
-
-| Pin | Replacement | Loss |
+| File | Deleted, golden covers it | Deleted, table covers it |
 | --- | --- | --- |
-| Lesson, recovery or card sentence (about 45 of the 88 in the four files) | existing golden | a reviewer must read the golden diff to see a dropped fact |
-| Guide sentence | the new guide golden | the same |
-| Command, option or link inside a sentence | D1 to D4, plus the bare command where a lesson must keep it | none |
-| Order of prose words | D5 anchors | order of ideas that name no command |
-| Number or rule copied from code | read the constant, as the threshold test does | none |
-| Old changelog, observation or benchmark sentences | nothing; these are records | none expected |
-| Document sentence with no command or link | nothing | only `git diff` and review see a dropped fact |
-| `_HELP_SHA256` in `test_integration_manifest.py` (9 hashes) | `cli_snapshot --check` | the second sign-off on a help change |
+| lessons | words around `--query-file` 90; 91–93, 103, 179, 211–212, 216, 226, 231–233, 266, 268, 447, 469, 479 | 90, 93–94, 103–104, 106, 212, 220, 231, 248–249, 267, 269, 304–305, 316, 326 |
+| guide | 51, 215, 238–239, 258–261 | 135, 214–215, 227, 234–236, 261 |
+| parallel quota | 79, 83, 95, 102, 158 | 108, 110, 166, 174–175 |
+| cards | 65–66; lesson half of 76 | 73–74 |
 
-Keep the exact checks on program output (error lines, exit text), the 1600-byte guide limit, the card length limits, the owner requirement wording and the generated-document parity tests.
+A line shared by both columns splits by literal. What stays: commands, options, paths, links, IDs, code values and numbers; program output; order anchors; history records; docs sentences, which no golden holds.
 
-## Tests of the new checks
+## What no test catches after this
 
-Each plants one fault in a copy of a text and expects a failure that names text and span:
+| Loss | What is left |
+| --- | --- |
+| a dropped or changed sentence outside the table | the golden diff; `ci_local.py:109` updates goldens before the check at `:134`, so nothing fails |
+| a changed date or version | nothing; goldens mask both |
+| `peerhub` outside a code span (48 today), or a command or option without `peerhub` (`diagg --plan`) | review |
+| an abbreviated option, a valid but wrong command, a rule a handler applies after `argparse` | review |
+| a lesson that drops a link or command no remaining pin names | the golden diff |
+| new safety wording nobody added to the table, or a new sentence that contradicts a row | review |
 
-- `peerhub diag --plam`, `peerhub diagg --plan`, and `--max-par` in place of `--max-parallel`;
-- an example that parses except for one wrong choice, and one missing a required argument;
-- `docs/batch.md#no-such-heading`, `docs/no-such.md`, `peerhub explain no-such-topic`;
-- an unquoted `peerhub diag --plan`, and a bare flag that does not exist;
-- the setup steps swapped;
-- one safety sentence reworded;
-- the passing case: a reordered, reworded paragraph with the same spans passes.
+## Expected saving
 
-## Slow tests
+Rewording text outside the table needs no test edit, except docs sentences. One edit changes one golden instead of: parallel-quota 8, monitor-states 17, ag-recipe 6, independent-peer-votes 5, setup, orchestrator-check and collaboration 4, cc-allow-rules 3.
 
-Host: 12 logical CPUs, 99 to 100% busy in the profiled runs. One test per run. CPU load was not sampled for the "first run" column. Nothing was timed under a four-process run.
+## Review points refused
 
-| Test | Issue | First run | Profiled, busy | Cause | Fix and result |
-| --- | --- | --- | --- | --- | --- |
-| requirements name existing tests | 57 s | 63.0 s | 36.7 s | 1,562 references to 217 files; each reference reads and parses the whole file again (69.7 MB parsed for 4.9 MB of files; 29 s in `compile`) | parse each file once and keep its test names: 4.9 s, measured |
-| rendered profile guidance | 71 s | 51.1 s | 26.6 s | `profile list --workspace docs` finds the main checkout's real store and computes statistics for 17,117 asks (25.8 s; 18.5 s in `_ask_rows`, called once per ask) | pass `--db` on an absent file in `tmp_path`: 0.1 s for the command, measured |
-| retired profile IDs | 34 s | 1.9 s | 1.9 s | no repeat inside the test: one `git ls-files` (0.08 s), 1,682 files and 20 MB (first read 1.3 s, again 0.5 s), a regex on every line | search each file's bytes for the names first (0.14 s; 69 files match), then run the line regex on those: about 0.8 s, estimated |
+Points not listed are accepted, or concern a rule, target or helper that is now dropped (bare flags, prose commands, epilogues, added backticks, docs pages, anchor helper).
 
-Neither fix checks less. The profile test compares cards only, and today its time grows with the host's ask history. CI has no such store, so it is slow mainly on a lead host.
-
-## Order of work
-
-1. The two measured speed fixes. They do not depend on the rest.
-2. Alias lines and the guide golden (D7, D8).
-3. `check_command` and `broken_targets` with the planted tests, red first. Then add backticks and fix what the check finds, in one text change.
-4. The safety table and the shared constants.
-5. Remove pins in the four files of the issue. Do the other 14 files as they are next touched.
-
-## Saving expected
-
-- A rewording with the same commands, links, order and safety wording: 0 test edits (the 0.47.13 tidy-up failed CI on four pins).
-- Goldens changed by one edit: parallel-quota 8 to 1, monitor-states 17 to 1, ag-recipe 6 to 1.
-- Test time: about 58 s of 65 s at the profiled load for the two measured fixes (36.7 to 4.9, 26.6 to 0.1). The third saves about 1 s.
-
-## Not worth doing
-
-- New length budgets, similarity scores or a phrase whitelist.
-- Checking that a valid command is the right advice. Goldens and review do that.
-- Rendering one lesson by reference at run time (D8).
-- More work on the retired-ID scan, or removing the second guidance-reference parity assertion (milliseconds).
+| Point | Refused | Evidence |
+| --- | --- | --- |
+| 1 | a row for "reviewer who did not author the change" | it protects review independence, none of D, M, S, G, R; the golden holds it |
+| 1 | a row for every `avoid` field | `quota_blocked` says "it spends nothing but delays the work"; `request_rejected` is refused before anything is stored or sent |
 
 ## Not known
 
-- How many current spans in `docs/` the new check rejects. It has not been written or run.
-- Why the retired-ID scan took 34 s. Many file opens on a loaded disk is a guess, not measured.
-- `profile list` itself took 26 s on a 17,117-ask store. That is a product cost outside this issue.
-- Whether other tests reach the real store the same way. Only the three tests above were profiled.
+- Whether the speed-fix branch tests its failing case; the branch was not seen.
+- Whether other tests reach a real store (`test_cli_profiles.py:425`, `test_store_header_338.py:109`, `test_diag_roots.py:67`, `test_monitor_m3a.py:144`).
+- Safety wording in role files and unpinned docs sentences; they were not swept.
+- Advice built at run time (`recovery_render.py:75-91`, `ask_cmd.py:1207`) is outside the table; its pins stay.
+- The new goldens were not generated, so their diff and the next prerelease surface diff are unseen.
