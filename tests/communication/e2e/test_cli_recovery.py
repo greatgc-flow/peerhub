@@ -509,17 +509,22 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     db = str(h.db_path)
     missing = str(scratch / "absent.db")
 
-    def check(argv, expected):
+    def check(argv, expected, rc=1):
         output, errors = io.StringIO(), io.StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
             try:
                 code = main(argv)
             except SystemExit as exc:
                 code = exc.code
-        assert code != 0, argv
         assert f"[{expected}]" in errors.getvalue(), (argv, errors.getvalue())
+        assert code == rc, (argv, code, errors.getvalue())
         codes.add(expected)
-        return code
+
+    # A sidecar beside the store: --stale-roots refuses to read it.
+    journal = Path(db + "-journal")
+    journal.write_bytes(b"")
+    check(["--db", db, "diag", "--stale-roots"], "store_unsettled", 4)
+    journal.unlink()
 
     for argv, expected in (
         (["batch", "run", "absent.json", "--batch-id", "proof", "--max-parallel", "0", "--dry-run", "--json"], "invalid_manifest"),
@@ -532,8 +537,9 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
         (["monitor", "inspect-efficiency", "invalid-ref"], "monitor_efficiency_unavailable"),
         (["diag", "health", "--observation-db", missing], "diag_unavailable"),
     ):
-        check(["--db", db, *argv], expected)
-    check(["--db", missing, "peer", "list"], "store_missing")
+        rc = {"invalid_arguments": 2, "diag_unavailable": 4}.get(expected, 1)
+        check(["--db", db, *argv], expected, rc)
+    check(["--db", missing, "peer", "list"], "store_missing", 5)
     check(["--db", db, "host-check", "show", "absent"], "host_check")  # no allowlist in the test config home
     assert not Path(missing).exists()
 
@@ -541,27 +547,27 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     check([*store, "result", "absent"], "unknown_id")
     with patch("peerhub.extensions.delivery_reads.running_workspace_generation", side_effect=["before", "after"]):
         check([*store, "result", "absent"], "scope_changed")
-    check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor")
+    check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor", 2)
 
     unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None}
     with pytest.MonkeyPatch.context() as monkeypatch, patch.dict(sys.modules, unavailable_modules):
         monkeypatch.delattr(extensions, "run_worker")
-        check([*store, "run", "inbox"], "run_unavailable")
-        check([*store, "followup", "list", "s"], "followup_unavailable")
+        check([*store, "run", "inbox"], "run_unavailable", 5)
+        check([*store, "followup", "list", "s"], "followup_unavailable", 5)
 
     with patch.object(run_worker, "enabled", return_value=False):
-        check([*store, "run", "inbox"], "run_disabled")
+        check([*store, "run", "inbox"], "run_disabled", 2)
     with patch.object(run_worker, "enabled", return_value=True):
         with patch.object(caller, "detect_caller", return_value={}):
-            check([*store, "run", "inbox"], "run_caller_unidentified")
+            check([*store, "run", "inbox"], "run_caller_unidentified", 2)
         with patch.object(caller, "detect_caller", return_value={"owner": "test-owner"}):
             with patch("peerhub.cli.run_cmd.read_run_generation", return_value=""):
-                check([*store, "run", "inbox"], "run_generation_missing")
-            check([*store, "run", "submit", "s", "--request-key", "test", "--ask-json", "[]"], "run_submit_rejected")
-            check([*store, "run", "ack", "absent"], "run_ack_rejected")
-            check([*store, "run", "await", "--timeout", "31"], "run_await_rejected")
+                check([*store, "run", "inbox"], "run_generation_missing", 2)
+            check([*store, "run", "submit", "s", "--request-key", "test", "--ask-json", "[]"], "run_submit_rejected", 2)
+            check([*store, "run", "ack", "absent"], "run_ack_rejected", 2)
+            check([*store, "run", "await", "--timeout", "31"], "run_await_rejected", 2)
             with patch.object(run_worker.RunStore, "inbox", side_effect=ValueError("invalid inbox page limit")):
-                check([*store, "run", "inbox"], "run_inbox_rejected")
+                check([*store, "run", "inbox"], "run_inbox_rejected", 2)
 
     refusal = {"status": "not_executed", "certainty": "TERMINAL", "reason": "quota_exhausted"}
     with patch("peerhub.extensions.ask.ask", return_value=refusal), redirect_stdout(io.StringIO()) as output, \
@@ -571,13 +577,13 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         calls = mock_windows_acl(monkeypatch)
-        assert check(["sandbox", "grant-read", r"C:\tools\replaced-parent"], DIRECT_CLI_ERRORS["NotADirectoryError"]) == 2
+        check(["sandbox", "grant-read", r"C:\tools\replaced-parent"], DIRECT_CLI_ERRORS["NotADirectoryError"], 2)
         assert not calls
 
     review = scratch / "review.txt"
     review.write_text("VERDICT: AGREE\nSCORE: 95/100\nREPORT\nSAFETY: none\nPRE-EXISTING: none\nEDGE: none\nEND REPORT\n",
                       encoding="utf-8")
-    check(["review", "summary", str(review), "--expect-sha", "a" * 40], "review_sha_unverified")
+    check(["review", "summary", str(review), "--expect-sha", "a" * 40], "review_sha_unverified", 2)
 
     # A missing model reaches the profile check error renderer.
     with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({"other-model": None}, None)), \
@@ -587,7 +593,7 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     config = scratch / ".peerhub" / "config" / "models.toml"
     config.parent.mkdir(parents=True)
     config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
-    check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "dispatch_excluded")
+    check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "dispatch_excluded", 2)
     config.write_text('[dispatch]\nexclude_peers = "cx"\n', encoding="utf-8")
     check(["--db", db, "ask", "cx", "question", "--workspace", str(scratch), "--json"], "profile_config_error")
     config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
@@ -605,19 +611,19 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
             patch.object(batch_mod, "load_manifest", return_value=[task]), \
             patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
-        check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy", "--verbose"], "storage_busy")
+        check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy", "--verbose"], "storage_busy", 4)
 
     # Inject storage/dispatch faults at the command boundary, keeping the
     # real top-level exception translation and stderr renderer under test.
-    for exc, expected in (
-        (StorageCorruptError("corrupt store"), "storage_corrupt"),
-        (SchemaVersionError("unsupported schema"), "schema_version_error"),
-        (IdempotencyConflictError("conflicting key"), "idempotency_conflict"),
-        (CasMismatchError("stale revision"), "cas_conflict"),
-        (RuntimeError("dispatch failed"), "delivery_failed"),
+    for exc, expected, rc in (
+        (StorageCorruptError("corrupt store"), "storage_corrupt", 4),
+        (SchemaVersionError("unsupported schema"), "schema_version_error", 6),
+        (IdempotencyConflictError("conflicting key"), "idempotency_conflict", 2),
+        (CasMismatchError("stale revision"), "cas_conflict", 3),
+        (RuntimeError("dispatch failed"), "delivery_failed", 1),
     ):
         with patch("peerhub.cli.core_cmd._run_core_cli", side_effect=exc):
-            check(["--db", db, "peer", "list"], expected)
+            check(["--db", db, "peer", "list"], expected, rc)
     return codes
 
 
@@ -1793,6 +1799,7 @@ def test_cli_denied_empty_exits_nonzero_with_json_guidance(monkeypatch, capsys):
     assert main(["--db", str(Path(__file__).parent), "ask", "ag", "hello", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     guidance = payload.pop("guidance")
+    assert payload.pop("started_at") and payload.pop("ms") >= 0
     assert payload == {**result, "class": "tool_denied", "stderr": ""}
     generic = make_guidance_payload("ask_denied_empty", db_path=Path(__file__).parent, stream_id="s")
     assert guidance.keys() == generic.keys()

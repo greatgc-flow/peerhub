@@ -80,7 +80,7 @@ SAFETY_ROWS: tuple[tuple[str, str], ...] = (
     ("recovery ask_unexpected_failure", "Do not retry destructive actions or invent unverified recovery commands"),
     ("recovery incomplete", "its tools may have run, so check workspace_changes"),
     ("recovery invalid_web_grant", "Keep --web and --writable on separate asks"),
-    ("recovery run_disabled", "Leave the switch off until the operator approves detached runs · after row 101 approval"),
+    ("recovery run_disabled", "Leave the switch off until the operator approves detached runs"),
     ("recovery run_caller_unidentified", "A caller label alone cannot authorize access to runs or the inbox"),
     ("recovery run_generation_missing / run_submit_rejected", "Keep the store's generation metadata intact / Keep an existing request key bound to the original submission"),
     ("recovery unknown_id / scope_changed", "treating a lookup miss as proof that the ask never ran / Repeat only the read"),

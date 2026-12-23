@@ -56,7 +56,7 @@ def run_run(args: argparse.Namespace) -> int:
         return 5
 
     if not run_worker.enabled():
-        error_line("run_disabled", f"detached runs are off; set {run_worker.ENABLE_ENV}=1 after row 101 approval")
+        error_line("run_disabled", f"detached runs are off; set {run_worker.ENABLE_ENV}=1 to turn them on")
         return 2
     base = Path(args.db).parent
     detail = caller.detect_caller()

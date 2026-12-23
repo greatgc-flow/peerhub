@@ -25,9 +25,10 @@ import psutil
 from peerhub.core.helper_python import MAIN_MODULE_CODE, helper_python, is_peerhub_main
 from peerhub.core.shell import format_shell_command
 from peerhub._version import __version__
-from peerhub.cli.support import error_line
+from peerhub.cli.support import error_line, read_fault_code
 from peerhub.core.connection import create_connection
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
+from peerhub.core.store import StoreChangedError, StoreUnsettledError, is_storage_busy
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import ArgumentParser, Subparsers
@@ -47,6 +48,9 @@ UPDATE_BACKUP_SUFFIX = ".pre-update-{timestamp}.bak"
 UPDATE_BACKUP_TIMESTAMP_FORMAT = "%Y%m%d-%H%M%S"
 _PROVIDERS = {"codex": "cx", "claude": "cc", "agy": "ag", "ant": "ca"}
 LATEST_CACHE_NAME = "latest-release.json"
+_SNAPSHOT_TRIES = 4
+_SNAPSHOT_WAIT_SECONDS = 0.1
+_SNAPSHOT_BUSY_MS = 500
 
 
 def latest_cache_path() -> Path:
@@ -419,25 +423,72 @@ def _store_plan(conn: sqlite3.Connection, db: Path, generation: str | None) -> t
     return running, [] if running else _resume_hints(conn, db, generation, now)
 
 
-def _read_store_plan(db: Path, generation: str | None) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    wal, shm, journal = (db.with_name(db.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
-    if wal.is_file() and shm.is_file():
+def _sidecars(db: Path) -> list[str]:
+    return [name for name in (db.name + suffix for suffix in ("-wal", "-shm", "-journal")) if db.with_name(name).exists()]
+
+
+def _signature(db: Path) -> tuple[int, int, int] | None:
+    try:
+        info = db.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _check_unchanged(db: Path, before: tuple[int, int, int] | None) -> None:
+    """Refuse an immutable read, and any error it raised, once the file or its sidecars changed under it."""
+    if present := _sidecars(db):
+        raise StoreUnsettledError(", ".join(present))
+    if _signature(db) != before:
+        raise StoreChangedError("Store changed during the read")
+
+
+def _read_once(db: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    marker = db.parent / "workspace.generation"  # read on every try: a restore can change it between tries
+    generation = marker.read_text(encoding="utf-8") if marker.is_file() else None
+    present = _sidecars(db)
+    if db.with_name(db.name + "-wal").is_file() and db.with_name(db.name + "-shm").is_file():
         # Use SQLite's normal read locks to see the committed WAL.
-        with closing(create_connection(db, readonly=True, timeout_ms=2000)) as conn:
-            return _store_plan(conn, db, generation)
-    if any(sidecar.exists() for sidecar in (wal, shm, journal)):
-        raise OSError("Store journal is unsettled. Wait for the store to settle and rerun the plan.")
+        try:
+            with closing(create_connection(db, readonly=True, timeout_ms=_SNAPSHOT_BUSY_MS)) as conn:
+                return _store_plan(conn, db, generation)
+        except Exception as exc:
+            if _sidecars(db) != present:
+                raise StoreChangedError("Store sidecars changed during the read") from exc
+            raise
+    if present:  # a lone WAL or SHM file, or a rollback journal: no read can be trusted
+        raise StoreUnsettledError(", ".join(present))
     # Even mode=ro creates sidecars for an idle WAL store. Use an immutable
     # read for that case and discard it if a concurrent writer changed the files.
-    before = db.stat()
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
-        snapshot = _store_plan(conn, db, generation)
-    after = db.stat()
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns) or any(
-        sidecar.exists() for sidecar in (wal, shm, journal)
-    ):
-        raise OSError("Store changed during the read. Rerun the plan.")
+    before = _signature(db)
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+            snapshot = _store_plan(conn, db, generation)
+    except Exception:
+        _check_unchanged(db, before)
+        raise
+    _check_unchanged(db, before)
     return snapshot
+
+
+def _read_store_plan(db: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Read the plan's facts from one consistent state, retrying a busy or changing store. The last cause is reported."""
+    for attempt in range(1, _SNAPSHOT_TRIES + 1):
+        try:
+            return _read_once(db)
+        except StoreUnsettledError as exc:
+            if attempt == _SNAPSHOT_TRIES:
+                raise StoreUnsettledError(
+                    f"Store sidecar files did not settle ({exc}). Stop the programs that use the store and run this "
+                    "again; if the file is still there, copy the store with its sidecars before changing anything") from exc
+        except (StoreChangedError, sqlite3.OperationalError) as exc:
+            if isinstance(exc, sqlite3.OperationalError) and not is_storage_busy(exc):
+                raise
+            if attempt == _SNAPSHOT_TRIES:
+                raise StoreChangedError(
+                    f"Store stayed busy through {_SNAPSHOT_TRIES} reads; run the command again") from exc
+        time.sleep(_SNAPSHOT_WAIT_SECONDS)
+    raise AssertionError("unreachable")
 
 
 def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
@@ -479,14 +530,14 @@ def _plan(db: Path) -> tuple[dict[str, Any], int]:
                                   informational_processes=informational, commands=[], resume=[])
     try:
         if not db.is_file():
-            return dict(report, status="UNAVAILABLE", error="Selected store is missing. Select an existing store with --db."), 5
-        marker = db.parent / "workspace.generation"
-        generation = marker.read_text(encoding="utf-8") if marker.is_file() else None
-        running, hints = _read_store_plan(db, generation)
+            return dict(report, status="UNAVAILABLE", error="Selected store is missing. Select an existing store with --db.",
+                        error_code="store_missing"), 5
+        running, hints = _read_store_plan(db)
     except SchemaVersionError as exc:
-        return dict(report, status="UNAVAILABLE", error=str(exc)), 6
+        return dict(report, status="UNAVAILABLE", error=str(exc), error_code="schema_version_error"), 6
     except (OSError, sqlite3.Error, ValueError) as exc:
-        return dict(report, status="UNAVAILABLE", error=str(exc)), 4
+        code = read_fault_code(exc) or "storage_corrupt"
+        return dict(report, status="UNAVAILABLE", error=str(exc), error_code=code), 4
     report["running_asks"] = running
     if running or any(p["command"] in ("peerhub ask", "peerhub (arguments unavailable)") for p in processes):
         return dict(report, next="Wait for running asks to settle, then rerun the plan."), 1
@@ -538,7 +589,7 @@ def run_update(args: argparse.Namespace) -> int:
         for row in report["resume"]:
             print(f"Resume {row['kind']} {row['id']}: {row['hint']}")
     if "error" in report:
-        error_line({4: "storage_corrupt", 5: "store_missing", 6: "schema_version_error"}[code], report["error"])
+        error_line(report["error_code"], report["error"])
     elif code == 1:
         error_line("ask_claim_held", "An active ask lease or a potentially running local ask blocks the plan.", report["next"])
     return code

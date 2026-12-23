@@ -290,6 +290,8 @@ An error-free empty terminal reply exits {ask[delivered]} in ask and {error[inva
 and {diag[SCHEMA_VERSION]} for an unsupported schema version. \
 A missing --observation-db beside a healthy main store gives health {diag[FAILED]} (PARTIAL) and quota {diag[UNAVAILABLE]} (UNAVAILABLE). \
 Diag health returns {error[stream_not_found]} for a missing stream. \
+An unknown stream or peer ID also returns {error[stream_not_found]} (stream_not_found or peer_not_found) from followup list, record read/append, offset get/advance and stream create. \
+A locked store returns {error[storage_busy]} (storage_busy) from every command without its own per-row or in-report status, except store retarget (store_retarget_failed); update --plan and diag --stale-roots also return it for a store that keeps changing, and store_unsettled for sidecar files that stay. \
 Diag permissions exits {diag[OK]} on OK or {diag[FAILED]} on WARN.
 - Update --check returns 0; update --plan returns 0 when ready, {error[ask_claim_held]} for possible active asks, \
 and {diag[FAILED]}/{diag[UNAVAILABLE]}/{diag[SCHEMA_VERSION]} for an unreadable/missing/incompatible store.
@@ -298,8 +300,9 @@ and {diag[FAILED]}/{diag[UNAVAILABLE]}/{diag[SCHEMA_VERSION]} for an unreadable/
 monitor open and outcome return 1 for an unknown ask (ask_not_found). \
 Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
 - Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... \
-With --json, ask and manifest errors can carry code and message on stdout. See peerhub explain CODE."""
+With --json, ask and manifest errors can carry code and message on stdout. An argument the parser rejects names COMMAND --help. See peerhub explain CODE."""
 issue = "#446"
+updated = "unreleased"
 
 [[lessons]]
 id = "collaboration"

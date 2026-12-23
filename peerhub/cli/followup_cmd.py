@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.cli.run_scope import read_run_generation, run_caller_id
 from peerhub.cli.support import error_line
+from peerhub.core.store import UnknownReferenceError
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -458,10 +459,21 @@ def _list(db: str, scope: FollowupScope, stream: str, after: int, include_termin
     from peerhub.extensions.followup_queue import list_page_sql
 
     with _reader(db) as conn:
+        known = _known_stream(db, stream)
+        if not known and (conn is None or not list_page_sql(conn, scope, stream, limit=1, include_terminal=True).entries):
+            raise UnknownReferenceError(f"unknown stream {stream!r}", kind="stream", name=stream)
         if conn is None:
             return {"stream": stream, "entries": [], "next_after": None}
         page = list_page_sql(conn, scope, stream, after_seq=after, include_terminal=include_terminal)
     return {"stream": stream, "entries": [entry_view(entry) for entry in page.entries], "next_after": page.next_after}
+
+
+def _known_stream(db: str, stream: str) -> bool:
+    """Whether the store has the stream, with or without follow-up tables."""
+    with closing(sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='streams'").fetchone() is None:
+            return False
+        return _stream_generation(conn, stream) is not None
 
 
 def _list_lines(payload: dict[str, Any]) -> list[str]:

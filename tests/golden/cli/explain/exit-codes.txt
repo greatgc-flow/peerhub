@@ -10,8 +10,13 @@ exit-codes: CLI exit codes and error output
        - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a
          storage/read fault, 5 for an unavailable store, and 6 for an unsupported schema version. A
          missing --observation-db beside a healthy main store gives health 4 (PARTIAL) and quota 5
-         (UNAVAILABLE). Diag health returns 1 for a missing stream. Diag permissions exits 0 on OK
-         or 4 on WARN.
+         (UNAVAILABLE). Diag health returns 1 for a missing stream. An unknown stream or peer ID
+         also returns 1 (stream_not_found or peer_not_found) from followup list, record read/append,
+         offset get/advance and stream create. A locked store returns 4 (storage_busy) from every
+         command without its own per-row or in-report status, except store retarget
+         (store_retarget_failed); update --plan and diag --stale-roots also return it for a store
+         that keeps changing, and store_unsettled for sidecar files that stay. Diag permissions
+         exits 0 on OK or 4 on WARN.
        - Update --check returns 0; update --plan returns 0 when ready, 1 for possible active asks,
          and 4/5/6 for an unreadable/missing/incompatible store.
        - Explain exits 0 on match, 2 for an invalid topic or profile, 1 for invalid profile TOML.
@@ -19,5 +24,6 @@ exit-codes: CLI exit codes and error output
          monitor open and outcome return 1 for an unknown ask (ask_not_found). Observation refresh
          returns 0 for OK, else 1. Store errors use diag codes.
        - Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... With --json,
-         ask and manifest errors can carry code and message on stdout. See peerhub explain CODE.
+         ask and manifest errors can carry code and message on stdout. An argument the parser
+         rejects names COMMAND --help. See peerhub explain CODE.
   Issue: #446

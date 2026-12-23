@@ -208,11 +208,13 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
                   "env_scrubbed", "partial_response", "usage",
-                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types") if key in stored})
+                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types",
+                  "denied_outside_roots", "test_scratch") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
-                    "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
+                    "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options",
+                    "denied_outside_roots", "test_scratch"):
             if key in data:
                 result[key] = data[key]
     row = (conn.execute(f"SELECT r.metadata_json,r.position,{linked_reply_proof_sql('d', 'r')} FROM records r "
@@ -226,7 +228,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         result["response_position"] = row[1]
         # Provider usage stays distinct from session context occupancy; metadata carries its scope.
         result.pop("usage", None)
-        for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
+        for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions",
+                    "denied_outside_roots", "test_scratch"):
             if key in metadata:
                 result[key] = metadata[key]
     elif delivery["certainty"] == "TERMINAL":
@@ -604,9 +607,32 @@ def _queued_way_on(db: Path, sid: str, peer: str, blocked: CycleResult) -> str:
     return f"This prompt is queued behind it; {fresh}."
 
 
+def _may_have_run(db: Path, sid: str, record: str) -> bool:
+    """True unless every delivery of the stored prompt is proven never started; an unreadable store proves nothing."""
+    try:
+        with closing(open_ask_snapshot(db)) as conn:
+            deliveries = conn.execute("SELECT delivery_id, certainty FROM bridge_deliveries WHERE stream_id=? AND record_id=?",
+                                      (sid, record)).fetchall()
+            return any(certainty != NOT_STARTED or Bridge.open_invocation(conn, delivery) is not None
+                       for delivery, certainty in deliveries)
+    except (OSError, sqlite3.Error):
+        return True
+
+
+def _own_prompt_facts(db: Path, sid: str, own_record: str | None) -> str:
+    """What this refused request left behind: whether its prompt is stored, and whether it may already have run."""
+    if own_record is None:
+        return "Nothing was stored or launched for this prompt."
+    ran = (" An earlier attempt may have run: inspect the workspace before submitting it again."
+           if _may_have_run(db, sid, own_record) else "")
+    return f"This prompt is stored as record {own_record}; this call launched nothing.{ran}"
+
+
 def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipts: bool = False,
-                     queued_peer: str | None = None) -> dict[str, Any]:
-    """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on."""
+                     queued_peer: str | None = None, own_record: str | None = None) -> dict[str, Any]:
+    """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on.
+
+    `own_record` is this request's stored prompt, or None when nothing is stored for it."""
     rows: list[Any] = []
     candidate = None
     try:
@@ -657,7 +683,7 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     event = _runtime_timeout(timeout_detail) if timeout_detail is not None else None
     blocker = dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id, certainty=blocked.certainty,
                    cause=cause if rows else None, timeout_event=event)
-    way_on = (f"Nothing was stored or launched for this prompt. Inspect it with `{health}` and the "
+    way_on = (f"{_own_prompt_facts(db, sid, own_record)} Inspect it with `{health}` and the "
               "workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."
               if queued_peer is None else
               f"{_queued_way_on(db, sid, queued_peer, blocked)} Inspect it with `{health}` and the workspace.")
@@ -1775,7 +1801,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, web=web)
                             _mark_progress(failure, previous["record_id"] if previous is not None else None)
                             if blocked.status == "blocked_uncertain":
-                                failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts))
+                                failure.update(_blocked_receipt(
+                                    db, sid, blocked, orphan_receipts=orphan_receipts,
+                                    own_record=previous["record_id"] if previous is not None else None))
                             else:
                                 _set_ask_error(failure)
                             failure.update(timeout_policy=applied_policy, timeout_event=None)
@@ -1879,14 +1907,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         record_claim_refused(db_path, claims, peer_id, sid, rid, exc, branch="blocked_uncertain")
         blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
         failure = asdict(blocked)
-        failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
+        failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=requested is not None,
                        requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None, web=web)
         if requested == held["record_id"]:
             with claims.snapshot() as conn:
                 failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
             failure.update({key: value for key, value in bridge.delivery_details(held["delivery_id"]).items()
                             if key not in REPLY_EVIDENCE_KEYS})
-        failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts))
+        failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts, own_record=requested))
         return failure
     assert acquired is not None  # the unconditional acquisition either returns a token or raises
     token: ClaimToken = acquired
@@ -2084,7 +2112,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             result.update(_blocked_receipt(db, sid, CycleResult("blocked_uncertain", result.get("record_id"),
                                                                 result.get("delivery_id"), result.get("certainty"),
                                                                 detail=result.get("detail") or {}),
-                                           orphan_receipts=orphan_receipts,
+                                           orphan_receipts=orphan_receipts, own_record=rec.record_id,
                                            queued_peer=None if result.get("record_id") == rec.record_id else peer_id))
         for name, value in lineage_receipt.items():
             result.setdefault(name, value)

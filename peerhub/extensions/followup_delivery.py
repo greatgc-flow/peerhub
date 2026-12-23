@@ -47,8 +47,9 @@ from peerhub.core.workspace import Workspace
 from peerhub.extensions.ask import ask, record_claim_refused
 from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, StaleClaimError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, BridgeLedger, InvocationReservationRefused, Turn, delivery_request_key, earlier_pending_record, invocation_turn,
-    latest_turn, record_turn, record_turn_lineage, request_invocation, turn_lineage,
+    ASK_KEY_PREFIX, FOLLOWUP_REQUEST_PREFIX, BridgeLedger, InvocationReservationRefused, Turn, delivery_request_key,
+    earlier_pending_record, invocation_turn, latest_turn, record_turn, record_turn_lineage, request_invocation,
+    turn_lineage,
 )
 from peerhub.extensions.followup_queue import (
     SCHEMA_VERSION, Batch, Entry, FollowupScope, WorkerWake, advance_frontier_sql, claim_prefix_sql, ensure_schema,
@@ -61,7 +62,7 @@ NO_TURN = ""
 ANCESTRY_LIMIT = 64
 CAS_RETRIES = 3
 WORKER_LEASE_SECONDS = 60.0  # the worker's own claim until ask() renews it with the bounded ask lease
-REQUEST_PREFIX = "followup-"
+REQUEST_PREFIX = FOLLOWUP_REQUEST_PREFIX
 FRONTIER_BASE = "followup_frontier_base"
 _BUSY = frozenset({"batch_in_flight", "stream_busy", "pending_earlier_record", "peer_changes"})
 _UNSET = object()

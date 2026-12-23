@@ -49,7 +49,20 @@ class CasMismatchError(Exception):
 
 
 class UnknownReferenceError(LookupError):
-    """Referenced Peer/Stream does not exist; nothing was mutated."""
+    """Referenced Peer/Stream does not exist; nothing was mutated. `kind` and `name` say which one, when known."""
+
+    def __init__(self, message: str, *, kind: str | None = None, name: str | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.name = kind, name
+
+
+def is_storage_busy(exception: BaseException | None) -> bool:
+    """True for a SQLite busy/locked failure (a retryable lock), not for a corrupt or read-only store."""
+    if not isinstance(exception, sqlite3.OperationalError):
+        return False
+    code = (getattr(exception, "sqlite_errorcode", None) or 0) & 0xFF
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (
+        code == 0 and "locked" in str(exception).lower())
 
 
 class AlreadyExistsError(ValueError):
@@ -88,6 +101,14 @@ class StoreReplacedError(RuntimeError):
     """An offline restore replaced this store's lineage; reopen before further use."""
 
 
+class StoreUnsettledError(OSError):
+    """SQLite sidecar files are beside the store: a program may be using it, or a crash left them."""
+
+
+class StoreChangedError(OSError):
+    """The store file changed, or stayed locked, while it was read."""
+
+
 _STORAGE_ERRORS = (StorageReadOnlyError, StorageFullError, StorageCorruptError)
 _CODE_READONLY, _CODE_FULL, _CODE_CORRUPT, _CODE_NOTADB = 8, 13, 11, 26  # SQLite primary result codes
 
@@ -118,6 +139,7 @@ def storage_errors():
 DEFAULT_QUICK_CHECK_MAX_BYTES = 256 * 1024 * 1024  # open-time full quick_check is O(size): larger files get the light probe (Q-W6-2)
 
 STREAM_MUTATION_KEYS = frozenset({"state", "members", "title", "metadata"})
+RUNS_DB = "runs.db"  # detached runs, beside the store
 
 
 
@@ -335,13 +357,13 @@ class CoreStore:
     def _require_peers(conn: sqlite3.Connection, peer_ids: list[str]) -> None:
         for pid in peer_ids:
             if conn.execute("SELECT 1 FROM peers WHERE peer_id = ?", (pid,)).fetchone() is None:
-                raise UnknownReferenceError(f"unknown peer {pid!r}")
+                raise UnknownReferenceError(f"unknown peer {pid!r}", kind="peer", name=pid)
 
     @staticmethod
     def _require_stream(conn: sqlite3.Connection, stream_id: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM streams WHERE stream_id = ?", (stream_id,)).fetchone()
         if row is None:
-            raise UnknownReferenceError(f"unknown stream {stream_id!r}")
+            raise UnknownReferenceError(f"unknown stream {stream_id!r}", kind="stream", name=stream_id)
         return row
 
     # --- Stream

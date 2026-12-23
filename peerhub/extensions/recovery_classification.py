@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import re
 
+from peerhub.core.store import is_storage_busy
+
+__all__ = ["is_storage_busy", "select_guidance_code"]
+
 
 def _is_launch_failure_text(text: object) -> bool:
     if not isinstance(text, str):
@@ -13,17 +17,6 @@ def _is_launch_failure_text(text: object) -> bool:
 
 def _is_prompt_too_large_text(text: object) -> bool:
     return isinstance(text, str) and re.search(r"exceeding the \w+ inline limit", text) is not None
-
-
-def is_storage_busy(exception: BaseException | None) -> bool:
-    """True for a SQLite busy/locked failure (a retryable lock), not for a corrupt or read-only store."""
-    import sqlite3
-
-    if not isinstance(exception, sqlite3.OperationalError):
-        return False
-    code = (getattr(exception, "sqlite_errorcode", None) or 0) & 0xFF
-    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (
-        code == 0 and "locked" in str(exception).lower())
 
 
 def select_guidance_code(

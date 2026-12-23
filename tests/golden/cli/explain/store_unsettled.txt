@@ -1,0 +1,12 @@
+Guidance Code: store_unsettled
+Meaning:       Store sidecar files did not settle: a program may be using the store, or a crash left
+               them.
+Why:           `update --plan` and `diag --stale-roots` do not read a store beside -wal, -shm or
+               -journal files that they cannot read safely.
+Exit Code:     4
+Avoid:         Do not delete -wal or -journal files; they can hold committed data.
+Recovery Steps:
+  1. Command: peerhub update --plan
+     Purpose: List the PeerHub processes, also when the store read fails
+     Prereqs: Select the same store with --db if you named it.
+Documentation: docs/config-hierarchy.md#store

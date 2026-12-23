@@ -16,7 +16,7 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 | `delivered` | 0 | (none) | Request executed successfully and terminal response was committed to the stream. | None required. Continue subsequent turns on the same stream to reuse the active session. |
 | `denied_empty` | 1 | `ask_denied_empty` | Turn ended (certainty TERMINAL) with an empty response after the provider denied tool action(s); not a usable answer and task effects are unverified. | Treat the reply as unusable. For ag, check denied_actions and ag_command_denial for the tool and any available command details (causes: `peerhub explain ag-recipe`). Do not resume the stream: start a new stream with the needed content inlined via --query-file, and verify the workspace. |
 | `denied_partial` | 1 | `ask_denied_empty` | The ag ask ended with a tool denial and no reply. | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream. |
-| `failed_not_started` | 1 | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; if the error says so, send it again with a new request-id. |
+| `failed_not_started` | 1 | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask. |
 | `incomplete` | 1 | `incomplete` | An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal), or a provider usage limit ended an ag turn after tool steps (refusal_reason names the limit); the ask is not delivered, and any text is in partial_response. | Read the reason in the error message; rephrase, or use another profile or peer, on a new stream. Do not count the partial text as a reply. |
 | `not_executed` | 1 | `ask_refusal` | Provider explicitly refused execution before performing tool calls (e.g. quota exhausted, auth failure, invalid model). | Inspect quota pools and reset times via `peerhub diag quota` or verify profile configuration via `peerhub profile list`. |
 | `pending_earlier_record` | 1 | `context-dependent` | Cycle processed an earlier record on the stream rather than this prompt. Meaning and guidance depend on processed_status (earlier may have delivered, refused, failed, or ended uncertain). | Inspect processed_status: if earlier delivered, retry this queued prompt with the same request-id, prompt, binding and selector; check quota/health if refused/failed; if uncertain, follow the exits the error names or abandon the stream. A queued prompt is kept only until another ask arrives on the stream. |
@@ -111,9 +111,10 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `scope_changed` | 1 | The workspace generation changed during a result read. | `peerhub --db PATH diag health` (Verify the intended store and repeat the read once its workspace generation is stable.) | Repeat only the read to recover from a scope change. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `started_unreconciled` | 0 | A claimed follow-up batch holds: its invocation was reserved but no verified reply exists. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
-| `storage_busy` | 4 | A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `storage_busy` | 4 | A locked or changing store stopped the command: any command without its own per-row or in-report status, except store retarget (store_retarget_failed). Retry after the lock clears; inspect the stream before replaying provider work. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `storage_corrupt` | 4 | The selected store could not complete a storage operation. | `peerhub diag integrity` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `store_missing` | 5 | The selected database does not exist. | `peerhub explain store-missing` (Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe) | Do not create a substitute store when you intend to use existing data. |
+| `store_unsettled` | 4 | Store sidecar files did not settle: a program may be using the store, or a crash left them. | `peerhub update --plan` (List the PeerHub processes, also when the store read fails) | Do not delete -wal or -journal files; they can hold committed data. |
 | `stream_claimed` | 0 | Queued follow-ups wait because a running ask holds the stream claim. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Do not bypass the claim or queue duplicates; run the drain after the turn ends. |
 | `stream_generation_changed` | 0 | Queued follow-ups hold because their stream was deleted and created again. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `stream_heavy` | 2 | The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call. | `peerhub diag health --stream STREAM` (Read the session's verdict, resumed turns and drift) | Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded. |
@@ -761,7 +762,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Meaning**: Detached run commands are disabled in this process.
 - **Why**: PEERHUB_RUN_WORKER is off by default and must equal 1 to enable run commands.
 - **Safe Recovery Actions**:
-  1. `peerhub run inbox --json`: Check the inbox after enabling the run worker. (Prerequisites: Set PEERHUB_RUN_WORKER=1 after row 101 approval and use the intended caller and store.)
+  1. `peerhub run inbox --json`: Check the inbox after enabling the run worker. (Prerequisites: Set PEERHUB_RUN_WORKER=1 to turn them on and use the intended caller and store.)
 - **Avoid**: Leave the switch off until the operator approves detached runs.
 - **Documentation**: [docs/commands.md#detached-runs](commands.md#detached-runs)
 
@@ -849,7 +850,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 #### `storage_busy`
 
 - **Exit Code**: 4
-- **Meaning**: A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work.
+- **Meaning**: A locked or changing store stopped the command: any command without its own per-row or in-report status, except store retarget (store_retarget_failed). Retry after the lock clears; inspect the stream before replaying provider work.
 - **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
 - **Safe Recovery Actions**:
   1. `peerhub diag health`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
@@ -874,6 +875,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Safe Recovery Actions**:
   1. `peerhub explain store-missing`: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe (Prerequisites: Identify the intended store before selecting it or explicitly creating a new one.)
 - **Avoid**: Do not create a substitute store when you intend to use existing data.
+- **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
+
+#### `store_unsettled`
+
+- **Exit Code**: 4
+- **Meaning**: Store sidecar files did not settle: a program may be using the store, or a crash left them.
+- **Why**: `update --plan` and `diag --stale-roots` do not read a store beside -wal, -shm or -journal files that they cannot read safely.
+- **Safe Recovery Actions**:
+  1. `peerhub update --plan`: List the PeerHub processes, also when the store read fails (Prerequisites: Select the same store with --db if you named it.)
+- **Avoid**: Do not delete -wal or -journal files; they can hold committed data.
 - **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
 
 #### `stream_claimed`

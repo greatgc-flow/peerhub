@@ -1,8 +1,10 @@
 """Claude Code CLI arguments and terminal output."""
 from __future__ import annotations
 
+import os
 import re
 import sys
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from string import ascii_letters
 from typing import Any, Mapping, cast
@@ -377,7 +379,10 @@ class CcSpec(ProviderSpec):
         return parse_provider_events(self, stdout).parse_usage()
 
 
-_CC_DENIAL_DETAIL_KEYS = ("command", "file_path", "path", "pattern", "url")
+_CC_DENIAL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "path", "pattern", "url")
+_CC_DENIAL_PATH_KEYS = ("file_path", "notebook_path", "path")
+# Only these tools' `path` is known to name a file or folder; another tool's `path` may mean anything.
+_CC_FILE_TOOLS = frozenset({"Read", "Edit", "MultiEdit", "Write", "NotebookRead", "NotebookEdit", "Glob", "Grep", "LS"})
 MAX_CC_DENIALS = 20
 CC_DENIAL_CHARS = 120
 
@@ -393,8 +398,18 @@ def cc_result_denials(result: dict[str, Any] | None) -> list[str]:
 
     Strings are raw: the caller must redact (Sanitizer.clean) BEFORE truncating to CC_DENIAL_CHARS.
     """
-    denials: Any = result.get("permission_denials") if result else None
     out: list[str] = []
+    for text, _path in _cc_denial_entries(result):
+        if text not in out:
+            out.append(text)
+        if len(out) >= MAX_CC_DENIALS:
+            break
+    return out
+
+
+def _cc_denial_entries(result: dict[str, Any] | None) -> Iterator[tuple[str, str | None]]:
+    """Every denial as its raw `Tool: detail` text and, when the detail is a file tool's path, that path."""
+    denials: Any = result.get("permission_denials") if result else None
     for item in cast("list[Any]", denials) if isinstance(denials, list) else []:
         if not isinstance(item, dict):
             continue
@@ -403,16 +418,48 @@ def cc_result_denials(result: dict[str, Any] | None) -> list[str]:
         if not isinstance(tool, str) or not tool:
             continue
         tool_input: Any = entry.get("tool_input")
-        detail = ""
+        detail, path = "", None
         if isinstance(tool_input, dict):
             for key in _CC_DENIAL_DETAIL_KEYS:
                 value: Any = cast("dict[str, Any]", tool_input).get(key)
                 if isinstance(value, str) and value:
                     detail = value
+                    if key in _CC_DENIAL_PATH_KEYS and tool in _CC_FILE_TOOLS:
+                        path = value
                     break
-        text = f"{tool}: {detail}" if detail else tool
-        if text not in out:
-            out.append(text)
-        if len(out) >= MAX_CC_DENIALS:
-            break
-    return out
+        yield (f"{tool}: {detail}" if detail else tool), path
+
+
+def cc_denials_outside_roots(result: dict[str, Any] | None, listed: Callable[[str], str], workspace: str,
+                             roots: Sequence[str]) -> list[str]:
+    """The `denied_actions` entries (`listed` makes one from the raw text) whose path lies outside the workspace and
+    every granted root (#997). It says where the path is, not why cc refused it. An entry is left out on any doubt,
+    and when another denial with the same listed text is not outside."""
+    if not workspace:
+        return []
+    try:
+        known = [_folded(Path(workspace, root)) for root in (workspace, *roots)]
+    except (OSError, ValueError):
+        return []
+    outside = {listed(text): True for text in cc_result_denials(result)}
+    for text, path in _cc_denial_entries(result):
+        shown = listed(text)
+        if outside.get(shown):  # only listed entries reach the file system
+            outside[shown] = path is not None and _lies_outside(path, known)
+    return [shown for shown, is_outside in outside.items() if is_outside]
+
+
+def _folded(path: Path) -> Path:
+    """`path` with its links resolved, in one letter case: a path that differs only in case may be the same file."""
+    return Path(str(path.resolve()).casefold())
+
+
+def _lies_outside(path: str, roots: Sequence[Path]) -> bool:
+    """Whether an absolute local path resolves outside every root. A relative or literal network path is doubt."""
+    if path.startswith(("\\\\", "//")) or not os.path.isabs(path):
+        return False
+    try:
+        real = _folded(Path(path))
+    except (OSError, ValueError):
+        return False
+    return not any(real.is_relative_to(root) for root in roots)

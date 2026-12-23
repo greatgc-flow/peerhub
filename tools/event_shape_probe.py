@@ -279,7 +279,8 @@ def _save_evidence(peer: str, ask_text: str, stream: str, db: Path, scratch: Pat
     try:
         done = _peerhub("--db", str(db), "record", "read", "--stream", stream, "--after", "0", "--limit", "500",
                         "--json", cwd=scratch)
-        bundle["records"] = json.loads(done.stdout)
+        if done.returncode == 0:  # a refused read prints an error object, not records
+            bundle["records"] = json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     evidence.mkdir(parents=True, exist_ok=True)

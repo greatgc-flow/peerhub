@@ -26,7 +26,8 @@ from peerhub.cli.monitor_legend import MONITOR_LEGEND, POOL_LEGEND
 from peerhub.cli.monitor_refresh import (
     MONITOR_TICK_SECONDS, agy_token_command, agy_token_stop_message, monitor_auto_probe, refresh_monitor_quota,
 )
-from peerhub.cli.support import error_line, print_warnings
+from peerhub.cli.support import error_line, print_warnings, store_busy_line
+from peerhub.core.store import is_storage_busy
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROUP_IDS
 
@@ -968,7 +969,10 @@ def run_monitor_repair(args: argparse.Namespace) -> int:
         result = {"status": "ERROR", "reason": type(exc).__name__}
         if args.json:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
-        error_line("storage_corrupt", str(result["reason"]), "peerhub diag health")
+        if is_storage_busy(exc):
+            error_line("storage_busy", store_busy_line(exc, args.db, explicit_db=db_source == "explicit"))
+        else:
+            error_line("storage_corrupt", str(result["reason"]), "peerhub diag health")
         return 4
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")) if args.json else "\n".join(f"{key}: {value}" for key, value in result.items()))
     return 0
@@ -1105,6 +1109,9 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
                 error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
                 return 6
             except (sqlite3.Error, ValueError) as exc:
+                if is_storage_busy(exc):
+                    error_line("storage_busy", store_busy_line(exc, args.db, explicit_db=db_source == "explicit"))
+                    return 4
                 error_line("diag_unavailable", f"Could not read the alerts ({type(exc).__name__})", "peerhub diag health")
                 return 4
             if ask is None:
@@ -1122,6 +1129,9 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
             return 6
         except (sqlite3.Error, ValueError) as exc:
+            if is_storage_busy(exc):
+                error_line("storage_busy", store_busy_line(exc, args.db, explicit_db=db_source == "explicit"))
+                return 4
             error_line("diag_unavailable", f"Could not read the stored prompt ({type(exc).__name__})", "peerhub diag health")
             return 4
         if not found:

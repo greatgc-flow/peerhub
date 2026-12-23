@@ -7,10 +7,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from peerhub.core.store import RUNS_DB
+
 if TYPE_CHECKING:
     from peerhub.extensions.run_worker import RunScope, RunStatus
 
-RUNS_DB = "runs.db"
+__all__ = ["RUNS_DB", "RUNS_WAKE", "lookup_scoped_run", "read_run_generation", "run_caller_id", "run_scope", "worker_wake"]
 RUNS_WAKE = "runs.wake"
 
 

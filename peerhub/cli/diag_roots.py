@@ -14,8 +14,9 @@ from typing import Literal, TypedDict, cast
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
 from peerhub.cli.store_select import report_missing_store
-from peerhub.cli.support import error_line
+from peerhub.cli.support import error_line, read_fault_code
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
+from peerhub.core.store import StoreChangedError, StoreUnsettledError
 from peerhub.core.text import clean_text
 from peerhub.extensions.session_receipts import json_object
 
@@ -191,7 +192,7 @@ def settled_signature(db: Path, *, lock_journal_mode: str | None = None) -> tupl
         # An exclusive connection can open its own journal before the first update.
         if suffix == empty_lock_sidecar and stat.S_ISREG(sidecar.st_mode) and sidecar.st_size == 0:
             continue
-        raise OSError("Store has SQLite sidecars. Select a settled store or a consistent offline copy.")
+        raise StoreUnsettledError("Store has SQLite sidecars. Select a settled store or a consistent offline copy.")
     info = db.stat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
@@ -223,13 +224,14 @@ def run_stale_roots(db_path: str, workspace: Path | None, *, source: str, json_o
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
             report = _scan(conn, workspace_root, {"path": str(db), "source": source})
         if settled_signature(db) != before:
-            raise OSError("Store changed during the read. Rerun the report on a settled store.")
+            raise StoreChangedError("Store changed during the read. Rerun the report on a settled store.")
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
         status = "SCHEMA_VERSION" if isinstance(exc, SchemaVersionError) else "FAILED"
+        code = read_fault_code(exc) or "diag_unavailable"
         if json_output:
-            emit({"status": status, "error": str(exc), "dry_run": _DRY_RUN}, True)
+            emit({"status": status, "error": str(exc), "error_code": code, "dry_run": _DRY_RUN}, True)
         else:
-            error_line("diag_unavailable", str(exc), "peerhub diag --stale-roots --help")
+            error_line(code, str(exc), "peerhub diag --stale-roots --help")
         return DIAG_EXIT_BY_STATUS[status]
     if json_output:
         emit(report, True)

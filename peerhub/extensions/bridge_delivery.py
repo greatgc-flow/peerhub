@@ -19,7 +19,7 @@ from peerhub.extensions.bridge_errors import (
     InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError, TerminalConflictError,
 )
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, CycleResult, DeadlineLaunch, PersistedRecord, arm_ask_reaper, is_ask_prompt)
+    ASK_KEY_PREFIX, CycleResult, DeadlineLaunch, PersistedRecord, arm_ask_reaper, closed_prompt_advice, is_ask_prompt)
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
 from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
@@ -349,9 +349,9 @@ class BridgeDelivery(BridgeSessions):
         failure = conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
                                "('prespawn_failure','control_halt','session_unavailable') ORDER BY seq LIMIT 1", (did,)).fetchone()
         cause = "no start was recorded" if failure is None else str(json.loads(failure["detail"]).get("error") or failure["kind"])
+        advice = closed_prompt_advice(self.claims.db_path, row["record_id"]) or "Send it again with a new request id."
         result: dict[str, Any] = dict(response=None, session=session_receipts.snapshot(row), error=dict(
-            code="delivery_failed", message="Not started. A later ask on this stream closed it. "
-                                            f"Send it again with a new request id. Cause: {cause}"))
+            code="delivery_failed", message=f"Not started. A later ask on this stream closed it. {advice} Cause: {cause}"))
         changes = self.persisted_probe_changes(conn, token.stream_id, token.peer_id, did)
         if changes is not None:
             result["workspace_changes"] = changes

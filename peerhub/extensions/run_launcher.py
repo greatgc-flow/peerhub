@@ -32,13 +32,12 @@ import psutil
 from peerhub.extensions.ask import ask
 from peerhub.extensions.bridge_claims import ClaimHeldError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, InvocationReservationRefused, delivery_request_key, earlier_pending_record, invocation_turn,
-    request_invocation, request_superseded,
+    ASK_KEY_PREFIX, RUN_REQUEST_PREFIX, InvocationReservationRefused, delivery_request_key, earlier_pending_record,
+    invocation_turn, request_invocation, request_superseded,
 )
 from peerhub.extensions.process_tree import process_created, process_identity
 from peerhub.extensions.run_worker import Claim, ReceiptLookup
 
-RUN_REQUEST_PREFIX = "run-"
 NO_INVOCATION = 0  # bridge invocation IDs start at 1: a run reserved with this one can only be held
 ASK_OPTIONS = frozenset({"model", "effort", "writable", "web", "allow_heavy", "fresh", "session", "task_class",
                          "usage_phase"})
