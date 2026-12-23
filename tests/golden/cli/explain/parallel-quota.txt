@@ -7,9 +7,10 @@ parallel-quota: Route eligible parallel work by lowest PACE
        is unknown. PACE is even-burn remaining minus actual remaining, in percentage points.
        Negative PACE means slower use than even burn. Spread work across eligible pools, including
        distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other
-       sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag
-       --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n
-       --dry-run. Validation makes no provider calls. Execution spends quota.
+       sessions, and run one heavy local job (full test suite, build) at a time per host. For
+       per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all.
+       Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run.
+       Validation makes no provider calls. Execution spends quota.
        - `STATE fast` with `DO rest` advises against new launches. Running asks continue. For a
          confirmed parent and current measured readings, effective LEFT is `min(own, parent)`. Read
          `limited by` in `diag quota` or `monitor`. For example, F-7D at 40% with C-7D at 22% has
@@ -21,10 +22,10 @@ parallel-quota: Route eligible parallel work by lowest PACE
          docs/commands.md#diagnostics-and-observation. To wait in a script: refresh the peer, then
          read `peerhub diag --plan --json --monitor summary --peer PEER --max-pace-pp PEER=N`
          (without `--peer`, other peers are picked with no ceiling). Launch if `pick` is not null.
-         Else sleep until `next.not_before` when it is there (at least 60 s), else 5 minutes, and
-         repeat from the refresh up to your retry limit. Profiles that share a pool add no quota.
-         Defer exhausted pools, reconcile uncertain work before retrying, and use spare quota near
-         reset for needed review or preparation. See
+         Else sleep until `next.not_before` when it is there (at least 60 s), else 5 minutes, each
+         with a random delay, and repeat from the refresh up to your retry limit. Profiles that
+         share a pool add no quota. Defer exhausted pools, reconcile uncertain work before retrying,
+         and use spare quota near reset for needed review or preparation. See
          docs/batch.md#parallel-work-over-the-least-quota for load thresholds and wave sizing.
        - Use `peerhub profile show PROFILE` for the resolved model and pools. Verify mappings with
          measured evidence before editing configuration. See docs/model-profiles/README.md.

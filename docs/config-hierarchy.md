@@ -57,7 +57,7 @@ If the workspace and its parents have no file, a linked Git worktree also search
 `diag --plan --json` lists the global and workspace candidates in `config_files`, with each layer, path and existence.
 
 Quota probes read `PEERHUB_CLAUDE_CONFIG_DIR` (the Claude configuration directory for the cc usage probe; else `CLAUDE_CONFIG_DIR`), `PEERHUB_SYS_DIR` (a portable installation directory, as `--system-dir`), `PEERHUB_NPM_GLOBAL_DIR` (where npm installed `claude` and `codex`), `PEERHUB_AG_BINARY`, `PEERHUB_CC_BINARY` and `PEERHUB_CX_BINARY` (the exact provider executable a probe runs) and `PEERHUB_AG_STATUSLINE_LOG` (an agy status-line log to read instead of starting agy).
-`PEERHUB_WORKSPACE_PACT` (path to an opt-in workspace pact file that limits cross-workspace starts) and `PEERHUB_WORKSPACE_ID` (this workspace's identifier in that pact); with neither set the pact is inactive.
+`PEERHUB_WORKSPACE_PACT` (path to an opt-in workspace pact file that limits cross-workspace starts) and `PEERHUB_WORKSPACE_ID` (this workspace's identifier in that pact); with neither set the pact is inactive. See [share one host](#share-one-host-between-workspaces).
 
 `PEERHUB_CONFIG_HOME` replaces the global config directory. A missing file in
 that directory contributes no values; it does not select another global root.
@@ -237,6 +237,36 @@ fields and their receipts before restoring just those fields. It preserves later
 refuses conflicting changes. The overlay's `profile_refresh` table holds tool-owned verification receipts.
 After a PeerHub upgrade, `python -m tools.profile_refresh plan refresh-plan.json prune-plan.json --prune`
 previews removing tool-owned fields that still match their receipts and now match packaged defaults.
+
+## Share one host between workspaces
+
+A workspace pact limits or stops the asks of several workspaces on one host, also when each has its own store. Set
+`PEERHUB_WORKSPACE_PACT` to the absolute path of the shared file and `PEERHUB_WORKSPACE_ID` to your name in `workspaces`.
+With a pact path set, a missing or malformed ID defers every ask of that session. Sessions without a pact path run
+without the pact. The people or leads who share the host agree on the file and on who edits it.
+
+```json
+{"version": 1, "workspaces": ["project-a", "project-b"], "peer_caps": {"cx": 2}, "total_cap": 4,
+ "min_free_ram_gib": 8, "pause_reason": null, "expires_at": 4102444800}
+```
+
+- `peer_caps` (by adapter, for example `cc`, `cx` or `ag`) and `total_cap` limit the asks of the listed workspaces that
+  run at one time. An ask over a cap, or with less free RAM than `min_free_ram_gib` (a whole number, at least 1), is
+  deferred. A workspace name uses letters, digits, `.`, `_` and `-`.
+- All seven fields are required. A missing file, an unknown field or a bad value defers every ask of the sessions that
+  use the pact, so write a new file beside it and move it over the old one in one step.
+- `pause_reason` stops every new ask of every listed workspace, yours too, until someone sets it back to `null`. It does
+  not end by itself. Use it only when the host must be free of asks, for example before an upgrade, not to announce a
+  local job. Running asks continue.
+- `expires_at` is in Unix seconds (the example is 2100-01-01 00:00 UTC; set your own). After it, every new ask of the
+  listed workspaces is deferred until someone renews the file.
+- A stopped ask does not wait: it ends as `deferred` with the reason, and a batch task as `FAILED`, `not_started`. Repeat
+  it with the same request ID (for a batch, run it with the same batch ID) when starts are allowed again. A different ask
+  to the same peer on that stream closes it; then send it with a new request ID.
+- `diag --plan` shows in its `START` lines whether the pact defers a new ask, and the caps in `RUN`. The used counts in
+  `RUN` cover your own store only.
+- Every session needs write access to the folder of the pact file: PeerHub keeps `<file>.slots.sqlite3` there.
+- A workspace that is not in the list is not limited.
 
 ## Profile measurements and stream budgets
 

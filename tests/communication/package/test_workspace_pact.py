@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -32,6 +33,21 @@ def _policy(path: Path, *, pause: str | None = None, expires: float | None = Non
         "total_cap": total, "min_free_ram_gib": 8, "pause_reason": pause,
         "expires_at": time.time() + 600 if expires is None else expires,
     }), encoding="utf-8")
+
+
+def test_documented_workspace_pact_example(pact_path: Path) -> None:
+    doc = Path(__file__).resolve().parents[3] / "docs" / "config-hierarchy.md"
+    section = doc.read_text(encoding="utf-8").partition("## Share one host between workspaces\n")[2]
+    example = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
+    assert example is not None
+    policy = json.loads(example[1])
+    policy["expires_at"] = time.time() - 1
+    pact = WorkspacePact(pact_path, policy["workspaces"][0])
+    pact_path.write_text(json.dumps(policy), encoding="utf-8")
+    assert pact.preview(["cx"])["cx"] == StartDecision(False, "workspace pact expired")
+    policy["expiry"] = policy.pop("expires_at")
+    pact_path.write_text(json.dumps(policy), encoding="utf-8")
+    assert pact.preview(["cx"])["cx"] == StartDecision(False, "invalid workspace pact")
 
 
 def test_two_workspaces_cannot_claim_last_slot(pact_path: Path) -> None:
