@@ -291,6 +291,10 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 
   `elevated` has been measured here only with `codex sandbox` (below). What it needs on a host, such as setup or
   rights, and whether PeerHub asks and their workspace checks run in it, have not been recorded; check with one ask.
+  Measured 2026-12-23 the same way (`workspace-write`, Codex 0.179.0, one host that had been set up before): in the
+  workspace a file write, one pytest file and `git status` worked; a write outside the workspace and the temp folder was
+  refused, as in `unelevated`. `git -C` on a repository outside the workspace failed with Git's `safe.directory` check
+  (exit 128); in `unelevated` it worked. Name that repository as `-w`.
 
   Known gaps against the capability table (#676), not widened: a read-only cx ask has no writable temp directory,
   so pytest fixtures that need `tmp_path` fail, and in the default configuration neither mode has a usable network for

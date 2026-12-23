@@ -86,6 +86,8 @@ approve one. Measured 2026-12-22 with codex-cli 0.179.0 and a fake local model
 server: a `-s read-only` turn then wrote a file outside the workspace. With
 `approval_policy='never'` the same request was rejected. Model pings pass it too.
 A chain also refuses to start a read-only turn without it.
+The Codex 0.180.0 release notes say that eligible `workspace-write` sessions now default to automatic approval review.
+The pin is meant to cover that too; no turn was run on 0.180.0.
 
 Codex 0.175.0 help marks `-c` deprecated. PeerHub uses it for startup update
 checks (`check_for_update_on_startup`) and analytics (`analytics.enabled`).
