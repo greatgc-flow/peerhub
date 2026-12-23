@@ -311,7 +311,7 @@ def test_quiet_json_ask_keeps_early_warnings_in_the_json_field_only(tmp_path, mo
     monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: lambda *args, **kwargs: {
         "status": "error", "error": {"code": "spy", "message": "spy"}, "session": None, "response": None})
     for flags, printed in ((["--json"], 1), (["--json", "--quiet"], 0)):
-        main(["--db", str(tmp_path / "core.db"), "ask", "cx", "x", "--task-class", "review", "-w", str(tmp_path), *flags])
+        main(["--db", str(tmp_path / "core.db"), "ask", "cx", "x", "--class", "review", "-p", "cx.standard", "-w", str(tmp_path), *flags])
         captured = capsys.readouterr()
         stderr = json.loads(captured.out)["stderr"]
         for text in ("WARNING helper_python_site_forced:", "venv_base_unreadable"):
