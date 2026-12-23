@@ -1,1 +1,0 @@
-- `peerhub ask cx --writable --exclusive-writable-root DIR` (Windows) lets the turn write only in DIR, temp files included, and `peerhub ask PEER --capabilities --json` says whether a peer has the option (#1301).

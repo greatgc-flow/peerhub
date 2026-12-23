@@ -8,6 +8,41 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.15] - 2026-12-23
+
+- `ask --deliver-followups` (opt-in): after a successful turn, the ask sends this caller's queued follow-ups for the stream as one more turn with the same options and within the same total limit, and prints a `FOLLOWUP-RESULT` line. Without the flag nothing changes for an ask (#681).
+- `run work` now delivers an entry queued behind the newest clean turn even when an earlier delivery ran under another binding; such an entry was held `frontier_unrelated` before.
+- A writable ask with its own temp folder now tells the peer, on fresh and resumed turns, that files the brief asks for go where the brief says, otherwise into the workspace, and that the temp folder is only for disposable files (#1304). This replaces the note that only `--exclusive-writable-root` asks had. Stored prompts and replay by request id are unchanged.
+- An ask runs only its own prompt (#1308). A prompt whose ask stopped before the provider started is now closed, not run, by the next ask on its stream: that ask reports the record and request ID on stderr (and `closed_unstarted` in `--json`), and the closed request ID replays `failed_not_started`. This also applies to a prompt queued by `paused`: the first ask after the resume closes it, so send it again with a new request ID.
+- Behind a retry of an uncertain ask that failed before start, or an unused `reconcile.retry`, a new ask now waits (`pending_earlier_record`, `blocked_uncertain`) instead of running that attempt; its message names the ways on.
+- A `control.cancel` no longer releases a stream whose earlier attempt may have run: a retry that receives one while being prepared now reads `blocked_uncertain`, not `cancelled`.
+- A prompt kept by `monitor abandon --queue keep` runs only on a retry of its own request ID; an ask with another ID closes it unrun.
+- `resume_costly` now means a fresh session is at least 2x cheaper by a list-price estimate (cc and cx with a known model), not "over 500k input tokens"; sessions without an estimate get no warning, and `PEERHUB_REVIEW_RESUME_INPUT_TOKENS` restores the token rule (#1295).
+- `ask --dry-run`, `diag health` and `session list` show the estimate as `resume_estimate`; the ask result carries it when resuming is costly (`resume_costly` or `review_resume_advised`).
+- Fixed: a resumed cc ask showed no token count, or too small a one. Past cc asks now count in full too, so cc numbers rise (stats, monitor, resume advice), and JSON reports their usage scope as `delivery`, not `session_cumulative`. Monitor USAGE also counts a cc or API-peer session as the sum of its asks, not its last ask. A token count that misses some usage shows as a lower bound (`>=91,800`).
+- `peerhub ask cx --writable --exclusive-writable-root DIR` (Windows) lets the turn write only in DIR, temp files included, and `peerhub ask PEER --capabilities --json` says whether a peer has the option (#1301).
+- `peerhub diag permissions` on Windows no longer reports cx as OK whatever its sandbox mode (#1311). It names the `[windows] sandbox` mode of the cx home it reads, reports `unelevated` (no network isolation) as a finding and an unset or unrecognized mode as unknown, and gives the fix `elevated`. It exits 4 in those cases.
+- `peerhub explain lessons --since VERSION` now also lists lessons changed since the last release, marked `unreleased`.
+- Release preparation writes the release version into those lessons.
+- Fixed: `monitor` sampled the first 100 stored sessions in stream-name order when activity and context were selected (the default), so SESSIONS, USAGE and CONTEXT could describe old work. The sample is now the most recently created sessions for every group selection, plus the running ones when activity is selected. Page cursors from an older version, including the integer `--session-before` value, are refused; take a fresh snapshot.
+- Fix the expanded monitor RUNTIME line, which always read `current unknown / UNKNOWN`; it now shows the profile's current model and effort with their config layers, or why they cannot be read.
+- The monitor footer reads `Coverage: partial` only when a read failed or was cut, no longer for an `UNKNOWN` or `STALE` value.
+- A short monitor viewport keeps the LEADS and TOKENS headings, so those blocks can be reopened; a printed frame without a viewport now counts their rows in its hidden-rows line.
+- A monitor `--expand` frame cut to the terminal height keeps the RUNNING heading and the first ask's state mark, cutting that ask at its end; further asks are shown whole.
+- That frame drops the coverage footer before it drops any detail row.
+- `diag --plan` and the monitor read quota history much faster (#1299). An existing store gets an index at the next command that saves an observation, for example a quota reading. Building it takes about a second on a large store; until then these reads can be slower than before.
+- Quota, account and version probes read CLI output as UTF-8, not the host code page.
+- A startup notice before a CLI's version line no longer hides the version. When two lines that start like a version line name different versions, no version is reported instead of the first one.
+- A relative `PEERHUB_*_BINARY` such as `./codex` launches that file instead of a same-named program on `PATH`.
+- A translated "not a git repository" message no longer fails the read-only submodule check.
+- A launcher banner before a pretty-printed JSON reply no longer discards the reply. A banner that is itself a one-line JSON object is still read in its place.
+- On POSIX, probe cleanup also ends child processes left behind by a probe that has already exited.
+- On POSIX, a Git worktree path with non-UTF-8 bytes no longer fails scratch allocation.
+- On POSIX, scratch allocation no longer writes a probe file into a temp directory inside the checkout, and skips a temp directory it cannot write to.
+- Read-only asks: the baseline refusal now names its cause, limit and next step, deadline hits are recorded as `time_limit`, and a snapshot uses about 20% less CPU time.
+- Read-only asks on a busy host (CPU 80% or more) now allow 60 s a snapshot instead of 30 s; ask and batch leases are 90 s longer. To tell a busy host, PeerHub samples the CPU for 0.25 s before each snapshot, about 1 s per read-only ask and folder.
+- `diag --plan`: when nothing is pickable, `next` now gives the earliest time PICK would choose a profile if nothing more is used, as `not before ... (in ...)` or `resets ...`, with `next.not_before` in full, summary and brief JSON (#1283). `next` can change from `unknown` to `wait` with a pool, a `rest` pool shows an earlier time than its reset, and `next.reason` then holds the time instead of the skip counts, which stay on the `PICK` line.
+
 ## [0.47.14] - 2026-12-22
 
 - Remove Windows per-ask scratch folders when Job Object accounting briefly lags behind worker exit; they were left in the temp folder.

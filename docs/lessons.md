@@ -35,7 +35,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Ask basics: stream reuse, long asks, tiers, transport (`ask-basics`)
 
-- Updated: unreleased
+- Updated: 0.47.15
 - Keywords: ask, basics, example, request-id, foreground, tiers, transport, blocks, image, images, pages, contact, sheet, hook, hooks, PEERHUB_PEER, PEERHUB_STREAM, SessionStart
 - Symptom: A caller needs the reuse pattern, the tier choice, the long-ask behaviour or the transport options that the short guide states only as decisions.
 - Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn. Start a new stream for each new task or independent vote. Use --query-file for file prompts and --dry-run to preview the ask. For tier choice, see peerhub explain parallel-quota and peerhub profile show PROFILE. For long asks, see peerhub explain ask-timeouts. To have an ask send follow-ups you queue for its stream while it runs, pass --deliver-followups at launch (opt-in; one more turn only when something is queued). See [docs/commands.md#ask](commands.md#ask) for flags, transport and timeouts.
@@ -204,7 +204,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: unreleased
+- Updated: 0.47.15
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
 - Fix: Read peerhub diag --plan once per turn, and again after a refresh. Among profiles that qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower use than even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other sessions. For per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
