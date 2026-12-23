@@ -225,6 +225,8 @@ def test_docs_link_check_reports_broken_links_to_changed_anchors(monkeypatch, ca
     assert capsys.readouterr().out.splitlines() == [
         "README.md:1: docs/commands.md#missing", "1 broken relative links",
     ]
+    monkeypatch.undo()
+    assert "ask" in check_doc_links.anchors(target)  # the patched text must not stay cached for later tests
 
 
 def test_doc_tests_command_lists_repository_doc_checks(monkeypatch, capsys):

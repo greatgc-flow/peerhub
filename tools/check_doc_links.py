@@ -18,9 +18,12 @@ def content(path: Path) -> str:
     return FENCES.sub(lambda match: '\n' * match[0].count('\n'), path.read_text(encoding='utf-8'))
 
 
-@cache
 def anchors(path: Path) -> set[str]:
-    body = content(path)
+    return anchors_of(content(path))
+
+
+@cache  # by text, not by path: a changed or patched file never answers with the anchors of its old text
+def anchors_of(body: str) -> set[str]:
     found = set(re.findall(r'\b(?:id|name)=["\']([^"\']+)["\']', body))
     counts: dict[str, int] = {}
     for heading in re.findall(r'^ {0,3}#{1,6}\s+(.+)$', body, re.M):
@@ -33,7 +36,6 @@ def anchors(path: Path) -> set[str]:
 
 def main(*, changed: set[Path] | None = None) -> int:
     broken = 0
-    anchors.cache_clear()
     paths = {ROOT / 'README.md', *(ROOT / 'docs').rglob('*.md')}
     if changed is not None:
         paths.update(ROOT.glob('*.md'))
