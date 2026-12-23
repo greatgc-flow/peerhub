@@ -274,6 +274,10 @@ under CPU pressure. Low RAM keeps bounded protection when other asks are active.
 
 If a provider throttles, reduce concurrency; do not reroute the same work to another peer.
 
+Run one heavy local job (full test suite, build) at a time on a host. Two at once can take longer than one after the
+other. Sessions that share the host agree on the order by message. Quote a duration only with the host load beside it.
+([#1334](https://github.com/greatgc-flow/peerhub/issues/1334))
+
 <a id="parallel-work-over-the-least-quota"></a>
 
 ### Size a parallel wave
@@ -297,3 +301,8 @@ Read owner exclusions first, then freshness and each profile card’s use and av
    `in-flight n/a pools:` clause lists other mapped in-flight pools, with `+K` for any names
    beyond the display limit. Leave margin for in-flight and unmapped asks. JSON `load.by_pool` includes all mapped pools.
 6. After an uncertain ask, check `peerhub diag running` and `peerhub diag health --stream STREAM`, then follow the [interrupted ask procedure](monitor.md#recover-an-interrupted-ask).
+
+To make a shared pool last until a time before its reset, divide its `effective_left_pct` (`diag --plan --json`) by the
+hours until then. That is the budget per hour for all sessions together. Agree on each session's share and on the level
+the pool should have at two or three times in between, and compare the reading then. After a reset, use
+`target_pct_per_hour` again.

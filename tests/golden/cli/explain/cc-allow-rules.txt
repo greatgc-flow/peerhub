@@ -29,7 +29,7 @@ cc-allow-rules: cc and cx permissions, sandbox limits and long asks
          docs/adapters/cx.md.
        - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial
          edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise
-         long jobs and check in short polls. Unelevated Windows process and task enumeration can
-         report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect
-         receipts and partial effects before starting new work.
+         long jobs with as few checks as the tool's time limits allow. Unelevated Windows process
+         and task enumeration can report UNKNOWN. If the supervisor is reaped, check peerhub diag
+         running and inspect receipts and partial effects before starting new work.
   Issue: #285, #286, #288, #303, #352, #391, #547, #1131, #1259; downstream lessons <DATE>

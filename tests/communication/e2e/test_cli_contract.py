@@ -960,6 +960,11 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     (["batch", "list"], "invalid choice", "peerhub batch run --help"),
     (["profile", "missing"], "invalid choice", "peerhub profile --help"),
     (["missing"], "invalid choice", "peerhub --help"),
+    (["quota"], "invalid choice", "peerhub diag quota --help"),
+    (["monitor", "quota"], "invalid choice", "peerhub diag quota --help"),
+    (["running"], "invalid choice", "peerhub diag running --help"),
+    (["list"], "invalid choice", "peerhub --help"),
+    (["create"], "invalid choice", "peerhub --help"),
 ])
 def test_argument_errors_suggest_a_concrete_command(capsys, argv, cause, next_command):
     code, out, err = run(capsys, "unused.db", *argv)

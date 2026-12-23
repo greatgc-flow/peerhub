@@ -14,6 +14,7 @@ import time
 import tomllib
 from contextlib import closing
 from datetime import UTC, datetime
+from heapq import nlargest
 from http.client import HTTPException
 from importlib.resources import files
 from pathlib import Path
@@ -51,6 +52,7 @@ LATEST_CACHE_NAME = "latest-release.json"
 _SNAPSHOT_TRIES = 4
 _SNAPSHOT_WAIT_SECONDS = 0.1
 _SNAPSHOT_BUSY_MS = 500
+_TEXT_RESUME_LIMIT = 5
 
 
 def latest_cache_path() -> Path:
@@ -358,17 +360,19 @@ def _caller(raw: str | None) -> dict[str, Any]:
 
 
 _STREAM_SESSIONS = """
-SELECT h.*, (SELECT e.detail FROM bridge_deliveries d JOIN bridge_evidence e ON e.delivery_id=d.delivery_id
-             WHERE d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.session_generation=h.session_generation
-               AND d.external_session_id=h.external_session_id AND e.kind='caller' ORDER BY e.seq DESC LIMIT 1) AS caller
+SELECT h.*, caller.seq AS caller_seq, caller.detail AS caller
 FROM bridge_sessions p JOIN bridge_session_history h ON h.session_handle=p.session_handle
+JOIN bridge_evidence caller ON caller.seq=(
+    SELECT e.seq FROM bridge_deliveries d JOIN bridge_evidence e ON e.delivery_id=d.delivery_id
+    WHERE d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.session_generation=h.session_generation
+      AND d.external_session_id=h.external_session_id AND e.kind='caller' ORDER BY e.seq DESC LIMIT 1)
 WHERE h.vendor_session_id IS NOT NULL AND h.vendor_session_id <> '' AND h.runtime_kind IN ('cx','cc','ag')
   AND (? IS NULL OR h.workspace_generation=?)
 ORDER BY h.last_seen DESC, h.stream_id, h.peer_id
 """
 
 
-def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, now: float) -> list[dict[str, str]]:
+def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, now: float) -> list[dict[str, Any]]:
     from peerhub.extensions.caller import host_id
     from peerhub.extensions.bridge_registry import eligible
 
@@ -376,7 +380,7 @@ def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, no
         return []
     host = host_id()
     cli = ("peerhub", "--db", str(db))
-    streams: dict[str, str] = {}
+    streams: dict[str, tuple[int, str]] = {}
     if (_has_columns(conn, "bridge_sessions", "session_handle")
             and _has_columns(conn, "bridge_session_history", "vendor_session_id", "context_watermark_version")
             and _has_columns(conn, "bridge_deliveries", "external_session_id", "session_generation")):
@@ -386,27 +390,28 @@ def _resume_hints(conn: sqlite3.Connection, db: Path, generation: str | None, no
             if (stream not in streams and cwd and eligible(row, now)
                     and all(isinstance(s, str) and s.isprintable() for s in (stream, peer, handle))):
                 ask = _shell(*cli, "ask", f"--stream={stream}", f"--session={handle}", "--", peer)
-                streams[stream] = (f"From {cwd}, use {ask} with a new prompt and the original "
+                streams[stream] = (row["caller_seq"], f"From {cwd}, use {ask} with a new prompt and the original "
                                    "workspace, profile/model and write settings. Put options before --.")
 
-    leads: dict[str, str] = {}
-    batches: dict[str, str] = {}
-    for (raw,) in conn.execute("SELECT detail FROM bridge_evidence WHERE kind='caller' ORDER BY seq DESC"):
+    leads: dict[str, tuple[int, str]] = {}
+    batches: dict[str, tuple[int, str]] = {}
+    for seq, raw in conn.execute("SELECT seq, detail FROM bridge_evidence WHERE kind='caller' ORDER BY seq DESC"):
         caller = _caller(raw)
         cwd = _caller_cwd(caller, host)
         if not cwd:
             continue
         session, batch = caller.get("session"), caller.get("batch")
         if caller.get("tool") == "cc" and isinstance(session, str) and _LEAD_ID.fullmatch(session):
-            leads.setdefault(session, f"From {cwd}, use {_shell('claude', '--resume', session)} with the original account.")
+            leads.setdefault(session, (seq, f"From {cwd}, use {_shell('claude', '--resume', session)} with the original account."))
         if isinstance(batch, str) and _BATCH_ID.fullmatch(batch):
-            batches.setdefault(batch, f"From {cwd}, rerun {_shell(*cli, 'batch', 'run')} with the original manifest, "
-                                      f"{_shell('--batch-id', batch)} and the original task bindings after resolving uncertain tasks.")
-    return [dict(kind=kind, id=key, hint=hint)
-            for kind, hints in (("stream", streams), ("lead", leads), ("batch", batches)) for key, hint in sorted(hints.items())]
+            batches.setdefault(batch, (seq, f"From {cwd}, rerun {_shell(*cli, 'batch', 'run')} with the original manifest, "
+                                       f"{_shell('--batch-id', batch)} and the original task bindings after resolving uncertain tasks."))
+    return [dict(kind=kind, id=key, hint=hint, caller_seq=seq)
+            for kind, hints in (("stream", streams), ("lead", leads), ("batch", batches))
+            for key, (seq, hint) in sorted(hints.items())]
 
 
-def _store_plan(conn: sqlite3.Connection, db: Path, generation: str | None) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _store_plan(conn: sqlite3.Connection, db: Path, generation: str | None) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     conn.row_factory = sqlite3.Row
     conn.execute("BEGIN")
     version: int = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -443,7 +448,7 @@ def _check_unchanged(db: Path, before: tuple[int, int, int] | None) -> None:
         raise StoreChangedError("Store changed during the read")
 
 
-def _read_once(db: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _read_once(db: Path) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     marker = db.parent / "workspace.generation"  # read on every try: a restore can change it between tries
     generation = marker.read_text(encoding="utf-8") if marker.is_file() else None
     present = _sidecars(db)
@@ -471,7 +476,7 @@ def _read_once(db: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     return snapshot
 
 
-def _read_store_plan(db: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _read_store_plan(db: Path) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     """Read the plan's facts from one consistent state, retrying a busy or changing store. The last cause is reported."""
     for attempt in range(1, _SNAPSHOT_TRIES + 1):
         try:
@@ -568,7 +573,9 @@ def run_update(args: argparse.Namespace) -> int:
         return 0
 
     report, code = _plan(Path(args.db))
+    hints = report["resume"]
     if args.json:
+        report["resume"] = [dict(kind=row["kind"], id=row["id"], hint=row["hint"]) for row in hints]
         print(json.dumps(report, indent=2))
     else:
         print(f"Upgrade plan for {report['db']} ({report['status']})")
@@ -586,7 +593,11 @@ def run_update(args: argparse.Namespace) -> int:
                 print(f"   {restore['step']}\n   {restore['command']}")
             for alternative in step.get("alternatives", []):
                 print(f"   or {alternative}")
-        for row in report["resume"]:
+        if len(hints) > _TEXT_RESUME_LIMIT:
+            # Caller evidence sequence is comparable across stream, lead and batch hints.
+            print(f"Resume hints: {len(hints)} total (showing the {_TEXT_RESUME_LIMIT} most recent; use --json for all).")
+            hints = nlargest(_TEXT_RESUME_LIMIT, hints, key=lambda row: row["caller_seq"])
+        for row in hints:
             print(f"Resume {row['kind']} {row['id']}: {row['hint']}")
     if "error" in report:
         error_line(report["error_code"], report["error"])
@@ -604,4 +615,7 @@ def register_update_parser(subparsers: Subparsers) -> None:
     )
     update_mode = update_parser.add_mutually_exclusive_group()
     update_mode.add_argument("--check", dest="update_check", action="store_true", help="Check versions and packaged model defaults")
-    update_mode.add_argument("--plan", action="store_true", help="Show blocking processes, upgrade commands and resume hints")
+    update_mode.add_argument("--plan", action="store_true",
+                             help=f"Show blockers and upgrade commands. With more than {_TEXT_RESUME_LIMIT} resume hints, "
+                                  f"show the total and the {_TEXT_RESUME_LIMIT} most recent, newest first "
+                                  "(use --json for all hints)")

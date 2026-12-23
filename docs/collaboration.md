@@ -32,8 +32,22 @@ writes, resolve the findings from the permissions check.
   brief names the role and the task id, and the peer loads its role file, the current state and a bounded slice of
   the record itself (a few KB). Keep history and ledgers in the repository. PeerHub lanes find the role named
   in the brief in [AGENTS.md](../AGENTS.md#lane-rules).
+- **Brief from the source.** Quote the owner's sentence for a rule and name the file that holds it. A shortened or
+  reworded rule keeps its conditions: who, where, from when and until when, in which case only, and what happens if it
+  is missed. Use quotation marks only for text copied from the source. A temporary rule lives in one file and other
+  pages link to it; when it changes, search for the old wording. Check a wording against its source before copying it
+  to many files, and change status words line by line.
+- **Do not pay for waiting.** A check after the cache expires writes the agent's context to the cache again.
+  Where the tool wakes the session when the job ends, end the turn. A headless ask cannot wake after its turn ends,
+  so wait in the foreground in as few calls as the tool allows. Ask a writing peer to test only the modules it
+  changed and run the wide sets yourself, because in the peer those sets use up the ask's time limit.
+  In one measured run, 255 waits across 98 agents wrote 73 million of the 102 million tokens written to the cache.
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
+  Handle jobs that take only a few tool calls directly. One measured ask for a short note used 42,000 tokens.
+- **Check the input set.** Count the files before handing them off and after copying them. On a case-insensitive
+  filesystem, two names that differ only by case can leave the peer with an incomplete copy.
+- **Bundle messages.** Send related updates together so that the recipient reads its context once for the group.
 - **Packets for read-only reviewers.** A reviewer without tools (an inline or file-only ask in a private empty
   workspace, or an API peer) gets the material inline, under the 12 KB packet limit in the
   [brief contract](#sync-before-work), and the brief says
@@ -146,7 +160,8 @@ per-call context, which stays unknown for Codex.
 ### Handoff and takeover
 
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
-questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
+questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file. After a
+restart or `/clear`, tell the sessions that owe you a message how to reach you.
 
 After an interruption, the lead checks the scoped result, terminal receipt and workspace changes before
 reassigning the write. Preserve partial work and reconcile uncertain effects. Retry only after proving the
@@ -205,13 +220,33 @@ Reviews follow [reviews and votes](#reviews-and-votes).
 - One writer per file set. Give writing lanes disjoint files or workspaces (`batch` refuses overlapping writable
   workspaces) and include preparation, verification and cleanup in the assignment. One integrator applies the results.
 - A writing lane can reply with a patch, or write only in its own lane folder (`--add-dir` for cx). The integrator
-  reviews and applies it.
+  reviews and applies it. When the patch travels as a file and the lane can hash it, the reply states its SHA-256 and
+  the integrator applies only a file with that hash.
 - After a writable ask, read `workspace_changes` and compare it with what the lane claimed. With
   `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
+- For tasks that process large inputs, put a memory limit in the brief and compare large lists with a set, sorted
+  files or hashes. One measured grep process used 9 GB and left 1.7 GB free on a 32 GB host.
+- If another session's process stalls the host, send its owner the PID, start time, working directory and command,
+  along with a cheaper way to run the job. Let the owner stop it.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
+- Quote a check together with the commit and version it ran on and the number of items it checked. No items, an
+  unknown version or a result file of another commit means NOT RUN. If breaking or hiding the checked thing does not
+  change the result, report the check as unverified. Commit in the same command as the test, joined with `&&`, and
+  read the counts: a chain joined with `;` or a pipe can exit 0 after a failed test.
+- After joining lanes, run the focused tests of every joined lane and produce the final output (package, rendered
+  document) once before the commit: lanes that pass alone can fail together. If lanes share one full run and it fails,
+  run only the failed test files on each lane to find the cause, then repeat the full run without that lane. If each
+  lane passes alone, run the failed files on the joined tree without one lane at a time. Start new lanes from the main
+  line, not from a candidate that can still fail. A lane that changes a figure or a list first searches all tests for
+  the old value.
 - Plan and report by dependency order and remaining CI runs, not wall-clock times; CI waits dominate a release.
 - Before judging another workspace's routing or quota decision, ask its lead for the evidence (refusal codes,
   its own launch gates); PeerHub output alone may not show them.
+- When two leads give different permissions for one tree, follow the stricter one and tell both what was already read
+  or run. Ask only if the task still needs more.
+- Try end-of-release checks on a small sample early. In one measured run, three of four builds failed at checks
+  deferred to the end, costing 160 minutes. Compare resolved versions before and after a package update to catch
+  silent downgrades.
 
 **Example C — A denied write.** The peer names the denied write and the unchanged file, shares its analysis or
 proposed patch, and reports executable verification as NOT RUN. The lead can use the read-only result, route the
@@ -249,6 +284,21 @@ the active delivery's workspace. The result records the workspace state at the t
 
 A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
 can be read half-written or after the part it affects.
+
+### Clean up after a lane
+
+- By default, remove only what your own session made. When the task is to clean a shared temp folder, list the targets
+  first and leave out running sessions, locked files and every folder whose newest file is recent. A folder's own date
+  does not change when a file inside it is written.
+- Read those dates before you run Git in a folder: `git status` can rewrite the index. `git --no-optional-locks
+  status` does not.
+- Age alone is not enough. Before you remove a file, check that no current text names it and that nothing which stays
+  calls it.
+- One bulk deletion of empty folders removed live locks. Remove only folders that you emptied yourself.
+- Before deleting a branch or folder, look for results that are in no issue or document. After squash merges, compare
+  content: every lane commit looks unmerged. Keep a list of the names and commits of deleted branches.
+- Archive what cannot be rebuilt, restore the archive once into an empty folder, compare, then delete. Keep the tools a
+  handoff names outside scratch folders, and write only commands that were run as written.
 
 ## Peer output
 
@@ -289,7 +339,16 @@ can run the missing check.
   Ask for every finding in one pass with severity, file:line and the exact fix, and return all findings in one fix
   round.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
-- Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
+- Give the author the passing score and checklist before drafting, and use the scorer's final verdict to close the
+  gate. In one scoring round, all three drafts prepared without the score or checklist missed the first pass.
+- Keep a sealed test (one whose answers the builder must not see) sealed. The holder shares the method and a
+  separate practice set. The holder says that sealed results exist and keeps them back. Fix inputs, settings, the
+  success rule and hashes before the run. Let readers who have not seen the answers check the answer key, and
+  confirm the best of several variants once on fresh questions.
+- When a design must be good and not only correct, let one fresh scorer write down their own solution before reading it.
+- Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied. Collect
+  questions in one file with a recommendation and an answer column, and ask in chat only what blocks work or cannot be
+  undone.
 
 **Example B — A disputed finding.** At the frozen ref, the reviewer suspects the missing-value branch displays
 zero. The ordinary-value check passes and leaves that case open. The author checks the missing value against the
@@ -305,6 +364,8 @@ downstream benchmarks, 2026-11-28:
   a fraction of the time. Strong reasoning profiles spent minutes and hidden output on the same answer.
 - Rule judgment and design: a strong general profile was the only one that read context beyond the rule text. Use
   a top-tier seat for hard analysis, design or review when the stage's usual tier falls short.
+
+To compare a second model, run it on a sample of the inputs, not on the whole job.
 
 `peerhub profile list` shows each profile's card, and `peerhub explain <profile>` shows its evidence.
 

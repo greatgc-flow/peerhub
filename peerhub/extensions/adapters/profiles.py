@@ -378,7 +378,9 @@ def _select_profile(profile: str, layers: list[tuple[str, dict[str, Any]]]) -> t
             sources[key] = name
         found = True
     if not found:
-        raise ValueError(f"unknown model profile {profile!r}; run 'peerhub profile list' to see valid profiles")
+        retired = any(name == "packaged" and profile in layer.get("retired_profiles", ()) for name, layer in layers)
+        note = " (retired by a release)" if retired else ""
+        raise ValueError(f"unknown model profile {profile!r}{note}; run 'peerhub profile list' to see valid profiles")
     return selected, sources
 
 

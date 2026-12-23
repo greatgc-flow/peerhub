@@ -6,8 +6,9 @@ store-and-upgrade: Store selection, upgrade and restore hazards
        reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag
        permissions --json (apply each fix to your settings source, then the live file, then rerun
        the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the
-       lane sandbox write roots can change, so probe one write from a lane before the next wave. See
-       docs/windows.md#upgrade and docs/config-hierarchy.md#store.
+       lane sandbox write roots can change, so probe one write from a lane before the next wave. A
+       release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts
+       name. See docs/windows.md#upgrade and docs/config-hierarchy.md#store.
        - The release flow counts and skips lease-active asks verified to belong to another
          installation. It defers on host asks, unknown ownership, unreadable processes, incomplete
          lease reports or failed process scans. Use the flow's blocker report as the upgrade gate.

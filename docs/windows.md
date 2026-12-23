@@ -87,8 +87,12 @@ A Windows Git Bash tool runner was observed to halve doubled backslashes in a
 quoted heredoc on 2026-11-14. Save scripts that contain escapes to a file and
 run that file. Use forward slashes in Windows paths and `newline="\n"` in
 Python text writes that require LF. Re-read generated JSON to catch unintended
-control characters. When invoking agy's literal `/usage` from Git Bash,
-set `MSYS_NO_PATHCONV=1` for that invocation to prevent path conversion.
+control characters.
+
+In three runs on 2026-12-23, Git Bash converted the `/usage` argument in `claude /usage` to a Windows path, and
+Claude Code received that path and started a model turn. Set `MSYS_NO_PATHCONV=1` for that call or start it from
+PowerShell. In Git Bash, write a `PATH` entry as `/d/tools/bin` because the colon in `D:/tools/bin` splits the entry.
+Read the version in a probe's result.
 
 ## Non-ASCII and Unicode Paths
 
@@ -131,6 +135,7 @@ encoding failures.
 See [Store migrations](migrations.md) for schema details.
 
 1. **Plan and back up**. `peerhub update --plan` lists blocking asks and processes and prints the backup, restore and upgrade commands. `peerhub explain store-and-upgrade` covers the hazards. Wait until `peerhub update --plan` exits 0 (it exits 1 while asks are running), then back up by running the printed backup command. It writes `.peerhub/core.db.pre-update-<UTC time>.bak` for the default store. Copy the exact path the plan prints. The command must exit 0 and the file must show a new modified time before installing the upgrade.
+   If there are more than five resume hints, the text plan prints the total and shows the five with the most recent caller evidence. Use `peerhub update --plan --json` for the full list.
 2. **Stop `peerhub monitor`**. Stop any active monitor process before upgrading. A running monitor locks `peerhub.exe` on Windows and keeps old code running. See [Windows upgrade troubleshooting](#upgrades-and-executable-locks) for locked files and interrupted installs.
 3. **Run upgrade**. Use the installer you originally used. The plan lists `uv tool upgrade peerhub` and `python -m pip install -U peerhub` as alternatives to the pipx example below.
    ```powershell
