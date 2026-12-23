@@ -1,1 +1,0 @@
-- `diag --plan --class` and `profile stats --class` read the evidence of that class only. On a store with 17,000 asks the statistics for a rare class take 0.7 s in place of 8.4 s.

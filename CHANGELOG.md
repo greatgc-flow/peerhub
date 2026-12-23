@@ -8,6 +8,31 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.16] - 2026-12-23
+
+- `diag --plan --class` and `profile stats --class` read the evidence of that class only. On a store with 17,000 asks the statistics for a rare class take 0.7 s in place of 8.4 s.
+- Changed: `followup list` and `record read` of an unknown stream are `stream_not_found` with exit 1 (before: exit 0 with an empty answer).
+- Changed: `offset get`, `offset advance`, `record append` and `stream create` report an unknown stream or peer as `stream_not_found` or `peer_not_found` (before: `delivery_failed`); exit 1 is unchanged. With `--json` these commands, `followup list` and `record read` print `{"status": "NOT_FOUND", "error": {...}}`.
+- Changed: without `--json`, a refused `result` or `diag health --stream` lookup writes nothing to stdout; the exit code is unchanged.
+- Changed: a locked store is `storage_busy` with exit 4 in every command without its own per-row or in-report status, except `store retarget`, which keeps `store_retarget_failed` (before: `delivery_failed` exit 1; `monitor repair`, `diag integrity` and `update --plan`: `storage_corrupt` exit 4; `session list`, `session show` and `monitor open`: `diag_unavailable` exit 4).
+- Changed: SQLite sidecar files that stay are the new code `store_unsettled` with exit 4 (before: `update --plan` `storage_corrupt`, `diag --stale-roots` `diag_unavailable`), and a store that changes during a `--stale-roots` read is `storage_busy` (before: `diag_unavailable`). Both `--json` reports add `error_code`.
+- `update --plan` retries a locked or changing store up to four times and never reports `READY` from such a read.
+- An argument the parser rejects names the command's `--help`.
+- A refused retry of a stored ask says that the prompt is stored and whether an earlier attempt may have run; a closed follow-up or detached run prompt is no longer to be sent again with a new request ID.
+- The full `ASK-RESULT` line shows `started_at`, and `ask --json` of an executed ask adds `started_at` and `ms`.
+- A receipt shows why a writable Windows cx ask had no test scratch (`scratch_unavailable`, `test_scratch`; batch rows too), and for cc which denied file paths lie outside the granted roots (`denied_outside_roots`). A `NotebookEdit` denial now names its path.
+- A held ask whose own prompt is stored reports `prompt_stored: true` (before: `false`), and names it in `evidence_ref` when the held turn is its own.
+- `run`'s disabled message, `sandbox grant-read` help and `diag --plan` help no longer carry internal or incomplete wording.
+- Changed: `ask --dry-run` answers what the ask would answer on a stream with earlier work, and writes nothing. Where it previewed a clear run for an ask that is refused, the exit code is now 1 (before: 0): a failed or unused retry, a cancel, a stored result not yet acknowledged, a record without an `ask:` key ahead, a provider job with no verified exit, or a claim by an initial downstream ask.
+- Changed: the preview says that the ask would store a prompt and queue it, where it said that nothing was stored; `processed_status: would_run_earlier` is new and comes only from a preview.
+- A preview of a request whose stored result is not yet acknowledged reports `replay: true`.
+- `pending_earlier_record` with `processed_status` `truncated`, `incomplete`, `paused` or `cancelled` carries no recovery code: this prompt did not run. Except: `paused` behind a turn that may have run keeps `ask_blocked_uncertain`.
+- `diag --plan`: a `POOL` row under a scoped parent shows the usable share and its reset, with a note below (#1278). The summary without a monitor frame shows the same share.
+- `diag --plan --json --monitor summary` and `--brief`: `action` is the plan row's unless the monitor says `refresh`, so `ok` or `use` can become `rest`, `wait` or `ok`.
+- `diag --plan` adds three kinds of line: the parent note, a legend for `rest` and `wait`, and `SKIP` with the reasons profiles were skipped beside a pick. Match the `PICK` prefix; `USABLE` stays last.
+- `diag quota`: `effective` is absent when the parent or the pool's own window has reset or the parent reading is only historical, and present under `--pool` and `--max-age-seconds`.
+- The reset-credit text changed: `diag quota` prints `reset_credits=N` in place of `available=N` under a new heading, and bare `diag` prints `Reset credits cx:N available`. A script that matches the old text stops matching. JSON is unchanged.
+
 ## [0.47.15] - 2026-12-23
 
 - `ask --deliver-followups` (opt-in): after a successful turn, the ask sends this caller's queued follow-ups for the stream as one more turn with the same options and within the same total limit, and prints a `FOLLOWUP-RESULT` line. Without the flag nothing changes for an ask (#681).
