@@ -407,12 +407,13 @@ def test_a_stored_request_with_no_attempt_does_not_say_it_may_have_run(tmp_path)
         send(db, "A", runtime)
     queued = send(db, "B", runtime)  # stored behind A, never attempted
     assert "queued behind it" in queued["error"]["message"]
-    assert_stored(send(db, "B", runtime, dry_run=True), db, "B", may_have_run=False)
+    message = send(db, "B", runtime, dry_run=True)["error"]["message"]  # #1325: as the ask, queued
+    assert "This prompt is queued behind it" in message and MAY_HAVE_RUN not in message and NOTHING not in message
 
 
 def test_a_request_that_was_not_stored_keeps_the_old_text(tmp_path):
     db, runtime = tmp_path / "core.db", FakeRuntimeTarget()
-    runtime.script_deliver(("timeout", 5))
+    runtime.script_deliver(("started", "x"), ("timeout", 5))  # STARTED: the ask would store nothing
     send(db, "A", runtime)
     refused = send(db, "B", runtime, dry_run=True)
     assert NOTHING in refused["error"]["message"] and "is stored as record" not in refused["error"]["message"]

@@ -144,6 +144,18 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
                 "safe_action": "Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector before sending another ask there (that ask would close this unstarted prompt); compatible retained sessions can be reused.",
             },
             {
+                "processed_status": "truncated / incomplete",
+                "guidance_code": "(none)",
+                "meaning": "Earlier record was settled without a complete reply; this prompt did not run.",
+                "safe_action": "The earlier turn is settled without a complete reply. Send the same request ID again before any other ask on this stream.",
+            },
+            {
+                "processed_status": "paused / cancelled / would_run_earlier",
+                "guidance_code": "(none)",
+                "meaning": "The stream is paused, the earlier record was cancelled, or (dry run only) the ask would settle or run a record without an ask key first.",
+                "safe_action": "Follow the error message; resume a paused stream, then send the same request ID again before any other ask on this stream.",
+            },
+            {
                 "processed_status": "not_executed",
                 "guidance_code": "ask_refusal",
                 "meaning": "Earlier record was refused by the provider (quota, auth, invalid model).",
