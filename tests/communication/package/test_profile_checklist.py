@@ -196,10 +196,11 @@ def test_retired_profile_ids_do_not_leak_into_active_files():
     assert not findings, "\n".join(findings)
 
 
-def test_rendered_profile_guidance_is_current(packaged_profiles, capsys):
+def test_rendered_profile_guidance_is_current(packaged_profiles, capsys, tmp_path):
     guidance = (ROOT / "docs/guidance-reference.md").read_text(encoding="utf-8")
     assert guidance.strip() == render_guidance_reference().strip()
-    assert main(["profile", "list", "--workspace", str(ROOT / "docs"), "--json"]) == 0
+    store = str(tmp_path / "absent.db")  # cards need no ask history; without this the command reads the host's real store
+    assert main(["--db", store, "profile", "list", "--workspace", str(ROOT / "docs"), "--json"]) == 0
     rows = {row["profile"]: row for row in json.loads(capsys.readouterr().out)["profiles"]}
     assert rows.keys() == packaged_profiles.keys()
     for pid, row in rows.items():

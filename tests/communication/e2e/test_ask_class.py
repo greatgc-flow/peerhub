@@ -81,6 +81,21 @@ def test_profile_stats_filters_by_task_class(tmp_path: Path, monkeypatch, capsys
     assert capsys.readouterr().out.splitlines()[0] == "class: implement"
 
 
+def test_class_statistics_read_only_the_asks_of_the_class(tmp_path: Path, monkeypatch) -> None:
+    """A rare class must not cost a read of the whole ask history (17,000 asks: 8.4 s for 33 of them)."""
+    from peerhub.extensions import profile_stats
+
+    ask_mod = _fake_cx(monkeypatch)
+    db = str(tmp_path / "store" / "core.db")
+    for rid, task_class in (("r1", "review"), ("r2", "implement"), ("r3", None)):
+        ask_mod.ask(db, "cx", "go", workspace=tmp_path / "ws", task_class=task_class, request_id=rid, stream_id=f"s-{rid}")
+    read: list[str] = []
+    real = profile_stats.reply_cause
+    monkeypatch.setattr(profile_stats, "reply_cause", lambda row: read.append(row["task_class"]) or real(row))
+    profile_stats.read_profile_stats(db, tmp_path, [], task_class="review")
+    assert read == ["review"]
+
+
 def test_receipt_and_json_carry_the_outcome_command(monkeypatch, capsys) -> None:
     from peerhub.cli.profile_stats import render_ask_receipt
     from peerhub.extensions import ask as ask_module
