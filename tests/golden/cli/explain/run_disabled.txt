@@ -6,5 +6,5 @@ Avoid:         Leave the switch off until the operator approves detached runs.
 Recovery Steps:
   1. Command: peerhub run inbox --json
      Purpose: Check the inbox after enabling the run worker.
-     Prereqs: Set PEERHUB_RUN_WORKER=1 after row 101 approval and use the intended caller and store.
+     Prereqs: Set PEERHUB_RUN_WORKER=1 to turn them on and use the intended caller and store.
 Documentation: docs/commands.md#detached-runs

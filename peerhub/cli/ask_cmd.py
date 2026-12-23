@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
@@ -500,6 +501,11 @@ def _bypass_notices(result: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _utc_now() -> str:
+    """The `started_at` form. From `datetime`, not `ask_cmd.time`, which tests replace."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def quote_result_value(raw: object) -> str:
     """One value of an ASK-RESULT or FOLLOWUP-RESULT line."""
     from peerhub.core.text import clean_text
@@ -581,10 +587,14 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "state": state, "ask": result.get("requested_record_id"), "peer": args.peer,
               "profile": profile, "stream": result.get("stream_id"),
               "request": result.get("request_id") or args.request_id,
-              "ms": elapsed_ms,
+              "started_at": getattr(args, "ask_started_at_utc", None) or _utc_now(), "ms": elapsed_ms,
               "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
-              "denied": ",".join(result.get("denied_actions") or []) or None, "cc_local_settings": result.get("cc_local_settings"),
+              "denied": ",".join(result.get("denied_actions") or []) or None,
+              "denied_outside_roots": ",".join(result.get("denied_outside_roots") or []) or None,
+              "scratch_unavailable": (scratch.get("reason") if (scratch := _record(result.get("test_scratch"))) is not None
+                                      and scratch.get("status") == "unavailable" else None),
+              "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
@@ -786,6 +796,7 @@ def run_ask(args: argparse.Namespace) -> int:
     output_has_newline = False
     streamed_digest = hashlib.sha256()
     args.ask_started_at = time.monotonic()
+    args.ask_started_at_utc = _utc_now()
     deliver_followups = bool(getattr(args, "deliver_followups", False))
     if deliver_followups:  # both refusals come before any provider call
         from peerhub.cli.run_scope import run_caller_id
@@ -812,11 +823,13 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def report_closed(rows: list[dict[str, str]]) -> None:
         from peerhub.core.text import clean_text
+        from peerhub.extensions.bridge_ledger import closed_prompt_advice
 
         closed_unstarted.extend(rows)
         for row in rows:  # #1308: not through notice(), which drops it under --quiet, --response-out and --json
+            advice = closed_prompt_advice(args.db, row["record_id"]) or "Send it again with a new request ID."
             message = (f"Closed an earlier ask that never started: record {row['record_id']}, request ID "
-                       f"{clean_text(row['request_id'])}. Send it again with a new request ID.")
+                       f"{clean_text(row['request_id'])}. {advice}")
             args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
             print(message, file=sys.stderr, flush=True)
 
@@ -1109,7 +1122,8 @@ def run_ask(args: argparse.Namespace) -> int:
             final["status"] = "response_output_failed"
         _print_final_result(final)
     elif args.json:
-        result.update(facts, stderr=getattr(args, "ask_stderr", ""))
+        result.update(facts, stderr=getattr(args, "ask_stderr", ""), started_at=args.ask_started_at_utc,
+                      ms=round((time.monotonic() - args.ask_started_at) * 1000))
         print(json.dumps(result, indent=2, ensure_ascii=True))
     elif summary:
         _print_ask_result(args, result, facts, rc, metrics=metrics)

@@ -453,6 +453,7 @@ def test_failed_restricted_token_probe_reports_tmp_path_not_run(
     assert _SCRATCH_ENV not in env
     assert (env["TEMP"], env["TMP"]) == (os.environ["TEMP"], os.environ["TMP"])
     assert env.get("TMPDIR") == os.environ.get("TMPDIR")
+    assert b"scratch is unavailable (restricted_token_access). " in process.call_args.kwargs["stdin"]
     assert b"tmp_path tests as NOT RUN" in process.call_args.kwargs["stdin"]
     assert "--add-dir" not in process.call_args.args[0]
 

@@ -22,7 +22,7 @@ from peerhub.cli.guide import register_guide_parser, render_guide, run_guide
 from peerhub.cli.job_views import register_result_parser, register_show_parser, run_result, run_show
 from peerhub.cli.monitor import register_monitor_parser, run_monitor_command
 from peerhub.cli.store_select import DEFAULT_DB_PATH, report_missing_store, select_store
-from peerhub.cli.support import error_line
+from peerhub.cli.support import error_line, not_found, store_busy_line
 from peerhub.cli.update import register_update_parser, run_update, validate_update_args
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import (
@@ -31,6 +31,8 @@ from peerhub.core.store import (
     StorageCorruptError,
     StorageFullError,
     StorageReadOnlyError,
+    UnknownReferenceError,
+    is_storage_busy,
 )
 
 __all__ = ["build_parser", "main", "with_writable"]
@@ -267,17 +269,17 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", 4, getattr(e, "session", None), exception=e)
         return 4
     except sqlite3.OperationalError as e:
-        busy = False
-        if args.subcommand == "ask":  # ask needs the extensions, which may be disabled for other commands
-            from peerhub.extensions.recovery_classification import is_storage_busy
-
-            busy = is_storage_busy(e)
-        if not busy:
+        if not is_storage_busy(e):
             error_output("delivery_failed", f"ERROR: {e}", 1, getattr(e, "session", None), exception=e)
             return 1
-        error_output("storage_busy", f"STORAGE BUSY: {e}; retry after the lock clears, but inspect the stream "
-                     "(peerhub diag health) before replaying provider work", 4, getattr(e, "session", None), exception=e)
+        error_output("storage_busy", store_busy_line(e, args.db, explicit_db=explicit_db), 4,
+                     getattr(e, "session", None), exception=e)
         return 4
+    except UnknownReferenceError as e:
+        if args.subcommand == "ask" or e.kind is None or e.name is None:  # ask keeps its JSON envelope and receipt
+            error_output("delivery_failed", f"ERROR: {e}", 1, getattr(e, "session", None), exception=e)
+            return 1
+        return not_found(e.kind, e.name, args.db, explicit_db=explicit_db, json_output=args.json)
     except SchemaVersionError as e:
         error_output("schema_version_error", f"SCHEMA VERSION ERROR: {e}", 6, exception=e)
         return 6

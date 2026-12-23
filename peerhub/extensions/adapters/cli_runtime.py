@@ -745,8 +745,8 @@ class CliRuntimeTarget:
                 if allocation is not None:
                     scratch_evidence["allocation"] = allocation
                 self._note("scratch_unavailable", reason=scratch_reason, affected_tmp_path="NOT RUN")
-                prompt = ("Windows cx scratch is unavailable. Report affected tmp_path tests as NOT RUN "
-                          "and hand them back to the lead.\n\n" + prompt)
+                prompt = (f"Windows cx scratch is unavailable ({scratch_reason}). Report affected tmp_path tests "
+                          "as NOT RUN and hand them back to the lead.\n\n" + prompt)
                 if len(prompt.encode("utf-8")) > limit:
                     raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
             elif continuation is not None:
@@ -1170,9 +1170,14 @@ class CliRuntimeTarget:
                 payload["answering_model"] = model
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
             # The incrementally parsed final result survives stdout truncation (the retained window may have evicted it).
-            cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(parser.cc_results[-1] if parser.cc_results else None)]
+            cc_result = parser.cc_results[-1] if parser.cc_results else None
+            cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(cc_result)]
             if cc_denied:
                 payload["denied_actions"] = cc_denied
+                # #997: `roots` holds every --add-dir and, for a writable ask, the per-ask scratch.
+                if outside := cc.cc_denials_outside_roots(cc_result, lambda d: san.clean(d, cc.CC_DENIAL_CHARS),
+                                                          str(self._workspace), [str(root) for root in roots]):
+                    payload["denied_outside_roots"] = outside
         elif answer_parser.cx_denials:
             payload["denied_actions"] = list(dict.fromkeys(
                 common.provider_excerpt(action.encode("utf-8", "replace"), san, 120) for action in answer_parser.cx_denials

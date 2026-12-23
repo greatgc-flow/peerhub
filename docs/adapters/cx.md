@@ -189,7 +189,9 @@ TOML basic string, which fails closed through `codex.cmd`. The probe requires a
 successful exit and a matching nonce from the child. If allocation or the
 probe fails, including when the CLI rejects the overrides, PeerHub withholds
 the grant and reports scratch unavailable; a `scratch_error` note records the
-error class when the probe could not start. Tests that use `tmp_path` cannot run on a restricted grant
+error class when the probe could not start. The receipt names the reason
+(`scratch_unavailable` on the line, `test_scratch` in `--json`), and so does the
+notice given to the peer. Tests that use `tmp_path` cannot run on a restricted grant
 without usable scratch when native pytest creates directories with an
 owner-only ACL. The restricted token cannot enter those directories, including
 with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,

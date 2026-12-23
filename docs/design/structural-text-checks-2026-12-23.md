@@ -76,7 +76,7 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 | recovery ask_unexpected_failure | Do not retry destructive actions or invent unverified recovery commands | D R |
 | recovery incomplete | its tools may have run, so check workspace_changes | R D |
 | recovery invalid_web_grant | Keep --web and --writable on separate asks | G |
-| recovery run_disabled | Leave the switch off until the operator approves detached runs · after row 101 approval | G |
+| recovery run_disabled | Leave the switch off until the operator approves detached runs | G |
 | recovery run_generation_missing / run_submit_rejected | Keep the store's generation metadata intact / Keep an existing request key bound to the original submission | D R |
 | recovery unknown_id / scope_changed | treating a lookup miss as proof that the ask never ran / Repeat only the read | R |
 | recovery shared codes (C) | Do not blindly replay provider work whose execution may already have begun · inspect uncertain effects before retrying | R |

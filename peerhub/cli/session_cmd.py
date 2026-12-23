@@ -12,7 +12,8 @@ from time import time
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
-from peerhub.cli.support import error_line
+from peerhub.cli.support import error_line, store_busy_line
+from peerhub.core.store import is_storage_busy
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -227,7 +228,11 @@ def run_session(args: argparse.Namespace) -> int:
         error = {"schema_version": "1.0", "status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
         if use_json:
             print(json.dumps(error, ensure_ascii=True, indent=2))
-        error_line("diag_unavailable", str(error["error"]), "peerhub diag health")
+        if is_storage_busy(exc):
+            explicit = getattr(args, "db_source", None) == "explicit"
+            error_line("storage_busy", store_busy_line(exc, args.db, explicit_db=explicit))
+        else:
+            error_line("diag_unavailable", str(error["error"]), "peerhub diag health")
         return 4
 
 

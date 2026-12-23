@@ -8,6 +8,7 @@
 
 - **Active** — [Structural checks in place of sentence pins](structural-text-checks-2026-12-23.md) lets lesson and guide text be reworded without test edits while commands, links, `explain` targets and safety wording stay checked (#1286).
 - **Active** — [Queued follow-ups delivered by the running ask](followup-delivery-2026-12-22.md) records the opt-in `ask --deliver-followups` path, its rules and what is still unproven (#681).
+- **Active** — [Clear outcomes](clear-outcomes-2026-12-23.md) sets general rules so that one answer says what happened and what to do next: unknown IDs, usage hints, busy stores and receipt facts (#1267, #1328).
 - **Draft** — [An ask runs only its own prompt](prelaunch-failure-record-2026-12-23.md) closes a never-started prompt left on a stream in place of running it for the next ask (#1308).
 - **Active** — [Read-only baseline on a busy host](baseline-time-limit-2026-12-22.md) names the cause of a refused baseline, speeds up the walk and gives busy hosts more time (#1298).
 - **Active** — [One exclusive writable folder for an ask](exclusive-writable-root-2026-12-22.md) limits a cx ask to one folder and reports whether a peer enforces it (#1301).

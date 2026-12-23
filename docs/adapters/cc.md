@@ -68,6 +68,9 @@ mode (`-p -`), Claude Code refuses tool calls that require write permissions,
 while commands with allow rules can still write.
 In v0.24.1, cc `result.permission_denials` are surfaced as `denied_actions`;
 an empty reply with denials is reported as `denied_empty`.
+A file tool's entry names its path, and `denied_outside_roots` lists the entries
+whose path lies outside the granted roots (see
+[the compact receipt](../commands.md)).
 
 ## Verify and troubleshoot
 

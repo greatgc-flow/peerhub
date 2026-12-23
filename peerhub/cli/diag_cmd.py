@@ -9,7 +9,7 @@ import textwrap
 from copy import copy
 from functools import partial
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 from unicodedata import category
 
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
@@ -17,7 +17,8 @@ from peerhub.cli.output import emit
 from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE
 from peerhub.cli.decision_options import PaceCeiling, add_pace_options, parse_pace_ceiling
 from peerhub.cli.store_select import select_store
-from peerhub.cli.support import error_line
+from peerhub.cli.support import error_line, not_found, store_busy_line
+from peerhub.core.store import is_storage_busy
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES, format_left_percent
@@ -25,7 +26,7 @@ from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
-    from peerhub.cli.arguments import Subparsers
+    from peerhub.cli.arguments import ArgumentParser, Subparsers
     from peerhub.extensions.diag import DiagnosticReport
 
 
@@ -95,7 +96,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                                   "decision summary and routing_pace_pt in detailed pool rows. "
                                   "The target to reset (%%/h) appears only in JSON as target_pct_per_hour. "
                                   "When nothing is pickable, next gives the earliest time PICK would choose a "
-                                  "profile if nothing more is used (JSON next.not_before).")
+                                  "profile if nothing more is used (JSON next.not_before). "
+                                  "Scripts read --plan --json; the text table is for people and may change.")
     diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
                              help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
                                   "one monitor group, or print only the decision summary (VIEW summary)")
@@ -464,46 +466,51 @@ def _ag_self_update_alerts() -> list[dict[str, Any]]:
     return self_update_alerts([command[0] for command in commands], versions, unchecked)
 
 
+def _refuse_option(parser: argparse.ArgumentParser, message: str) -> NoReturn:
+    """A check of `diag`'s own options: it names `diag --help`, also when a subcommand was chosen."""
+    cast("ArgumentParser", parser).error(message, f"{parser.prog} diag --help")
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     brief_json = args.brief and args.json
     brief_text = args.brief and not args.json
     by_value = args.pick_by == "value"
     ceiling = parse_pace_ceiling(parser, args)
     if ceiling is not None and (not args.plan or args.show_all or brief_text):
-        parser.error("--max-pace-pp requires --plan with a PICK or decision view")
+        _refuse_option(parser, "--max-pace-pp requires --plan with a PICK or decision view")
     if args.pick_by is not None and not (args.plan and args.pick):
-        parser.error("diag --by requires --plan --pick")
+        _refuse_option(parser, "diag --by requires --plan --pick")
     if args.min_score is not None and (not by_value or not 0 <= args.min_score <= 100):
-        parser.error("diag --min-score requires --by value and a percentage from 0 to 100")
+        _refuse_option(parser, "diag --min-score requires --by value and a percentage from 0 to 100")
     if args.stale_roots:
         if (args.action or args.instructions or args.cc_account or args.cx_account or args.plan or args.monitor
                 or args.pick or args.tier or args.show_all or args.brief or args.plan_class or args.plan_peers
                 or args.plan_obs_db):
-            parser.error("--stale-roots can be combined with --workspace and --json")
+            _refuse_option(parser, "--stale-roots can be combined with --workspace and --json")
         from peerhub.cli.diag_roots import run_stale_roots
 
         return run_stale_roots(args.db, args.workspace, source=args.db_source, json_output=args.json)
     if (args.instructions or args.workspace is not None or args.cc_account or args.cx_account) and (args.action is not None or args.plan):
-        parser.error("instruction report options apply to the dashboard or diag --instructions")
+        _refuse_option(parser, "instruction report options apply to the dashboard or diag --instructions")
     if args.plan and args.action is not None:
-        parser.error("--plan applies to diag without a subcommand")
+        _refuse_option(parser, "--plan applies to diag without a subcommand")
     if not args.plan and (args.plan_peers is not None or args.plan_obs_db is not None):
-        parser.error("diag --peer and --observation-db require --plan")
+        _refuse_option(parser, "diag --peer and --observation-db require --plan")
     if args.plan_class and not args.plan:
-        parser.error("diag --class requires --plan")
+        _refuse_option(parser, "diag --class requires --plan")
     if args.monitor and (not args.plan or not args.json):
-        parser.error("diag --monitor requires --plan --json")
+        _refuse_option(parser, "diag --monitor requires --plan --json")
     if args.pick and (not args.plan or args.json and not by_value):
-        parser.error("diag --pick requires --plan and text output or --by value")
+        _refuse_option(parser, "diag --pick requires --plan and text output or --by value")
     if args.pick and args.monitor:
-        parser.error("diag --pick cannot be combined with --monitor")
+        _refuse_option(parser, "diag --pick cannot be combined with --monitor")
     if args.brief and (args.action or args.pick or args.monitor or args.show_all or args.instructions
                        or args.workspace or args.cx_account or args.cc_account or not (args.plan or args.json)):
-        parser.error("diag --brief requires --plan or --json without a subcommand or another report selector")
+        _refuse_option(parser, "diag --brief requires --plan or --json without a subcommand or another report selector")
     if args.tier and (not args.plan or brief_text):
-        parser.error("diag --tier requires --plan without text --brief")
+        _refuse_option(parser, "diag --tier requires --plan without text --brief")
     if args.show_all and (args.action is not None or args.plan and (args.json or args.pick or args.brief)):
-        parser.error("diag --all applies to diag --plan text or to diag without a subcommand")
+        _refuse_option(parser, "diag --all applies to diag --plan text or to diag without a subcommand")
     if args.instructions:
         instructions, formatted = _instruction_section(args)
         emit(instructions, True) if args.json else print(formatted)
@@ -777,7 +784,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         except sqlite3.Error as exc:
             result = {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
             emit(result, args.json)
-            error_line("storage_corrupt", str(result["error"]), "peerhub diag health")
+            if is_storage_busy(exc):
+                error_line("storage_busy", store_busy_line(exc, args.db, explicit_db=db_source == "explicit"))
+            else:
+                error_line("storage_corrupt", str(result["error"]), "peerhub diag health")
             return 4
         emit(result, args.json)
         return 0 if result["status"] == "OK" else 4
@@ -821,14 +831,16 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if args.obs_db is not None and result["observations"]["status"] != "OK" and result.get("status") == "OK":
             result["status"] = "PARTIAL"
         result["schema_version"] = "2.0"
-        emit(result, True) if args.json else print(_format_health_text(
-            result, db=args.db, db_source=getattr(args, "db_source", "unknown"), obs_db=args.obs_db))
+        unknown_stream = result.get("status") == "NOT_FOUND"
+        if args.json:
+            emit(result, True)
+        elif not unknown_stream:  # a refused lookup writes nothing to stdout
+            print(_format_health_text(result, db=args.db, db_source=getattr(args, "db_source", "unknown"), obs_db=args.obs_db))
         if str(result.get("error", "")).startswith("SchemaVersionError"):
             error_line("schema_version_error", f"SCHEMA VERSION ERROR: {result['error']}", "peerhub guide")
             return 6
-        if result.get("status") == "NOT_FOUND":
-            error_line("stream_not_found", "The selected stream does not exist", "peerhub stream list")
-            return 1
+        if unknown_stream:
+            return not_found("stream", args.stream_id, args.db, explicit_db=db_source == "explicit", json_output=False)
         if result.get("status") in ("ERROR", "PARTIAL"):
             error_line("diag_unavailable", str(result.get("error") or result["status"]), "peerhub diag quota")
             return 4

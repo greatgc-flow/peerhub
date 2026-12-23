@@ -289,17 +289,17 @@ An error-free empty terminal reply exits {ask[delivered]} in ask and {error[inva
 {diag[FAILED]} for a storage/read fault, {diag[UNAVAILABLE]} for an unavailable store, \
 and {diag[SCHEMA_VERSION]} for an unsupported schema version. \
 A missing --observation-db beside a healthy main store gives health {diag[FAILED]} (PARTIAL) and quota {diag[UNAVAILABLE]} (UNAVAILABLE). \
-Diag health returns {error[stream_not_found]} for a missing stream. \
 Diag permissions exits {diag[OK]} on OK or {diag[FAILED]} on WARN.
 - Update --check returns 0; update --plan returns 0 when ready, {error[ask_claim_held]} for possible active asks, \
 and {diag[FAILED]}/{diag[UNAVAILABLE]}/{diag[SCHEMA_VERSION]} for an unreadable/missing/incompatible store.
 - Explain exits 0 on match, 2 for an invalid topic or profile, 1 for invalid profile TOML.
-- Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh; \
-monitor open and outcome return 1 for an unknown ask (ask_not_found). \
+- Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh. \
 Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
+- Outside ask, an unknown stream, peer or ask ID returns {error[stream_not_found]} and a locked store {error[storage_busy]} (storage_busy).
 - Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... \
 With --json, ask and manifest errors can carry code and message on stdout. See peerhub explain CODE."""
 issue = "#446"
+updated = "unreleased"
 
 [[lessons]]
 id = "collaboration"

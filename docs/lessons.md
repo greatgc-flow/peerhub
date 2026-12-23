@@ -117,14 +117,16 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## CLI exit codes and error output (`exit-codes`)
 
+- Updated: unreleased
 - Keywords: exit, code, error, stderr, json
 - Symptom: A command returned an exit code or error.
 - Fix: Ask returns 0 for delivery, terminal replay or a valid dry run, 2 for syntax, invalid selectors or idempotency conflict, 3 for a compare-and-swap conflict, 1 for uncertainty or delivery failure, and 1 for an unregistered peer (peer_not_found). Delivery failure includes denied_empty and session_lost.
   - Batch run returns 0 for a valid dry run or all tasks completed, 1 for an invalid manifest or unsuccessful tasks. An error-free empty terminal reply exits 0 in ask and 1 in batch (UNVERIFIED).
-  - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a storage/read fault, 5 for an unavailable store, and 6 for an unsupported schema version. A missing --observation-db beside a healthy main store gives health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag health returns 1 for a missing stream. Diag permissions exits 0 on OK or 4 on WARN.
+  - Diag health, quota, readiness, running, --plan and integrity use 0 for OK, 4 for a storage/read fault, 5 for an unavailable store, and 6 for an unsupported schema version. A missing --observation-db beside a healthy main store gives health 4 (PARTIAL) and quota 5 (UNAVAILABLE). Diag permissions exits 0 on OK or 4 on WARN.
   - Update --check returns 0; update --plan returns 0 when ready, 1 for possible active asks, and 4/5/6 for an unreadable/missing/incompatible store.
   - Explain exits 0 on match, 2 for an invalid topic or profile, 1 for invalid profile TOML.
-  - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh; monitor open and outcome return 1 for an unknown ask (ask_not_found). Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
+  - Monitor snapshot/watch use 0 on success, 1 on agy token-use stop or failed final refresh. Observation refresh returns 0 for OK, else 1. Store errors use diag codes.
+  - Outside ask, an unknown stream, peer or ask ID returns 1 and a locked store 4 (storage_busy).
   - Bad arguments exit 2. Coded errors go to stderr as [code] message; next: ... With --json, ask and manifest errors can carry code and message on stdout. See peerhub explain CODE.
 - Issue: #446
 

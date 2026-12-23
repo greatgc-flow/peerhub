@@ -2,7 +2,8 @@ usage: peerhub sandbox [-h] [--json] {grant-read} ...
 
 positional arguments:
   {grant-read}
-    grant-read  Grant inheritable read and execute access on a local directory
+    grant-read  Grant Codex sandbox users and all local users inheritable read and execute access
+                to a directory
 
 options:
   -h, --help    show this help message and exit

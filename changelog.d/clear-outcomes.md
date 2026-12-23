@@ -1,0 +1,12 @@
+- Changed: `followup list` and `record read` of an unknown stream are `stream_not_found` with exit 1 (before: exit 0 with an empty answer).
+- Changed: `offset get`, `offset advance`, `record append` and `stream create` report an unknown stream or peer as `stream_not_found` or `peer_not_found` (before: `delivery_failed`); exit 1 is unchanged. With `--json` these commands, `followup list` and `record read` print `{"status": "NOT_FOUND", "error": {...}}`.
+- Changed: without `--json`, a refused `result` or `diag health --stream` lookup writes nothing to stdout; the exit code is unchanged.
+- Changed: a locked store is `storage_busy` with exit 4 in every command without its own per-row or in-report status, except `store retarget`, which keeps `store_retarget_failed` (before: `delivery_failed` exit 1; `monitor repair`, `diag integrity` and `update --plan`: `storage_corrupt` exit 4; `session list`, `session show` and `monitor open`: `diag_unavailable` exit 4).
+- Changed: SQLite sidecar files that stay are the new code `store_unsettled` with exit 4 (before: `update --plan` `storage_corrupt`, `diag --stale-roots` `diag_unavailable`), and a store that changes during a `--stale-roots` read is `storage_busy` (before: `diag_unavailable`). Both `--json` reports add `error_code`.
+- `update --plan` retries a locked or changing store up to four times and never reports `READY` from such a read.
+- An argument the parser rejects names the command's `--help`.
+- A refused retry of a stored ask says that the prompt is stored and whether an earlier attempt may have run; a closed follow-up or detached run prompt is no longer to be sent again with a new request ID.
+- The full `ASK-RESULT` line shows `started_at`, and `ask --json` of an executed ask adds `started_at` and `ms`.
+- A receipt shows why a writable Windows cx ask had no test scratch (`scratch_unavailable`, `test_scratch`; batch rows too), and for cc which denied file paths lie outside the granted roots (`denied_outside_roots`). A `NotebookEdit` denial now names its path.
+- A held ask whose own prompt is stored reports `prompt_stored: true` (before: `false`), and names it in `evidence_ref` when the held turn is its own.
+- `run`'s disabled message, `sandbox grant-read` help and `diag --plan` help no longer carry internal or incomplete wording.

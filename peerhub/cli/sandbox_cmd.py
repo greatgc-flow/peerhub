@@ -22,7 +22,7 @@ def register_sandbox_parser(subparsers: Subparsers) -> None:
     actions = parser.add_subparsers(dest="sandbox_action", required=True, metavar="{grant-read}")
     grant = actions.add_parser(
         "grant-read",
-        help="Grant inheritable read and execute access on a local directory",
+        help="Grant Codex sandbox users and all local users inheritable read and execute access to a directory",
         description="On Windows, grant inheritable read and execute access on DIR to the local CodexSandboxUsers "
                     "group and the built-in Users group (all local users). "
                     "Use only for directories whose contents may be read by local users.",

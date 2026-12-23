@@ -97,6 +97,9 @@ GRANT (`NONE` or the writable roots, matching `--writable`, `-w` and `--add-dir`
 must source, such as the governing issue or the files to change); PROBE (one decision question to answer from the
 sources); CONTEXT (a pack ≤8 KB, or a packet ≤12 KB for a peer without tools). Keep the brief under 16 KB.
 
+The PROBE's first check is that the task's inputs exist (the files, refs and records the brief names). A review brief
+states the writer's grant, and a mandatory finding cites a file and line or a failing input.
+
 **Example A — A vague monitor request.** The lead narrows “improve the monitor” to navigation in the named view
 files, with readable changed states and passing existing checks. The peer confirms the view scope in its work
 reply and continues on the views it can finish. It asks which data shape the empty state should handle and

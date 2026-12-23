@@ -121,7 +121,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         exit_code=1,
         guidance_code="ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
         meaning="Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check).",
-        safe_action="For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; if the error says so, send it again with a new request-id.",
+        safe_action="For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask.",
     ),
     "not_executed": ResultStatusEntry(
         status="not_executed",
@@ -736,7 +736,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "run", "inbox", "--json"],
             "purpose": "Check the inbox after enabling the run worker.",
-            "prereqs": "Set PEERHUB_RUN_WORKER=1 after row 101 approval and use the intended caller and store.",
+            "prereqs": "Set PEERHUB_RUN_WORKER=1 to turn them on and use the intended caller and store.",
         }],
         avoid="Leave the switch off until the operator approves detached runs.",
         docs="docs/commands.md#detached-runs",
@@ -900,7 +900,7 @@ for _code, _exit, _meaning, _argv in (
     ("diag_unavailable", 5, "Diagnostic evidence is unavailable or incomplete.", ["peerhub", "diag", "health"]),
     ("schema_version_error", 6, "The selected store uses an unsupported schema version.", ["peerhub", "guide"]),
     ("storage_corrupt", 4, "The selected store could not complete a storage operation.", ["peerhub", "diag", "integrity"]),
-    ("storage_busy", 4, "A locked store stopped the command (an ask or a batch dispatch-policy check). Retry after the lock clears; inspect the stream before replaying provider work.", ["peerhub", "diag", "health"]),
+    ("storage_busy", 4, "A locked or changing store stopped the command: any command without its own per-row or in-report status, except store retarget (store_retarget_failed). Retry after the lock clears; inspect the stream before replaying provider work.", ["peerhub", "diag", "health"]),
     ("idempotency_conflict", 2, "The request conflicts with an existing idempotency key.", ["peerhub", "diag", "health"]),
     ("cas_conflict", 3, "The offset revision changed before the update.", ["peerhub", "offset", "get", "--peer", "PEER", "--stream", "STREAM"]),
     ("delivery_failed", 1, "The command failed before returning a usable result.", ["peerhub", "diag", "health"]),
@@ -915,6 +915,17 @@ for _code, _exit, _meaning, _argv in (
             {"code": 5, "context": "The requested store is unavailable."},
         ] if _code == "diag_unavailable" else [{"code": _exit, "context": _meaning}],
     )
+
+REGISTRY["store_unsettled"] = GuidanceEntry(
+    code="store_unsettled",
+    meaning="Store sidecar files did not settle: a program may be using the store, or a crash left them.",
+    why="`update --plan` and `diag --stale-roots` do not read a store beside -wal, -shm or -journal files that they cannot read safely.",
+    recover=[{"argv": ["peerhub", "update", "--plan"], "purpose": "List the PeerHub processes, also when the store read fails",
+              "prereqs": "Select the same store with --db if you named it."}],
+    avoid="Do not delete -wal or -journal files; they can hold committed data.",
+    docs="docs/config-hierarchy.md#store",
+    exits=[{"code": 4, "context": "Store sidecar files stayed beside the store."}],
+)
 
 REGISTRY["monitor_efficiency_unavailable"] = GuidanceEntry(
     code="monitor_efficiency_unavailable",

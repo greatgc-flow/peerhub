@@ -12,7 +12,7 @@ from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.core.models import AppendRequest, Peer, Stream, utc_now_iso
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES
-from peerhub.core.store import CoreStore
+from peerhub.core.store import CoreStore, UnknownReferenceError
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -211,6 +211,8 @@ def _run_core_cli(args: argparse.Namespace, store: CoreStore) -> int:
             emit(rec.model_dump(mode="json"), args.json)
 
         elif args.action == "read":
+            if not store.get_stream(args.stream_id):
+                raise UnknownReferenceError(f"unknown stream {args.stream_id!r}", kind="stream", name=args.stream_id)
             records = store.read_records(
                 stream_id=args.stream_id,
                 after_position=args.after,

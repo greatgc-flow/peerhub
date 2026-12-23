@@ -313,7 +313,9 @@ def test_golden_success(monkeypatch, capsysbinary):
     monkeypatch.setenv("PEERHUB_TERMINAL_MARKER", "1")
     assert app.main([*args, "--quiet"]) == 0
     out, err = capsysbinary.readouterr()
-    assert re.sub(rb" ms=\d+", b"", out) == re.sub(rb" ms=\d+", b"", ordinary.out)
+    assert b" started_at=" in out
+    clock = rb" (?:started_at=\S+|ms=\d+)"  # the two facts of the call itself
+    assert re.sub(clock, b"", out) == re.sub(clock, b"", ordinary.out)
     assert out.splitlines()[-1] == b"OK"
     assert err.splitlines()[-1] == b"DONE"
 

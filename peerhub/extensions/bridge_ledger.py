@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import re
 import sqlite3
@@ -25,7 +26,8 @@ from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, storage_timeout
 from peerhub.core.helper_python import helper_python
 from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
-from peerhub.core.store import CasMismatchError
+from peerhub.core.shell import format_shell_command
+from peerhub.core.store import RUNS_DB, CasMismatchError
 from peerhub.extensions import ask_budgets, bridge_registry, delivery_projections, session_receipts
 from peerhub._reply_completeness import (
     BRIDGE_RESPONSE_KEY_PREFIX, has_complete_reply, linked_reply_proof_sql, unresolved_lifecycle_evidence_sql,
@@ -56,6 +58,47 @@ _ALLOWED = {
     STARTED: {STARTED, TERMINAL},
     TERMINAL: {TERMINAL},
 }
+
+FOLLOWUP_REQUEST_PREFIX = "followup-"  # the request ID of a queued follow-up batch: followup-<batch_id>
+RUN_REQUEST_PREFIX = "run-"  # the request ID of a detached run's prompt: run-<run_id>
+
+
+def _row_exists(db: Path, table: str, column: str, value: str) -> bool:
+    """False when the database, the table or the row is absent. An unreadable database cannot rule the row out."""
+    if not db.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+                return False
+            return conn.execute(f"SELECT 1 FROM {table} WHERE {column}=?", (value,)).fetchone() is not None
+    except (OSError, sqlite3.Error):
+        return True
+
+
+def closed_prompt_advice(db: str | Path, record_id: str) -> str | None:
+    """#1325: what to do about a closed prompt that the follow-up queue or a detached run sent, else None.
+
+    The queue and the run keep the work, so its caller must not send it again as a new ask."""
+    store = Path(db)
+    with closing(sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT stream_id, idempotency_key FROM records WHERE record_id=?", (record_id,)).fetchone()
+    if row is None:
+        return None
+    stream, request = str(row[0]), str(row[1]).removeprefix(ASK_KEY_PREFIX)
+    command = ["peerhub", "--db", os.path.abspath(store)]  # its reader must open this store, not the default one
+    if request.startswith(FOLLOWUP_REQUEST_PREFIX) and _row_exists(
+            store, "followup_batches", "batch_id", request.removeprefix(FOLLOWUP_REQUEST_PREFIX)):
+        return ("It was a queued follow-up batch: do not send it as a new ask. The caller that queued it can see its "
+                f"entries with {format_shell_command([*command, 'followup', 'list', stream])}. Do not queue text again "
+                "while its entry is pending or claimed; cancel a held entry before queuing its text again.")
+    if request.startswith(RUN_REQUEST_PREFIX) and _row_exists(
+            store.parent / RUNS_DB, "runs", "run_id", request.removeprefix(RUN_REQUEST_PREFIX)):
+        return ("It was a detached run's prompt: check the run before submitting that work again. The caller that "
+                f"submitted it sees it in {format_shell_command([*command, 'run', 'inbox'])} once it has finished or "
+                "is held, until acknowledged (needs PEERHUB_RUN_WORKER=1).")
+    return None
+
 
 @dataclass(frozen=True)
 class PersistedRecord:

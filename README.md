@@ -12,6 +12,10 @@ uv tool install peerhub
 python -m pip install peerhub
 ```
 
+Give PeerHub its own environment: `pipx` and `uv tool` do that, and `pip` should
+run inside a virtual environment made for PeerHub, so another project's packages
+cannot change it.
+
 ### What each peer needs
 
 Set up one peer. PeerHub never downloads or runs an installer for a provider. See
