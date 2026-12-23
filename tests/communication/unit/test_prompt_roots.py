@@ -164,7 +164,6 @@ def test_batch_warns_once_per_affected_task_with_mode_specific_action(
     assert capsys.readouterr().err.count("denied them; inline the content.") == 1
 
 
-
 @pytest.mark.parametrize("peer,writable,add_dir,action", [
     ("cc", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
     ("ag", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
@@ -207,7 +206,6 @@ def test_ask_outside_roots_advice_does_not_validate_launch_options(
     monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: dispatch)
     main(["--db", str(tmp_path / "core.db"), "ask", "cc", f'Read "{OUTSIDE}"', "-w", str(tmp_path), "--json"])
     assert len(seen) == 1 and "The peer may be denied them; inline the content." in seen[0]
-
 
 
 @pytest.mark.parametrize("peer,scenario", [

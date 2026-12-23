@@ -183,7 +183,6 @@ CC_GRANT_TOOLS = (
     "as the search path, or Read by path.")
 
 
-
 def cc_settings(*, writable: bool, packages: tuple[str, ...] = (), workspace=None) -> dict:
     """The golden per-ask cc settings file content: no Bash allow rule, the backstop denies, and the gate (the only
     allow path) when the workspace is known."""

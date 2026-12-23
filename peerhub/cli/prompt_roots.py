@@ -107,7 +107,6 @@ def outside_roots_warning(paths: Sequence[str], *, scope: str, action: str) -> s
             f"The peer may be denied them; {action}.")
 
 
-
 def nested_git_advisory(workspace: Path) -> str | None:
     """Warn about direct child Git entries under a workspace without its own Git entry."""
     try:

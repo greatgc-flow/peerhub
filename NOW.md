@@ -8,10 +8,10 @@ Updated: 2026-12-23
 
 - Released [v0.47.16](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.16) on 2026-12-23 via release-prep #1337 and the test fix #1338 (PyPI run 51277419086): one usable share and one action in every quota view (#1278); unknown IDs, busy stores and refusals say what happened (#1267, #1328); the dry run of an ask answers as the ask would (#1325); shipped texts are checked by structure (#1286).
 - Earlier releases (v0.47.1 to v0.47.15): see [CHANGELOG.md](CHANGELOG.md). v0.47.9 policy 12 needs a new `ag.read_only_tools` PASS per agy executable (PkgDev host agy 1.6.1 has one).
-- Venvs: PkgDev host on 0.47.16. The other hosts upgrade when they have no running ask. Host cc 2.1.354, codex 0.179.0, agy 1.6.1. Codex 0.180.0 was not run with PeerHub.
+- Venvs: PkgDev host on 0.47.16. The other hosts upgrade when they have no running ask. Host cc 2.1.354, codex 0.179.0, agy 1.6.1. Codex 0.180.0: one small read-only ask was delivered on another host folder (2026-12-23); no writable ask and no event-shape probe yet.
 - The event-shape probe passed for cc 2.1.354; cx and ag have the versions that passed before 0.47.13. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). They are upgraded only by hand after the event-shape probe passes; see [upgrading provider CLIs](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
-- In work: Git forms and an advisory for read-only peers (#997 point 2, design scored 93), built and not yet reviewed.
+- On main for 0.47.17: Git forms and a launch advisory for read-only peers (#997 point 2). Point 1 (`--read-dir`) is on hold until live checks L2 to L5 of its [design](docs/design/cc-read-scope-2026-12-23.md) pass.
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
 - Open part of #1295: part 1 (cost of resuming a session) is released. #681: `ask --deliver-followups` (opt-in) is in; live check for cc only, cx and ag are open.
 - Closed as low value or vendor-bound, with the reason and the trigger to reopen on each issue: #1258, #1263, #1259, #1218, #1201, #1042, #1067, #504, PRs #1093 and #1227. #1236 residuals: the owner decided to document them. The Low-integrity host check (#1213) is closed; its measured spike result is on the issue.
