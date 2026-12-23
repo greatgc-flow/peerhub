@@ -687,6 +687,12 @@ def _wait_for_ask_resources(
         sleep(min(ASK_RESOURCE_POLL_SECONDS, remaining))
 
 
+def _pre_dispatch_warning(args: argparse.Namespace, message: str) -> None:
+    args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
+    if args.final_only or not (args.quiet or args.response_out):  # final-only output has no stderr field
+        print(message, file=sys.stderr, flush=True)
+
+
 def read_ask_prompt(args: argparse.Namespace) -> str | None:
     """Resolve the prompt after argument validation, before opening or selecting a store."""
     query_files: list[str] = args.query_file or []
@@ -733,10 +739,7 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                 part = part.rstrip("\n")
             parts.append(part)
         if total_bytes > 64 * 1024:
-            warning = "Warning: inlined query exceeds 64 KB. Consider paths or a diff."
-            args.ask_stderr = warning
-            if not ((args.json and not args.final_only) or _compact(args)):
-                print(warning, file=sys.stderr)
+            _pre_dispatch_warning(args, "Warning: inlined query exceeds 64 KB. Consider paths or a diff.")
         return "\n\n".join(parts)
     return cast(str, args.prompt)
 
@@ -820,11 +823,6 @@ def run_ask(args: argparse.Namespace) -> int:
         if not json_output and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
-    def pre_dispatch_warning(message: str) -> None:
-        args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if args.final_only or not (args.quiet or args.response_out):  # final-only output has no stderr field
-            print(message, file=sys.stderr, flush=True)
-
     closed_unstarted: list[dict[str, str]] = []
 
     def report_closed(rows: list[dict[str, str]]) -> None:
@@ -892,7 +890,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if spec is not None and spec.checks_venv_base and args.task_class in ("implement", "review"):
             from peerhub.extensions.venv_base import base_interpreter_issue, format_issue
             if (venv_issue := base_interpreter_issue(workspace)) is not None:
-                pre_dispatch_warning("WARNING " + format_issue(venv_issue))
+                _pre_dispatch_warning(args, "WARNING " + format_issue(venv_issue))
         caller_text = "\n".join(filter(None, (args.brief_role if args.role_file is not None else None, args.prompt)))
         if args.role_file is not None:
             from peerhub.extensions.adapters.common import assemble_brief
@@ -902,7 +900,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if batch_timeouts is None:  # a validated batch worker leaves the advisory to its parent
             from peerhub.core.helper_python import format_site_forced_issue, site_forced_issue
             if (forced_issue := site_forced_issue()) is not None:  # #1188: warn only, no launch changes
-                pre_dispatch_warning(format_site_forced_issue(forced_issue))
+                _pre_dispatch_warning(args, format_site_forced_issue(forced_issue))
             from peerhub.cli.prompt_roots import host_roots, nested_git_advisory, outside_root_paths, outside_roots_warning
             from peerhub.extensions.adapters.profiles import enabled_launch_options
 
@@ -922,15 +920,15 @@ def run_ask(args: argparse.Namespace) -> int:
                         change = " (the peer may then also change it)" if args.writable else ""
                         action = f"add `--add-dir DIR` for each needed directory{change} or inline the content"
             if warning := outside_roots_warning(outside, scope="the workspace and --add-dir roots", action=action):
-                pre_dispatch_warning(warning)
+                _pre_dispatch_warning(args, warning)
             if not args.writable and policy_cli is not None and (advisory := nested_git_advisory(workspace)):
-                pre_dispatch_warning(advisory)
+                _pre_dispatch_warning(args, advisory)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],
                                          open_ask_snapshot)
             if warning:
-                notice(warning)
+                _pre_dispatch_warning(args, warning)
         worker_options: dict[str, Any] = {"_batch_timeouts": batch_timeouts} if batch_timeouts is not None else {}
         if (chain_binding := getattr(args, "chain_binding_payload", None)) is not None:
             worker_options["_chain_binding"] = chain_binding

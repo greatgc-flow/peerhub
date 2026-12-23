@@ -1,0 +1,2 @@
+- Documented Codex 0.180.0's automatic approval review default for eligible workspace-write sessions and PeerHub's existing `approval_policy='never'` pin. [Codex adapter](docs/adapters/cx.md)
+- Recorded one writable ask in the elevated Windows sandbox on Codex 0.180.0. It ran pytest and Git status inside the workspace, and an outside write was refused. The approval reviewer setting was not tested on 0.180.0. [Live check](docs/model-profiles/live-check-2026-12-23.md)

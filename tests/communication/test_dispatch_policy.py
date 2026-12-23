@@ -227,5 +227,46 @@ def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command)
     launch.assert_called_once()
     output = capsys.readouterr()
     warning = output.err if command == "batch" else json.loads(output.out)["stderr"]
+    if command == "ask":
+        assert output.err == warning + "\n"
     assert len(warning.splitlines()) == 1 and "stale pool reading: quota:cx:X-7D" in warning
     assert "peerhub observation refresh --peers cx" in warning and "X-5H" not in warning and "C-7D" not in warning
+
+
+@pytest.mark.parametrize(("flags", "printed"), [
+    (["--json"], True),
+    (["--json", "--quiet"], False),
+    (["--json", "--response-out", "reply.txt"], False),
+    (["--final-only", "--quiet"], True),
+])
+def test_query_and_pool_warnings_follow_pre_dispatch_output_rule(flags, printed, monkeypatch, capsys):
+    from peerhub.cli import ask_cmd
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    query = Path("oversized.md")
+    prompt = "x" * (64 * 1024 + 1)
+    read_bytes = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: prompt.encode() if path == query else read_bytes(path))
+    pool_warning = "Warning: stale pool reading: quota:cx:X-7D."
+    monkeypatch.setattr(dispatch_policy, "stale_pool_warning", lambda *args: pool_warning)
+    monkeypatch.setattr(ask_cmd, "_write_response", lambda *args: None)
+    monkeypatch.setattr("peerhub.cli.app._record_lead_dir", lambda: None)
+    seen = []
+
+    def launch(db, peer, text, **kwargs):
+        assert text == prompt
+        seen.append(capsys.readouterr().err)
+        return {"status": "delivered", "certainty": "TERMINAL", "record_id": "p", "requested_record_id": "p", "response": "ok",
+                **reply_evidence(terminal=True, answer_loss=False)}
+
+    monkeypatch.setattr(ask_cmd, "_direct_ask", lambda ask: launch)
+    assert main(["--db", __file__, "ask", "cx", "-p", "standard", "--query-file", str(query), *flags]) == 0
+    warning = f"Warning: inlined query exceeds 64 KB. Consider paths or a diff.\n{pool_warning}"
+    assert seen == ([warning + "\n"] if printed else [""])
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    output = json.loads(captured.out)
+    if "--json" in flags:
+        assert output["stderr"] == warning
+    else:
+        assert "stderr" not in output

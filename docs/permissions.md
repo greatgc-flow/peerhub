@@ -64,7 +64,7 @@ Enforcement and known gaps by peer (details in the sections below):
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
 | `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network access disabled by default (on Windows this isolation depends on `[windows] sandbox`: `unelevated` does not provide it; [measured limits](#cx-codex)); no command gate | Default configuration: no usable network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
-| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search or for its delegating tools, so a read-only turn runs a per-ask custom agent offered only `read_file`, `run_command` and `command_status`, plus `search_web` and `read_url_content` with `--web` (no subagent tools; [details](adapters/ag.md#current-contract)); a writable ask keeps agy's default agent, so `search_web` runs there without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32, 1.6.0 and 1.6.1 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged, and a turn that ran a subagent is never `verified` ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
+| `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search or for its delegating tools, so a read-only turn runs a per-ask custom agent configured with `read_file`, `run_command` and `command_status`, plus `search_web` and `read_url_content` with `--web` (no subagent tools). In four read-only web asks on agy 1.6.3, the model omitted the page reader from its own tool list ([Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)); a writable ask keeps agy's default agent, so `search_web` runs there without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32, 1.6.0, 1.6.1 and 1.6.3 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged, and a turn that ran a subagent is never `verified` ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
 rolled out per peer in separate lanes; until each lands, that peer's section below states what it passes today.
@@ -161,10 +161,12 @@ download separately and falls back to the publisher page or abstract, naming eac
 PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
 the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
-agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and, for a read-only ask, gives its
-per-ask agent the `search_web` and `read_url_content` tools (agy 1.6.3 did not offer `read_url_content` to four web asks,
-[live check](model-profiles/live-check-2026-12-23.md#agy-163)); without `--web` that agent has neither. A writable ag ask
-keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
+agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and configures `search_web` and
+`read_url_content` in the read-only ask's agent. Without `--web` the agent is configured with neither tool. In four
+read-only web asks on agy 1.6.3 the model omitted `read_url_content` from its own tool list.
+[Live check](model-profiles/live-check-2026-12-23.md#agy-163) · [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+
+A writable ag ask keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
 [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
 
 ## cc (Claude Code)
@@ -299,10 +301,12 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   sandbox = "elevated"
   ```
 
-  `elevated` has been measured here only with `codex sandbox` (below). What it needs on a host, such as setup or
-  rights, and whether PeerHub asks and their workspace checks run in it, have not been recorded; check with one ask.
-  Measured 2026-12-23 the same way (`workspace-write`, Codex 0.179.0, one host that had been set up before): in the
-  workspace a file write, one pytest file and `git status` worked; a write outside the workspace and the temp folder was
+  On 2026-12-23 one writable `cx.standard` ask on Codex 0.180.0 with `elevated` edited a workspace file, ran pytest
+  with `tmp_path` and ran `git status`. A write outside the workspace was refused. Host setup and rights requirements,
+  and read-only asks with `elevated`, remain unmeasured. [Live check](model-profiles/live-check-2026-12-23.md)
+
+  A separate `codex sandbox` measurement on 2026-12-23 used `workspace-write` with Codex 0.179.0 on a host that had
+  already been set up. In the workspace a file write, one pytest file and `git status` worked. A write outside the workspace and the temp folder was
   refused, as in `unelevated`. `git -C` on a repository outside the workspace failed with Git's `safe.directory` check
   (exit 128); in `unelevated` it worked. Name that repository as `-w`.
 
