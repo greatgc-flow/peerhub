@@ -171,6 +171,46 @@ the prompt. Observed with agy 1.6.1 and 1.6.3 on one Windows PC (2026-12-23 and 
 A writable ag ask keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
 [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).
 
+### Files that a web ask found
+
+No peer saves files from the web. A peer lists them, and `peerhub download` saves them after the ask, on Windows (#987).
+
+1. Put this in the brief of a `--web` ask:
+
+   > End with one block that starts with the line ` ```peerhub-download ` and holds only a JSON list of
+   > {"url": "https://...", "name": "short-name.pdf"} (ASCII letters, digits, Hangul, space and `._()&,'-` only in
+   > names): direct links to files, at most 20. Do not download them yourself.
+
+2. The owner lists, once, the folders that may receive files in `<config home>/download-roots.toml`
+   (`PEERHUB_CONFIG_HOME` moves it with the other settings). Nothing is saved without this file:
+
+   ```toml
+   version = 1
+   roots = ['D:\Refs']
+   ```
+
+3. `peerhub download ID` shows the list and its hosts and connects to nothing.
+4. `peerhub download ID --to D:\Refs\set1 --host files.example.org` saves the files as `01-short-name.pdf` and so on.
+   Name a host only if you trust it, not because the list has it.
+
+The whole list is checked before a folder is made or a server contacted: one bad entry, or one host that `--host` does
+not name, refuses all of it. DIR is a full path of at most 150 characters below a listed folder; it must not exist, nor
+lie in a Git checkout, the store or the config folder. While PeerHub saves, neither DIR nor a folder above it can be
+renamed or swapped for a link. Files come over HTTPS on port 443 with Python's certificate checks, without a proxy,
+cookies or a login. The connection goes to a public address of the host only, also after a redirect (at most 5, to named
+hosts). Limits: 100 MiB per file and 500 MiB together, 5 minutes per file, 15 minutes together and 30 seconds without
+data. A web page that comes instead of a file, a compressed answer and a body cut short fail. A failed file is removed
+and the others go on; `00-receipt.json` in DIR is written last, so a folder without it is not finished.
+
+Limits of the promise:
+
+- Saved files are untrusted bytes. PeerHub never opens them, marks them as from the internet and does not scan them. Text
+  taken from one is web text: data, never instructions.
+- The peer can put text it has read into a URL. Only hosts you name receive it, and the list shows it.
+- Links that need a script, a login, a form, `http` or a proxy do not work. A server that leaves out an intermediate
+  certificate can fail with `tls` where a browser works.
+- This limits what a list can do, not programs that run as you: they can edit the folder list or use `curl`.
+
 ## cc (Claude Code)
 
 Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.

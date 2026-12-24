@@ -25,6 +25,7 @@ positional arguments:
     guide            Print the offline quick reference
     show             Show retained job evidence
     result           Read a verified ask result
+    download         Show or save the files a verified reply lists
     review           Inspect framed scoring reviews
 
 options:
