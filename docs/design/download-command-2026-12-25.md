@@ -1,6 +1,6 @@
 # `peerhub download`, and no delete command (#987)
 
-Status: draft, not ready to merge. Built on branch `feat/download-command`. The download half of #987 is built; the delete half is not built. A code review of `f6633b61` objected (63 of 100); a second one accepted `c01f3ee1` (92), and its five minor points are fixed. The live check of the final commit is still to come; see [State on 2026-12-25](#state-on-2026-12-25). Design revision 3 was written for main `9e6e0b06` and scored 70, then 91; the points of that review are in this text. Where the build departed from it, this text says what was built. Code paths are below `peerhub/`. Evidence: offline probes on Windows 11 with Python 3.15.3 and a loopback server, and D1, four live delete turns (below). Where neither is named, the behaviour is **not measured**.
+Status: built in pull request #1363. The download half of #987 is built; the delete half is not built. A code review of `f6633b61` objected (63 of 100); a second one accepted `c01f3ee1` (92), and its five minor points are fixed. The live check passed on the final code, `cf48d7cf`; see [State on 2026-12-25](#state-on-2026-12-25). Design revision 3 was written for main `9e6e0b06` and scored 70, then 91; the points of that review are in this text. Where the build departed from it, this text says what was built. Code paths are below `peerhub/`. Evidence: offline probes on Windows 11 with Python 3.15.3 and a loopback server, and D1, four live delete turns (below). Where neither is named, the behaviour is **not measured**.
 
 **Choice.** One host command, `peerhub download`: it reads the file list in a peer's verified reply and saves the files. `ask` does not change. Build no delete:
 document the measured limit of the cx sandbox and say openly that this half of the issue is not met.
@@ -249,7 +249,7 @@ After the merge the owner writes `download-roots.toml` once; until then `--to` i
 
 ## State on 2026-12-25
 
-The work is on branch `feat/download-command` (draft pull request #1363, not to be merged yet). Command help and behaviour: [permissions](../permissions.md), `peerhub explain download_refused`.
+The work is in pull request #1363. Command help and behaviour: [permissions](../permissions.md), `peerhub explain download_refused`.
 
 ### Built and tested offline
 
@@ -257,9 +257,9 @@ The work is on branch `feat/download-command` (draft pull request #1363, not to 
 - 46 deliberate faults put into the code at `f6633b61` were each caught by a test. Two more had no effect on behaviour (TLS start wait, read refresh); a third, leaving out the store check before the platform check, does change the answer off Windows and now has a test (simulated on Windows). The deliberate faults were not repeated on the fixed code.
 - At `e02590b6`, focused tests of the touched areas passed: 275 (download, host check, extension graph) and 924 (command contract, recovery, help, views, package checks) with the variables of a calling session unset. pyright on the whole package: 0 errors.
 
-### CI on the draft pull request
+### CI
 
-On commits `6461afd9` and `b2de16f8` the Windows shards failed in 11 tests (each on Python 3.14 and 3.15). Causes, all fixed:
+The whole suite passed on `cf48d7cf`. Before that, on commits `6461afd9` and `b2de16f8` the Windows shards failed in 11 tests (each on Python 3.14 and 3.15). Causes, all fixed:
 
 - `test_cli_contract.py` (4 cases) and `test_cli_recovery.py` (1): the tests took their caller from the shell. They passed only in a shell that a lead session had started; without one, `download` and `result` alike answer `unknown_id`. The tests now set their own caller.
 - `test_view_field_consistency.py` (1) and `test_residual_view_audit.py` (4): the command had no case in the list of views.
@@ -310,9 +310,26 @@ One Windows 11 host, real public files, Claude Code 2.1.357 with a Haiku model; 
 | arxiv.org | saved 48 minutes after L0 (the computer's trust store had changed): not a stable refusal case |
 | L5 | the from-the-internet mark is on all 7 saved files |
 
-Not run: a non-`https` URL in the list (live), the Windows properties dialog, L1 with `ask cx`. The live check must be repeated on the final commit.
+Not run: a non-`https` URL in the list (live), the Windows properties dialog, L1 with `ask cx`.
 
 Two faults it found, both fixed after it: the `roots` refusal named no folder (now the writable path and the account), and the documents did not say that folders above the configuration home count.
+
+### Live check at cf48d7cf: 12 of 12 steps passed
+
+`cf48d7cf` is the last commit with a code change. One run on the same Windows 11 host with real public files. The two lists were the same as before, echoed by Haiku in two new `ask cc` turns, not searched again.
+
+| Step | Result |
+|---|---|
+| Preview of both lists; `--to` without `--host` | 4 and 6 files listed, nothing saved; `invalid_arguments` |
+| One host left out; an existing folder; a folder outside the roots | refused (`host`, `folder`, `folder`), nothing made |
+| Config home below a folder that others can write | refused `roots`; the message names the folder, the account IDs and the remedy |
+| Download of a TXT, two PDFs and a Korean HWP with a Hangul name | 4 of 4 saved, each SHA-256 equal to `curl` |
+| The same folder again | refused `folder`, files unchanged |
+| Bad targets, without and with the redirect's host named | wrong-host and expired certificate `tls`; loopback `address`; redirect to `http` `redirect`; redirect to another host `redirect`, and saved once that host is named; arxiv.org saved |
+
+All 7 saved files (5,795,402 bytes) carry the from-the-internet mark and no `.part` was left. No receipt holds a URL, the new folder is open only to the user, SYSTEM and Administrators, and the store file did not change.
+
+**Not run live:** a non-`https` URL in the list, the Windows properties dialog, a list written by cx.
 
 ### Rerunning the live check
 
@@ -326,8 +343,7 @@ Words proposed for `docs/adapters/cx.md` (PR 2): "In the exclusive mode, the Cod
 
 **Not built:** the delete half of #987. A limit on deletes is not a delete that will be carried out, PeerHub must not teach a peer around Codex's filter, and a host command would only repeat what the caller's own shell does.
 
-### Steps that remain, in order
+### What remains
 
-1. CI on the final commit.
-2. Live check again on the final commit.
-3. Merge PR 1, then the documents-only PR 2; report on #987 that the delete half is not built.
+1. The documents-only pull request (PR 2) with the measured cx delete limits.
+2. The delete half of #987 is not built, so the issue stays open.
