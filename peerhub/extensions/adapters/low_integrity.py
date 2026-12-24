@@ -1,6 +1,7 @@
-"""Windows security helpers for host checks (#1213): private Low-labelled scratch folders and DACL writer checks.
+"""Windows security helpers for host checks (#1213): private Low-labelled scratch folders, DACL writer checks and the
+protected read of a file the owner wrote (also the folder list of `peerhub download`, #987).
 
-Windows only; every function raises OSError elsewhere. No admin right or privilege is used: a folder is created with its
+Windows only; the functions that read or write access rights raise OSError elsewhere. No admin right or privilege is used: a folder is created with its
 security descriptor in one call (no window with an inherited DACL), and a Low label below the caller's own level needs
 none.
 """
@@ -11,6 +12,7 @@ import os
 import shutil
 import stat
 import sys
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from pathlib import Path
 
@@ -259,6 +261,53 @@ def has_link_component(path: Path) -> bool:
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return True
     return False
+
+
+def inside(path: Path, roots: Sequence[Path]) -> bool:
+    """Whether `path` is one of `roots` or below one; True when that cannot be told."""
+    try:
+        resolved = Path(os.path.normcase(path.resolve()))
+    except OSError:
+        return True
+    for root in roots:
+        try:
+            if resolved.is_relative_to(Path(os.path.normcase(root.resolve()))):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def read_protected(path: Path, refuse: Callable[[str, str], Exception], writable_roots: Sequence[Path] = (), *,
+                   max_bytes: int) -> bytes:
+    """Read a user-config file once, from one handle, after the link, location and DACL checks (T9). `refuse` makes the
+    exception from `missing`, `unsafe` or `invalid` and the reason."""
+    if has_link_component(path):
+        raise refuse("unsafe", f"{path} or a folder above it is a link or junction")
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        raise refuse("missing", f"{path} does not exist") from None
+    except OSError as exc:
+        raise refuse("unsafe", f"cannot read {path}: {exc}") from None
+    if not stat.S_ISREG(before.st_mode):
+        raise refuse("unsafe", f"{path} is not a regular file")
+    if inside(path, writable_roots):
+        raise refuse("unsafe", f"{path} lies under a writable root of this ask")
+    try:
+        writers = writable_by_others(path)
+    except OSError as exc:
+        raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
+    if writers:
+        raise refuse("unsafe", f"{path} or a folder above it is writable by {', '.join(writers[:3])}")
+    with open(path, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise refuse("unsafe", f"{path} changed while it was opened")
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise refuse("invalid", f"{path} is larger than {max_bytes} bytes")
+    return data
 
 
 def remove_tree(path: Path) -> bool:

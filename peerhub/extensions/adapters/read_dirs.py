@@ -92,16 +92,25 @@ def _case_sensitive(folder: Path) -> bool:
         close(handle)
 
 
-def plain_folder(given: str) -> Path:
-    """The real path of `given`, or ReadDirRefusal `path`. The text is judged first: nothing on disk is touched for a
-    text that fails, or for a drive that is not local."""
-    def refuse(why: str) -> ReadDirRefusal:
-        return ReadDirRefusal("path", f"{given} {why}")
+def plain_name(name: str) -> bool:
+    """Whether a file or folder name has only the measured characters and no special meaning on Windows."""
+    return _NAME.fullmatch(name) is not None and not ntpath.isreserved(name)
+
+
+def _path_refusal(message: str) -> ValueError:
+    return ReadDirRefusal("path", message)
+
+
+def plain_folder(given: str, refusal: Callable[[str], ValueError] = _path_refusal) -> Path:
+    """The real path of `given`, or what `refusal` makes of the reason. The text is judged first: nothing on disk is
+    touched for a text that fails, or for a drive that is not local."""
+    def refuse(why: str) -> ValueError:
+        return refusal(f"{given} {why}")
 
     path = Path(given)
     names = path.parts[1:]
     if (not _DRIVE.match(given) or not names or len(str(path).encode("utf-16-le", "surrogatepass")) // 2 > _MAX_UNITS
-            or any(name == ".." or ntpath.isreserved(name) or not _NAME.fullmatch(name) for name in names)):
+            or any(name == ".." or not plain_name(name) for name in names)):
         raise refuse("is not a plain local path")
     if not on_local_drive(path):
         raise refuse("is not on a local drive")
@@ -130,16 +139,19 @@ def plain_folder(given: str) -> Path:
     return Path(real)
 
 
+def peerhub_folders(db: Path) -> tuple[tuple[str, Path], ...]:
+    """The folders of the store and of PeerHub's settings."""
+    # The scratch folder itself too: it can be a link to somewhere the two above do not cover.
+    return (("the store folder", db.parent), ("the store folder", store_scratch_dir(db).parent),
+            ("the store folder", store_scratch_dir(db)), ("the PeerHub config folder", config_home()))
+
+
 def protected_folders(*, workspace: str | Path, add_dirs: Iterable[str | Path], temp_parent: Path, db: Path,
                       settings_home: Path | None) -> tuple[tuple[str, Path], ...]:
     """What an input folder may neither contain nor lie in: wanted edits would be refused, or it holds private data."""
     return (("the workspace", Path(workspace)),
             *(("an --add-dir folder", Path(folder)) for folder in add_dirs),
-            ("the temp folder", temp_parent),
-            # The scratch folder itself too: it can be a link to somewhere the two above do not cover.
-            ("the store folder", db.parent), ("the store folder", store_scratch_dir(db).parent),
-            ("the store folder", store_scratch_dir(db)),
-            ("the PeerHub config folder", config_home()),
+            ("the temp folder", temp_parent), *peerhub_folders(db),
             *((("the settings folder", settings_home),) if settings_home is not None else ()))
 
 

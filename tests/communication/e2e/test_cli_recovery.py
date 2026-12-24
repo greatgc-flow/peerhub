@@ -507,6 +507,7 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
     from peerhub.cli.app import main
     from peerhub.extensions import caller, run_worker
     from tests.communication.adapters.test_cx_read_grants import mock_windows_acl
+    from tests.communication.fakes import FakeRuntimeTarget
     from tests.communication.harness.bridge import BridgeHarness
 
     codes: set[str] = set()
@@ -550,6 +551,10 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
 
     store = ["--db", db]
     check([*store, "result", "absent"], "unknown_id")
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", lambda *args, **kwargs: FakeRuntimeTarget()), \
+            redirect_stdout(io.StringIO()) as output:
+        assert main([*store, "ask", "cx", "question", "--json"]) == 0
+    check([*store, "download", json.loads(output.getvalue())["requested_record_id"]], "download_refused", 2)  # no list
     with patch("peerhub.extensions.delivery_reads.running_workspace_generation", side_effect=["before", "after"]):
         check([*store, "result", "absent"], "scope_changed")
     check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor", 2)

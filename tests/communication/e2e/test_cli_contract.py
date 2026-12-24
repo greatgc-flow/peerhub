@@ -22,7 +22,7 @@ def test_inventory_file_equals_the_real_parser():
     committed = json.loads(inv.INVENTORY.read_text(encoding="utf-8"))
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
-        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain",
+        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "download", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "host-check approve", "host-check list", "host-check show", "host-check verify", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
         "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
@@ -939,7 +939,7 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     for o in leaf["options"]:
         label = o["flags"][0]
         if o["dest"] == "record_id":
-            label = {("show", "ask"): "PROMPT_ID", ("result",): "ID"}.get(tuple(argv), label)
+            label = {("show", "ask"): "PROMPT_ID", ("result",): "ID", ("download",): "ID"}.get(tuple(argv), label)
         assert label in out, (leaf["command"], o)
     if argv[0] == "diag":
         assert "example" in out.lower()  # public diag leaves carry copyable examples

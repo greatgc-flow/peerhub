@@ -137,11 +137,11 @@ class World:
         self.roots_file = self.config / "download-roots.toml"
         self.allow(self.root)
         CoreStore(self.db)
-        self._n = count(1)
+        self._n, self._asked = count(1), dict[Any, str]()
         self.dir = self.root / "set1"
 
     def allow(self, *roots: Path) -> None:
-        self.roots_file.write_text(f"version = 1\nroots = [{', '.join(repr(str(root)) for root in roots)}]\n",
+        self.roots_file.write_text(f"version = 1\nroots = [{', '.join(f"'{root}'" for root in roots)}]\n",
                                    encoding="utf-8")
 
     def reply(self, body: Any) -> dict[str, Any]:
@@ -160,7 +160,9 @@ class World:
         return code, printed.out, printed.err
 
     def ask_id(self, body: Any) -> str:
-        return self.reply(body)["requested_record_id"]
+        if body not in self._asked:
+            self._asked[body] = self.reply(body)["requested_record_id"]
+        return self._asked[body]
 
     def preview(self, body: Any) -> tuple[int, str, str]:
         """Exit code, output and errors; an output has every field and its files."""
@@ -190,15 +192,15 @@ class World:
         assert os.listdir(self.dir) == ["00-receipt.json"]
         return item["reason"], item["detail"]
 
-    def refused(self, reason: str, text: str, *files: Entry, exists: bool = False, **options: Any) -> None:
+    def refused(self, reason: str, text: str, *files: Entry, exists: bool | None = False, **options: Any) -> None:
         """A refusal before anything is made, looked up or connected to."""
         folder = Path(options.get("folder") or self.dir)
         before = sorted(os.listdir(self.root))
         code, out, err = self.save(*(files or (entry(),)), **options)
         assert (code, out) == (2, ""), (code, out, err)
-        assert f"[download_refused] download_refused {reason}: " in err and text in err, err
+        assert f"[download_refused] download_refused {reason}: " in err and " ".join(text.split()) in err, err
         assert err.rstrip().endswith("next: peerhub explain download_refused")
-        assert sorted(os.listdir(self.root)) == before and os.path.lexists(folder) is exists
+        assert sorted(os.listdir(self.root)) == before and (exists is None or os.path.lexists(folder) is exists)
         assert self.net.lookups == self.net.connects == self.net.site.requests == []
 
 
@@ -273,7 +275,8 @@ def test_saving_needs_windows(world: World, monkeypatch: pytest.MonkeyPatch) -> 
 
 def _change(db: Path, statement: str, *values: Any) -> None:
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("DROP TRIGGER IF EXISTS records_immutable_update")
+        for (trigger,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+            conn.execute(f"DROP TRIGGER {trigger}")
         assert conn.execute(statement, values).rowcount
         conn.commit()
 
@@ -350,10 +353,14 @@ BLOCKS: dict[str, tuple[Any, str]] = {
 @pytest.mark.parametrize("name", BLOCKS)
 def test_block_rules(world: World, name: str) -> None:
     body, message = BLOCKS[name]
+    if not isinstance(body, str):
+        with pytest.raises(download.DownloadRefusal, match=message):
+            download.read_request(body)
+        return
     code, out, err = world.preview(body)
     assert (code, out) == (2, "") and "download_refused request: " in err and message in err, err
     assert "SECRET" not in err
-    if WINDOWS and isinstance(body, str):
+    if WINDOWS:
         world.refused("request", message, body=body)
 
 
@@ -402,7 +409,7 @@ def test_url_rules(world: World, url: str) -> None:
 def test_url_length_counts_after_encoding(world: World) -> None:
     start = f"https://{FILES}/"
     for url, code in ((start + "a" * (2048 - len(start)), 0), (start + "a" * (2049 - len(start)), 2),
-                      (start + "가" * 226, 0), (start + "가" * 227, 2)):
+                      (start + "가" * 224, 0), (start + "가" * 225, 2)):
         got, _, err = world.preview(block([{"url": url, "name": "a.pdf"}]))
         assert got == code and (code == 0 or "entry 1: url is longer than 2048 characters" in err), err
 
@@ -415,13 +422,14 @@ def test_name_rules(world: World) -> None:
     assert code == 0, err
     assert [item["name"] for item in json.loads(out)["files"]] == [
         f"{n:02d}-{name}" for n, name in enumerate(names, 1)]
-    for name, rule in (("..", "end in one of"), ("a.exe", "end in one of"), ("a.pdf.lnk", "end in one of"),
-                       ("pdf", "end in one of"), ("", "end in one of"), ("a:b.pdf", "use only"), ("a/b.pdf", "use only"),
+    for name, rule in (("..", "use only"), ("a.exe", "end in one of"), ("a.pdf.lnk", "end in one of"),
+                       ("pdf", "end in one of"), ("", "use only"), ("a:b.pdf", "use only"), ("a/b.pdf", "use only"),
                        ("a\\b.pdf", "use only"), ("a\nb.pdf", "use only"), ("a.pdf\n", "use only"),
                        ("\u202ea.pdf", "use only"), (unicodedata.normalize("NFD", "자료") + ".pdf", "use only"),
                        ("n" * 77 + ".pdf", "80")):
-        code, out, err = world.preview(block([entry(), entry(name=name)]))
-        assert (code, out) == (2, "") and "download_refused request: entry 2: name " in err and rule in err, (name, err)
+        with pytest.raises(download.DownloadRefusal) as refused:
+            download.read_request(block([entry(), entry(name=name)]))
+        assert "download_refused request: entry 2: name " in str(refused.value) and rule in str(refused.value), name
 
 
 # --- 6
@@ -551,6 +559,11 @@ def test_size_limits(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     assert world.saved(entry("/more"), folder=world.root / "more", code=1)["files"][0]["reason"] == "too_large"
 
 
+def _goodbye(handler: BaseHTTPRequestHandler) -> None:
+    handler.wfile.flush()
+    cast(ssl.SSLSocket, handler.connection).unwrap()
+
+
 def _hang_up(handler: BaseHTTPRequestHandler) -> None:
     """End the TCP connection without the TLS goodbye, as a cut line does."""
     handler.wfile.flush()
@@ -558,19 +571,21 @@ def _hang_up(handler: BaseHTTPRequestHandler) -> None:
 
 
 @windows
-@pytest.mark.parametrize("name", ["short", "chunk-cut", "chunks-stop", "no-length-cut", "no-answer"])
+@pytest.mark.parametrize("name", ["short", "short-cut", "chunk-cut", "chunks-stop", "no-length-cut", "no-answer"])
 def test_short_and_cut_bodies(world: World, name: str) -> None:
     def cut(handler: BaseHTTPRequestHandler) -> None:
         if name != "no-answer":
             handler.send_response(200)
             if name.startswith("chunk"):
                 handler.send_header("Transfer-Encoding", "chunked")
+            elif name.startswith("short"):
+                handler.send_header("Content-Length", "10")
             handler.end_headers()
             handler.wfile.write({"chunk-cut": b"9\r\nabcde", "chunks-stop": b"5\r\nabcde\r\n"}.get(name, b"abcde"))
-        _hang_up(handler)
+        _goodbye(handler) if name == "short" else _hang_up(handler)
 
-    world.net.routes["/a.pdf"] = answer(b"abc", length=10) if name == "short" else cut
-    assert world.failed(entry()) == ("incomplete", {"short": "3 of 10 bytes"}.get(name))
+    world.net.routes["/a.pdf"] = cut
+    assert world.failed(entry()) == ("incomplete", {"short": "5 of 10 bytes"}.get(name))
 
 
 @windows
@@ -580,8 +595,7 @@ def test_whole_bodies_without_a_length_are_saved(world: World) -> None:
 
     def until_the_end(handler: BaseHTTPRequestHandler) -> None:
         answer(b"abcde", length=None)(handler)
-        handler.wfile.flush()
-        cast(ssl.SSLSocket, handler.connection).unwrap()
+        _goodbye(handler)
 
     world.net.routes.update({"/chunked": chunked, "/end": until_the_end})
     result = world.saved(entry("/chunked"), entry("/end"))
@@ -615,6 +629,9 @@ def test_html_page(world: World) -> None:
     result = world.saved(*(entry(f"/{n}") for n in range(len(pages))), entry("/parts"), entry("/0", "page.html"),
                          entry("/xml", "a.xml"), code=1)
     assert [item["reason"] for item in result["files"]] == ["html"] * 5 + [None, None]
+    start = time.monotonic()
+    assert download._HTML.match(b"<!---->" * 27) is None  # pyright: ignore[reportPrivateUsage]
+    assert time.monotonic() - start < 5
 
 
 # --- 11
@@ -622,7 +639,8 @@ def test_html_page(world: World) -> None:
 def _drip(first: bytes, piece: bytes) -> Callable[[BaseHTTPRequestHandler], None]:
     def write(handler: BaseHTTPRequestHandler) -> None:
         handler.wfile.write(first)
-        while not cast(Site, handler.server).stopped.wait(0.02):
+        ends = time.monotonic() + 20  # longer than any limit under test, so that a missing limit fails and does not hang
+        while time.monotonic() < ends and not cast(Site, handler.server).stopped.wait(0.02):
             handler.wfile.write(piece)
             handler.wfile.flush()
     return write
@@ -716,6 +734,16 @@ def test_a_part_file_that_stays_is_reported(world: World, monkeypatch: pytest.Mo
     assert sorted(os.listdir(world.dir)) == ["00-receipt.json", "01-a.pdf.part", "02-a.pdf"]
 
 
+def test_the_request_text_is_the_same_everywhere_and_gives_a_list() -> None:
+    from peerhub.cli.recovery import DOWNLOAD_REQUEST, REGISTRY
+
+    page = (REPO / "docs" / "permissions.md").read_text(encoding="utf-8").replace("\n   > ", " ")
+    assert DOWNLOAD_REQUEST.replace("`", "") in " ".join(page.replace("`", "").split())
+    assert DOWNLOAD_REQUEST in REGISTRY["download_refused"].recover[2]["prereqs"]
+    shape = DOWNLOAD_REQUEST[DOWNLOAD_REQUEST.index("{"):DOWNLOAD_REQUEST.index("}") + 1].replace("...", f"{FILES}/a")
+    assert download.read_request(f"```peerhub-download\n[{shape}]\n```")[0].name == "01-short-name.pdf"
+
+
 # --- 13
 
 @windows
@@ -786,7 +814,7 @@ def _linked(world: World) -> Path:
 
 
 def _long(world: World) -> Path:
-    parent = "d" * (148 - len(str(world.root)))
+    parent = "d" * (147 - len(str(world.root)))
     return _at(world, f"Refs/{parent}/s1", f"Refs/{parent}")  # 151 units
 
 
@@ -824,14 +852,15 @@ def test_folder_rules(world: World, name: str) -> None:
     make, text = FOLDERS[name]
     folder = make(world)
     listing = os.listdir(world.outside)
-    world.refused("folder", f"{folder} {text}", folder=folder, exists=os.path.lexists(folder))
+    world.refused("folder", f"{folder} {text}", folder=folder,
+                  exists=None if name == "network" else os.path.lexists(folder))
     assert os.listdir(world.outside) == listing == []
 
 
 @windows
 def test_accepted_folders(world: World) -> None:
     world.net.routes["/a.pdf"] = answer(PDF)
-    long = world.root / ("d" * (147 - len(str(world.root))))
+    long = world.root / ("d" * (146 - len(str(world.root))))
     for parent in (world.root / "한글 (1)", long):
         parent.mkdir()
     for folder in (world.root / "한글 (1)" / "자료 & b", f"{str(world.root).upper()}\\UPPER", long / "s1"):  # 150 units

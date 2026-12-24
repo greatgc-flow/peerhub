@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
             validate_update_args(args, parser)
+        if args.subcommand == "download":
+            download_cmd.validate_download_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
         if args.subcommand not in {"review", "sandbox", "host-check"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
