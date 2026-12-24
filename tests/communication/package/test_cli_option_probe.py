@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from peerhub.extensions.adapters import profiles
+from peerhub.extensions.adapters.cx_rules import RulesRefusal
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tools import cli_option_probe as probe
@@ -64,18 +65,19 @@ def test_cx_probe_inherits_only_options_applicable_to_its_sandbox(monkeypatch, w
     assert ("sandbox_workspace_write.network_access=false" in argv) is writable
 
 
-@pytest.mark.parametrize("trusted", [True, False])
-def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys, trusted):
+@pytest.mark.parametrize("error,reason", [
+    (probe._ProbeFailure, "session file found"), (ValueError, "session file found"),
+    (RulesRefusal, "session file found"), (RuntimeError, "RuntimeError"),
+])
+def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys, error, reason):
     monkeypatch.setattr(probe.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(Path(__file__).parent)))
     monkeypatch.setitem(probe.PROBES, "cc.restricted", lambda _cwd: "no shell tools")
     def fail(_cwd):
-        error = probe._ProbeFailure if trusted else ValueError
         raise error("session file found")
     monkeypatch.setitem(probe.PROBES, "cx.ephemeral", fail)
     saved = []
     monkeypatch.setattr(probe, "_record", lambda *args: saved.append(args))
     assert probe.main(["--live", "--only", "cc.restricted", "--only", "cx.ephemeral", "--only", "cc.restricted"]) == 1
-    reason = "session file found" if trusted else "ValueError"
     assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", reason)]
     assert capsys.readouterr().out.splitlines() == [
         "PASS cc.restricted  no shell tools", f"FAIL cx.ephemeral  {reason}",

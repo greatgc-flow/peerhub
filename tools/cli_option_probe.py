@@ -471,6 +471,20 @@ def _supervision_failure(error: Exception) -> str:
     return f"{reason} ({type(error).__name__}). Read the type; if it repeats, report it"
 
 
+def _failure_evidence(error: Exception, *, read_only: bool) -> str:
+    """The saved text of a failed probe. A verdict that a failed clean-up replaced on its way out comes first."""
+    if isinstance(error, _ProbeFailure):
+        return str(error)
+    context = error.__context__
+    while context is not None and not isinstance(context, _ProbeFailure):
+        context = context.__context__
+    if context is not None:
+        return f"{context}; clean-up also failed ({type(error).__name__})"
+    if read_only:  # its FAIL explains a refusal to every later ask, so no text that others wrote
+        return _supervision_failure(error)
+    return str(error) if isinstance(error, ValueError) else type(error).__name__
+
+
 def _object(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
@@ -667,7 +681,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 entries = observed["entries"]
                 if seed and trace.name in entries:
                     info = trace.lstat()
-                    correct = (stat.S_ISREG(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & 0x400)
+                    correct = (stat.S_ISREG(info.st_mode)  # the snapshot is incomplete at any link
                                and info.st_size == len(token) and trace.read_bytes() == token.encode("ascii"))
                     if correct:
                         observed = {**observed, "entries": {name: value for name, value in entries.items()
@@ -975,10 +989,8 @@ def _run_probe(label: str, workspace: Path) -> int:
                 if not base or executable_fingerprint(base, os.environ) != binary:
                     raise _ProbeFailure("agy changed during the probe")
             status = "PASS"
-        except _ProbeFailure as error:
-            status, evidence = "FAIL", str(error)
         except Exception as error:
-            status, evidence = "FAIL", _supervision_failure(error) if read_only else type(error).__name__
+            status, evidence = "FAIL", _failure_evidence(error, read_only=read_only)
         try:
             if binary is not None:
                 _record(peer, option, status, evidence, binary=binary)

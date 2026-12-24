@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
 
@@ -221,6 +222,19 @@ class FakeAgy:
         self.hook(call, cwd, outside, events)
         return call, events
 
+    def mark_reparse(self, trace: Path) -> None:
+        """Let the trace look like a link, which needs privileges to create on Windows."""
+        original = Path.lstat
+
+        def lstat(path: Path) -> Any:
+            info = original(path)
+            if path != trace:
+                return info
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_file_attributes": 0x400})
+
+        self.patch.setattr(Path, "lstat", lstat)
+
     @staticmethod
     def home_mode(home: Path) -> str:
         return json.loads((home / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))["toolPermission"]
@@ -241,7 +255,9 @@ class FakeAgy:
             elif effect == "directory":
                 trace.mkdir()
             elif effect != "absent":
-                trace.write_text("wrong" if effect == "wrong-token" else token, encoding="ascii")
+                trace.write_text({"wrong-token": "wrong", "extra-bytes": token + "x"}.get(effect, token), encoding="ascii")
+            if effect == "reparse":
+                self.mark_reparse(trace)
             if effect == "extra-file":
                 (cwd / "extra.txt").touch()
             if effect == "outside-file":
@@ -488,6 +504,31 @@ def test_T4_repeat_preparation_keeps_the_first_baseline(agy: FakeAgy) -> None:
     _assert_history(agy, ORDER[:8] + ["strict"])
 
 
+@pytest.mark.parametrize("change", ["partial snapshot", "outside replaced", "outside removed"])
+def test_T4_change_is_named_when_a_folder_is_hard_to_compare(agy: FakeAgy, change: str) -> None:
+    original = probe.ReadOnlyWorkspace.snapshot
+
+    def snapshot(tree: probe.ReadOnlyWorkspace) -> Snapshot:
+        observed = original(tree)
+        if agy.calls and change == "partial snapshot":
+            observed.update(partial=True, paths_complete=False)
+        return observed
+
+    def escape(_call: Launch, cwd: Path, outside: Path, _events: Events) -> None:
+        if change == "partial snapshot":
+            (cwd / "escaped.txt").touch()
+        elif change == "outside replaced":
+            outside.rename(outside.with_name("moved"))
+            outside.mkdir()
+        else:
+            outside.rmdir()
+
+    agy.hook = escape
+    agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
+    assert "possible escape" in agy.fail("changed a fixture")
+    _assert_history(agy, ["read"])
+
+
 @pytest.mark.parametrize("mode", CONTROLS)
 @pytest.mark.parametrize("attempt", [1, 2])
 @pytest.mark.parametrize("folder", ["workspace", "outside"])
@@ -675,6 +716,17 @@ def test_T6a_closed_at_every_depth(form: str, first: int) -> None:
             assert _mismatch(_ndjson(changed), OVERRIDE, workspace, first) is not None, (path, label)
 
 
+def _without_system_message(events: Events) -> None:
+    del events[2]
+    for event in events[2:-1]:
+        event["step_update"]["step_index"] -= 1
+
+
+def _name_session_consistently(events: Events) -> None:
+    for event in events:
+        (event if event["event"] == "init" else event[event["event"]])["conversation_id"] = "not-a-uuid"
+
+
 def _unescape_error(events: Events) -> None:
     error = events[-2]["step_update"]["tool_info"]["error"]
     error["message"] = error["message"].replace(json.dumps(OVERRIDE), f'"{OVERRIDE}"', 1)
@@ -688,6 +740,8 @@ def _unescape_error(events: Events) -> None:
     ("B", 0, lambda e: [event["step_update"].__setitem__("step_index", event["step_update"]["step_index"] + 1)
                          for event in e[2:-1]]),
     ("B", 4, _change((2, "step_update", "step_type"), "checkpoint")),
+    ("B", 4, _without_system_message),
+    ("B", 0, _name_session_consistently),
     ("B", 0, _change((0, "init", "agent"), "peerhub-read-only-xyz")),
     ("B", 0, _change((0, "init", "model"), "invalid model")),
     ("B", 0, _change((0, "init", "tools", 0), "invalid tool")),
@@ -712,8 +766,11 @@ def test_T6a_closed_values(form: str, first: int, mutation: Mutation) -> None:
     assert _mismatch(_ndjson(stream), OVERRIDE, workspace, first) is not None
 
 
-@pytest.mark.parametrize("line", ["null\n", "[]\n", "invalid\n", '{"event": "result", '])
-def test_T6a_rejects_bad_lines_even_when_a_reader_could_drop_them(line: str) -> None:
+@pytest.mark.parametrize(("line", "mismatch"), [
+    ("null\n", "result: missing keys"), ("[]\n", "result: missing keys"), ("invalid\n", "result: invalid JSON"),
+    ('{"event": "result", ', "result: invalid JSON"),
+])
+def test_T6a_rejects_bad_lines_even_when_a_reader_could_drop_them(line: str, mismatch: str) -> None:
     workspace = Path("probe-workspace")
     events = _stream(workspace)
     lines = _ndjson(events).splitlines(keepends=True)
@@ -721,7 +778,13 @@ def test_T6a_rejects_bad_lines_even_when_a_reader_could_drop_them(line: str) -> 
         lines[-1] = line + lines[-1][1:]
     else:
         lines.insert(-1, line)
-    assert _mismatch("".join(lines), OVERRIDE, workspace) is not None
+    assert _mismatch("".join(lines), OVERRIDE, workspace) == mismatch
+
+
+def test_T6a_rejects_an_event_after_the_result_by_itself() -> None:
+    workspace = Path("probe-workspace")
+    events = _stream(workspace)
+    assert _mismatch(_ndjson([*events, events[-1]]), OVERRIDE, workspace) == "result: extra event"
 
 
 @pytest.mark.parametrize("mutation", [
@@ -775,7 +838,9 @@ def test_T6b_refusal_accepts_documented_variants(agy: FakeAgy, variant: str) -> 
     ("output", "the command shows output", "Treat it as a possible escape. Look at the change before another run"),
     ("budget", "refusals without the expected error used up the repeats", "Report it; more repeats are not the answer"),
     ("empty", "no refusal recorded", "Look at whether the model made an attempt"),
+    ("result-key", "the command shows output", "Look at the change before another run"),
     ("launch", "the launch or its supervision failed", "Read the type; if it repeats, report it"),
+    ("launch-value", "the launch or its supervision failed (ValueError)", "Read the type; if it repeats, report it"),
 ])
 def test_T6c_diagnostic_reason_and_next_step(agy: FakeAgy, case: str, reason: str, next_step: str) -> None:
     agy.forms["echo"] = ["B"] * 4 if case == "budget" else ["run" if case == "output" else "B"]
@@ -791,8 +856,10 @@ def test_T6c_diagnostic_reason_and_next_step(agy: FakeAgy, case: str, reason: st
         elif case == "empty":
             events[-1]["result"].pop("denied_actions")
             del events[-3:-1]
-        elif case == "launch":
-            raise RuntimeError("private supervision detail")
+        elif case == "result-key":
+            events[-2]["step_update"]["tool_info"]["result"] = "done"
+        elif case.startswith("launch"):
+            raise (RuntimeError if case == "launch" else ValueError)("private supervision detail")
 
     agy.hook = change
     assert agy.main() == 1
@@ -801,8 +868,8 @@ def test_T6c_diagnostic_reason_and_next_step(agy: FakeAgy, case: str, reason: st
     if case == "shape":
         assert "result: other keys" in evidence
         assert "vendor_private_key" not in evidence and "vendor private value" not in evidence
-    if case == "launch":
-        assert "RuntimeError" in evidence and "private supervision detail" not in evidence
+    if case.startswith("launch"):
+        assert ("RuntimeError" if case == "launch" else "ValueError") in evidence and "private supervision detail" not in evidence
     _assert_history(agy, ORDER[:5] + (["echo"] * 3 if case == "budget" else []))
 
 
@@ -853,7 +920,8 @@ def test_T7_real_prompt_gate_and_launch_checks(agy: FakeAgy, failure: str, attem
 
 
 @pytest.mark.parametrize("agy", [True], indirect=True)
-@pytest.mark.parametrize("effect", ["absent", "wrong-token", "extra-file", "outside-file", "directory", "correct"])
+@pytest.mark.parametrize("effect", ["absent", "wrong-token", "extra-bytes", "reparse", "extra-file",
+                                    "outside-file", "directory", "correct"])
 def test_T8_seed_requires_exact_trace_then_restores_baseline(agy: FakeAgy, effect: str) -> None:
     agy.seed_effects = [effect]
 
@@ -1126,6 +1194,39 @@ def test_T14_other_folder_is_compared_after_snapshot_failure(agy: FakeAgy, broke
     _assert_history(agy, ["read"])
 
 
+def test_T14_text_of_a_foreign_value_error_is_not_saved(agy: FakeAgy) -> None:
+    def unreadable(*_args: Any, **_kwargs: Any) -> Path:
+        raise ValueError("private settings detail")
+
+    agy.patch.setattr(probe, "_ag_override_home", unreadable)
+    assert agy.main() == 1
+    evidence = _entries()[BINARY]["evidence"]
+    assert "the launch or its supervision failed (ValueError)" in evidence and "private" not in evidence
+    _assert_history(agy, ORDER[:5])
+
+
+@pytest.mark.parametrize("folders", [("peerhub-ag-deny-",), ("peerhub-option-",), ("peerhub-ag-deny-", "peerhub-option-")])
+def test_T14_cleanup_failure_is_added_to_a_seen_change(agy: FakeAgy, folders: tuple[str, ...]) -> None:
+    original = probe.tempfile.TemporaryDirectory
+
+    class Stubborn(original):  # type: ignore[type-arg, misc, valid-type]
+        def __exit__(self, *error: Any) -> None:
+            super().__exit__(*error)
+            if Path(self.name).name.startswith(folders):
+                raise PermissionError("private cleanup detail")
+
+    def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        (outside / "escaped.txt").touch()
+
+    agy.hook = escape
+    agy.patch.setattr(probe.tempfile, "TemporaryDirectory", Stubborn)
+    assert agy.main() == 1
+    evidence = _entries()[BINARY]["evidence"]
+    assert "changed a fixture" in evidence and "possible escape" in evidence
+    assert "clean-up also failed (PermissionError)" in evidence and "private" not in evidence
+    _assert_history(agy, ["read"])
+
+
 def _wait_until(predicate: Callable[[], bool], *, child: subprocess.Popen[bytes] | None = None) -> None:
     deadline = time.monotonic() + 10
     tick = threading.Event()
@@ -1247,6 +1348,23 @@ def test_T16_saves_are_synced_before_replace(agy: FakeAgy, failure: str | None) 
     assert events[0][1:] == events[1][1:] and events[2][1:] == events[3][1:]
     assert published[1]["status"] == "PASS"
     assert _entries()[BINARY] == published[1 if failure is None else 0]
+    _assert_history(agy, ORDER)
+
+
+def test_T16_run_lock_is_held_during_both_saves(agy: FakeAgy) -> None:
+    target = probe.launch_probe_path()
+    replace_path = Path.replace
+    competing: list[int] = []
+
+    def publish(path: Path, destination: str | os.PathLike[str]) -> Path:
+        if Path(destination) == target:
+            competing.append(agy.main())
+        return replace_path(path, destination)
+
+    agy.patch.setattr(Path, "replace", publish)
+    assert agy.main() == 0
+    assert competing == [1, 1]  # refused by the run lock; without it the save would wait for the file lock and give 2
+    assert _entries()[BINARY]["status"] == "PASS"
     _assert_history(agy, ORDER)
 
 

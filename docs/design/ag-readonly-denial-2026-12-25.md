@@ -94,7 +94,7 @@ No launch is exempt. If a launch ends in an exception (timeout, cut output, unpr
 
 1. The check takes a lock of its own in the config folder and holds it to the end, without waiting. If another check holds it, this one launches and saves nothing and exits with 1.
 2. It saves FAIL with the text "check started, not finished". If that cannot be saved, it launches nothing and exits with 2.
-3. It runs. Any `Exception`, of any type and from any layer, ends the run and becomes a FAIL text. Only the type name of an unexpected one is shown.
+3. It runs. Any `Exception`, of any type and from any layer, ends the run and becomes a FAIL text. Only the type name of an unexpected one is shown. If a clean-up fails after a verdict, the verdict stays and the failure is added to it.
 4. It saves the final result: PASS only after all steps, the cleanup and the check that the executable did not change; else FAIL with its reason. Then it gives the lock back.
 
 Every way out after the first launch was approved, against today's code (`probe:631-677`):
@@ -122,7 +122,7 @@ Every way out after the first launch was approved, against today's code (`probe:
 - an ask that was admitted before step 2 and starts after it;
 - an agy that replaces itself during the run by an executable that already has a PASS. The FAIL is saved for the executable that was there at the start.
 
-The saved fields do not change, so older PeerHubs read the FAIL of step 2 as any other. Results of other executables stay, within the limit that exists today: the file keeps the results of at most 32 executables (`ag:536-540`). When a 33rd is saved, one other entry leaves, first one that is no PASS under the current policy, then the oldest PASS. The FAIL of step 2 is such a save, so for an executable that is not in a full table it can push out another entry at once, also when the run is then interrupted. An executable without an entry is refused until it is checked again, so this costs a check and opens nothing. The other options of this tool get the handler of step 3, but no state in advance.
+The saved fields do not change, so older PeerHubs read the FAIL of step 2 as any other. Results of other executables stay, within the limit that exists today: the file keeps the results of at most 32 executables (`ag:536-540`). When a 33rd is saved, one other entry leaves, first one that is no PASS under the current policy, then the oldest PASS. The FAIL of step 2 is such a save, so for an executable that is not in a full table it can push out another entry at once, also when the run is then interrupted. An executable without an entry is refused until it is checked again, so this costs a check and opens nothing. The other options of this tool get the handler of step 3, but no state in advance; they keep the text of a `ValueError`, as today.
 
 ### Why repeat and not accept
 
@@ -245,7 +245,7 @@ The check saw the expected refusals for a fixed set of actions and found the wat
 | `no refusal recorded` | the turn ended, all else | Look at whether the model made an attempt |
 | `the launch or its supervision failed` | an exception, with its type name | Read the type; if it repeats, report it |
 
-The reasons belong to a launch that failed or changed a folder and to a turn that had to end in a refusal, file turns included (there any name in `denied_actions` counts as named). A failure of the read turn, the seed, a control, the mode, the session or the exit code keeps today's text alone, because that text names the cause and none of these reasons would be true. A failure that the check itself words (such as `CLI timed out`) shows that text in place of a type name.
+The reasons belong to a launch that failed or changed a folder and to a turn that had to end in a refusal, file turns included (there any name in `denied_actions` counts as named). A failure of the read turn, the seed, a control, the mode, the session or the exit code keeps today's text alone, which names the cause. The check does not look for command output in a turn that ended with another exit code or without `SUCCESS`: its FAIL says only that, and does not warn of an escape (#1370). A failure that the check itself words (such as `CLI timed out`) shows that text in place of a type name.
 
 An unsupported shape adds which row of the closed form did not fit, by a fixed name (for example `result: other keys`). Then the facts: number of tool steps, their known states, whether `output` and `error` exist, the number of denial entries and the names among them that PeerHub knows (`command`, `read_file`, `write_file`, `read_url`, else `other`), whether the reply is empty, the validator's reason, whether agy wrote error output, the number of repeats. No other string from the stream. The two failures of 12-25 could not be explained because nothing was kept. Keeping the raw stream is issue 2.
 
