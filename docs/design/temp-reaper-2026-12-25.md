@@ -135,3 +135,15 @@ Removable on Windows: any marked folder, of every kind in the table, owned by th
 ## Task order
 
 1. Windows boot trial; `temp_owner` with tests. 2. `mark` at the creation sites. 3. `judge`, listing, command. 4. Removal. 5. Documents. One lane; step 2 edits the adapters.
+
+## Review record
+
+Independent review by cx.effort, pass bar 91 with no major. Draft 1: 49, seven majors. Draft 2: 62, five majors. Draft 3: 74, two majors. Three rounds used; **not passed**, no code. Every major was about removal or its proof of disuse; none was about listing.
+
+Open after draft 3, not addressed in the text above:
+
+- Major: a provider session resumed after a restart can recover an old scratch path from its history and read it without changing any time, while removal runs.
+- Major: an account that may write `peerhub.owner` but not delete the folder's protected content can rewrite the boot evidence. The mark needs a restrictive DACL, checked on the handle that reads it.
+- Minor: eligible roots need one definition at marking and at scanning (a `TMP` inside a checkout; `PEERHUB_TEST_SCRATCH_PARENT`); the judging walk must treat every link as a leaf; off Windows report `platform_list_only` before the identity check (the third identity field is ctime on Linux).
+
+Not measured: the Windows boot trial, a complete removal of a marked folder, and which account owns the existing `peerhub-*` folders.
