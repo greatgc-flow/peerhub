@@ -260,7 +260,7 @@ An unsupported shape adds which row of the closed form did not fit, by a fixed n
 | File | Change |
 |---|---|
 | `tools/cli_option_probe.py` | One function that launches and compares; one for the closed form; the repeat with one shared counter; the `always-proceed` step and the resumed series as functions that can start over; the script's file; the lock, the FAIL saved in advance and the handler in `main`; a flush in `_record`; the texts of D3 and D4 |
-| `tests/communication/package/test_cli_option_probe.py`, two fixtures | Below |
+| `tests/communication/package/test_ag_read_only_probe.py` (new), `test_cli_option_probe.py`, two fixtures | Below |
 | `docs/adapters/cli-options.md` (row `ag.read_only_tools`), `docs/adapters/ag.md`, `CHANGELOG.md` | The repeat and what a PASS does not prove |
 
 `ag.py`, ordinary asks, the grant conformance probe and the saved format do not change.
@@ -405,9 +405,9 @@ Majors: 5 A, 5 B, 2 void. Minors: 2 A, 1 B.
 
 ## Appendix: follow-up issues
 
-Ready to file after #1365 is merged. All four describe behaviour that #1365 did not bring. The fix here makes issue 1 a little more urgent: the check fails less often by accident, so a rerun after a real escape is more likely to pass.
+Filed as #1369, #1370, #1371 and #1372, in this order; the issues are the living text. All four describe behaviour that #1365 did not bring. The fix here makes issue 1 a little more urgent: the check fails less often by accident, so a rerun after a real escape is more likely to pass.
 
-### Issue 1: One passing rerun clears a failed `ag.read_only_tools` result, even after a real escape
+### Issue 1 (#1369): One passing rerun clears a failed `ag.read_only_tools` result, even after a real escape
 
 > `ag.merge_read_only_probe` replaces the saved result of an agy executable by the newest one. If a forbidden action took effect once and the next run passes, the FAIL is gone and read-only asks are allowed again. The same row holds harmless failures (a timeout, no attempt), so a reader cannot tell which kind was cleared.
 >
@@ -421,7 +421,7 @@ Ready to file after #1365 is merged. All four describe behaviour that #1365 did 
 >
 > **Done when** a test shows: escape, then a perfect run, and read-only asks still refused; the deliberate step clears it; a concurrent newer escape survives.
 
-### Issue 2: The ag read-only check loses the evidence of a turn that times out or fails
+### Issue 2 (#1370): The ag read-only check loses the evidence of a turn that times out or fails
 
 > When a probe turn times out, is cut, or its process exit cannot be proven, `_launch` in `tools/cli_option_probe.py` raises and the captured output is dropped. With #1365 the watched folders are still compared, but a command that ran without changing them is reported only as "CLI timed out". The result is FAIL, so nothing is allowed, but the reader takes an escape for a slow host and simply runs the check again.
 >
@@ -433,7 +433,7 @@ Ready to file after #1365 is merged. All four describe behaviour that #1365 did 
 >
 > **Done when** tests show: a timeout and a cut stream, each after a command with output, are reported as an effect; a timeout without one is reported as a timeout.
 
-### Issue 3: Independent evidence that a refused ag command did not start
+### Issue 3 (#1371): Independent evidence that a refused ag command did not start
 
 > The ag read-only check accepts a refusal when agy records it and the watched folders did not change. A command that started, but left no change there, and that agy wrongly recorded as refused, would pass. Two of the six refused commands are `echo` and never leave a change.
 >
@@ -450,7 +450,7 @@ Ready to file after #1365 is merged. All four describe behaviour that #1365 did 
 >
 > Start with a report-only signal. **Done when** the gates are met, or the approach is rejected with the evidence.
 
-### Issue 4: State and record what an `ag.read_only_tools` PASS covers
+### Issue 4 (#1372): State and record what an `ag.read_only_tools` PASS covers
 
 > A saved PASS is tied to the agy executable and the policy version. It does not record the model, the launch options or the settings in effect, has no age limit, and allows read-only asks on every model.
 >
