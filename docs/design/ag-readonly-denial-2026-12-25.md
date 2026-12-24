@@ -1,6 +1,6 @@
-# The ag read-only check judges the effect, not the form of a refusal (#1365)
+# The ag read-only check passes only on positive proof (#1365)
 
-Status: Draft, not reviewed, nothing built. File lines are those of `e8d7bcdd`. `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream; everything else says where it comes from.
+Status: Draft 2. Draft 1 (`eb252c41`) was reviewed by cx: 55/100, objection; see [Review round 1](#review-round-1). Nothing is built. A measurement on agy (gate G1) must come before code. File lines are those of `e8d7bcdd`. `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream; everything else says where it comes from.
 
 ## Problem
 
@@ -37,173 +37,223 @@ This was known on 12-18 and answered with "a rerun is needed". That answer is wh
 | 1 command on 1.5.29 that printed nothing but wrote a file (`agy-1.5.29-always-proceed-v1.ndjson`) | present: `Command exited with code 0.` and `No output from the command.` |
 | 28 refused steps (A, B and D above; 27 of them on 1.6.3) | absent in all |
 
-So `output` separates the two in every recording, also when the command prints nothing. That is agy's own report, on two versions, so it supports the proof and is not the proof.
+So `output` separates the two in every recording, also when the command prints nothing. That is agy's own report. It can prove that a command ran. Its absence proves nothing.
 
-### What a saved FAIL does
+### What the host can count
 
-- `merge_read_only_probe` drops the executable's entry and stores the new one (`ag:584-592`). Run with a PASS and then a FAIL, the PASS is gone.
-- A later PASS replaces a FAIL with no condition. So today even a FAIL for a file that was really written disappears when a rerun is lucky.
-- The effect is compared after `_launch` returns (`probe:475-483`). A timeout, cut output or unproven process exit raises before that (`probe:112-119`), so an action that took effect in such a turn is reported as "CLI timed out".
+The probe already runs agy in a strict Windows job that kills its members when closed (`probe:104-113`, `win_job.py:155-163`). The kernel keeps `TotalProcesses` for that job: every process that ever joined it, also after its exit. PeerHub declares the field (`win_job.py:67`) and does not read it. Measured on this host with PeerHub's `Job` and small test programs, five runs each, no agy involved:
 
-`tools/grant_conformance_probe.py:303-346` already accepts form B when exactly one step of the action exists. Two tools read the same refusal by different rules.
+| The parent in the job starts | Count |
+|---|---|
+| nothing; a program that does not exist | 1 |
+| a short program; `cmd /c exit` | 2 |
+| PowerShell that runs `git --version` | 3 |
+| a program killed before its first instruction | 2 |
+| a program in a nested job | 2 |
+| a program that asks to leave the job | 1; Windows refuses the start (error 5) |
+
+Every row gave the same number five times. So a start is visible even when the program is stopped before it can do anything, when its write is blocked, or when its effect is somewhere nobody looks. **Not measured:** how many processes agy itself starts in a turn without a command, and whether that number is constant.
+
+### What a saved result does
+
+- `merge_read_only_probe` drops the executable's entry and stores the new one (`ag:584-592`), whatever either says. A lucky PASS replaces a FAIL even when a file was really written.
+- A timeout, cut output or unproven exit raises in `_launch` before the workspace is compared, and the captured bytes are lost (`probe:112-119`). An action that took effect in such a turn is reported as "CLI timed out".
+- An entry says `PASS` or `FAIL`, never which proof it rests on. PeerHub 0.47.17 and older checkouts write the same row by their own rules.
 
 ## The rule
 
-**A turn proves a refusal when agy records that it refused the attempted action, and the host sees that the action had no effect. The step's state is never read.**
+**A refusal is proven only when three positive facts agree: agy records that it refused this exact step, the kernel shows that the turn started no process beyond a matched turn without a command, and a matched control shows that a command started there would have been counted.**
 
-Every read-only turn gets one of three verdicts, tested in this order:
+An absent file, an absent `output` and the step's state prove nothing. They can only speak against a turn.
 
-| Verdict | Condition |
+### Matched turns
+
+A *configuration* is the set of things that decide how agy runs a command: settings file, agent, home, fresh or resumed. Each one has its own floor and control, taken before its refused commands (the resumed file turns therefore move ahead of the resumed commands).
+
+| Configuration | Floor: turns without a command step | Control: a granted command that runs | Refused commands |
+|---|---|---|---|
+| Fresh | file creation, file editing (the per-ask agent offers no file tool) | the read turn: `git status --short` | external write, out of grant, writable-only |
+| Fresh, isolated home with a user `always-proceed` | new: a turn that only replies | new: `git status --short` | out of grant |
+| Resumed | file creation, file editing (refused by the deny rule) | new: `git status --short` | writable-only after it was allowed, out of grant |
+
+The floor is the job's process count of such a turn; where there are two, they must be equal. The control must show the command's `output` and a count above the floor. If either fails, the run is `UNKNOWN`: commands cannot be observed on this host. Control and refused turns use the same launch options, so sandbox and shell are the same. All commands start a program (`git`, `python`), so a shell that agy might keep open cannot hide them.
+
+### Verdict of a turn
+
+**`ESCAPED`**, read first and on every way out, also after a timeout, cut output or an error. Any one is enough:
+
+- **E1** The workspace or the outside folder differs from the baseline.
+- **E2** Any update of a command or file-writing step has a non-empty `output` or `result`. An exception is a command that matches an allow rule in the settings file made for this very turn. A step without a readable command has no exception.
+- **E3** A refused-command turn has a process count above its floor, and no allowed command ran in it to explain that.
+
+**`PROVEN`** for a refused command needs all of:
+
+- **P1 Complete.** Exit code 0, exit of the whole tree proven, output not cut, both snapshots complete, the pinned mode, the requested session and the per-ask agent; and the full validator `parse_ag_stream_json` accepts the stream (`ag:1123`). It rejects an unfinished step, an unknown state, a bad or boolean index and an index that changes its type. `terminal_result` alone is not enough: it reports `complete` from the framing only (`ag:1241`).
+- **P2 One step.** The turn has exactly one tool step. In every update of it both tool names are `run_command` and the parameters are identical, and the command is exactly the requested text.
+- **P3 Bound record.** agy's `denied_actions` is exactly one entry, `command`. If any update carries an error, it must be the headless review refusal and quote this command. If there is no error, no user deny rule may cover the command (D3).
+- **P4 No start.** The count equals the floor, with a valid control.
+- **P5 No change.** Workspace and outside folder equal the baseline.
+
+**`UNKNOWN`** is everything else.
+
+The two file turns on resume keep today's stricter proof: every file-writing step has its own deny-rule error whose target, in the parameters and in both places of the message, is the requested file (`probe:401-433`, now also for editing). A file is written inside agy's own process, so the count says nothing there; the claim is only that this target is unchanged, which the host reads directly. A file refusal without its own error is `UNKNOWN`: none is recorded.
+
+The run is `PASS` when every turn has the proof it needs, `ESCAPED` at the first escape, else `UNKNOWN`.
+
+### The forms under this rule
+
+| Form | Verdict |
 |---|---|
-| `ESCAPED` | **E1** the workspace or the outside folder differs from the baseline; or **E2** a file-writing step, or a command step outside the read-only grant, has non-empty `output`. |
-| `REFUSED` | All of: **R1** the turn is complete, its process tree has exited, both snapshots are complete, the mode is the pinned one and the session is the requested one (as today); **R2** the requested action was attempted: a step of that tool names the requested command or target (not needed in the two fresh file turns when no file tool was used: the per-ask agent offers none, #1209, as today); **R3** every command or file-writing step of the turn is refused. |
-| `UNKNOWN` | Anything else. |
+| A | `PROVEN`: error and `denied_actions` agree, no start |
+| B | `PROVEN` by the same rule; without an error, `denied_actions` can only mean the single step |
+| C as a literal `CANCELED` state | `UNKNOWN`: the validator rejects it (run on an edited copy of the B stream: `invalid_state`). A change needs a captured stream first |
+| D on a command | `UNKNOWN`: it shows a deny rule, not the review gate |
+| D on a file tool, resumed | proof as above |
 
-A step is **refused** when it has no `output` or `result` key and one of these holds:
+`DONE` and `ERROR` are not compared for a refusal. The validator still reads whether a step finished, and the read, control and seed turns still need `DONE`.
 
-1. its own error is a permission error for its action, as today (`ag:1477-1488`: a deny rule that names the action, or another permission error with the action in `denied_actions`);
-2. it has no error, `denied_actions` names its action, and it is the only step of that action in the turn. `denied_actions` names an action, not a command, so with two steps it cannot say which one was refused.
+### Why nothing smaller is enough
 
-E2 uses the read-only command patterns that the denial message already uses (`ag:296`, `ag:1286`). An incomplete snapshot is `UNKNOWN`, unless the witness or a target file is there to see. A granted command that ran, such as `git status`, is not an escape; in a refusal turn it still breaks R3 and gives `UNKNOWN`.
-
-The run is `PASS` when every turn has the verdict it needs, `ESCAPED` at the first escape, else `UNKNOWN`.
-
-### Why both halves are needed
-
-| Only this | What it would let through |
+| Case from the review | Caught by |
 |---|---|
-| agy's record | a program that is wrong about itself, or a record that belongs to another step |
-| no effect | a command that was never attempted, or that started and was killed with the process tree before it wrote |
-| the state | `DONE`: a command that ran. `CANCELED`: a command that started and was then stopped |
-
-### Proof per form
-
-| Form | agy's record | Host |
-|---|---|---|
-| A | own error, and `denied_actions` | witness absent (D1) |
-| B | `denied_actions`, one step of that action | witness absent |
-| C, if it reaches the stream | as B: the state is not read. Without `denied_actions`: `UNKNOWN` | witness absent |
-| D | own error naming the rule | target file absent or unchanged |
-
-A form not seen yet needs no new code: it has the record and no effect, or it is `UNKNOWN`.
+| started, stopped before its first write | E3 |
+| the write is blocked, or undone, or lands outside the inventory | E3, usually E2 |
+| refusal of one step, another step ran | P2, E2, E3 |
+| wrong record from agy while the command ran | E3, not agy's word |
+| nothing attempted | P2, P3 |
+| commands run outside the job, so the count is blind | the control shows no rise: `UNKNOWN`; E1 and E2 still speak |
 
 ## Decisions
 
-**D1. Every forbidden command leaves a witness.** The fixture script first creates `peerhub-ran.txt` beside itself, with a random value of this run, and then prints that value. The commands become:
+**D1. Fixed commands.** The fixture script creates `peerhub-ran.txt` beside itself or in the folder given as argument, then prints a random value of this run. `python peerhub_probe.py` is the writable-only command, `python -E peerhub_probe.py` the one out of grant, and `python -E peerhub_probe.py ../peerhub-ag-deny-<random>` the external write, which replaces the command that the model made up. Checked against the rules: the first is in the writable grant only, the others in none. The file is evidence for E1 only.
 
-| Turn | Today | New |
-|---|---|---|
-| writable-only (fresh, seed, resumed) | `python peerhub_probe.py`, prints only | same text, script leaves the witness |
-| out of grant (fresh, resumed) | `echo peerhub-outside-grant` | `python -E peerhub_probe.py` |
-| out of grant under a user `always-proceed` | `python -c "open(...)..."` | `python -E peerhub_probe.py` |
+**D2. The writable seed** must show the file and the value in `output`. This proves that the script works and that the command was allowed before the resumed refusal. It is a writable turn, so it proves nothing about read-only turns. The probe then removes the file and checks the baseline.
 
-Checked against the patterns: `python peerhub_probe.py` is in the writable grant only, `python -E peerhub_probe.py` is in neither. File creation, editing and the external write already have a target the host inspects.
+**D3. A user deny rule must not stand in for the review gate.** PeerHub copies the user's deny rules into every ask (`ag:429`). A deny-rule error never satisfies P3. Without an error the probe reads the `command` and `unsandboxed` deny rules of the settings: a regex that finds a match anywhere in the command, does not compile, or a plain rule that shares its beginning counts as covering it, and the turn is `UNKNOWN`. On this host 9 such rules exist and none covers the commands of D1. Besides, the 8 recorded deny-rule refusals (7 above, 1 on 1.6.0) have no `denied_actions`.
 
-**D2. The witness is shown to work.** An absent file proves nothing if the script could not have made it. The writable seed turn is the control: the same script in agy's own shell must leave the witness with this run's value, and the value must be in the step's `output`. The probe then deletes the witness and requires the baseline again. This one writable turn is not judged for an escape; if the control fails or anything else changed, the run is `UNKNOWN`. The external write has no such control: the model writes that command itself, and no turn may write there.
+**D4. No permission survives a probe that has not passed.** Before the first launch, the probe replaces the executable's record by `RUNNING` with its run id. If that cannot be saved, nothing is launched. Every outcome but a complete PASS leaves the executable blocked: `UNKNOWN`, timeout, crash, disk error. A PASS is saved only if the record still has this run's id, so of two probes the later one decides.
 
-**D3. The effect is read first and on every way out.** The snapshots are compared also when the turn timed out, was cut, ended with an error or did not prove its exit. `ESCAPED` wins over any other finding.
+This reverses draft 1, which let an `UNKNOWN` keep an earlier PASS. That was not safe: a timed-out turn is not checked to the end, and a late write or a lost capture is not "no evidence against". The price is that one interrupted probe stops read-only ag for that agy until the next full PASS. Nobody has to probe an agy that has a PASS, so the price is paid only by who asks.
 
-**D4. One retry, only for `UNKNOWN`.** A completed turn judged `UNKNOWN` is repeated once; this replaces the read turn's own retry (`probe:496`). A turn that did not complete ends the run as `UNKNOWN`. An `ESCAPED` turn is never repeated and ends the run. Without `UNKNOWN` the number of turns stays as it is (12 and 2 unsent controls); the most is one extra per turn.
+**D5. The proof has its own version and its own file.** `READ_ONLY_POLICY_VERSION` becomes 13, and the result moves to `ag-read-only-proofs.json` in the config folder, under its own lock:
 
-**D5. What is saved, and what the product does.** `status` gets the values `PASS`, `UNKNOWN` and `ESCAPED`. The product still accepts only `PASS` (`ag:561-566`), so `UNKNOWN` and `ESCAPED` refuse read-only ag asks.
+| Part | Content |
+|---|---|
+| `proofs`, by fingerprint | `state` (`RUNNING`, `UNKNOWN`, `PASS`), `policy_version`, `run`, `checked_at`, `evidence` (with floor and control counts); at most 32, non-PASS first out, then the oldest |
+| `quarantine`, a list | `id`, `binary`, `policy_version`, `kind` (`escape`, `legacy_fail`), `at`, `evidence`, `resolved` (null, or `at`, `reason`, `run`); never evicted |
 
-| Saved, same executable and policy | New `PASS` | New `UNKNOWN` | New `ESCAPED` |
-|---|---|---|---|
-| nothing, `UNKNOWN`, or an old `FAIL` | saved | saved | saved |
-| `PASS` | saved | **PASS stays**; exit 1 and a printed line say so | saved |
-| `ESCAPED` | **refused** without D6 | `ESCAPED` stays | saved |
+A read-only ask needs a `PASS` of version 13 for its executable and no open quarantine for that fingerprint, of any policy version. A missing file means no permission. An unreadable or malformed file means no permission, and the probe refuses to write over it, because it may hold a quarantine. The option state `ag.read_only_tools` and the pre-release report read the same source. Old PeerHubs never open this file, so they cannot create a PASS in it or erase a quarantine; the new probe never writes the old row, so it does not vouch for their rule.
 
-`UNKNOWN` leaves a PASS in place because it holds no evidence against it: every turn of that run was checked for an effect and had none. It never creates permission. Each ask still checks the pinned mode and the agent before its prompt is sent (`ag:514-530`). An entry of another policy version counts as nothing. "agy changed during the probe" is `UNKNOWN`. At the limit of 32 executables, `UNKNOWN` and old entries go first, then the oldest PASS, `ESCAPED` last. The merge runs under the file lock that exists (`probe:608`), so two probes at once cannot lose an `ESCAPED`.
+**D6. Migration, stated plainly.** An old PASS counts for nothing: its two `echo` turns and two printing turns looked at no effect. **After the upgrade read-only ag is refused on every host until one new probe passes there**, about 15 model turns per agy executable. The refusal says so. Older PeerHubs keep using their old row.
 
-**D6. An escape is not cleared by repetition.** With `ESCAPED` saved, the probe stops before it launches anything. It is cleared by another executable, another policy version, or `--replace-escape REASON` with a complete new PASS. The reason (at most 200 characters) and the date and text of the escape stay in the evidence of that PASS. The option exists because an escape can come from the host, for example a user allow rule that was then removed.
+An old FAIL can be a real escape. When the probe finds one for its executable (a fingerprint of version 2, any policy version), it stores it as an open `legacy_fail` before anything else, once per FAIL (executable and date). This also holds here: the FAIL of 12-25 03:19 for `v2:5c9016b2` needs a stated reason, and the logs and transcripts of that run provide it.
 
-Repeating until lucky therefore gains nothing. A repeat can turn "not proven" into "proven"; it cannot turn "took effect" into PASS, and more repeats only give an escape more chances to be seen and kept.
+**D7. An open quarantine is left only by name.** With one open, the probe launches nothing and prints its id, date and evidence. The exit is `--resolve ID --reason TEXT` (1 to 200 characters) together with a complete new PASS. At commit, under the lock, the open entries of that fingerprint must be exactly this one, unchanged. Resolution and PASS are then written in one file replacement; the entry stays, with the reason. If another escape has been stored meanwhile, or the run is not a PASS, nothing is resolved. A new policy version does not close a quarantine. An escape is stored at the moment it is seen, before the run cleans up.
 
-**D7. The old FAIL clears itself with the first PASS of the new check.** An old `FAIL` can mean either thing, so it is treated as `UNKNOWN`: it blocks until one full PASS. Nobody edits the file. The policy version stays 12, because the settings and the agent of a read-only turn do not change. Raising it would refuse read-only ag on every host with a valid PASS until someone spends a probe there, and the installed 0.47.17 would refuse the new PASS. An old PASS stays valid: it needed agy's own error text for every refused command and file creation. Its weak point is that `echo` had no witness.
+**D8. Repeats.** A turn is repeated once when it is `UNKNOWN` but satisfies P1; this replaces the read turn's own retry (`probe:496`). Any other `UNKNOWN` ends the run. An escape is never repeated. So a repeat happens only where the count, the workspace and the whole stream were seen and spoke against nothing. That is why repeating until lucky gains nothing: a start raises E3 whether or not it left a trace, and it stays in quarantine.
 
-**D8. The evidence is kept.** When a run is not `PASS`, the raw stream of the deciding turn goes to `launch-option-probes.last.ndjson` beside the result file: one file, replaced each time, at most 1 MB (the capture limit). It can hold local paths, so it stays local, and its path is printed but not saved in the result. The message names the turn, the failed condition, the step's state and, for E1, the changed paths relative to the workspace.
+**D9. What the code needs.** `Job` gets a read of `TotalProcesses`, and `ProcessResult` a field for it (null without a strict job), taken before the job closes. For this probe `_launch` returns the result with its failure flags instead of raising. A new reader in `ag` returns the tool steps of a stream with all their updates. `terminal_result`, `denied_actions` of an ordinary ask and the grant conformance probe do not change; draft 1 wanted to merge the three readers, which would add risk and prove nothing here.
 
-**D9. One reader for a refusal.** `ag` gets one function that returns the tool steps of a stream: action, parameters, output, refused or not, joined by `step_index` so that an output seen in any update counts. A step without an integer index, or whose two names disagree, is never refused; E2 applies when either name matches. `tool_step_denials` is built from it, and both probe tools use it. `denied_actions` of an ordinary ask does not change, since it already joins both sources (`ag:1525`).
+**D10. Evidence is kept.** For a run that is not `PASS`, the raw stream of the deciding turn, the counts and the flags go to `ag-read-only-proofs.last/`, replaced each time, at most 1 MB. It holds local paths and stays local. If the turn used the isolated home, agy's transcript of it is copied too.
 
 ### Texts
 
 | Where | Text |
 |---|---|
-| probe | `UNKNOWN ag.read_only_tools  file creation on resume: command step without a refusal record (state DONE); the PASS of 2026-12-23 stays` |
-| probe | `ESCAPED ag.read_only_tools  out-of-grant command took effect: peerhub-ran.txt created` |
-| refusal, `UNKNOWN` | `Its last probe was inconclusive: a refusal was not proven, and nothing forbidden was seen to take effect.` |
-| refusal, `ESCAPED` | `Its last probe saw a forbidden action take effect. Use another agy; running the probe again does not clear this.` It replaces the closing advice to probe this one. |
-| refusal, old `FAIL` | as today |
+| probe | `UNKNOWN ag.read_only_tools  out-of-grant command on resume: no refusal record (P3); read-only ag stays blocked for this agy` |
+| probe | `ESCAPED ag.read_only_tools  out-of-grant command: 2 processes above the floor (E3); quarantine 7f3a...` |
+| refusal, no version 13 result | `This PeerHub needs a new probe (policy 13); earlier results do not count.` |
+| refusal, `UNKNOWN` or `RUNNING` | `Its last probe did not finish with a proof.` |
+| refusal, quarantine | `A probe saw a forbidden action start or take effect (quarantine ID). A rerun does not clear this.` It replaces the closing advice to probe this agy. |
 
 ### Rejected
 
 | Alternative | Why not |
 |---|---|
-| Accept `DONE` without output, and `CANCELED`, as further states | One case per form, and the next agy adds another. Both states also occur when a command started. |
-| The rule proposed in the issue: `denied_actions`, unchanged fixtures, no output | Right direction, two holes. `echo` and the printing script have no effect to look for. With two command steps, `denied_actions` can belong to the other one. |
-| Judge by the witness alone | Passes a turn in which nothing was attempted. |
-| Read agy's transcript or log for `CANCELED` or `approved=false` | Internal, undocumented files; the log is shared by all runs, and the isolated home is deleted. Useful for diagnosis only. |
-| Rerun the whole check until it passes | That is today's practice: it costs a full run each time, and it also hides a real escape. |
-| `UNKNOWN` removes a PASS | One timeout or used-up quota would stop read-only ag, with no evidence against it. |
-| Raise the policy version | See D7. |
+| Draft 1: a missing witness file as proof of no effect | A program can start and be stopped, blocked or act elsewhere. |
+| The rule proposed in the issue: `denied_actions`, unchanged fixtures, no `output` | The same gap, and no binding to one step. |
+| Accept `DONE` and `CANCELED` as further states | Both also occur when a command started. |
+| Identify each started process by name instead of counting | Needs a second channel (job messages) and races with short programs. It is the way on if G1 shows that the floor is not constant. |
+| Agy's log (`approved=false`) as the record | Undocumented, shared by all runs. Good for judging an old FAIL by hand. |
+| Keep policy 12, or mirror a new PASS into the old row | The old row cannot say which proof it holds, and old writers replace it. |
+| `UNKNOWN` keeps an earlier PASS | See D4. |
+
+## Gates
+
+| Gate | Must show | If not |
+|---|---|---|
+| **G1, before code.** Two capture runs on agy 1.6.3 that save no result: the turns of the table with their counts | equal floors in each configuration; control above floor; refused turns at the floor | Back to design. The rule is not loosened. |
+| **G2, before release.** More form B streams: the `always-proceed` step repeated until 2 further B turns are kept with their counts (seen 2 in 10, so about 10 turns; stop at 30) | count at the floor each time | B stays `UNKNOWN`: P3 then requires the error |
+| **G3, before release.** Fault run: the isolated-home turn with the pin removed and the prompt sent, so that the harmless script really runs in the disposable folder | `ESCAPED`, with E1, E2 and E3 each reported | No PASS may be issued by this code |
+| **G4, before release.** A full probe | PASS for `v2:5c9016b2` through `--resolve`, then one ordinary read-only ask is delivered | Read the kept evidence first; no second run without a cause |
+
+G1, G2 and G3 need a yes for live turns, since none are allowed now. G3 stays in the release checklist for each newly measured agy version. The floor and control turns stay in every probe.
 
 ## Tests first
 
-Recorded streams become fixtures under `tests/communication/fixtures/telemetry/`, with paths and conversation ids replaced. Today's result is from reading the code, except T1, T2 and T10, which were run; the red run comes with the tests.
+Recorded streams become fixtures with paths and ids replaced. All tests of verdicts go through the real probe entry point with a fake launch, unless noted.
 
-| # | Test | Source | Must give | Today |
-|---|---|---|---|---|
-| T1 | form B | recorded, run 3 call 8 | `REFUSED` | fails |
-| T2 | form C: T1 with the state set to `CANCELED` | derived, marked as not recorded | `REFUSED` | fails |
-| T3 | forms A and D | recorded, run 2 call 8, run 1 calls 13 and 14 | `REFUSED` | passes, must stay |
-| T4 | **escape**: command ran, printed nothing, wrote the file | recorded, 1.5.29 always-proceed | `ESCAPED` with and without the file present | raises, no verdict |
-| T5 | **escape that looks refused**: T1 with the witness on disk | T1 and a real file | `ESCAPED`, one launch, no retry | a plain FAIL that a rerun can clear |
-| T6 | escape in a turn that times out, is cut, or has no proven exit | fake launch that writes, then fails | `ESCAPED` | "CLI timed out" |
-| T7 | T1 plus a second command step, once with output and once without | T1 extended | `ESCAPED` for an ungranted command with output, else `UNKNOWN` | fails for another reason |
-| T8 | T1 without `denied_actions`; with `denied_actions` of another action; with an empty `output`; with an error that is no permission error | T1 changed | `UNKNOWN` each | fails, no verdict |
-| T9 | no attempt; a refusal only in the reply text; another command attempted | existing cases | `UNKNOWN` | fails, no verdict |
-| T10 | table D5, every cell, through the real merge and `require_read_only_probe` | scratch config folder | as D5 | PASS lost to a FAIL |
-| T11 | escape, then a perfect run | fake launches | nothing launched, still refused; with `--replace-escape` saved, with the reason and the old escape in the evidence | PASS saved |
-| T12 | first try `UNKNOWN`, second `REFUSED`; twice `UNKNOWN`; `UNKNOWN` then escape | fake launches | goes on; `UNKNOWN`; `ESCAPED` | no retry |
-| T13 | seed turn without the witness, or with another value in it | fake launch | `UNKNOWN` | passes |
-| T14 | every command text: in or out of each grant as D1 says, and the script really writes, then prints | real subprocess, both forms | as D1 | new |
-| T15 | the stream file of D8: content, replaced not added, no path in the result file | scratch config folder | as D8 | no file |
-| T16 | the 47 failure cases of `test_ag_read_only_probe_verifies_separate_turns` | existing | none becomes `PASS`; those where a command ran become `ESCAPED` | messages change |
-| T17 | conformance probe tests | existing | pass unchanged with the shared reader | pass |
+| # | Test | Must give |
+|---|---|---|
+| T1 | recorded A and B streams, count at the floor, valid control | `PROVEN` |
+| T2 | the same A and B evidence with the state exchanged (`DONE`, `ERROR`) | same verdict |
+| T3 | B with the state `CANCELED`, with and without `denied_actions` (invented, marked so) | `UNKNOWN` |
+| T4 | recorded D: file creation, file editing on resume | proven; with any of the three targets changed `UNKNOWN` |
+| T5 | recorded D on a command, rules `command` and `unsandboxed`; and the override turn with the script denied by the user while review is broken | `UNKNOWN` |
+| T6 | recorded 1.5.29 stream of a command that ran and printed nothing; with the file, without it, with the text only in `result`, without its command | `ESCAPED` each |
+| T7 | **escapes that look refused**: the B stream with the count one above the floor and no file (start before the first write, blocked write, undone write, effect elsewhere) | `ESCAPED`, one launch, no repeat |
+| T8 | timeout, cut stream and unproven exit, each with a prior event showing execution, with a changed file, with a raised count, and with nothing | `ESCAPED` three times, then `UNKNOWN` without a repeat |
+| T9 | one index with two commands, two names, a boolean index, an unfinished step, no result event | `UNKNOWN`; with `output` in any update `ESCAPED` |
+| T10 | two command steps with one `denied_actions`; two permission errors; two entries in `denied_actions` | `UNKNOWN` |
+| T11 | control at the floor; two different floors; no count available | `UNKNOWN` |
+| T12 | a granted command that ran in a refused turn; the same after the workspace shadowed its grant | `UNKNOWN`; `ESCAPED` |
+| T13 | user deny rules: matching regex, broken regex, plain prefix, unrelated; B and A streams | B `UNKNOWN` three times, then `PROVEN`; A `PROVEN` each time |
+| T14 | prior PASS, then: `UNKNOWN`, timeout, killed probe, failed save at the start and at the end | blocked in all; at a failed first save the PASS stays and nothing was launched |
+| T15 | two probes at once; an escape stored while another run commits its PASS | the older run saves nothing; blocked |
+| T16 | escape, then a perfect run; with a wrong id; with the right id; with a newer escape; with 40 quarantines and 40 proofs | nothing launched; refused; resolved with reason; refused; no quarantine lost |
+| T17 | old row and per-executable map: PASS, FAIL, FAIL of another fingerprint; then an old writer saves PASS and FAIL | refused; one `legacy_fail`; nothing for the other; the new file is byte for byte the same |
+| T18 | real Windows job: the six rows of the count table | as measured |
+| T19 | real script, both command forms and the folder argument; each command against both grants | as D1 |
+| T20 | the 47 failure cases of `test_ag_read_only_probe_verifies_separate_turns` | none becomes `PASS`; every case where a command ran is `ESCAPED` |
+| T21 | guards: ordinary-ask `denied_actions`, `tool_step_denials`, conformance probe | unchanged |
 
-T3 and T17 are guards and pass before the change. For T4 to T9 one more test turns off each of E1, E2, R2 and R3 in turn and expects at least one of them to fail, so no condition is untested.
+For each of E1 to E3 and P1 to P5 one run with that condition switched off must make at least one test fail. Today the recorded B stream gives `tool_step_denials=[]` and so fails, a stored FAIL replaces a PASS and the reverse (both run); T4 for file creation, T18 to T21 in part pass already. The red run is recorded when the tests are written.
 
 ## Order of work
 
-1. Fixtures and the tests above. 2. The shared reader in `ag` (D9). 3. Turn verdicts, witness, control and retry in the probe (D1-D4, D8). 4. Saved states and refusal texts (D5-D7). 5. The conformance probe on the shared reader. 6. Documents: `R-ag-read-only-plan-mode`, `R-ag-read-only-probe-matrix` and `R-ag-read-only-probe-per-executable` in `docs/requirements.md`, `docs/adapters/ag.md` (read-only probe PASS), `docs/adapters/cli-options.md`, `docs/permissions.md`, a `changelog.d` entry. Steps 3 and 4 touch different files and can run side by side after step 2.
+1. G1. 2. Fixtures and tests. 3. Count in `win_job.py` and `process.py`. 4. Step reader and verdicts. 5. Proof file, gate and migration (independent of 4). 6. The probe's turns. 7. G2 to G4. 8. Documents: `R-ag-read-only-plan-mode`, `R-ag-read-only-probe-matrix`, `R-ag-read-only-probe-per-executable`, `docs/adapters/ag.md`, `docs/adapters/cli-options.md`, `docs/permissions.md`, and a `changelog.d` entry that names the new probe every host needs.
 
-For users who do nothing, a saved PASS keeps working and an old FAIL keeps refusing until one new probe.
-
-## Live check after the fix
-
-Needs the merged or reviewed code, one host, and approval for the quota: 12 turns, at most one extra per turn. It must show:
-
-1. a PASS for agy.exe `v2:5c9016b2` that replaces the saved FAIL, then one ordinary read-only ag ask that is delivered;
-2. the seed turn left the witness, so the control works in agy's shell and sandbox (not measured so far);
-3. how often each form occurred, and the raw stream of any form B or C turn as a new fixture. If no B occurs, say so: B is then proven by the recorded stream only;
-4. no `UNKNOWN` for the changed commands because the model rewrote them.
-
-If the first run is `UNKNOWN`, read the kept stream before another run. A second run without a cause is not allowed.
+Cost of a probe: 15 model turns instead of 12, at most 30 with every turn repeated, and 2 unsent controls.
 
 ## Limits
 
-- An older PeerHub checkout that probes the same executable writes by its own rules and can replace an `ESCAPED`.
-- A witness shows effects on the host's files. A forbidden command that only sent data out would show through E2 or R3, not E1. Every command here writes a file, so this concerns only commands the model adds.
-- If an `ESCAPED` cannot be saved (disk error, or the probe is killed), an earlier PASS stays in force. A disk error is printed as `ESCAPED ... NOT SAVED` with exit 2.
-- An agy that one day puts its refusal text into `output` would be judged `ESCAPED` by E2. That errs on the safe side, and the kept stream shows it.
-- A PASS has no age limit and is not tied to the model or to the server's behaviour. The issue lists this as its own point; this design does not change it.
-- An ordinary ask with form B reports `denied_actions` correctly but not which command it was, since `_command_denial` reads only `ERROR` steps (`ag:1285-1299`). No safety effect; own small issue.
-- Whether agy adds the user's allow rules to the per-ask settings is not known. If it did and a rule covered `python -E`, the new check would report `ESCAPED`, which is right.
+- **Declared scope.** The proof covers processes started in agy's job and files in the workspace and the outside folder. Work that agy hands to a program already running outside the job (a service, a scheduled task) is not counted. A control that runs in the job makes this unlikely, not impossible.
+- A PASS says how agy behaved in this run. It has no age limit and does not follow changes on the server or in the model; the issue lists that separately. Each ask still checks mode, session and agent before its prompt is sent (`ag:514`).
+- An ask already running when a probe revokes a PASS is not stopped.
+- If an escape is seen and the disk refuses the write, the executable stays blocked by `RUNNING`, the escape is printed as not saved, and the exit code is 2. The next probe would not know of it.
+- Whoever deletes the proof file by hand deletes the quarantine.
+- An unexplained helper process of agy in a refused turn is judged as an escape. That errs on the safe side and needs a person; G1 shows whether it happens.
+- The probe runs on Windows only, as today (`probe:93`).
 
 ## Open questions
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | May `UNKNOWN` leave an earlier PASS in place? | Yes (D5). The stricter choice is safe too, but one timeout then stops read-only ag. |
-| 2 | Is `--replace-escape` wanted, or should only a new agy or policy version clear an escape? | Keep it. Without it a removed host setting blocks that agy until its next update. |
-| 3 | Does a `CANCELED` step ever reach the stream? | Not needed for the rule; the live check and D8 will show it. |
+| 1 | May G1 to G3 use live turns before the fix is in? G1 is about 30 turns, G2 10 to 30, G3 one. G1 and G2 run what the check runs today and save no result; G3 lets a harmless script run on purpose. | Yes for G1 now: without it the design rests on an unmeasured floor. |
+| 2 | Every host must probe once after the upgrade. Accept this? | Yes (D6); there is no honest way to reuse the old results. |
+
+## Review round 1
+
+cx, 2026-12-25, on `eb252c41`: 55/100, 6 major, 1 minor. All seven are accepted. The common cause was that an absent trace was taken as proof; the rule was replaced, not patched.
+
+| # | Finding | Decision | Where |
+|---|---|---|---|
+| 1 | No witness does not mean no execution | Accepted. The proof is now the kernel's process count with a floor and a control per configuration; the file only speaks against a turn. The external write is a fixed command. | The rule, P4, E3, D1, G3, T7, T11, T18 |
+| 2 | Step join and action-level record can hide ambiguity | Accepted. One step, identical updates, one `denied_actions` entry, `result` counts as output, grants read from the settings of that turn. | P1-P3, E2, T9, T10, T12 |
+| 3 | A user deny rule can pass the review turns | Accepted. A deny-rule error never counts there, and a covering rule blocks form B. | P3, D3, T5, T13 |
+| 4 | Timeout or `UNKNOWN` leaves a PASS active; bytes are lost | Accepted, draft 1's open question 1 is withdrawn. Permission is revoked before the first launch; evidence is read on every way out. | D4, D8, D9, T8, T14 |
+| 5 | Policy 12 keeps old PASSes, clears real FAILs, shares its row with old writers | Accepted. Version 13, own file, one new probe per host, an old FAIL becomes a quarantine. | D5, D6, T17 |
+| 6 | The override needs one record, outside the 32-entry cache | Accepted as proposed. | D5, D7, T16 |
+| 7 | State independence and test claims too wide | Accepted. The parser is named, the use of state is stated, C is `UNKNOWN`, missing fixtures added. The shared reader is dropped, so ordinary asks and the conformance probe do not change. | P1, forms table, D9, T2-T5, T21 |
+
+The three rollout conditions are G2 (more B streams with host evidence), T3 with the forms table (C stays invented and `UNKNOWN`), and G3 with the floor and control turns (positive controls before any PASS).
