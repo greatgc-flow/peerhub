@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import json
 import os
@@ -600,13 +599,14 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "ag_command_denial": result.get("ag_command_denial"),
               "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
-              "reason": prespawn_reason or (result.get("reason") if facts.get("cause") == "write_error" else None),
+              "response_output_code": result.get("response_output_code"),
+              "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
 
-_REPLY_LOCK_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.5, 0.5)  # seconds; under two in total
+_REPLY_LOCK_SECONDS = 2.0  # no new replace attempt after this long
 
 
 def _write_response(path: Path, data: bytes) -> None:
@@ -616,15 +616,20 @@ def _write_response(path: Path, data: bytes) -> None:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".peerhub-reply-", delete=False) as file:
             pending = Path(file.name)
             file.write(data)
-        for delay in (*_REPLY_LOCK_DELAYS, None):
+        deadline, delay = time.monotonic() + _REPLY_LOCK_SECONDS, 0.05
+        while True:
             try:
                 pending.replace(path)
                 break
             except OSError as exc:
                 # Windows: 5 access denied, 32 sharing violation; a scanner holding either file gives these briefly.
-                if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                left = deadline - time.monotonic()
+                if getattr(exc, "winerror", None) not in (5, 32) or left <= 0:
                     raise
-                time.sleep(delay)
+                time.sleep(min(delay, left))
+                if time.monotonic() >= deadline:
+                    raise
+                delay = min(delay * 2, 0.5)
         pending = None
     finally:
         if pending is not None:
@@ -632,15 +637,13 @@ def _write_response(path: Path, data: bytes) -> None:
                 pending.unlink(missing_ok=True)
 
 
-def _write_reason(exc: OSError | UnicodeError) -> str:
-    """The system's reason for a failed reply write as one short line, without paths."""
-    from peerhub.core.text import clean_text
-
+def _write_code(exc: OSError | UnicodeError) -> str:
+    """A failed reply write as a short ASCII code: no system text and no path."""
     if not isinstance(exc, OSError):
-        return type(exc).__name__
-    winerror = getattr(exc, "winerror", None)
-    code = f"WinError {winerror}" if winerror else errno.errorcode.get(exc.errno or 0, type(exc).__name__)
-    return clean_text(f"{code}: {exc.strerror}" if exc.strerror else code)[:200]
+        return "encoding_error"
+    if winerror := getattr(exc, "winerror", None):
+        return f"winerror_{winerror}"
+    return f"errno_{exc.errno}" if exc.errno else "os_error"
 
 
 def _session_trailer(session: dict[str, Any]) -> str:
@@ -659,9 +662,8 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "requested_record_id": result.get("requested_record_id"),
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
-    payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause") if key in result})
-    if result.get("response_output_cause") == "write_error":
-        payload["reason"] = result["reason"]
+    payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause",
+                                                  "response_output_code") if key in result})
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
@@ -1123,8 +1125,9 @@ def run_ask(args: argparse.Namespace) -> int:
             rc = 1
             facts = {"class": "response_output_failed", "cause": "write_error"}
             result.update(response_output_cause="write_error", response_output_error=str(exc))
-            result["reason"] = _write_reason(exc)
-            notice(f"Cannot write response file {output}: {result['reason']}")
+            result["response_output_code"] = _write_code(exc)
+            cause = exc.strerror if isinstance(exc, OSError) else None
+            notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     action_hint = render_hold_receipt(result)
