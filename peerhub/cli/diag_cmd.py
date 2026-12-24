@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import textwrap
 from copy import copy
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NoReturn, cast
@@ -16,14 +17,15 @@ from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
 from peerhub.cli.profile_cost_view import DEFAULT_MIN_SCORE
 from peerhub.cli.decision_options import PaceCeiling, add_pace_options, parse_pace_ceiling
-from peerhub.cli.store_select import select_store
+from peerhub.cli.store_select import escape_controls, hidden_store, select_store
 from peerhub.cli.support import error_line, not_found, store_busy_line
 from peerhub.core.store import is_storage_busy
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES, format_left_percent
 from peerhub.core.monitor_groups import GROUP_IDS
-from peerhub.core.text import clean_text
+from peerhub.core.models import is_rfc3339
+from peerhub.core.text import clean_text, format_duration
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import ArgumentParser, Subparsers
@@ -207,8 +209,23 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     d_integrity.epilog = "example: peerhub diag integrity"
 
 
+def _last_record_line(stamp: object) -> str:
+    if stamp is None:
+        return "last record appended: -"
+    text = str(stamp)
+    line = f"last record appended: {escape_controls(text)}"
+    if is_rfc3339(text):  # an age only for a valid time with a zone that is not in the future
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(text.replace("z", "Z"))).total_seconds()
+        if age >= 0:
+            line += f" ({format_duration(age)} ago)"
+    return line
+
+
 def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_db: str | None) -> str:
     lines = [f"status: {result.get('status')}", f"store: {db} ({db_source})"]
+    selection = cast(dict[str, Any], result.get("store_selection") or {})
+    if hidden := selection.get("hidden_store"):
+        lines.append(f"hidden_store: {escape_controls(hidden)} (hint: found without PEERHUB_DB)")
     if obs_db and obs_db != db:
         lines.append(f"observation_store: {obs_db}")
     if "stream_id" in result:
@@ -242,6 +259,7 @@ def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_
             f"total_peers: {result.get('total_peers', 0)}",
             f"total_streams: {result.get('total_streams', 0)}",
             f"records_total: {'-' if snap.get('records_total') is None else snap.get('records_total')}",
+            _last_record_line(snap.get("last_record_at")),
             f"observations_total: {'-' if snap.get('observations_total') is None else snap.get('observations_total')}",
         ])
         sample = cast(list[Any], result.get("stream_sample") or [])
@@ -809,7 +827,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 if (queue := queue_health(args.db, args.stream_id)) is not None:
                     result["followups"] = queue
         else:
-            rep = diag.render(["peers", "streams", "resource_pools", "observations"])
+            rep = diag.render(["peers", "streams", "resource_pools", "observations"], include_last_record=True)
             if rep.status == "FAILED":
                 result = {"status": "ERROR", "error": rep.error}
             else:
@@ -821,7 +839,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     "schema_version": "2.0",
                     "status": rep.status,
                     "store": args.db,
-                    "store_selection": {"path": args.db, "source": getattr(args, "db_source", "unknown")},
+                    "store_selection": {"path": args.db, "source": getattr(args, "db_source", "unknown"),
+                                        "hidden_store": hidden_store(args.db, getattr(args, "db_source", None))},
                     "snapshot": rep.snapshot,
                     "total_peers": len(peers_data),
                     "total_streams": len(streams_data),

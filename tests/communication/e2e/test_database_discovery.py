@@ -693,7 +693,8 @@ def test_only_store_health_reads_the_last_record(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(ReadonlyDiag, "render", spy)
     health(capsys, "--db", str(db))
-    assert snapshots and all("last_record_at" in snapshot for snapshot in snapshots)
+    # text and JSON read it once each; the observation summary beside them renders too and must not
+    assert sum("last_record_at" in snapshot for snapshot in snapshots) == 2
     snapshots.clear()
     for args in (["diag", "quota"], ["diag", "health", "--stream", "s"]):
         for output in ([], ["--json"]):

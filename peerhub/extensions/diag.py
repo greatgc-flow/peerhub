@@ -593,7 +593,7 @@ class ReadonlyDiag:
                 conn.close()
 
     def render(self, sections: list[str] | tuple[str, ...] | None = None, read_at: float | None = None, *,
-               include_quota_samples: bool = False) -> DiagnosticReport:
+               include_quota_samples: bool = False, include_last_record: bool = False) -> DiagnosticReport:
         names = list(SECTION_ORDER) if sections is None else list(sections)
         unknown = [n for n in names if n not in SECTION_ORDER and n not in OPTIONAL_SECTIONS]
         if unknown:
@@ -625,6 +625,12 @@ class ReadonlyDiag:
                     snapshot[key] = one()
                 except sqlite3.Error:
                     snapshot[key] = None
+            if include_last_record:  # one row by rowid; MAX(appended_at) would scan the table (#1341)
+                try:
+                    snapshot["last_record_at"] = conn.execute(
+                        "SELECT (SELECT appended_at FROM records ORDER BY rowid DESC LIMIT 1)").fetchone()[0]
+                except sqlite3.Error:
+                    snapshot["last_record_at"] = None
             for name in names:
                 try:
                     out[name] = impl[name](conn, read_us)

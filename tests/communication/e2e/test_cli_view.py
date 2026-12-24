@@ -336,7 +336,7 @@ def test_diag_health_reports_how_the_store_was_chosen(tmp_path, capsys):
     assert cli(["--db", str(db), "peer", "register", "--peer", "a"]) == 0
     capsys.readouterr()
     assert cli(["--db", str(db), "diag", "health", "--json"]) == 4
-    assert _json.loads(capsys.readouterr().out)["store_selection"] == {"path": str(db), "source": "explicit"}
+    assert _json.loads(capsys.readouterr().out)["store_selection"] == {"path": str(db), "source": "explicit", "hidden_store": None}
 
 
 def test_render_view_shows_eta_projection_and_header_threat(tmp_path):
