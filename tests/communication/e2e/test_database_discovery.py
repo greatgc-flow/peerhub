@@ -9,6 +9,7 @@ import pytest
 
 from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
 from peerhub.cli.store_select import select_store
+from peerhub.core.migrations import get_migration_registry, run_migrations
 from peerhub.core.models import Peer, Stream, utc_now_iso
 from peerhub.core.store import CoreStore
 from peerhub.extensions.diag import ReadonlyDiag
@@ -532,11 +533,11 @@ def health(capsys, *args):
     return text, json.loads(capsys.readouterr().out)
 
 
-def append(path: Path, key: str) -> None:
+def append(path: Path, key: str, stream: str = "s") -> None:
     store = CoreStore(path)
-    if store.get_stream("s") is None:
-        store.create_stream(Stream(stream_id="s", members=["existing"]))
-    store.append_record(stream_id="s", author_peer_id="existing", kind="note", body={},
+    if store.get_stream(stream) is None:
+        store.create_stream(Stream(stream_id=stream, members=["existing"]))
+    store.append_record(stream_id=stream, author_peer_id="existing", kind="note", body={},
                         idempotency_key=key, created_at=utc_now_iso())
 
 
@@ -565,9 +566,9 @@ def assert_no_hint(text, report):
 def test_health_hints_at_the_store_hidden_by_env(tmp_path, monkeypatch, capsys):
     project = tmp_path / "pro\u0085ject"
     near = seed_health(project / DEFAULT_DB_PATH)
-    shared = seed_health(tmp_path / "shared" / "core.db")
+    seed_health(tmp_path / "shared" / "core.db")
     monkeypatch.chdir(project)
-    monkeypatch.setenv("PEERHUB_DB", str(shared))
+    monkeypatch.setenv("PEERHUB_DB", "../shared/core.db")
     text, report = health(capsys)
     assert report["store_selection"]["hidden_store"] == str(near.resolve())
     assert report["store_selection"]["source"] == "env"
@@ -639,9 +640,10 @@ def test_health_shows_the_last_appended_record(tmp_path, monkeypatch, capsys):
     now = datetime.now(timezone.utc)
     later = (now - timedelta(days=1)).isoformat()
     earlier = (now - timedelta(days=3, hours=2, minutes=5)).isoformat()
-    for key, stamp in (("first", later), ("second", earlier)):
+    # the last row is the first of a second stream: neither the latest clock nor the highest position
+    for key, stream, stamp in (("first", "s", later), ("second", "s", later), ("third", "t", earlier)):
         monkeypatch.setattr("peerhub.core.store.utc_now_iso", lambda stamp=stamp: stamp)
-        append(db, key)
+        append(db, key, stream)
     text, report = health(capsys, "--db", str(db))
     assert report["snapshot"]["last_record_at"] == earlier
     assert f"\nlast record appended: {earlier} (3d02h ago)\n" in text
@@ -680,51 +682,88 @@ def test_quota_observation_keeps_the_last_record_time(tmp_path, capsys):
     assert after["snapshot"]["last_record_at"] == before["snapshot"]["last_record_at"] is not None
 
 
+def traced_connections(monkeypatch):
+    """Record the target and the SQL of every SQLite connection opened from here on."""
+    opened = []
+    connect = sqlite3.connect
+
+    def spy(database, *args, **kwargs):
+        conn = connect(database, *args, **kwargs)
+        statements = []
+        conn.set_trace_callback(statements.append)
+        opened.append((str(database), statements))
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    return opened
+
+
 def test_only_store_health_reads_the_last_record(tmp_path, monkeypatch, capsys):
     db = seed_health(tmp_path / "core.db")
     append(db, "one")
-    snapshots = []
-    render = ReadonlyDiag.render
-
-    def spy(self, *args, **kwargs):
-        report = render(self, *args, **kwargs)
-        snapshots.append(report.snapshot)
-        return report
-
-    monkeypatch.setattr(ReadonlyDiag, "render", spy)
-    health(capsys, "--db", str(db))
-    # text and JSON read it once each; the observation summary beside them renders too and must not
-    assert sum("last_record_at" in snapshot for snapshot in snapshots) == 2
-    snapshots.clear()
+    opened = traced_connections(monkeypatch)
+    for output in ([], ["--json"]):
+        opened.clear()
+        assert main(["--db", str(db), "diag", "health", *output]) == 0
+        capsys.readouterr()
+        reads = [(sql, i) for _, sql in opened for i, one in enumerate(sql) if "appended_at" in one]
+        assert len(reads) == 1
+        statements, read = reads[0]
+        total = statements.index("SELECT COUNT(*) FROM records")
+        between = statements[min(total, read):max(total, read)]
+        assert "BEGIN" in statements[:total]
+        assert not [one for one in between if one.startswith(("BEGIN", "COMMIT", "ROLLBACK"))]
     for args in (["diag", "quota"], ["diag", "health", "--stream", "s"]):
         for output in ([], ["--json"]):
+            opened.clear()
             assert main(["--db", str(db), *args, *output]) == 0
             out = capsys.readouterr().out
             assert "last record appended" not in out and "last_record_at" not in out
-    assert all("last_record_at" not in snapshot for snapshot in snapshots)
+            assert opened
+            assert not [one for _, sql in opened for one in sql if "appended_at" in one]
 
 
 def test_health_does_not_migrate_an_older_store(tmp_path, capsys):
-    db = seed_health(tmp_path / "core.db")
-    append(db, "one")
+    db = tmp_path / "core.db"
+    run_migrations(db, migrations=[step for step in get_migration_registry() if step.version <= 2])
+    stamp = "2026-10-16T00:00:00+00:00"
     with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("PRAGMA user_version = 2")
-    _, report = health(capsys, "--db", str(db))
-    assert report["snapshot"]["last_record_at"] is not None
+        conn.execute("INSERT INTO peers (peer_id, created_at) VALUES ('p', ?)", (stamp,))
+        conn.execute("INSERT INTO streams (stream_id, state, revision, created_at) VALUES ('s', 'OPEN', 1, ?)", (stamp,))
+        conn.execute("INSERT INTO records (record_id, stream_id, position, author_peer_id, kind, body_json, "
+                     "idempotency_key, payload_digest, created_at, appended_at) "
+                     "VALUES ('r', 's', 1, 'p', 'note', '{}', 'k', 'd', ?, ?)", (stamp, stamp))
+    main(["--db", str(db), "diag", "health", "--json"])
+    assert json.loads(capsys.readouterr().out)["snapshot"]["last_record_at"] == stamp
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 def test_health_opens_only_the_selected_store(hidden_setup, monkeypatch, capsys):
-    near, shared = hidden_setup
-    opened = []
-    connect = sqlite3.connect
-
-    def spy(database, *args, **kwargs):
-        opened.append(str(database))
-        return connect(database, *args, **kwargs)
-
-    monkeypatch.setattr(sqlite3, "connect", spy)
+    _, shared = hidden_setup
+    opened = traced_connections(monkeypatch)
     health(capsys)
-    assert any(shared.name in name and "shared" in name for name in opened)
-    assert not any("project" in name for name in opened)
+    assert opened
+    assert {target for target, _ in opened} == {shared.resolve().as_uri() + "?mode=ro"}
+
+
+def test_health_with_an_empty_env_value_opens_no_store(tmp_path, monkeypatch, capsys):
+    seed_health(tmp_path / DEFAULT_DB_PATH)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PEERHUB_DB", "")
+    opened = traced_connections(monkeypatch)
+    for output in ([], ["--json"]):
+        assert main(["diag", "health", *output]) == 5
+        out = capsys.readouterr().out
+        for field in ("hidden_store", "last_record_at", "last record appended"):
+            assert field not in out
+    assert not opened
+
+
+def test_health_treats_a_non_text_append_time_as_missing(tmp_path, capsys):
+    db = seed_health(tmp_path / "core.db")
+    append(db, "one")
+    rewrite_last_appended(db, b"\x00\x01")
+    text, report = health(capsys, "--db", str(db))  # asserts exit 0, as with a readable time
+    assert report["snapshot"]["last_record_at"] is None
+    assert "\nlast record appended: -\n" in text
