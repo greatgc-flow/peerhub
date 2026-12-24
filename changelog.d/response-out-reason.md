@@ -1,0 +1,1 @@
+- `ask --response-out`: when the reply file cannot be written, the result now carries the error's code (`response_output_code`, for example `winerror_32`). On Windows, a replace that fails with error 5 or 32, as when another program holds the file, is tried again for up to two seconds before the ask fails.
