@@ -1,0 +1,1 @@
+- Store-wide `diag health` (without `--stream`) shows when the last record was appended and, when `PEERHUB_DB` selects the store, may hint at another store that it hides (#1341).

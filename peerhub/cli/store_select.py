@@ -79,6 +79,19 @@ def env_override_note(path: str, source: str | None, *, env: Mapping[str, str] |
     return f"note: reading --db {escape_controls(path)}; PEERHUB_DB points to {escape_controls(str(other))} (ignored)"
 
 
+def hidden_store(path: str, source: str | None) -> str | None:
+    """Hint: the other store discovery would find without PEERHUB_DB (#1341). Starts no process, opens no store."""
+    if source != "env":
+        return None
+    try:
+        other = select_store(DEFAULT_DB_PATH, use_env=False, allow_process=False)
+        if other.source == "discovered" and not os.path.samefile(other.path, path):
+            return other.path
+    except OSError:
+        pass
+    return None
+
+
 @dataclass(frozen=True)
 class StoreSelection:
     path: str

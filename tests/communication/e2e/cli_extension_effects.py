@@ -884,7 +884,8 @@ def account_effect(e, action, option):
 
 
 def batch_effect(e, option):
-    from peerhub.extensions import batch
+    # ask binds Workspace at import: import it before --verbose patches that class, or the mock stays in this worker
+    from peerhub.extensions import ask, batch  # noqa: F401
 
     path = e.tmp / "batch.json"
     path.write_text(json.dumps({"tasks": [{"task_id": "a", "peer": "cx", "prompt": "review"}]}), encoding="utf-8")
