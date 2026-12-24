@@ -42,6 +42,24 @@ document the new root for operators. If a live consumer is confirmed, stop and
 obtain a reviewed, backed-up, lineage-fenced retarget procedure before changing
 data. A moved path alone does not authorize store mutation.
 
+### Move from a shared store to one per project
+
+A user-level `PEERHUB_DB` selects one shared store for launchers that inherit it and have no `--db`. Move nothing: SHARED (its absolute path, as `peerhub diag health` shows today) stays. A session finishing old asks, batches, follow-ups or runs keeps SHARED until done; only then it switches. Read earlier conversations with `--db "SHARED"`. Switch one project at a time.
+
+1. **List its launchers:** session settings, scripts, scheduled jobs, monitors.
+2. **Create its store.** NEW is the absolute path of `core.db` in a folder that does not exist yet, outside every project and Git checkout, using the layout `STORES/PROJECT/.peerhub/core.db`. Run `peerhub --db "NEW" peer register --peer local --name local`.
+3. **Point every launcher at NEW:** set the project's own `PEERHUB_DB` to NEW in its environment, because the programs it starts inherit it. Remove every `--db` override from the launcher and its scripts.
+4. **Check each launcher** before it runs again: in the same start folder and environment, run `peerhub diag health` in place of its command. It must show NEW with `(env)`. `PARTIAL` with exit code 4 is expected while a new store has no `observations` table.
+5. **Start new work** on new streams, with a regular `ask` first. Restart running monitors.
+
+When all projects have switched, remove the user-level variable (an empty value is not enough), restart the programs that start shells, and repeat step 4 everywhere. From then on, a forgotten launcher finds an old store or none.
+
+**Going back:** set `PEERHUB_DB` to SHARED in every launcher, remove any `--db` overrides, and repeat step 4 expecting `SHARED (env)`. Restart running monitors. Work done in NEW stays in NEW.
+
+**Not carried over:** streams, history and account bindings. Bind extra accounts again before asking. For the monitor, copy the project's `.peerhub/config/models.toml`, if any, to `config/` beside NEW.
+
+**Cost:** each store keeps its own quota readings and refusals. An eligible default-account ask attempts a refresh when its store has no matching quota observation from the last 15 minutes and it can acquire the refresh lock. A [workspace pact](#share-one-host-between-workspaces) limits running asks across stores.
+
 ## Model profiles
 
 `ask --profile` resolves profile fields from workspace, then global, then

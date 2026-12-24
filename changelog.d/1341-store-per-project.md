@@ -1,0 +1,1 @@
+- Documented how to move from a shared store to one store per project, without moving anything, with a launcher check and the way back (#1341).
