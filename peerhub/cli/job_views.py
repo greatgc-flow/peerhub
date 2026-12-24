@@ -270,12 +270,14 @@ def _print_run_hold(args: argparse.Namespace, hold: _RunHold) -> int:
     return 3
 
 
-def run_result(args: argparse.Namespace) -> int:
+def read_result(
+    args: argparse.Namespace,
+) -> tuple[int, sqlite3.Row | None, dict[str, Any] | None, dict[str, Any]]:
+    """The delivered reply with complete proof that `result ID` prints, its usage and evidence. Without one the row is
+    None: the answer (unknown or held) is printed and the exit code is not 0."""
     code, row, meter, comparison = _read_verified(args, aliases=True)
-    if row is None:
-        return code
-    if isinstance(row, _RunHold):
-        return _print_run_hold(args, row)
+    if row is None or isinstance(row, _RunHold):
+        return code if row is None else _print_run_hold(args, row), None, None, {}
     evidence = {"workspace_comparison": comparison} if comparison is not None else {}
     if not row["verified"]:
         locator = f"{row['prompt_stream']}@{row['prompt_position']}"
@@ -285,7 +287,14 @@ def run_result(args: argparse.Namespace) -> int:
         else:
             print(f"held unverified {one_line_cause(locator)}")
             _print_workspace_comparison(comparison)
-        return 3
+        return 3, None, None, {}
+    return 0, row, meter, evidence
+
+
+def run_result(args: argparse.Namespace) -> int:
+    code, row, meter, evidence = read_result(args)
+    if row is None:
+        return code
     response: object = json.loads(row["body_json"])
     text = response if isinstance(response, str) else json.dumps(response)
     first_line = next((line for line in strip_terminal_controls(text).splitlines() if line.strip()), "")
@@ -300,5 +309,5 @@ def run_result(args: argparse.Namespace) -> int:
     else:
         print(f"verified {one_line_cause(locator)} prompt {one_line_cause(row['prompt_id'])} {_usage_text(meter)}")
         print(strip_terminal_controls(text).replace("\r\n", "\n").replace("\r", "\n") if args.full else hand_back)
-        _print_workspace_comparison(comparison)
+        _print_workspace_comparison(evidence.get("workspace_comparison"))
     return 0

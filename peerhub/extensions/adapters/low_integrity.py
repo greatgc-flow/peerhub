@@ -1,18 +1,23 @@
-"""Windows security helpers for host checks (#1213): private Low-labelled scratch folders and DACL writer checks.
+"""Windows security helpers for host checks (#1213): private Low-labelled scratch folders, DACL writer checks and the
+protected read of a file the owner wrote (also the folder list of `peerhub download`, #987).
 
-Windows only; every function raises OSError elsewhere. No admin right or privilege is used: a folder is created with its
+Windows only; the functions that read or write access rights raise OSError elsewhere. No admin right or privilege is used: a folder is created with its
 security descriptor in one call (no window with an inherited DACL), and a Low label below the caller's own level needs
 none.
 """
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
 import shutil
 import stat
 import sys
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from pathlib import Path
+
+from peerhub.extensions.adapters.exclusive_root import held, link_free_entry, on_local_drive
 
 SYSTEM_SID = "S-1-5-18"
 ADMINISTRATORS_SID = "S-1-5-32-544"
@@ -72,6 +77,25 @@ def _sid_text(advapi: ctypes.CDLL, kernel: ctypes.CDLL, sid: int | None) -> str:
         kernel.LocalFree(text)
 
 
+def account_text(sid: str) -> str:
+    """`sid` with the account name this computer knows for it: `S-1-1-0 (Everyone)`; only `sid` when it knows none."""
+    advapi, kernel = _dlls()
+    advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.LookupAccountSidW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_int)]
+    binary = ctypes.c_void_p()
+    if not advapi.ConvertStringSidToSidW(sid, ctypes.byref(binary)):
+        return sid
+    try:
+        name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        if not advapi.LookupAccountSidW(None, binary, name, wintypes.DWORD(256), domain, wintypes.DWORD(256), ctypes.c_int()):
+            return sid
+        return f"{sid} ({domain.value}\\{name.value})" if domain.value else f"{sid} ({name.value})"
+    finally:
+        kernel.LocalFree(binary)
+
+
 def current_user_sid() -> str:
     """The token user SID of this process."""
     advapi, kernel = _dlls()
@@ -93,7 +117,7 @@ def current_user_sid() -> str:
 
 
 def trusted_sids() -> frozenset[str]:
-    """Who may write host-check inputs: this user, SYSTEM, Administrators and TrustedInstaller."""
+    """Who may write the user configuration that is read here: this user, SYSTEM, Administrators and TrustedInstaller."""
     return frozenset({current_user_sid(), SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID})
 
 
@@ -167,13 +191,17 @@ def canonical_sddl(sddl: str) -> str:
 
 
 def is_private_low_dir(path: Path) -> bool:
-    """`path` is a real folder (no link) with exactly the protected private DACL and the inherited Low label."""
+    return is_private_dir(path, low=True)
+
+
+def is_private_dir(path: Path, *, low: bool) -> bool:
+    """Check the protected private DACL and, for Low scratch, the inherited Low label."""
     try:
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return False
-        text = descriptor_sddl(path)
-        expected = canonical_sddl(private_descriptor_sddl(current_user_sid(), low=True))
+        text = descriptor_sddl(path, label=low)
+        expected = canonical_sddl(private_descriptor_sddl(current_user_sid(), low=low))
     except OSError:
         return False
     return _split_sddl(text) == _split_sddl(expected)
@@ -236,29 +264,106 @@ def untrusted_writers(path: Path, *, ancestor: bool = False, trusted: frozenset[
         kernel.LocalFree(descriptor)
 
 
-def writable_by_others(path: Path, *, folder: bool = False, trusted: frozenset[str] | None = None) -> list[str]:
+def writable_by_others(path: Path, *, folder: bool = False,
+                       trusted: frozenset[str] | None = None) -> list[tuple[Path, str]]:
     """`untrusted_writers` for `path`, the folder holding it (unless `folder`: `path` is the folder), and (with the
     ancestor mask) every folder above."""
     trusted = trusted if trusted is not None else trusted_sids()
-    found = untrusted_writers(path, trusted=trusted)
     holder = path if folder else path.parent
-    if not folder:
-        found += untrusted_writers(holder, trusted=trusted)
-    for folder_above in holder.parents:
-        found += untrusted_writers(folder_above, ancestor=True, trusted=trusted)
-    return list(dict.fromkeys(found))
+    entries = (holder,) if folder else (path, holder)
+    return [(entry, sid) for entry in (*entries, *holder.parents)
+            for sid in untrusted_writers(entry, ancestor=entry not in entries, trusted=trusted)]
 
 
 def has_link_component(path: Path) -> bool:
     """Whether `path` or any folder above it is a symbolic link, junction or other reparse point."""
-    for item in (path, *path.parents):
+    try:
+        return link_free_entry(path) is None
+    except FileNotFoundError:
+        return False
+
+
+def inside(path: Path, roots: Sequence[Path]) -> bool:
+    """Whether `path` is one of `roots` or below one; True when that cannot be told."""
+    try:
+        resolved = Path(os.path.normcase(path.resolve()))
+    except OSError:
+        return True
+    for root in roots:
         try:
-            info = os.lstat(item)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            if resolved.is_relative_to(Path(os.path.normcase(root.resolve()))):
+                return True
+        except OSError:
             return True
     return False
+
+
+def _open_protected(name: str, flags: int) -> int:
+    import _winapi
+    import msvcrt
+
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    handle = _winapi.CreateFile(name, 0x80000000, 1, 0, 3, 0x00200000, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+def read_protected(path: Path, refuse: Callable[[str, str], Exception], writable_roots: Sequence[Path] = (), *,
+                   max_bytes: int) -> bytes:
+    """Read once from the checked file while it and its folder are pinned against replacement."""
+    _require_windows()
+    if (not path.is_absolute() or any(part == ".." or ntpath.isreserved(part) for part in path.parts[1:])
+            or not on_local_drive(path)):
+        raise refuse("unsafe", f"{path} must be an absolute local file path")
+    folder = path.parent
+    link = f"{path} or a folder above it is a link or junction"
+    changed = f"{path} changed while it was opened"
+    try:
+        parent = link_free_entry(folder)
+        if parent is None:
+            raise refuse("unsafe", link)
+        if not stat.S_ISDIR(parent.st_mode):
+            raise refuse("unsafe", f"{folder} is not a folder")
+        before = path.lstat()
+    except FileNotFoundError:
+        raise refuse("missing", f"{path} does not exist") from None
+    except OSError as exc:
+        raise refuse("unsafe", f"cannot read {path}: {exc}") from None
+    try:
+        with held(folder):
+            entry = link_free_entry(path)
+            if entry is None:
+                raise refuse("unsafe", link)
+            if not os.path.samestat(parent, folder.lstat()) or not os.path.samestat(before, entry):
+                raise refuse("unsafe", changed)
+            if not stat.S_ISREG(entry.st_mode):
+                raise refuse("unsafe", f"{path} is not a regular file")
+            with open(path, "rb", opener=_open_protected) as handle:
+                opened = os.fstat(handle.fileno())
+                current = link_free_entry(path)
+                if current is None or not os.path.samestat(entry, opened) or not os.path.samestat(current, opened):
+                    raise refuse("unsafe", changed)
+                if inside(path, writable_roots):
+                    raise refuse("unsafe", f"{path} lies under a writable root of this ask")
+                try:
+                    writers = writable_by_others(path)
+                except OSError as exc:
+                    raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
+                if writers:
+                    details = [f"{entry} is writable by {account_text(sid)}" for entry, sid in writers[:3]]
+                    if len(writers) > 3:
+                        details.append(f"{len(writers) - 3} more")
+                    raise refuse("writable", f"{', '.join(details)}; remove that right, or set PEERHUB_CONFIG_HOME "
+                                             "to a folder that no other account can change, nor any folder above it")
+                data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        raise refuse("unsafe", f"cannot read {path}: {exc}") from None
+    if len(data) > max_bytes:
+        raise refuse("invalid", f"{path} is larger than {max_bytes} bytes")
+    return data
 
 
 def remove_tree(path: Path) -> bool:

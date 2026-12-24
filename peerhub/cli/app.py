@@ -12,8 +12,8 @@ from peerhub._console import tolerant_streams
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
 from peerhub.cli import (
-    account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd, run_cmd,
-    session_cmd, sandbox_cmd, store_cmd,
+    account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd,
+    run_cmd, session_cmd, sandbox_cmd, store_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
@@ -70,6 +70,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     register_guide_parser(subparsers)
     register_show_parser(subparsers)
     register_result_parser(subparsers)
+    download_cmd.register_download_parser(subparsers)
     review = subparsers.add_parser("review", help="Inspect framed scoring reviews")
     review_actions = review.add_subparsers(dest="review_action", required=True, metavar="{summary}")
     summary = review_actions.add_parser("summary", help="Summarize scores and finding counts")
@@ -134,6 +135,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return run_show(args)
         case "result":
             return run_result(args)
+        case "download":
+            return download_cmd.run_download(args)
         case "review":
             from peerhub.cli.review import run_review_summary
 
@@ -159,7 +162,7 @@ def _report_command_missing_store(args: argparse.Namespace) -> bool:
     if args.subcommand == "ask" and args.capabilities:
         return False  # a built-in peer needs no store to answer
     monitor_action = getattr(args, "monitor_action", None)
-    check_selected_store = args.subcommand in {"show", "result", "followup"} or (
+    check_selected_store = args.subcommand in {"show", "result", "download", "followup"} or (
         args.subcommand == "monitor" and monitor_action == "orphan-override"
     )
     # Diag and batch check their own stores after validating their inputs.
@@ -246,6 +249,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
             validate_update_args(args, parser)
+        if args.subcommand == "download":
+            download_cmd.validate_download_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
         if args.subcommand not in {"review", "sandbox", "host-check"} and (explicit_db or args.db) and not getattr(args, "update_check", False):

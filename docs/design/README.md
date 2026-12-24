@@ -6,6 +6,7 @@
 
 - **Active** — [December residual design](roadmap-2026-12/README.md) is the current entry for all open issues/PRs, source/document differences, contracts, red-first tests and independent scoring at main `5b80943f`. Earlier phase snapshots remain dated evidence. [Monitor TUI design 08](roadmap-2026-12/08-monitor-tui.md) owns the detailed current monitor work.
 
+- **Active** — [`peerhub download`, and no delete command](download-command-2026-12-25.md) saves the files a verified reply lists from hosts the caller named; the download half of #987, built in #1363, reviewed and checked live. The delete half is not built.
 - **Active** — [Structural checks in place of sentence pins](structural-text-checks-2026-12-23.md) lets lesson and guide text be reworded without test edits while commands, links, `explain` targets and safety wording stay checked (#1286).
 - **Active** — [Queued follow-ups delivered by the running ask](followup-delivery-2026-12-22.md) records the opt-in `ask --deliver-followups` path, its rules and what is still unproven (#681).
 - **Active** — [Clear outcomes](clear-outcomes-2026-12-23.md) sets general rules so that one answer says what happened and what to do next: unknown IDs, usage hints, busy stores and receipt facts (#1267, #1328).

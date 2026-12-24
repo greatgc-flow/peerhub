@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -49,3 +50,19 @@ def git_worktree(path: Path) -> Path:
     subprocess.run(["git", "init", "-q", "--template="], cwd=path, check=True, capture_output=True,
                    stdin=subprocess.DEVNULL, timeout=30)
     return path
+
+
+DELETE, GENERIC_WRITE = 0x0001_0000, 0x4000_0000
+
+
+def can_open(path: Path, access: int) -> bool:
+    """Windows: whether another program could open the file or folder now with `access`, sharing everything itself."""
+    import _winapi
+
+    windows: Any = _winapi
+    try:  # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+        handle = windows.CreateFile(str(path), access, 7, 0, 3, 0x0200_0000, 0)
+    except PermissionError:
+        return False
+    windows.CloseHandle(handle)
+    return True
