@@ -102,6 +102,10 @@ again at delivery, the last time just before the peer starts, and the Claude Cod
 2.1.357, including prereleases of 2.1.357 (`2.1.357-rc.1`), or an unknown version ends the ask `failed_not_started`
 (exit 1).
 
+The `ask` warning about paths the prompt names outside the granted folders counts DIR as granted. On a writable ask on
+Windows it offers `--read-dir DIR` for folders that are only read, then `--add-dir DIR` for folders that may also
+change, and neither when `launch_options.cc.add_dir` is off.
+
 A request remembers the set of folders. A retry repeats it, and a stored reply replays even when a folder is gone. The
 same set resumes the session; a changed set starts a fresh session with catch-up, which can repeat what earlier replies
 quoted from a folder. `launch_options.cc.add_dir = "off"` also refuses `--read-dir`.

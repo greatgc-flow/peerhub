@@ -114,6 +114,21 @@ def _run(capsys: pytest.CaptureFixture[str], found: SimpleNamespace, *args: str,
     return code, json.loads(capsys.readouterr().out)
 
 
+@windows
+def test_the_outside_paths_warning_counts_a_read_dir_as_granted(folders: SimpleNamespace,
+                                                                capsys: pytest.CaptureFixture[str]) -> None:
+    inside, outside = folders.input / "notes.md", folders.other / "x.md"
+    for named, expected in ((f'"{inside}"', None), (f'"{inside}" and "{outside}"', str(outside))):
+        assert main(["--db", str(folders.db), "ask", "cc", f"Read {named}", "-w", str(folders.ws), "--writable",
+                     "--read-dir", str(folders.input), "--dry-run", "--json"]) == 0
+        stderr = json.loads(capsys.readouterr().out)["stderr"]
+        if expected is None:
+            assert "absolute path" not in stderr
+        else:
+            assert ("names 1 absolute path(s) outside the workspace, --add-dir and --read-dir roots: "
+                    f"{expected}.") in stderr
+
+
 def _prompts(db: Path) -> list[dict[str, Any]]:
     with closing(sqlite3.connect(db)) as conn:
         return [json.loads(row[0]) for row in conn.execute("SELECT metadata_json FROM records WHERE kind='prompt'")]

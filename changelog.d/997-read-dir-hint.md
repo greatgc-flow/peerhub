@@ -1,0 +1,1 @@
+- The `ask` warning about paths outside the workspace now counts `--read-dir` folders as granted. On a writable `cc` ask on Windows it recommends `--read-dir DIR` for folders that are only read, before `--add-dir DIR` for folders that may also be changed (#997).

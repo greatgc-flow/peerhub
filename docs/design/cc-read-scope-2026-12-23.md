@@ -53,6 +53,9 @@ flag and stay. Resolve the kind for Texts 3 and 4 into its own variable inside t
 | cc or ag, launch option `add_dir` on, `--writable` | `add --add-dir DIR for each needed directory (the peer may then also change it) or inline the content` |
 | every other ask: cx, ca, oa, ga, unknown peer, or `add_dir` off | `inline the content` |
 
+Since `--read-dir` (#997), a writable cc ask on Windows with `add_dir` on says instead:
+`add --read-dir DIR for each directory that is only read, --add-dir DIR for each that may also be changed, or inline the content`.
+
 ### Text 4: a launch advisory
 `ask` (not `batch run` or its workers) follows the shared [pre-dispatch warning rule](../commands.md),
 including its `--final-only` exception. It never refuses. It needs all of: a read-only ask of a cc or ag peer; a workspace (`-w`, else the current

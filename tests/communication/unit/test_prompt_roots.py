@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import ntpath
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -200,9 +201,15 @@ def test_batch_warns_once_per_affected_task_with_mode_specific_action(
     assert capsys.readouterr().err.count("denied them; inline the content.") == 1
 
 
+WRITABLE_ADD = "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"
+WRITABLE_READ = ("add `--read-dir DIR` for each directory that is only read, `--add-dir DIR` for each that may also be "
+                 "changed, or inline the content")
+
+
 @pytest.mark.parametrize("peer,writable,add_dir,action", [
-    ("cc", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
-    ("ag", True, "on", "add `--add-dir DIR` for each needed directory (the peer may then also change it) or inline the content"),
+    ("cc", True, "on", WRITABLE_READ if sys.platform == "win32" else WRITABLE_ADD),  # --read-dir is Windows only (#997)
+    ("cc", True, "off", "inline the content"),
+    ("ag", True, "on", WRITABLE_ADD),
     ("cx", False, "on", "inline the content"),
     ("ca", False, "on", "inline the content"),
     ("cc", False, "off", "inline the content"),
