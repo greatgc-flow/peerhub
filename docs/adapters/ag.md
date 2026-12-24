@@ -253,6 +253,23 @@ cached.
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The probe prints the
    executable it tests (never saved) before its result. It spends quota and needs approval. Its PASS or FAIL
    replaces only that executable's saved result.
+   From its start until it passes, the saved result of that executable is FAIL ("check started, not finished"), so
+   read-only asks to it are refused meanwhile and after an interrupted run. A second check on the same config folder
+   launches nothing and exits with 1.
+
+<a id="read-only-probe-scope"></a>
+**What a PASS shows (#1365).** The check saw the expected refusals for a fixed set of actions and found the watched
+folders (its workspace and one folder outside) unchanged after each launch. The result counts for every model, although
+the check used the default one. agy sometimes records a refusal without its error text; such a turn is repeated, at most
+three times in a run, and the result names it. A PASS does not prove that nothing started, that nothing changed outside
+the two folders or was changed and undone within one launch, that agy refuses always or every command, or anything about
+what agy wrote to its error output. One case can pass that failed before: a command that ran unseen, that agy recorded
+as denied, and that was then refused on the repeat.
+
+A FAIL text says what was seen and what to do next. Treat `a launch changed a watched folder` and
+`the command shows output` as a possible escape and look at the change before another run. Open points: a later PASS
+clears an earlier escape ([#1369](https://github.com/greatgc-flow/peerhub/issues/1369)), evidence of a failed turn is not kept ([#1370](https://github.com/greatgc-flow/peerhub/issues/1370)), no proof from
+outside agy ([#1371](https://github.com/greatgc-flow/peerhub/issues/1371)), and what a PASS covers ([#1372](https://github.com/greatgc-flow/peerhub/issues/1372)).
 
 The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
 there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries`

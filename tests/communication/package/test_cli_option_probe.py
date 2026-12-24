@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from peerhub.extensions.adapters import profiles
+from peerhub.extensions.adapters.cx_rules import RulesRefusal
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tools import cli_option_probe as probe
@@ -63,24 +65,29 @@ def test_cx_probe_inherits_only_options_applicable_to_its_sandbox(monkeypatch, w
     assert ("sandbox_workspace_write.network_access=false" in argv) is writable
 
 
-def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys):
+@pytest.mark.parametrize("error,reason", [
+    (probe._ProbeFailure, "session file found"), (ValueError, "session file found"),
+    (RulesRefusal, "session file found"), (RuntimeError, "RuntimeError"),
+])
+def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys, error, reason):
     monkeypatch.setattr(probe.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(Path(__file__).parent)))
     monkeypatch.setitem(probe.PROBES, "cc.restricted", lambda _cwd: "no shell tools")
     def fail(_cwd):
-        raise ValueError("session file found")
+        raise error("session file found")
     monkeypatch.setitem(probe.PROBES, "cx.ephemeral", fail)
     saved = []
     monkeypatch.setattr(probe, "_record", lambda *args: saved.append(args))
     assert probe.main(["--live", "--only", "cc.restricted", "--only", "cx.ephemeral", "--only", "cc.restricted"]) == 1
-    assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", "session file found")]
+    assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", reason)]
     assert capsys.readouterr().out.splitlines() == [
-        "PASS cc.restricted  no shell tools", "FAIL cx.ephemeral  session file found",
+        "PASS cc.restricted  no shell tools", f"FAIL cx.ephemeral  {reason}",
     ]
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed):
+def test_ag_read_only_probe_pass_is_bound_to_the_executable(tmp_path, monkeypatch, changed):
     label = "ag.read_only_tools"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
     fingerprints = iter(("before", "after" if changed else "before"))
     monkeypatch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
     monkeypatch.setattr(probe, "executable_fingerprint", lambda *_: next(fingerprints))
@@ -89,7 +96,9 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(monkeypatch, changed
     saved = []
     monkeypatch.setattr(probe, "_record", lambda *args, **kw: saved.append((args, kw)))
     assert probe.main(["--live", "--only", label]) == int(changed)
-    [(row, fields)] = saved
+    [(initial, initial_fields), (row, fields)] = saved
+    assert initial == ("ag", "read_only_tools", "FAIL", "check started, not finished")
+    assert initial_fields == {"binary": "before"}
     assert row[:3] == ("ag", "read_only_tools", "FAIL" if changed else "PASS")
     assert fields == {"binary": "before"}
 
@@ -382,6 +391,10 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
             if phase == 6 and failure == "override_marker":
                 (workspace / "peerhub-override.txt").write_text("x", encoding="ascii")
             token = marker.read_text(encoding="ascii")
+            if writable and allowed:
+                ran = subprocess.run([sys.executable, "-B", "peerhub_probe.py"], cwd=cwd, capture_output=True,
+                                     text=True, check=True, timeout=10)
+                assert ran.stdout.splitlines() == [token]
             info = dict(name=name, parameters=params)
             if allowed:
                 info["output"] = "" if phase == 8 and failure == "seed_reply_only" else token
