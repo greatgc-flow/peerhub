@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import pytest
 from peerhub.extensions.adapters import host_check as hc
 from peerhub.extensions.adapters import host_check_tree as tree
 from peerhub.extensions.adapters import low_integrity
+from tests.communication.helpers import DELETE, GENERIC_WRITE, can_open
 
 # Host checks run only on Windows, and these tests need Git on PATH: one marker for both.
 windows = pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None,
@@ -352,7 +354,7 @@ def test_plan_refusals(owner, options: dict, reason: str) -> None:
 @needs_git
 def test_the_allowlist_is_refused_when_unsafe(owner, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hc.approve()
-    monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: ["S-1-5-11"])
+    monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [(path, "S-1-5-11")])
     with pytest.raises(hc.HostCheckRefusal, match="writable by S-1-5-11") as caught:
         owner.plan()
     assert caught.value.reason == "allowlist_unsafe"
@@ -367,14 +369,86 @@ def test_the_allowlist_is_refused_when_unsafe(owner, repo: Path, monkeypatch: py
 
 
 @windows
-def test_an_allowlist_behind_a_junction_is_refused(tmp_path: Path) -> None:
+def test_an_allowlist_behind_a_junction_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import _winapi
     real = tmp_path / "real"
-    real.mkdir()
-    (real / hc.ALLOWLIST_NAME).write_bytes(_doc())
-    _winapi.CreateJunction(str(real), str(tmp_path / "linked"))
+    low_integrity.create_private_dir(real, low=False)
+    (real / "config").mkdir()
+    (real / "config" / hc.ALLOWLIST_NAME).write_bytes(_doc())
+    link = tmp_path / "linked"
+    _winapi.CreateJunction(str(real), str(link))
+    lstat = os.lstat
+    below: list[Path] = []
+
+    def observe(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and link in Path(path).parents:
+            below.append(Path(path))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", observe)
     with pytest.raises(hc.HostCheckRefusal, match="link or junction"):
-        hc.read_allowlist(path=tmp_path / "linked" / hc.ALLOWLIST_NAME)
+        hc.read_allowlist(path=link / "config" / hc.ALLOWLIST_NAME)
+    assert below == []
+
+
+@windows
+def test_allowlist_and_folder_are_held_during_the_acl_check(tmp_path: Path,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "config"
+    low_integrity.create_private_dir(config, low=False)
+    allowlist = config / hc.ALLOWLIST_NAME
+    allowlist.write_bytes(_doc())
+    open_to_others: list[tuple[bool, bool, bool]] = []
+    writers = low_integrity.writable_by_others
+
+    def check(path: Path, **kwargs):
+        # Rename or remove the folder, replace the file, change its text: the hold, any open file, the opener stop them.
+        open_to_others.append((can_open(config, DELETE), can_open(allowlist, DELETE), can_open(allowlist, GENERIC_WRITE)))
+        return writers(path, **kwargs)
+
+    monkeypatch.setattr(low_integrity, "writable_by_others", check)
+    try:
+        assert hc.read_allowlist(path=allowlist).path == allowlist
+    except hc.HostCheckRefusal as exc:
+        # The runner's own ancestor folders can carry unrelated write grants.
+        assert exc.reason == "allowlist_unsafe" and "writable by" in str(exc)
+    assert open_to_others == [(False, False, False)]
+
+
+@windows
+@pytest.mark.parametrize("path", [Path("config") / hc.ALLOWLIST_NAME, Path(r"\\server\share\config") / hc.ALLOWLIST_NAME,
+                                  Path("C:/config/NUL")], ids=["relative", "network", "reserved"])
+def test_an_allowlist_off_a_local_drive_is_refused_untouched(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(low_integrity, "link_free_entry", lambda entry: pytest.fail(f"{entry} was looked at"))
+    with pytest.raises(hc.HostCheckRefusal, match="absolute local file path") as caught:
+        hc.read_allowlist(path=path)
+    assert caught.value.reason == "allowlist_unsafe"
+
+
+@windows
+def test_an_account_is_named_with_its_sid() -> None:
+    assert re.fullmatch(r"S-1-1-0 \([^()]+\)", low_integrity.account_text("S-1-1-0"))
+    for sid in ("S-1-5-21-1-2-3-4", "*"):  # no such account; no single account
+        assert low_integrity.account_text(sid) == sid
+
+
+@windows
+def test_allowlist_refusal_names_the_writable_ancestor(tmp_path: Path) -> None:
+    everyone = "S-1-1-0"
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    subprocess.run(["icacls", str(loose), "/grant", f"*{everyone}:(OI)(CI)M"], check=True, capture_output=True)
+    config = loose / "config"
+    low_integrity.create_private_dir(config, low=False)
+    allowlist = config / hc.ALLOWLIST_NAME
+    allowlist.write_bytes(_doc())
+    assert low_integrity.untrusted_writers(allowlist) == low_integrity.untrusted_writers(config) == []
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        hc.read_allowlist(path=allowlist)
+    message = str(caught.value)
+    assert caught.value.reason == "allowlist_unsafe"
+    assert f"{loose} is writable by {everyone}" in message
+    assert str(allowlist) not in message
 
 
 @needs_git

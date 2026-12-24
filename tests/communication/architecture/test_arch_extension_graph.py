@@ -72,6 +72,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag_readiness": {"adapters", "diag", "diag_quota", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "delivery_reads", "diag", "diag_reapers", "liveness", "workspace_changes"},
     "diag_reapers": {"bridge_ledger", "liveness", "win_job"},  # #1140: display-only scan of live reapers (argv, job membership)
+    "download": {"adapters"},  # #987: the folder hold and path checks; it reads no store and starts no peer
     "dispatch_policy": {"accounts", "adapters", "caller", "diag", "diag_read_model", "liveness"},
     "diag_quota": {"diag", "observation_model", "pool_health", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "diag_quota", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
@@ -185,7 +186,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "caller", "liveness", "lead_sessions", "lead_registry", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "run_launcher", "followup_delivery", "binary_resolution", "process_tree", "venv_base",
           "monitor_activity", "monitor_alerts", "monitor_spike", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
-          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal", "diag_reapers", "cache_estimate"}
+          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal", "diag_reapers", "cache_estimate", "download"}
     assert m1 == CONTINUITY_M1_MODULES
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (

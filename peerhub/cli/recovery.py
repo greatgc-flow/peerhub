@@ -69,6 +69,12 @@ class ResultStatusEntry:
         return data
 
 
+# What a caller puts in a brief to get a list `peerhub download` can read; docs/permissions.md has the same text.
+DOWNLOAD_REQUEST = (
+    "End with one block that starts with the line ```peerhub-download and holds only a JSON list of "
+    '{"url": "https://...", "name": "short-name.pdf"} (ASCII letters, digits, Hangul, space and ._()&,\'- only in '
+    "names): direct links to files, at most 20. Do not download them yourself.")
+
 RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
     "ag_sandbox_bypass": ResultStatusEntry(
         status="ag_sandbox_bypass",
@@ -314,6 +320,35 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/adapters/cc.md",
         exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
                {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
+    "download_refused": GuidanceEntry(
+        code="download_refused",
+        meaning="peerhub download refused before it contacted a server, or a file in its result failed. Refusals: "
+                "unsupported_platform (saving works on Windows only), roots (download-roots.toml in the PeerHub "
+                "config folder is missing, unsafe or invalid. The owner writes version = 1 and roots = ['D:\\Refs'] in "
+                "it. When another account can change it or a folder above it, the message names the path and the account: "
+                "remove that right, or set PEERHUB_CONFIG_HOME to a folder that no other account can change), folder "
+                "(DIR exists, is not a plain local path, is not below a listed root, or is in a Git checkout, the store "
+                "or the config folder), request (the reply has no list in the right form), host (the list needs a host "
+                "that --host does not name). Reasons of a file: address (no public address), connect, tls, status (the "
+                "HTTP status is not 200), redirect (to a host that --host does not name, or more than 5), too_large "
+                "(100 MiB per file, 500 MiB together, counting body bytes after transfer decoding), timeout "
+                "(5 minutes per file, 15 together, 30 s without data), incomplete, encoding, html (an HTML signature "
+                "in the first 1 KiB of a file whose name does not end in .html), write.",
+        why="A model that read the web wrote the list. PeerHub saves only from hosts the caller named, into a new folder "
+            "below a root the owner listed.",
+        recover=[{"argv": ["peerhub", "download", "ID"],
+                  "purpose": "Read the full URLs, including any signed queries",
+                  "prereqs": "The ask's prompt or reply ID, in the original store and as the original caller."},
+                 {"argv": ["peerhub", "download", "ID", "--to", "NEW_DIR", "--host", "HOST"],
+                  "purpose": "Try again, with a redirect's host if you trust it",
+                  "prereqs": "NEW_DIR is a full path that does not exist yet, below a folder the owner listed."},
+                 {"argv": ["peerhub", "ask", "PEER_ID", "--web", "--query-file", "BRIEF.md"],
+                  "purpose": "Get a list in the right form",
+                  "prereqs": f"The brief contains this text: {DOWNLOAD_REQUEST}"}],
+        avoid="Do not name a host only because the list has it, and do not run a saved file.",
+        docs="docs/permissions.md",
+        exits=[{"code": 2, "context": "No server was contacted and nothing was saved."},
+               {"code": 1, "context": "A file or the receipt could not be saved; the result names each reason."}]),
     "invalid_manifest": GuidanceEntry(
         code="invalid_manifest",
         meaning="Batch validation failed before any worker was launched.",

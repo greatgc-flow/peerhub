@@ -91,6 +91,11 @@ def link_free_entry(path: Path) -> os.stat_result | None:
     return None if _reparse(entry) else entry
 
 
+def in_git_checkout(folder: Path) -> bool:
+    """Whether `folder` is the top of a Git checkout or inside one."""
+    return any(os.path.lexists(directory / ".git") for directory in (folder, *folder.parents))
+
+
 def _usable_folder(root: str) -> Path:
     def refuse(why: str) -> ExclusiveRootRefusal:
         return ExclusiveRootRefusal("path", f"{root} {why}")
@@ -188,7 +193,7 @@ def check(root: str, *, spec: ProviderSpec, env: Mapping[str, str], db: Path, pr
     if spec.exclusive_root_rules_kept(env):
         raise ExclusiveRootRefusal("keep_rules", "kept allow rules would run commands outside the sandbox")
     folder = _usable_folder(root)
-    if any(os.path.lexists(directory / ".git") for directory in (folder, *folder.parents)):
+    if in_git_checkout(folder):
         raise ExclusiveRootRefusal("git", f"{root} is inside a Git checkout or is the top of one")
     protected: tuple[tuple[str, Path], ...] = (
         ("the store folder", db.parent), ("the store folder", store_scratch_dir(db).parent),

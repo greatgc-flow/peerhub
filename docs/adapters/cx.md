@@ -297,7 +297,9 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
   junction, `..`, drive, `:` stream, device name, leading `-` or `@`, dot folder or virtualenv folder.
 - The program is an absolute `.exe` path outside every writable root of the ask; `.cmd`, `.bat`, `.ps1` and similar
   programs are refused. The allowlist and approval files are refused when they or a folder above them is a link, lies
-  under a writable root, or can be written by anyone but the user, SYSTEM and Administrators.
+  under a writable root, or can be written by anyone but the user, SYSTEM, Administrators and TrustedInstaller
+  (Windows itself). They are also refused while another program holds them open for writing. The config home must be
+  an absolute path on a local drive, not a network one. A refusal for access rights names the path and the account.
 - The workspace must be a linked worktree registered in the entry's `root` Git folder, and that Git folder must lie
   outside every writable root (`git_dir_writable`): a main checkout's `.git` is writable by the peer, so it could
   move the `HEAD` that becomes the trusted base. The workspace's own `.git` file is never trusted. Git runs by its

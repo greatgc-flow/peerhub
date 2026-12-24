@@ -144,47 +144,11 @@ def require_windows() -> None:
 # ---------------------------------------------------------------- allowlist
 
 
-def _inside(path: Path, roots: Sequence[Path]) -> bool:
-    try:
-        resolved = Path(os.path.normcase(path.resolve()))
-    except OSError:
-        return True
-    for root in roots:
-        try:
-            if resolved.is_relative_to(Path(os.path.normcase(root.resolve()))):
-                return True
-        except OSError:
-            return True
-    return False
-
-
 def _read_protected(path: Path, writable_roots: Sequence[Path], *, missing: str) -> tuple[bytes, str]:
-    """Read a user-config file once, from one handle, after the link, location and DACL checks (T9)."""
-    if low_integrity.has_link_component(path):
-        raise HostCheckRefusal("allowlist_unsafe", f"{path} or a folder above it is a link or junction")
-    try:
-        before = os.lstat(path)
-    except FileNotFoundError:
-        raise HostCheckRefusal(missing, f"{path} does not exist") from None
-    except OSError as exc:
-        raise HostCheckRefusal("allowlist_unsafe", f"cannot read {path}: {exc}") from None
-    if not stat.S_ISREG(before.st_mode):
-        raise HostCheckRefusal("allowlist_unsafe", f"{path} is not a regular file")
-    if _inside(path, writable_roots):
-        raise HostCheckRefusal("allowlist_unsafe", f"{path} lies under a writable root of this ask")
-    try:
-        writers = low_integrity.writable_by_others(path)
-    except OSError as exc:
-        raise HostCheckRefusal("allowlist_unsafe", f"cannot read the access list of {path}: {exc}") from None
-    if writers:
-        raise HostCheckRefusal("allowlist_unsafe", f"{path} or a folder above it is writable by {', '.join(writers[:3])}")
-    with open(path, "rb") as handle:
-        opened = os.fstat(handle.fileno())
-        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-            raise HostCheckRefusal("allowlist_unsafe", f"{path} changed while it was opened")
-        data = handle.read(MAX_ALLOWLIST_BYTES + 1)
-    if len(data) > MAX_ALLOWLIST_BYTES:
-        raise HostCheckRefusal("allowlist_invalid", f"{path} is larger than {MAX_ALLOWLIST_BYTES} bytes")
+    reasons = {"missing": missing, "unsafe": "allowlist_unsafe", "writable": "allowlist_unsafe",
+               "invalid": "allowlist_invalid"}
+    data = low_integrity.read_protected(path, lambda kind, why: HostCheckRefusal(reasons[kind], why), writable_roots,
+                                        max_bytes=MAX_ALLOWLIST_BYTES)
     return data, hashlib.sha256(data).hexdigest()
 
 
@@ -542,7 +506,7 @@ def plan(check_id: str, slot_args: Sequence[str], *, workspace: str | Path, writ
         raise HostCheckRefusal("expect_paths_required", "--host-check needs --expect-paths")
     ws = Path(workspace).resolve(strict=True)
     added = [Path(d).resolve() for d in add_dirs]
-    if any(_inside(ws, [root]) for root in added):
+    if any(low_integrity.inside(ws, [root]) for root in added):
         raise HostCheckRefusal("add_dir_contains_workspace", "an --add-dir root contains the workspace, so pytest "
                                                              "could read configuration above it that the peer wrote")
     roots = tuple(dict.fromkeys([ws, *added, *_scratch_parents()]))
@@ -554,15 +518,15 @@ def plan(check_id: str, slot_args: Sequence[str], *, workspace: str | Path, writ
     git_dir = worktree_git_dir(Path(repo.root), ws)
     if git_dir is None:
         raise HostCheckRefusal("repo_mismatch", f"the workspace is not {repo.root} or a worktree registered there")
-    if _inside(git_dir, roots) or _inside(Path(repo.root) / ".git", roots):
+    if low_integrity.inside(git_dir, roots) or low_integrity.inside(Path(repo.root) / ".git", roots):
         raise HostCheckRefusal("git_dir_writable", "the Git folder that names the launch HEAD lies under a writable root "
                                                    "of the ask (a main checkout); run host checks from a linked worktree")
     program = Path(entry.argv[0])
-    if _inside(program, roots) or any(_inside(item, roots) for item in program_inputs(program)):
+    if low_integrity.inside(program, roots) or any(low_integrity.inside(item, roots) for item in program_inputs(program)):
         raise HostCheckRefusal("program_in_writable_root", f"{program} or its site-packages lies under a writable root")
     others = [root for root in roots if root != ws]
     for target in site_path_targets(program):
-        if _inside(target, others):
+        if low_integrity.inside(target, others):
             raise HostCheckRefusal("program_in_writable_root",
                                    f"a site-packages path entry of {program} points under a writable root: {target}")
     fingerprint = check_approved(allowlist, entry, roots)
@@ -716,7 +680,7 @@ def build_environment(entry: CheckEntry, scratch: Path, writable_roots: Sequence
     path_entries: list[str] = []
     for item in upper.get("PATH", "").split(";"):
         item = item.strip().strip('"')
-        if item and ntpath.isabs(item) and re.match(r"[A-Za-z]:\\", item) and not _inside(Path(item), [*writable_roots, scratch]):
+        if item and ntpath.isabs(item) and re.match(r"[A-Za-z]:\\", item) and not low_integrity.inside(Path(item), [*writable_roots, scratch]):
             path_entries.append(item)
     env["PATH"] = ";".join(dict.fromkeys(path_entries))
     temp = str(scratch / "tmp")
@@ -797,7 +761,7 @@ def _scratch(entry: CheckEntry, writable_roots: Sequence[Path]) -> Path:
         parent.parent.mkdir(parents=True, exist_ok=True)
         low_integrity.create_private_dir(parent, low=False)
     if (low_integrity.has_link_component(parent) or low_integrity.writable_by_others(parent, folder=True)
-            or _inside(parent, writable_roots)):
+            or low_integrity.inside(parent, writable_roots)):
         raise HostCheckRefusal("scratch_unsafe", f"{parent} is a link, under a writable root or writable by another account")
     scratch = parent / uuid.uuid4().hex
     low_integrity.create_private_dir(scratch, low=True)

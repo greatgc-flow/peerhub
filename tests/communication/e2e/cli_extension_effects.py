@@ -1001,6 +1001,31 @@ def ask_read_dir_effect(e):
     assert not db.exists()
 
 
+@patch.dict(os.environ, PEERHUB_OWNER="fixture-reader", CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="")
+def download_effect(e, option):
+    # #987: the list of the named reply; saving is refused for a host or a folder nobody named, and off Windows.
+    db = e.fresh(False)
+
+    def reply(name):
+        listed = json.dumps([{"url": f"https://files.example.org/{name}", "name": name}])
+        runtime = FakeRuntimeTarget()
+        runtime.binding = lambda: "b"
+        runtime.script_deliver(("started", "exec"), ("terminal", {"response": f"```peerhub-download\n{listed}\n```"}))
+        with patch("peerhub.extensions.ask.CliRuntimeTarget", lambda *args, **options: runtime):
+            return e.j(db, "ask", "cx", name, "--json")["requested_record_id"]
+
+    first, second = reply("a.pdf"), reply("b.pdf")
+    if option in ("record_id", "--json"):
+        assert [e.j(db, "download", found)["files"][0]["name"] for found in (first, second)] == ["01-a.pdf", "01-b.pdf"]
+        assert e.run(db, "download", first)[1].startswith("listed 1 files from files.example.org")
+        return
+    folder = e.tmp / "saved"
+    for host, reason in (("other.example.org", "host"), ("files.example.org", "roots")):
+        code, out, err = e.run(db, "download", first, "--to", str(folder), "--host", host)
+        assert (code, out) == (2, "") and not folder.exists()
+        assert f"download_refused {reason if sys.platform == 'win32' else 'unsupported_platform'}: " in err
+
+
 def ask_capabilities_effect(e):
     # #1301: answered without a prompt, a store or a provider.
     db = e.fresh(False)
@@ -1130,6 +1155,8 @@ EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --web"] = ask_web_effect
 EFFECT["ask --exclusive-writable-root"] = ask_exclusive_root_effect
 EFFECT["ask --read-dir"] = ask_read_dir_effect
+EFFECT.update({f"download {option}": (lambda e, option=option: download_effect(e, option))
+               for option in ("record_id", "--to", "--host", "--json")})
 EFFECT["ask --capabilities"] = ask_capabilities_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect

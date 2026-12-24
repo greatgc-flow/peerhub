@@ -50,7 +50,7 @@ def test_sealed_fixture_cross_view_consistency(tmp_path: Path, monkeypatch: pyte
     assert "RUNNING 0" in compact.splitlines()
     missing = {"reason": "unknown_id", "records_returned": 0}
     for case_id in ("A1:show-missing", "A1:result-prompt-missing", "A1:result-reply-missing",
-                    "A1:result-position-missing", "A1:result-run-missing"):
+                    "A1:result-position-missing", "A1:result-run-missing", "A1:download-missing"):
         assert capture.clips[case_id]["rc"] == 1
         assert capture.json_outputs[case_id, "stdout"] == missing
 
