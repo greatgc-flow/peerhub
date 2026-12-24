@@ -7,7 +7,7 @@ import re
 MARKERS = {"skip", "skipif", "xfail", "flaky"}
 ISSUE = re.compile(r"(?:#\d+|https?://[^\s]+/issues/\d+)")
 PLATFORM = re.compile(r"\b(?:POSIX|Windows)(?:[- ]only)?\b|\brequires (?:Git|ripgrep) on PATH\b", re.IGNORECASE)
-CEILING = 38  # 29 on each side of the agro + scratch merge, one new skip each; #1188 real embedded-layout copy; #1201 real Windows probe job; #1213 Windows-only Low-integrity launch tests and host checks; #1301 Windows-only exclusive folder tests and its real-Codex test; Windows-only real file lock test for --response-out; #997 Windows-only --read-dir tests
+CEILING = 39  # 29 on each side of the agro + scratch merge, one new skip each; #1188 real embedded-layout copy; #1201 real Windows probe job; #1213 Windows-only Low-integrity launch tests and host checks; #1301 Windows-only exclusive folder tests and its real-Codex test; Windows-only real file lock test for --response-out; #997 Windows-only --read-dir tests; #987 Windows-only peerhub download --to tests
 # Existing environment/opt-in skips with no matching issue in local history.
 ALLOWLIST = {
     # NOT FIXED: no matching issue reference in the local changelog or docs.
