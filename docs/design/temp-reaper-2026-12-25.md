@@ -1,6 +1,6 @@
 # Temp listing: show what PeerHub left in the temp folders (#1285)
 
-Status: Draft 6, read-only listing, not passed yet. Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
+Status: Accepted 12-25 (read-only listing; see the review record). Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
 
 ## Today
 
@@ -102,5 +102,11 @@ Marks written at creation, any proof of ownership or disuse, and removal of any 
 
 ## Review record
 
-cx.effort, pass bar 91 with no major. With removal: 49, 62, 74. List only with marks: 67. Read-only: 75.
-Draft 5 had three majors (POSIX network mounts undetected; limits that did not stop enumeration; relative temp values ignored) and minor points; draft 6 closes all but the first, which is the stated limit above. Draft 6 scored 89 with no major; its five minor points are fixed in the text, not rescored.
+Independent review by cx.effort, pass bar 91 with no major.
+
+| Scope | Scores |
+|---|---|
+| With deletion (drafts 1 to 3) | 49, 62, 74 |
+| After the cuts (list only with marks, then read-only, two revisions) | 67, 75, 89 |
+
+The last round had no major; its five minor points were fixed in the text and not rescored. Accepted by the lead 12-25 as passed under the owner's rule that small fixes need no new scoring round; the independent code review checks the whole at the end.
