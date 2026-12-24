@@ -128,8 +128,8 @@ the turn's configuration.
 | 7 | The table above, with the real Codex and the fake model server (reached by test-only `-c` provider values), plus an escalated command and a network connection. With the temp root added as a writable root the launch proof refuses | Windows with codex installed; otherwise skipped |
 | 8 | An ask without the option has the same argv and environment as before | unit |
 
-Test 7 stays in the repository, so a new Codex version can be checked without quota. One live first and resumed cx turn
-is recorded here before release, when cx is within pace: it shows that login works and that a real model delivers to DIR.
+Test 7 stays in the repository, so a new Codex version can be checked without quota. The live check
+below records a first and a resumed turn: login works, and a real model delivers to DIR.
 
 ## Live turns (2026-12-24)
 
@@ -147,7 +147,8 @@ are the files found on disk after each turn; the peer's error texts agreed with 
 
 Both exclusive turns that wrote show `Access to the path ... is denied` for the commands and a rejected or failed patch. No
 ask's temp folder was left in DIR. The control started a new session (`binding_change`). It ran with the user's config, which sets the `elevated`
-sandbox, while exclusive turns use `unelevated`.
+sandbox, while exclusive turns use `unelevated`, so it shows that the sibling was writable for an ordinary ask, not which
+setting denied it.
 
 Not measured live: a root configured in `config.toml` (this host's Codex config has none, so the "another folder" above is
 only an ordinary folder; test 7 covers a configured root with the fake model), an escalated command and the network.
