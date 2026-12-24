@@ -38,7 +38,7 @@ compares every cell with the code, so change the code first.
 | Extra folders, `--add-dir` | yes | yes | yes | n/a | API peers have no workspace |
 | Report of writes outside expected paths, `--expect-paths` | yes | yes | yes | n/a | Runs after the turn and prevents nothing |
 | Effort per ask, `--effort` | yes | yes | partial | no | An agy model slug carries its effort ([ag](ag.md#effort-selection)); API asks take none |
-| Queued follow-ups sent by the running ask, `--deliver-followups` | partial | partial | partial | no | cc: one live writable run on 2026-12-23 resumed the same session. cx and ag: fake runtime only ([#681](../design/followup-delivery-2026-12-22.md)). API peers are stateless, so the second turn is refused and the entry stays pending |
+| Queued follow-ups sent by the running ask, `--deliver-followups` | yes | yes | yes | no | One batch per ask, after a successful turn. Live on Windows, the same provider session resumed, one run per peer and mode: cc writable (2026-12-23); cx (codex-cli 0.180.0) and ag (agy 1.6.3) writable and read-only (2026-12-25). The read-only follow-up was sent by a retry of a finished ask with the flag; the cx control without the flag was queued after its turn, not during it. Not run live: several entries, the time limit, kill, a failed follow-up ([#681](../design/followup-delivery-2026-12-22.md)). API peers are stateless, so the second turn is refused and the entry stays pending |
 | Capability query, `--capabilities --json` | yes | yes | yes | yes | Reports whether a peer has `--exclusive-writable-root` here; a peer without it answers `false` |
 
 ## Spread a feature

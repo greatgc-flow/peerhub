@@ -1,6 +1,6 @@
 # Queued follow-ups delivered by the running ask
 
-Status: **IMPLEMENTED** on its branch 2026-12-23, not merged; proposed 2026-12-22 and approved at 92/100 with the review's points folded in. Package P3 of `PLAN.md`, issue #681. Tested with the fake runtime only: order-of-work steps 6 and 7 are open. Line numbers cite the code before the change.
+Status: **IMPLEMENTED** 2026-12-23, merged (#1323) and released (0.47.15); proposed 2026-12-22 and approved at 92/100 with the review's points folded in. Package P3 of `PLAN.md`, issue #681. Tested with the fake runtime, and live on cc (2026-12-23), cx and ag (2026-12-25); the limits of those runs are under "What is not known". Line numbers cite the code before the change.
 
 ## Problem
 
@@ -227,7 +227,12 @@ Guard tests that pass today and must keep passing: without the flag, a queued en
 
 - The owner lifted the hold in #681 for this path on 2026-12-23, after a live run.
 - Whether the 600 s floor is right. No follow-up durations are recorded. It is below the 1800 s packaged total for writable effort profiles (`_model_config.py:268-271`); a cut leaves partial writes and entries that cannot be cancelled.
-- Live, cc only (2026-12-23, `cc.standard`, writable): an entry queued about 2 s after the start of a 39 s ask was sent when it ended, in the same provider session (96% of the input came from cache), and wrote a file with a word that only the first prompt held. One run. cx and ag have not been run live.
+- Live, cc (2026-12-23, `cc.standard`, writable): an entry queued about 2 s after the start of a 39 s ask was sent when it ended, in the same provider session (96% of the input came from cache), and wrote a file with a word that only the first prompt held. One run.
+- Live, cx and ag (2026-12-25, Windows, codex-cli 0.180.0 on `cx.standard`, agy 1.6.3 on `ag.sonnet`), one run per peer and mode, one queued entry, tiny prompts:
+  - Writable: an entry queued while the ask ran was sent after it, in the same provider session, once; the follow-up knew a word that only the first prompt held (the word could in principle be read from the store) and changed only the named file in the workspace (the ag run also left an ignored `.pytest_cache`). Writes elsewhere on disk were not scanned.
+  - Read-only: a retry of a finished ask's request ID with the flag sent the entry, with no new first turn; the session was resumed and the file was not changed.
+  - Without the flag the entry stayed `pending`. The ag entry was queued during the turn. The cx entry was queued after the turn, not during it, and was still `pending` after 60 s.
+  - Not run: several entries in one batch, the time limit, kill or Ctrl-C, a failed or uncertain follow-up, `--add-dir`, `--web`.
 - Whether the lead's tool keeps stdout when it kills a long command.
 - Whether leads need `--json` with the flag. Recommended: wait for a request.
 - Whether `run work` should keep the original options. Recommended: a separate issue, since it needs new queue columns.
