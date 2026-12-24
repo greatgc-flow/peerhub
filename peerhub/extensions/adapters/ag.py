@@ -340,8 +340,9 @@ READ_ONLY_POLICY_VERSION = 12
 # that began without this agent keeps the default tools, so the bypass check still fails closed on delegation (#1206).
 READ_ONLY_AGENT_PREFIX = "peerhub-read-only-"
 READ_ONLY_AGENT_TOOLS = ("read_file", "run_command", "command_status")
-# With --web the agent also gets agy's web search, so search runs only under the web grant (#1162). No page reader:
-# agy 1.6.1 and 1.6.3 log that read_url_content "is deprecated and has no effect", and no successor was found (#1347).
+# With --web the agent also gets agy's web search, so search runs only under the web grant (#1162). No page reader is
+# configured (#1347). Observed with agy 1.6.1 and 1.6.3 on one Windows PC (2026-12-23 and 24): agy logs that
+# read_url_content "is deprecated and has no effect", and no successor name was found.
 READ_ONLY_AGENT_WEB_TOOLS = ("search_web",)
 _READ_ONLY_AGENT = """---
 name: {name}
@@ -770,9 +771,7 @@ def check_windows_argv(argv: list[str]) -> None:
 
 class AgSpec(common.ProviderSpec):
     supports_web = True
-    web_tools = "web search tool"  # #1347: see READ_ONLY_AGENT_WEB_TOOLS
-    web_blocked_advice = ("This ask has no page reader, so report page open as not tried, continue from search "
-                          "results")
+    has_page_reader = False  # #1347: see READ_ONLY_AGENT_WEB_TOOLS
     include_tools_in_prompt = True
     continues_after_empty_denial = True
     brief_tools = (

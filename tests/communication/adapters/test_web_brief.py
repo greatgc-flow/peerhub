@@ -5,9 +5,15 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.extensions.adapters import SPECS, ag
-from peerhub.extensions.adapters.cli_runtime import WEB_NOTE, CliRuntimeTarget
+from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.adapters.common import MAX_PROMPT_BYTES
 from peerhub.extensions.runtime_contract import PrespawnError
+
+# The cc and cx line as it was before #1347, copied here so that a change of the shared renderer shows.
+WEB_NOTE = ("WEB: this ask grants the CLI's web search and page-reading tools only. Shell network commands "
+            "(curl, Invoke-WebRequest, pip or git downloads) are not granted. Report web search, page open and "
+            "file download separately as used, denied or not tried. If a page or file is blocked, continue from "
+            "the publisher page, abstract or search result, and name each source you did not read in full.\n\n")
 
 
 def _delivered_prompt(monkeypatch, kind, *, web, body="research"):
@@ -58,7 +64,7 @@ def test_ag_web_ask_is_told_it_can_search_but_not_open_a_page(monkeypatch):
     assert note.startswith("WEB: this ask grants the CLI's web search tool only. ")
     for fact in ("no page reader", "page open as not tried", "search results", "not granted", "did not read"):
         assert fact in note
-    for claim in ("page-reading", "publisher page"):
+    for claim in ("page-reading", "publisher page", "read_url_content"):
         assert claim not in note
 
 
