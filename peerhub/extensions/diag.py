@@ -627,8 +627,9 @@ class ReadonlyDiag:
                     snapshot[key] = None
             if include_last_record:  # one row by rowid; MAX(appended_at) would scan the table (#1341)
                 try:
-                    snapshot["last_record_at"] = conn.execute(
+                    last = conn.execute(
                         "SELECT (SELECT appended_at FROM records ORDER BY rowid DESC LIMIT 1)").fetchone()[0]
+                    snapshot["last_record_at"] = last if isinstance(last, str) else None  # a damaged store can hold a BLOB
                 except sqlite3.Error:
                     snapshot["last_record_at"] = None
             for name in names:
