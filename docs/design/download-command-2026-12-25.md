@@ -247,6 +247,17 @@ The work is on branch `feat/download-command` (draft pull request, not to be mer
 - 46 deliberate faults put into the finished code were each caught by a test; three more had no effect on behaviour (TLS start wait, read refresh, store precheck). The review below says the third does change behaviour.
 - pyright on the whole package: 0 errors. `python -m tools.ci_local pre-pr --base origin/main`: all pass, nothing regenerated. Related test groups passed; the wider suite was not run to the end locally.
 
+### CI on the draft pull request: fails
+
+Run on commit `6461afd9` (same code as `f6633b61`): the Windows shards fail in seven tests that the local runs did not include.
+
+- `test_cli_contract.py::test_option_has_observable_effect[download record_id]`, `[download --to]`, `[download --host]`, `[download --json]`
+- `test_cli_recovery.py::test_inventory_driven_ask_path_outcomes_cover_entire_registry` (the `download` command line)
+- `test_view_field_consistency.py::test_sealed_fixture_cross_view_consistency` and four tests of `test_residual_view_audit.py`: `missing or conflicting output cases: ['download']`
+- `test_py311_fstring_quotes.py`: `tests/communication/test_download.py:144` reuses a quote inside an f-string (a syntax error on Python 3.11)
+
+The cause of the first two groups is not yet analysed; several of them answer `unknown_id` for the recorded ID.
+
 ### Independent review of the code: OBJECT, 63 of 100
 
 The findings are **not yet judged by the author**; each line is what the reviewer said and the fix it asks for. The review worked from an export without Git and ran no test or live check.
@@ -306,8 +317,9 @@ Words proposed for `docs/adapters/cx.md` (PR 2): "In the exclusive mode, the Cod
 
 ### Steps that remain, in order
 
-1. Judge the findings above; for each accepted one, and for the two live faults, write the failing test first, then fix.
-2. Bring the branch up to main, run the related tests, pyright and the pre-PR gate.
-3. Independent review of the new commit.
-4. Live check again on the final commit.
-5. Merge PR 1, then the documents-only PR 2; report on #987 that the delete half is not built.
+1. Make the seven failing CI tests pass (run them locally first).
+2. Judge the findings above; for each accepted one, and for the two live faults, write the failing test first, then fix.
+3. Bring the branch up to main, run the related tests, pyright and the pre-PR gate.
+4. Independent review of the new commit.
+5. Live check again on the final commit.
+6. Merge PR 1, then the documents-only PR 2; report on #987 that the delete half is not built.
