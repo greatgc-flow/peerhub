@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import http.client
 import json
 import os
+import select
 import socket
 import sqlite3
 import ssl
@@ -20,6 +22,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -35,6 +38,8 @@ REPO = Path(__file__).resolve().parents[2]
 TLS = Path(__file__).with_name("fixtures") / "download_tls"
 FILES, OTHER = "files.example.org", "other.example.org"
 PUBLIC = "93.184.215.14"
+CONNECT = download._connect  # pyright: ignore[reportPrivateUsage]
+WRITERS = low_integrity.writable_by_others
 PDF = b"%PDF-1.7 content"
 WINDOWS = sys.platform == "win32"
 windows = pytest.mark.skipif(not WINDOWS, reason="peerhub download --to is Windows only")
@@ -141,8 +146,8 @@ class World:
         self.dir = self.root / "set1"
 
     def allow(self, *roots: Path) -> None:
-        self.roots_file.write_text(f"version = 1\nroots = [{', '.join(f"'{root}'" for root in roots)}]\n",
-                                   encoding="utf-8")
+        listed = ", ".join(f"'{root}'" for root in roots)
+        self.roots_file.write_text(f"version = 1\nroots = [{listed}]\n", encoding="utf-8")
 
     def reply(self, body: Any) -> dict[str, Any]:
         runtime = FakeRuntimeTarget()
@@ -488,14 +493,18 @@ def test_tls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     assert net.site.requests == []
 
 
-def test_production_uses_the_default_context_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict[str, Any]] = []
-    default = ssl.create_default_context
-    monkeypatch.setattr(ssl, "create_default_context", lambda **options: calls.append(options) or default(**options))
+def test_production_uses_the_default_context_and_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    default = ssl.create_default_context()
+    keylog = tmp_path / "keys.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(keylog))
     context = download._tls_context()  # pyright: ignore[reportPrivateUsage]
-    assert calls == [{"cafile": None}]
-    assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
-    assert context.verify_flags == default().verify_flags
+    try:
+        assert context.keylog_filename is None and not keylog.exists()
+    finally:
+        context.keylog_filename = None
+    for field in ("verify_mode", "check_hostname", "verify_flags", "options", "minimum_version"):
+        assert getattr(context, field) == getattr(default, field), field
     limits = [getattr(download, f"_{name}") for name in ("FILE_BYTES", "RUN_BYTES", "FILE_SECONDS", "RUN_SECONDS", "WAIT_SECONDS")]
     assert limits == [100 << 20, 500 << 20, 300, 900, 30]
 
@@ -610,7 +619,8 @@ def test_encoding(world: World) -> None:
                              "/partial": answer(PDF, status=206)})
     result = world.saved(*(entry(path) for path in ("/gzip", "/br", "/transfer", "/plain", "/missing", "/partial")), code=1)
     assert [(item["reason"], item["detail"]) for item in result["files"]] == [
-        ("encoding", None)] * 3 + [(None, None), ("status", "404"), ("status", "206")]
+        ("encoding", None), ("encoding", None), ("incomplete", None),
+        (None, None), ("status", "404"), ("status", "206")]
 
 
 @windows
@@ -673,9 +683,11 @@ def test_time_limits(world: World, monkeypatch: pytest.MonkeyPatch, name: str) -
         "silent-body": lambda handler: (handler.wfile.write(head + b"Content-Length: 9\r\n\r\nabc"),
                                         net.site.stopped.wait(20)) and None,
     }.get(name, answer(PDF))
+    world.ask_id(block([entry()]))
     start = time.monotonic()
     assert world.failed(entry())[0] == "timeout"
-    assert time.monotonic() - start < 15
+    wait = 0.4 if silent else 0.8
+    assert wait - 0.05 <= time.monotonic() - start < wait + 1.0
     assert all(wait <= 0.4 for wait in waits)
 
 
@@ -995,6 +1007,327 @@ def test_receipt_that_cannot_be_written(world: World) -> None:
     result = world.saved(entry(), code=1)
     assert (result["status"], result["receipt"]) == ("saved", None)
     assert sorted(os.listdir(world.dir)) == ["00-receipt.json", "01-a.pdf"]
+
+
+@windows
+@pytest.mark.parametrize("swap", ["none", "loose", "private"])
+def test_destination_dacl(world: World, monkeypatch: pytest.MonkeyPatch, swap: str) -> None:
+    everyone = "S-1-1-0"
+    subprocess.run(["icacls", str(world.root), "/grant", f"*{everyone}:(OI)(CI)M"],
+                   check=True, capture_output=True)
+    assert everyone in low_integrity.untrusted_writers(world.root)
+    sentinel = world.outside / "keep.txt"
+    sentinel.write_bytes(b"keep")
+    world.net.routes["/a.pdf"] = answer(PDF)
+    if swap != "none":
+        hold = download.held
+
+        def hold_replacement(path: Path):
+            if path == world.dir:
+                path.rename(world.root / "original")
+                if swap == "loose":
+                    path.mkdir()
+                    assert everyone in low_integrity.untrusted_writers(path)
+                else:
+                    low_integrity.create_private_dir(path, low=False)
+                    assert low_integrity.untrusted_writers(path) == []
+            return hold(path)
+
+        monkeypatch.setattr(download, "held", hold_replacement)
+        code, out, err = world.save(entry())
+        assert (code, out) == (2, ""), (code, out, err)
+        assert "changed while it was made" in err
+        assert list(world.dir.iterdir()) == []
+        assert world.net.lookups == []
+    else:
+        world.saved(entry())
+        assert low_integrity.untrusted_writers(world.dir) == []
+        assert low_integrity.untrusted_writers(world.dir / "01-a.pdf") == []
+    assert sentinel.read_bytes() == b"keep"
+
+
+@windows
+@pytest.mark.parametrize("refusal", [False, True])
+def test_download_never_writes_the_key_log(world: World, monkeypatch: pytest.MonkeyPatch, refusal: bool) -> None:
+    keylog = world.outside / "keys.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(keylog))
+    if refusal:
+        world.roots_file.unlink()
+        world.refused("roots", "is missing")
+        assert not keylog.exists()
+    else:
+        keylog.write_bytes(b"existing\n")
+        before = keylog.stat().st_mtime_ns
+        world.net.routes["/a.pdf"] = answer(PDF)
+        world.saved(entry())
+        assert hashlib.sha256(keylog.read_bytes()).digest() == hashlib.sha256(b"existing\n").digest()
+        assert keylog.stat().st_mtime_ns == before
+    assert os.environ["SSLKEYLOGFILE"] == str(keylog)
+
+
+@windows
+def test_roots_junction_above_config_is_checked_first(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    low_integrity.create_private_dir(world.outside / "config", low=False)
+    (world.outside / "config" / download.ROOTS_NAME).write_bytes(world.roots_file.read_bytes())
+    link = world.tmp / "linked"
+    junction(link, world.outside)
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(link / "config"))
+    lstat = os.lstat
+    below: list[Path] = []
+
+    def observe(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and link in Path(path).parents:
+            below.append(Path(path))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", observe)
+    world.refused("roots", "link or junction")
+    assert below == []
+
+
+@windows
+def test_roots_file_is_held_during_the_acl_check(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    low_integrity.create_private_dir(world.tmp / "private", low=False)
+    roots = world.tmp / "private" / download.ROOTS_NAME
+    roots.write_bytes(world.roots_file.read_bytes())
+    renamed = roots.with_suffix(".renamed")
+    moved: list[bool] = []
+
+    def check(path: Path, **kwargs):
+        try:
+            roots.rename(renamed)
+        except PermissionError:
+            moved.append(False)
+        else:
+            moved.append(True)
+            renamed.rename(roots)
+        return WRITERS(path, **kwargs)
+
+    monkeypatch.setattr(low_integrity, "writable_by_others", check)
+    try:
+        assert download.read_roots(roots) == (str(world.root),)
+    except download.DownloadRefusal as exc:
+        assert exc.reason == "roots" and "writable by" in str(exc)
+    assert moved == [False]
+
+
+@windows
+def test_roots_refusal_names_the_writable_ancestor(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    everyone = "S-1-1-0"
+    loose = world.outside
+    subprocess.run(["icacls", str(loose), "/grant", f"*{everyone}:(OI)(CI)M"], check=True, capture_output=True)
+    config = loose / "config"
+    low_integrity.create_private_dir(config, low=False)
+    roots = config / download.ROOTS_NAME
+    roots.write_bytes(world.roots_file.read_bytes())
+    assert low_integrity.untrusted_writers(roots) == low_integrity.untrusted_writers(config) == []
+    monkeypatch.setattr(low_integrity, "writable_by_others", WRITERS)
+    with pytest.raises(download.DownloadRefusal) as caught:
+        download.read_roots(roots)
+    message = str(caught.value)
+    assert caught.value.reason == "roots"
+    assert f"{loose} is writable by {everyone}" in message
+    assert str(roots) not in message
+
+
+@windows
+def test_roots_refuse_a_relative_path(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(world.config)
+    with pytest.raises(download.DownloadRefusal, match="absolute local"):
+        download.read_roots(Path(download.ROOTS_NAME))
+
+
+@windows
+def test_scoped_address_gets_no_connection(world: World) -> None:
+    world.net.answers[FILES] = iter([["2606:4700::1111%5"]])
+    world.net.routes["/a.pdf"] = answer(PDF)
+    assert world.failed(entry())[0] == "address"
+    assert world.net.connects == []
+
+
+def test_lookup_drops_an_ipv6_sockaddr_with_a_scope_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1111", 443, 0, 5)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1001", 443, 0, 0)),
+    ])
+    assert download._lookup(FILES) == ["2606:4700::1001"]  # pyright: ignore[reportPrivateUsage]
+
+
+@windows
+@pytest.mark.parametrize("wrong_peer", [False, True])
+def test_production_connector_stays_on_the_checked_endpoint(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                            wrong_peer: bool) -> None:
+    number = "127.0.0.1"
+    world.net.answers[FILES] = iter([[number]])
+    world.net.routes["/a.pdf"] = answer(PDF)
+    monkeypatch.setattr(download, "_connect", CONNECT)
+    monkeypatch.setattr(download, "_public", lambda address: address == number)
+
+    def no_resolution(*args, **kwargs):
+        pytest.fail("the connector resolved the checked number again")
+
+    class LocalSocket(socket.socket):
+        def connect(self, sockaddr) -> None:
+            assert sockaddr == (number, 443)
+            super().connect((number, world.net.port))
+
+        def getpeername(self):
+            return ("127.0.0.2", world.net.port) if wrong_peer else super().getpeername()
+
+    with socket.create_server((number, 0)) as proxy:
+        origin = f"http://{number}:{proxy.getsockname()[1]}"
+        monkeypatch.setenv("HTTPS_PROXY", origin)
+        monkeypatch.setenv("ALL_PROXY", origin)
+        monkeypatch.setattr(socket, "socket", LocalSocket)
+        if wrong_peer:
+            def no_tls(*args, **kwargs):
+                pytest.fail("TLS started on an unchecked endpoint")
+
+            monkeypatch.setattr(ssl.SSLContext, "wrap_socket", no_tls)
+            assert world.failed(entry())[0] == "connect"
+            assert world.net.site.requests == []
+        else:
+            monkeypatch.setattr(socket, "getaddrinfo", no_resolution)
+            world.saved(entry())
+            assert world.net.site.requests == [(FILES, "/a.pdf")]
+        assert select.select([proxy], [], [], 0)[0] == []
+
+
+@pytest.mark.parametrize("number", ["127.0.0.1", "::1"])
+def test_connector_supplies_a_numeric_socket_address(monkeypatch: pytest.MonkeyPatch, number: str) -> None:
+    family = socket.AF_INET if number == "127.0.0.1" else socket.AF_INET6
+    with socket.create_server((number, 0), family=family) as server:
+        expected = (number, 443) if family == socket.AF_INET else (number, 443, 0, 0)
+
+        class LocalSocket(socket.socket):
+            def connect(self, sockaddr) -> None:
+                assert self.family == family and sockaddr == expected
+                super().connect(server.getsockname())
+
+        def no_resolution(*args, **kwargs):
+            pytest.fail("the connector resolved the checked number again")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_resolution)
+        monkeypatch.setattr(socket, "socket", LocalSocket)
+        with CONNECT(number, 1) as channel:
+            assert channel.getpeername()[0] == number
+
+
+@windows
+@pytest.mark.parametrize(("headers", "body", "reason"), [
+    (b"Content-Length: 3\r\nContent-Length: 3\r\n", b"abc", "incomplete"),
+    (b"Content-Length: 3\r\nContent-Length: 0\r\n", b"abc", "incomplete"),
+    (b"Content-Length: 3\r\nTransfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n\r\n", "incomplete"),
+    (b"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n\r\n", "incomplete"),
+    (b"Transfer-Encoding: gzip, chunked\r\n", b"", "incomplete"),
+    (b"Transfer-Encoding: chunked\r\n", b"3\r\nabcXX0\r\n\r\n", "incomplete"),
+])
+def test_broken_framing_leaves_only_a_failure_receipt(world: World, headers: bytes, body: bytes, reason: str) -> None:
+    def raw(response: bytes) -> Callable[[BaseHTTPRequestHandler], None]:
+        def write(handler: BaseHTTPRequestHandler) -> None:
+            handler.wfile.write(response)
+        return write
+
+    world.net.routes["/a.pdf"] = raw(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n" + body)
+    assert world.failed(entry())[0] == reason
+    receipt = json.loads((world.dir / download.RECEIPT_NAME).read_bytes())
+    assert receipt["files"][0]["reason"] == reason
+
+
+@windows
+@pytest.mark.parametrize(("headers", "reason"), [
+    (b"Content-Length: 0\r\nContent-Length: 0\r\n", "incomplete"),
+    (b"Content-Length: 0\r\nTransfer-Encoding: chunked\r\n", "incomplete"),
+    (b"Transfer-Encoding: gzip\r\n", "incomplete"),
+])
+def test_redirect_framing_is_checked_before_following(world: World, headers: bytes, reason: str) -> None:
+    def redirect(handler: BaseHTTPRequestHandler) -> None:
+        handler.wfile.write(b"HTTP/1.1 302 Found\r\nLocation: /next\r\n" + headers + b"\r\n")
+
+    world.net.routes.update({"/a.pdf": redirect, "/next": answer(PDF)})
+    assert world.failed(entry())[0] == reason
+    assert world.net.site.requests == [(FILES, "/a.pdf")]
+    receipt = json.loads((world.dir / download.RECEIPT_NAME).read_bytes())
+    assert receipt["files"][0]["reason"] == reason
+
+
+@windows
+@pytest.mark.parametrize("budget", ["FILE", "RUN"])
+def test_read_size_is_bounded_by_remaining_payload(world: World, monkeypatch: pytest.MonkeyPatch, budget: str) -> None:
+    monkeypatch.setattr(download, f"_{budget}_BYTES", 4)
+    world.net.routes["/a.pdf"] = answer(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", length=None, Transfer_Encoding="chunked")
+    read1 = http.client.HTTPResponse.read1
+    sizes: list[int] = []
+
+    def observe(response: http.client.HTTPResponse, n: int) -> bytes:
+        sizes.append(n)
+        return read1(response, n)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read1", observe)
+    assert world.failed(entry())[0] == "too_large"
+    assert sizes == [5, 2]
+
+
+@windows
+@pytest.mark.parametrize("moment", ["last-read", "redirect", "before-rename"])
+def test_deadline_does_not_depend_on_the_timer_callback(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                        moment: str) -> None:
+    now = [100.0]
+    monkeypatch.setattr(download, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class DelayedTimer(threading.Timer):
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(download, "threading", SimpleNamespace(
+        Thread=threading.Thread, Event=threading.Event, Timer=DelayedTimer))
+    world.net.routes.update({"/a.pdf": answer(PDF), "/redirect": to("/a.pdf")})
+    if moment == "last-read":
+        read1 = http.client.HTTPResponse.read1
+
+        def finish_late(response: http.client.HTTPResponse, n: int) -> bytes:
+            chunk = read1(response, n)
+            if not chunk:
+                now[0] += 301
+            return chunk
+
+        monkeypatch.setattr(http.client.HTTPResponse, "read1", finish_late)
+    else:
+        name = "_next_place" if moment == "redirect" else "_fetch"
+        original = getattr(download, name)
+
+        def finish_late(*args, **kwargs):
+            result = original(*args, **kwargs)
+            now[0] += 301
+            return result
+
+        monkeypatch.setattr(download, name, finish_late)
+    assert world.failed(entry("/redirect" if moment == "redirect" else "/a.pdf"))[0] == "timeout"
+    assert len(world.net.lookups) == 1
+
+
+def test_expired_deadline_does_not_start_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(download, "_lookup", lambda host: started.append(host) or [PUBLIC])
+    with pytest.raises(download._Failed, match="timeout"):  # pyright: ignore[reportPrivateUsage]
+        download._address(FILES, time.monotonic() - 1)  # pyright: ignore[reportPrivateUsage]
+    assert started == []
+
+
+def test_dns_answer_after_the_idle_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(download, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(download, "_WAIT_SECONDS", 0.4)
+    monkeypatch.setattr(download, "_lookup", lambda host: [PUBLIC])
+    class DelayedThread(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            assert timeout is not None and timeout <= 0.4
+            super().join(timeout)
+            now[0] += 0.5
+
+    monkeypatch.setattr(download, "threading", SimpleNamespace(Thread=DelayedThread))
+    with pytest.raises(download._Failed, match="timeout"):  # pyright: ignore[reportPrivateUsage]
+        download._address(FILES, 120.0)  # pyright: ignore[reportPrivateUsage]
     assert (world.dir / "00-receipt.json").read_text(encoding="utf-8") == "theirs"
 
 

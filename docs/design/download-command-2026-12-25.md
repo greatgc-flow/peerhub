@@ -249,7 +249,7 @@ The work is on branch `feat/download-command` (draft pull request, not to be mer
 
 ### CI on the draft pull request: fails
 
-Run on commit `6461afd9` (same code as `f6633b61`): the Windows shards fail in seven tests that the local runs did not include.
+Run on commit `6461afd9` (same code as `f6633b61`): the Windows shards fail in 11 tests (each on Python 3.14 and 3.15) that the local runs did not include.
 
 - `test_cli_contract.py::test_option_has_observable_effect[download record_id]`, `[download --to]`, `[download --host]`, `[download --json]`
 - `test_cli_recovery.py::test_inventory_driven_ask_path_outcomes_cover_entire_registry` (the `download` command line)
@@ -317,7 +317,7 @@ Words proposed for `docs/adapters/cx.md` (PR 2): "In the exclusive mode, the Cod
 
 ### Steps that remain, in order
 
-1. Make the seven failing CI tests pass (run them locally first).
+1. Make the 11 failing CI tests pass (run them locally first).
 2. Judge the findings above; for each accepted one, and for the two live faults, write the failing test first, then fix.
 3. Bring the branch up to main, run the related tests, pyright and the pre-PR gate.
 4. Independent review of the new commit.

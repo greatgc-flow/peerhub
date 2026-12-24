@@ -367,14 +367,79 @@ def test_the_allowlist_is_refused_when_unsafe(owner, repo: Path, monkeypatch: py
 
 
 @windows
-def test_an_allowlist_behind_a_junction_is_refused(tmp_path: Path) -> None:
+def test_an_allowlist_behind_a_junction_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import _winapi
     real = tmp_path / "real"
-    real.mkdir()
-    (real / hc.ALLOWLIST_NAME).write_bytes(_doc())
-    _winapi.CreateJunction(str(real), str(tmp_path / "linked"))
+    low_integrity.create_private_dir(real, low=False)
+    (real / "config").mkdir()
+    (real / "config" / hc.ALLOWLIST_NAME).write_bytes(_doc())
+    link = tmp_path / "linked"
+    _winapi.CreateJunction(str(real), str(link))
+    lstat = os.lstat
+    below: list[Path] = []
+
+    def observe(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and link in Path(path).parents:
+            below.append(Path(path))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", observe)
     with pytest.raises(hc.HostCheckRefusal, match="link or junction"):
-        hc.read_allowlist(path=tmp_path / "linked" / hc.ALLOWLIST_NAME)
+        hc.read_allowlist(path=link / "config" / hc.ALLOWLIST_NAME)
+    assert below == []
+
+
+@windows
+def test_allowlist_and_folder_are_held_during_the_acl_check(tmp_path: Path,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "config"
+    low_integrity.create_private_dir(config, low=False)
+    allowlist = config / hc.ALLOWLIST_NAME
+    allowlist.write_bytes(_doc())
+    missing = tmp_path / "renamed"
+    attempts: list[Path] = []
+    moved: list[Path] = []
+    check = low_integrity.writable_by_others
+
+    def try_rename(path: Path, **kwargs):
+        for entry in (config, allowlist):
+            attempts.append(entry)
+            try:
+                entry.rename(missing)
+            except PermissionError:
+                continue
+            else:
+                moved.append(entry)
+                missing.rename(entry)
+        return check(path, **kwargs)
+
+    monkeypatch.setattr(low_integrity, "writable_by_others", try_rename)
+    try:
+        assert hc.read_allowlist(path=allowlist).path == allowlist
+    except hc.HostCheckRefusal as exc:
+        # The runner's own ancestor folders can carry unrelated write grants.
+        assert exc.reason == "allowlist_unsafe" and "writable by" in str(exc)
+    assert attempts == [config, allowlist]
+    assert moved == []
+
+
+@windows
+def test_allowlist_refusal_names_the_writable_ancestor(tmp_path: Path) -> None:
+    everyone = "S-1-1-0"
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    subprocess.run(["icacls", str(loose), "/grant", f"*{everyone}:(OI)(CI)M"], check=True, capture_output=True)
+    config = loose / "config"
+    low_integrity.create_private_dir(config, low=False)
+    allowlist = config / hc.ALLOWLIST_NAME
+    allowlist.write_bytes(_doc())
+    assert low_integrity.untrusted_writers(allowlist) == low_integrity.untrusted_writers(config) == []
+    with pytest.raises(hc.HostCheckRefusal) as caught:
+        hc.read_allowlist(path=allowlist)
+    message = str(caught.value)
+    assert caught.value.reason == "allowlist_unsafe"
+    assert f"{loose} is writable by {everyone}" in message
+    assert str(allowlist) not in message
 
 
 @needs_git
