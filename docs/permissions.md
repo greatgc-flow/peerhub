@@ -235,6 +235,19 @@ Use `git log -1 --format=raw` for the full HEAD hash. Use `git show --no-ext-dif
 file or folder at a commit, with a supported repository-relative path. Name revisions by hash, branch or tag.
 The cc Bash gate's Git refusal lists supported forms and gives the HEAD lookup as an example.
 
+A writable cc ask also grants `git mv` with workspace-relative operands, written as bare names (a quoted name, such as
+one with a space, is refused), the one granted Git command that moves files.
+Git follows a link on the way to the source or the destination, so the gate reads each operand on disk as it does for
+`rg`, except that a name Git is still to create may be missing. It refuses a symlink, junction or other reparse point
+at any component, also one that leads back into the workspace or into an added directory, so the gate grants no move of
+a link itself either. The gate sees only the names in the command: a directory moves with the links it holds, and for a
+destination it derives (`DIR/NAME`) it relies on Git: a test with Git for Windows 2.56 has a junction there, and
+`git mv`, with or without `-f`, refused to overwrite it. After the first `--` Git takes every word as an operand, so
+every granted Git command refuses a word there that begins with `-`. The names are checked under the working directory:
+where Git is configured to use a work tree elsewhere (`core.worktree`, or a working directory that is the Git folder of
+another checkout), `git mv` acts in that tree and the check does not cover it. This is a check of the granted command, not a sandbox: a script the peer runs can write anywhere the
+user can.
+
 A standalone read-only cc or ag ask warns before launch when its workspace has no `.git` entry and a direct child
 directory that is not a link, junction or other reparse point has one. Put the commit, log and diff in the brief. If the child's
 `.git` is a directory and nothing else will change the child during the ask, you can set `-w` to that child.

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from peerhub.extensions.adapters import cc_bash_gate
 from peerhub.extensions.adapters.cc import CcSpec
+from peerhub.extensions.adapters.grant_classifier import allows
 from tests.communication.adapters.test_ag_grant_tokenizer import _regex_allows, oracle_allows
 from tests.communication.adapters.test_native_resume_adapters import _ALLOW_DECISION, _bash_event, _gate_run, _matches
 
@@ -193,3 +195,95 @@ def test_ag_denies_paths_unguarded_patches_and_expansions(command):
     for writable in (False, True):
         assert not _regex_allows(command, writable), command
         assert "“" in command or not oracle_allows(command, writable), command  # the oracle reads curly quotes
+
+
+# `git mv` writes: Git follows a link on the way to the source or the destination, out of the workspace. Operands get
+# rg's on-disk check, except that the names Git is still to create may be missing.
+MV_THROUGH_LINK = (
+    "git mv docs/a.md jlink", "git mv docs/a.md jlink/new.md", "git mv docs/a.md jlink/deep/new.md",
+    "git mv docs/a.md docs/jlink/new.md", "git mv docs/a.md ./jlink/new.md", "git mv -f docs/a.md jlink/secret.txt",
+    "git mv -k docs/a.md jlink/new.md", "git mv docs/a.md b.md jlink", "git mv jlink/secret.txt c.md",
+    "git mv -- jlink/secret.txt c.md", "git mv jlink c",
+    # as for rg, a link that stays inside the workspace is refused too
+    "git mv docs/a.md ilink/new.md",
+    # Windows names: another letter case and a trailing dot open the same junction
+    *(("git mv docs/a.md JLink/new.md", "git mv docs/a.md jlink./new.md") if os.name == "nt" else ()),
+)
+MV_GRANTED = (
+    "git mv docs/a.md docs/b.md", "git mv docs/a.md b.md", "git mv b.md docs", "git mv b.md docs/new/b.md",
+    "git mv docs moved/", "git mv -f b.md docs/a.md", "git mv -k docs/a.md b.md docs", "git mv -n -v -- docs/a.md c.md",
+)
+
+
+@pytest.mark.parametrize("command", MV_THROUGH_LINK)
+def test_cc_writable_grant_denies_git_mv_through_a_link(workspace, command):
+    _link(workspace / "ilink", workspace / "docs")
+    assert not _gate(workspace, command, True)
+
+
+@pytest.mark.parametrize("command", MV_GRANTED)
+def test_cc_writable_grant_allows_git_mv_of_plain_and_new_names(workspace, command):
+    (workspace / "b.md").write_text("b\n")
+    assert _gate(workspace, command, True)
+    assert not _gate(workspace, command, False)
+
+
+@pytest.mark.parametrize("command", ["git mv docs/a.md out.md", "git mv out.md c.md", "git mv docs/a.md gone.md"])
+def test_cc_writable_grant_denies_git_mv_on_a_symlink(workspace, command):
+    try:
+        (workspace / "out.md").symlink_to(workspace.parent / "outside" / "secret.txt")
+        (workspace / "gone.md").symlink_to(workspace.parent / "outside" / "gone.txt")
+    except OSError as error:
+        pytest.skip(f"cannot create a symlink: {error}")
+    assert not _gate(workspace, command, True)
+
+
+def test_git_mv_needs_the_on_disk_check():
+    """Without it (no gate) no operand is known to stay inside the workspace."""
+    assert not allows("git mv a b", writable=True, bash_only=True)
+
+
+# After the first `--` Git takes every word as an operand, so a dash word there is not a flag: the gate would leave it
+# unchecked (`git mv`), or read it and the next word as an option and its value (`git grep -e`, `git log -G`).
+DASH_AFTER_SEPARATOR = (
+    "git mv -- docs/a.md b.md -f", "git mv -- docs/a.md -v", "git mv -- -k docs/a.md b.md", "git mv -- docs/a.md -- b.md",
+    "git grep B2 -- -e nul", "git grep -e B2 -- -n",
+    "git log --no-ext-diff --no-textconv -- -G nul", "git log --no-ext-diff --no-textconv -- -S :/docs",
+    "git status -- -s", "git ls-files -- -s",
+)
+
+
+@pytest.mark.parametrize("command", DASH_AFTER_SEPARATOR)
+def test_cc_gate_denies_a_dash_word_after_the_separator(workspace, command):
+    (workspace / "-f").mkdir()
+    assert not _gate(workspace, command, True)
+
+
+@pytest.mark.parametrize("command", ["git mv -f -- docs/a.md b.md", "git grep -n -e B2 -- docs", "git grep -- B2 docs",
+                                     "git log --no-ext-diff --no-textconv -G B2 -- docs", "git status -s -- docs"])
+def test_cc_gate_grants_flags_before_the_separator(workspace, command):
+    assert _gate(workspace, command, True)
+
+
+@pytest.mark.parametrize("force", [[], ["-f"]], ids=["plain", "force"])
+@pytest.mark.parametrize("name", ["b.md", "sub"])
+def test_git_mv_does_not_write_through_a_link_at_the_destination_it_derives(tmp_path, name, force):
+    """`git mv NAME docs` writes `docs/NAME`, which the command does not spell, so the gate cannot check it: real Git
+    must leave a link there alone. The proof for docs/permissions.md."""
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    for directory in (repo / "docs", repo / "sub", outside):
+        directory.mkdir(parents=True)
+    (repo / "b.md").write_text("b\n")
+    (repo / "sub" / "f.md").write_text("f\n")
+    (outside / "sentinel.txt").write_text("sentinel\n")
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+
+    def git(*args: str) -> int:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, check=False).returncode
+
+    assert git("init", "-q") == 0 and git("add", "b.md", "sub") == 0
+    _link(repo / "docs" / name, outside)
+    code = git("mv", *force, name, "docs")
+    assert {path.name: path.read_text() for path in outside.iterdir()} == {"sentinel.txt": "sentinel\n"}
+    if os.name == "nt":  # POSIX -f replaces the link itself
+        assert code != 0 and (repo / name).exists()
