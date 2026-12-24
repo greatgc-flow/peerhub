@@ -780,6 +780,7 @@ class CliRuntimeTarget:
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
+        self._require_read_dirs(peer_env)  # here, ahead of scratch's own refusal of a moved temp, and again before the spawn
         # #978: a spec may refuse before launch (ValueError) or add per-turn options, with receipt evidence.
         turn_options = self._launch_options
         rules_evidence: dict[str, str] = {}
