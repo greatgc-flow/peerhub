@@ -711,7 +711,8 @@ def test_only_store_health_reads_the_last_record(tmp_path, monkeypatch, capsys):
         statements, read = reads[0]
         total = statements.index("SELECT COUNT(*) FROM records")
         between = statements[min(total, read):max(total, read)]
-        assert "BEGIN" in statements[:total]
+        before = [one for one in statements[:min(total, read)] if one.startswith(("BEGIN", "COMMIT", "ROLLBACK"))]
+        assert before and before[-1].startswith("BEGIN")
         assert not [one for one in between if one.startswith(("BEGIN", "COMMIT", "ROLLBACK"))]
     for args in (["diag", "quota"], ["diag", "health", "--stream", "s"]):
         for output in ([], ["--json"]):
