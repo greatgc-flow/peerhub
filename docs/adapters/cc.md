@@ -72,6 +72,46 @@ A file tool's entry names its path, and `denied_outside_roots` lists the entries
 whose path lies outside the granted roots (see
 [the compact receipt](../commands.md)).
 
+## Read-only input folder
+
+`peerhub ask cc --writable --read-dir DIR` (repeatable) lets a writable lane read a folder outside the workspace
+without opening it to edits. On Windows with Claude Code 2.1.357 or later:
+
+```text
+peerhub ask cc --writable --read-dir "D:/in put" --query-file BRIEF.md
+```
+
+For each DIR, PeerHub adds two Claude Code permission rules to the turn's settings, `Read(//d/in put/**)` to `allow`
+and `Edit(//d/in put/**)` to `deny`, and tells the turn about DIR before its prompt. DIR is never passed as
+`--add-dir`. Read, Grep and Glob are allowed there; Edit, Write and NotebookEdit are refused. Through a junction in
+the workspace that points into DIR, Edit and Write were refused too (measured with the write block off, running Claude
+Code directly with the settings PeerHub rendered).
+
+The promise holds for DIR's full path and ordinary letter-case variants of it, so use the full path. The file-tool
+guarantee excludes 8.3 aliases. Other user or managed rules can block the reads, and managed rules can switch both
+rules off; DIR is then as without the flag. Scripts and tests are not limited: they can still read and change DIR, and
+PeerHub does not report it. This prevents accidental edits and is not a sandbox.
+
+An accepted folder is a full local path without links or junctions, at most 247 UTF-16 code units, with ASCII letters
+and digits, precomposed Hangul syllables, spaces and `. _ - ( ) & , '` only, and not below a case-sensitive folder. It
+may neither contain nor lie in the workspace, an `--add-dir` folder, the temp folder, the store folder, the PeerHub
+config folder or the Claude Code settings folder. See `peerhub explain read_dir_refused`.
+
+The options and folders are checked before the prompt is stored (exit 2), also by `--dry-run`. The folders are checked
+again at delivery, the last time just before the peer starts, and the Claude Code version only there: a version below
+2.1.357, including prereleases of 2.1.357 (`2.1.357-rc.1`), or an unknown version ends the ask `failed_not_started`
+(exit 1).
+
+A request remembers the set of folders. A retry repeats it, and a stored reply replays even when a folder is gone. The
+same set resumes the session; a changed set starts a fresh session with catch-up, which can repeat what earlier replies
+quoted from a folder. `launch_options.cc.add_dir = "off"` also refuses `--read-dir`.
+
+Not measured: short (8.3) names (a short-path Read and Write were refused, but so was a sibling's short name, and Edit
+and NotebookEdit were not tried), file symlinks, rules at the real user or managed level (documented: a deny wins), and
+sibling folders that differ only in composed or decomposed form. Also outside the promise: hard links, mods that can
+approve a denied call (Claude Code documentation), and a user's `Edit(//**)` allow, which also opens reading
+everywhere, siblings of DIR included.
+
 ## Verify and troubleshoot
 
 See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)

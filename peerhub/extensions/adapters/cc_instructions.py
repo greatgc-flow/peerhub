@@ -128,7 +128,8 @@ def _hook_scope(base: list[str], cwd: Path, env: Mapping[str, str], options: fro
 
 def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
                     add_dirs: tuple[str, ...], *, resumed: bool, clock: Callable[[], float] = time.time,
-                    settings: Mapping[str, object] | None = None, writable: bool = False) -> Capture | None:
+                    settings: Mapping[str, object] | None = None, writable: bool = False,
+                    parent: Path | None = None) -> Capture | None:
     """Write one ask's `--settings` file: `settings` (the launch permissions) plus the hook when its scope is known.
     None when neither applies or the file cannot be written."""
     hook = _hook_scope(base, cwd, env, options, add_dirs, resumed, writable)
@@ -136,7 +137,7 @@ def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options:
         return None
     directory = None
     try:
-        directory = tempfile.TemporaryDirectory()
+        directory = tempfile.TemporaryDirectory() if parent is None else tempfile.TemporaryDirectory(dir=parent)
         folder = Path(directory.name)
         capture = _settings(folder) if hook is not None else {}
         if not capture:

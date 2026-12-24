@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
 from peerhub.extensions import adapters, workspace_changes
-from peerhub.extensions.adapters import CliRuntimeTarget, exclusive_root, registry
+from peerhub.extensions.adapters import CliRuntimeTarget, exclusive_root, read_dirs as input_dirs, registry
+from peerhub.extensions.adapters.read_dirs import path_within as _path_within
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
@@ -1464,24 +1465,6 @@ class _WorkspaceEvidence:
                 pass  # A retained registration conservatively suppresses later comparisons.
 
 
-def _path_within(path: Path, root: Path) -> bool:
-    """True when ``path`` is ``root`` itself or inside it, by filesystem identity (links, case aliases, short names)."""
-    resolved = path.resolve()
-    if resolved.is_relative_to(root.resolve()):
-        return True
-    try:
-        root_stat = os.stat(root)
-    except OSError:
-        return False
-    for ancestor in (resolved, *resolved.parents):
-        try:
-            if os.path.samestat(os.stat(ancestor), root_stat):
-                return True
-        except OSError:
-            continue  # a store that does not exist yet: its existing ancestors still decide
-    return False
-
-
 def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, dry_run: bool = False) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
     lock = quota_refresh_lock_path(db)
@@ -1534,6 +1517,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
         profile: str | None = None, silence_timeout_s: SilenceInput = UNSET, writable: bool = False,
         add_dirs: Sequence[str | Path] = (), web: bool = False, exclusive_writable_root: str | Path | None = None,
+        read_dirs: Sequence[str | Path] = (),
         task_class: str | None = None, usage_phase: str | None = None,
         expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         host_check: str | None = None, host_check_args: Sequence[str] = (), _host_check_base: str | None = None,
@@ -1565,6 +1549,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     run after the peer's turn; ``_host_check_base`` keeps a retry's trusted base at the first attempt's launch HEAD.
     ``exclusive_writable_root`` (#1301) is the one folder the turn may write; it becomes the workspace, and what
     cannot be promised raises ``ExclusiveRootRefusal`` before any store write.
+    ``read_dirs`` (#997) are input folders a writable turn may read and may not edit with its file tools; one that
+    cannot be taken raises ``ReadDirRefusal`` before the prompt is stored.
     """
     if exclusive_writable_root is not None and runtime is not None:
         raise ValueError("--exclusive-writable-root requires a built-in CLI runtime. Remove the injected runtime.")
@@ -1580,7 +1566,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     native_runtime = isinstance(runtime, adapters.CliRuntimeTarget)
     if native_runtime and runtime.workspace_writable != writable:
         raise PrespawnError("The injected CLI runtime's write grant must match the ask's writable option.")
-    if runtime is not None and (profile is not None or silence_timeout_s is not UNSET or (writable and not native_runtime) or add_dirs):
+    if runtime is not None and (profile is not None or silence_timeout_s is not UNSET or (writable and not native_runtime) or add_dirs or read_dirs):
         raise ValueError("profile/silence timeout/writable must be configured on an explicitly supplied runtime")
     if author == peer_id:
         raise ValueError("ask author and target peer must differ")
@@ -1641,6 +1627,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                          writable=writable, add_dirs=add_dirs, expect_paths=expect_paths,
                                          host_check=host_check)
             workspace = exclusive_writable_root  # one spelling from here on, whatever -w said
+        if read_dirs:
+            input_dirs.check_options(provider_traits(kind), writable=writable,
+                                     unsupported=registry.READ_DIR_UNSUPPORTED)
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
@@ -1671,6 +1660,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                       on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       **({"exclusive_root_store": db} if exclusive_writable_root is not None else {}),
+                                      **({"read_dirs": read_dirs, "read_dir_store": db} if read_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
@@ -1718,6 +1708,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
             prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
+        if read_dirs:  # #997: the flag decides, not an injected runtime's attributes
+            prompt_metadata["read_dirs"] = list(cast(CliRuntimeTarget, target).read_dirs)
         if task_class is not None:
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
         if usage_phase is not None:
@@ -1825,6 +1817,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         else cast(CliRuntimeTarget, target).env)
             exclusive_root.check(str(exclusive_writable_root), spec=SPECS[kind], env=peer_env, db=db,
                                  program=registry.resolve_binary(SPECS[kind]) or ())
+        if read_dirs and settled is None:  # #997: a stored receipt needs no folder
+            launch_target = cast(CliRuntimeTarget, target)
+            launch_env = launch_target.env if account_binding is None else dict(os.environ)
+            if account_binding is not None:  # the recorded root now, the validated one once the claim is held
+                from peerhub.extensions.accounts import ROOT_VARS
+
+                launch_env = {**launch_env, ROOT_VARS[account_binding.provider]: account_binding.config_root}
+            launch_target.checked_read_dirs(launch_env)
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
@@ -2043,6 +2043,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             except (accounts.AccountError, PrespawnError) as exc:
                 return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
                         "timeout_event": None, "web": web}
+            if read_dirs:
+                cast(CliRuntimeTarget, target).checked_read_dirs(cast(CliRuntimeTarget, target).env)
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             previous = _request_record(conn, sid, author, key)

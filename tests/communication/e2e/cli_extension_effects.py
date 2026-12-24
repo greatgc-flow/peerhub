@@ -992,6 +992,15 @@ def ask_exclusive_root_effect(e):
     assert not db.exists()
 
 
+def ask_read_dir_effect(e):
+    # #997: the option is a promise about edits, so a read-only ask (or another system) stores nothing.
+    db = e.fresh(False)
+    refused = e.j(db, "ask", "cc", "prompt", "--read-dir", str(e.tmp), code=2)["error"]
+    assert (refused["code"], refused["reason"]) == (
+        "read_dir_refused", "not_writable" if sys.platform == "win32" else "unsupported_peer")
+    assert not db.exists()
+
+
 def ask_capabilities_effect(e):
     # #1301: answered without a prompt, a store or a provider.
     db = e.fresh(False)
@@ -1120,6 +1129,7 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
 EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --web"] = ask_web_effect
 EFFECT["ask --exclusive-writable-root"] = ask_exclusive_root_effect
+EFFECT["ask --read-dir"] = ask_read_dir_effect
 EFFECT["ask --capabilities"] = ask_capabilities_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect

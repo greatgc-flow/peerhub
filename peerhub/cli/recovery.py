@@ -289,6 +289,31 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/adapters/cx.md",
         exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
                {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
+    "read_dir_refused": GuidanceEntry(
+        code="read_dir_refused",
+        meaning="An ask with --read-dir DIR was refused before a peer started. Reasons: unsupported_peer (only cc, on "
+                "Windows), not_writable (a read-only ask uses --add-dir), path (not an existing, readable folder in "
+                "the plain form below), overlap (DIR contains or lies in the workspace, an --add-dir folder, or a "
+                "temp, store or settings folder), version (a Claude Code version below 2.1.357, including "
+                "prereleases of 2.1.357, or an unknown version; found at delivery only).",
+        why="An accepted ask gives Claude Code two rules for DIR: Read, Grep and Glob are allowed, and Edit, Write "
+            "and NotebookEdit are refused. Use DIR's full path. The file-tool guarantee excludes 8.3 aliases. Other "
+            "user or managed rules can block the reads, and managed rules can switch both off. It is not a sandbox: "
+            "scripts and tests can still read and change DIR, and PeerHub does not report that.",
+        recover=[{"argv": ["peerhub", "ask", "cc", "--writable", "--read-dir", "DIR", "--dry-run", "--query-file",
+                           "BRIEF.md"],
+                  "purpose": "Fix what the message names, then check the options without starting anything; the "
+                             "Claude Code version is checked at delivery",
+                  "prereqs": "Claude Code 2.1.357 or later. DIR is a full local path without links, at most 247 "
+                             "UTF-16 code units, with ASCII letters and digits, precomposed Hangul syllables, spaces "
+                             "and . _ - ( ) & , ' only (NFC), not below a case-sensitive folder."},
+                 {"argv": ["peerhub", "ask", "cc", "--add-dir", "DIR", "--query-file", "BRIEF.md"],
+                  "purpose": "Read the folder in a read-only ask, where --add-dir gives no edits",
+                  "prereqs": "A read-only ask."}],
+        avoid="Do not switch to --add-dir under --writable to get past a refusal: it also opens DIR to edits.",
+        docs="docs/adapters/cc.md",
+        exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
+               {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
     "invalid_manifest": GuidanceEntry(
         code="invalid_manifest",
         meaning="Batch validation failed before any worker was launched.",

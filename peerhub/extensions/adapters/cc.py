@@ -1,6 +1,7 @@
 """Claude Code CLI arguments and terminal output."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -10,9 +11,12 @@ from string import ascii_letters, digits
 from typing import Any, Mapping, cast
 
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
-from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
+from peerhub.extensions.adapters.common import (
+    InstructionCapture, ProviderSpec, SettingsRefusal, git_display_env, json_lines,
+)
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.instruction_evidence import user_home
 from peerhub.extensions.adapters.gate_snapshot import gate_script
 from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
@@ -202,8 +206,31 @@ def gate_version_error(version: str | None) -> str | None:
     return None
 
 
+READ_DIR_MIN_CLI_VERSION = (2, 1, 357)  # #997: the version the two --read-dir rules were measured on
+
+
+def read_dir_version_error(version: str | None) -> str | None:
+    """#997: the two rules of --read-dir are measured from one Claude Code version; refuse an older or unknown one.
+    A prerelease of that version is older than it."""
+    minimum = ".".join(map(str, READ_DIR_MIN_CLI_VERSION))
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)(-)?", version or "")
+    if parts is None:
+        return f"cannot confirm Claude Code {minimum}+, which --read-dir needs: installed version unknown; update it"
+    found = tuple(int(part) for part in parts.groups()[:3])
+    if (found, parts[4] is None) < (READ_DIR_MIN_CLI_VERSION, True):
+        return f"Claude Code {version} is older than {minimum}, which --read-dir needs; update it"
+    return None
+
+
+def _rule_path(folder: str) -> str:
+    """A folder as a Claude Code permission rule spells it: `//d/in put/**` for `D:\\in put`."""
+    path = Path(folder)
+    return f"//{path.drive[0].lower()}{path.as_posix()[2:]}/**"
+
+
 def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
-                        workspace: str | Path | None = None, roots: tuple[str, ...] = ()) -> dict[str, Any]:
+                        workspace: str | Path | None = None, roots: tuple[str, ...] = (),
+                        read_dirs: tuple[str, ...] = ()) -> dict[str, Any]:
     """The per-ask Bash gate and its backstop denies as Claude Code settings. #786: they travel in a `--settings`
     file because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit.
     `packages` are the workspace's top-level packages (`python_grant.workspace_packages`), granted to both modes.
@@ -211,13 +238,17 @@ def permission_settings(*, writable: bool, packages: tuple[str, ...] = (),
     #676: there is no Bash allow rule. A Bash call runs only when the gate prints `allow`; a skipped, disabled,
     timed-out or crashed hook leaves Claude Code's headless default, which denies. Without a workspace there is no
     gate, so no Bash command is granted. `roots` are the ask's added directories; GateUnavailable when the gate
-    snapshot would sit inside the workspace or one of them."""
+    snapshot would sit inside the workspace or one of them.
+
+    #997: each of `read_dirs` gets an allow rule for reading and a deny rule for editing, always both."""
     deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
     if not writable:
         deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
     deny += [f"Bash({pattern})" for pattern in _BASH_PYTHON_DENIES]
     # --settings outranks project and local settings, so this pins hooks on against a workspace `disableAllHooks`.
-    settings: dict[str, Any] = {"permissions": {"allow": [], "deny": deny}, "disableAllHooks": False}
+    allow = [f"Read({_rule_path(folder)})" for folder in read_dirs]
+    deny += [f"Edit({_rule_path(folder)})" for folder in read_dirs]
+    settings: dict[str, Any] = {"permissions": {"allow": allow, "deny": deny}, "disableAllHooks": False}
     if workspace is not None:
         settings["hooks"] = _gate_hook(writable=writable, workspace=Path(workspace).resolve(), packages=packages,
                                        roots=tuple(Path(root).resolve() for root in roots))
@@ -256,6 +287,7 @@ class CcSpec(ProviderSpec):
     can_resume = True
     include_tools_in_prompt = True  # #676: the peer sees its grant, so it stops trying denied commands
     needs_rules_preflight = True
+    read_dir_support = ("win32", READ_DIR_MIN_CLI_VERSION)
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
     launch_env = {"DISABLE_AUTOUPDATER": "1", **git_display_env({})}  # R-cli-no-self-update (Claude Code env docs)
@@ -294,19 +326,34 @@ class CcSpec(ProviderSpec):
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
                                     *, resumed: bool, settings: Mapping[str, Any] | None = None,
-                                    writable: bool = False) -> InstructionCapture | None:
-        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings, writable=writable)
+                                    writable: bool = False, parent: Path | None = None) -> InstructionCapture | None:
+        checked: dict[str, Any] = {} if parent is None else {"parent": parent}  # #997: else the call as before
+        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings, writable=writable,
+                               **checked)
 
     def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
-                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+                        roots: tuple[str, ...] = (), read_dirs: tuple[str, ...] = ()) -> dict[str, Any] | None:
         return permission_settings(writable=writable, packages=workspace_packages(workspace),
-                                   workspace=workspace, roots=roots)
+                                   workspace=workspace, roots=roots, read_dirs=read_dirs)
 
     def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
-        return bool(settings.get("hooks"))
+        return bool(settings.get("hooks") or settings.get("permissions", {}).get("allow"))
 
     def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
+        # Only --read-dir adds an allow rule. Its floor is above the gate's, so it is named first.
+        if settings.get("permissions", {}).get("allow") and (problem := read_dir_version_error(version)):
+            return SettingsRefusal(f"read_dir_refused version: {problem}", "version")
         return gate_version_error(version) if settings.get("hooks") else None
+
+    def read_dir_note(self, folders: Sequence[Path]) -> str:
+        listed = json.dumps([folder.as_posix() for folder in folders], ensure_ascii=False)
+        return (f"Input directories to read and never change: {listed}. Pass these paths to Read, Grep or Glob. Claude "
+                "Code has a rule that allows this and one that refuses edits there; other rules can block the reads or "
+                "switch both off, so report a refused read and change nothing there, also not with a script, a test or "
+                "Git.\n\n")
+
+    def read_dir_settings_home(self, env: Mapping[str, str]) -> Path | None:
+        return Path(env.get("CLAUDE_CONFIG_DIR") or user_home(env) / ".claude")
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:

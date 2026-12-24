@@ -2,7 +2,7 @@ usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_
                    [--request-id REQUEST_ID] [--fresh] [--session HANDLE] [--downstream-of OLD]
                    [--author-peer AUTHOR] [-w WORKSPACE] [--model MODEL] [--effort EFFORT]
                    [-p PROFILE] [--web] [--writable] [--exclusive-writable-root DIR]
-                   [--capabilities] [--add-dir DIR]
+                   [--capabilities] [--add-dir DIR] [--read-dir DIR]
                    [--class {vote,review,lookup,plan,implement,other}]
                    [--usage-phase {readiness,work}] [--expect-paths GLOB] [--host-check ID]
                    [--host-check-arg NAME=VALUE] [--host-check-retries N] [--allow-heavy]
@@ -59,6 +59,11 @@ options:
                         writable_roots on resume; Windows cx drops roots under
                         PEERHUB_TEST_SCRATCH), subject to provider policy and filesystem
                         permissions.
+  --read-dir DIR        Windows, writable cc <VERSION>+: give Claude Code two rules for a folder
+                        outside the workspace: its file tools may read there and may not edit, by
+                        its full path, not 8.3 aliases (repeatable). Other user or managed rules
+                        can block the reads, managed rules can switch both off, and scripts are
+                        not limited (peerhub explain read_dir_refused)
   --class {vote,review,lookup,plan,implement,other}
                         Task class recorded with the ask, so profile stats compare like with like
   --usage-phase {readiness,work}

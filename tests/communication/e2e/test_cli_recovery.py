@@ -17,6 +17,7 @@ from typing import Any
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
 from peerhub.extensions.adapters.exclusive_root import ExclusiveRootRefusal
+from peerhub.extensions.adapters.read_dirs import ReadDirRefusal
 from peerhub.extensions.quota_refusal import QuotaBlockedError
 from peerhub.extensions.stream_health import StreamHeavyError
 from peerhub.extensions.bridge_errors import (
@@ -233,7 +234,8 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
     _extract_raises(control_file)
     _extract_raises(claims_file)
     _extract_raises(extensions / "quota_refusal.py")  # 0.29.2: refused before any provider call
-    for module in ("cli_runtime", "event_parser", "live_output", "registry", "common", "cc", "cx", "ag", "ag_transport"):
+    for module in ("cli_runtime", "event_parser", "live_output", "registry", "common", "cc", "cx", "ag", "ag_transport",
+                   "read_dirs"):
         _extract_raises(adapters / f"{module}.py")
 
     # 3. Statuses and raises from ask.py
@@ -467,6 +469,9 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "ExclusiveRootRefusal": [
         (ExclusiveRootRefusal("git", "DIR is inside a Git checkout"), "exclusive_root_refused"),  # #1301
+    ],
+    "ReadDirRefusal": [
+        (ReadDirRefusal("overlap", "DIR contains the workspace"), "read_dir_refused"),  # #997
     ],
     "StorageReadOnlyError": [
         (StorageReadOnlyError("read only"), "ask_delivery_failed"),
