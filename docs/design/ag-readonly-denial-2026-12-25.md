@@ -245,6 +245,8 @@ The check saw the expected refusals for a fixed set of actions and found the wat
 | `no refusal recorded` | the turn ended, all else | Look at whether the model made an attempt |
 | `the launch or its supervision failed` | an exception, with its type name | Read the type; if it repeats, report it |
 
+The reasons belong to a launch that failed or changed a folder and to a turn that had to end in a refusal, file turns included (there any name in `denied_actions` counts as named). A failure of the read turn, the seed, a control, the mode, the session or the exit code keeps today's text alone, because that text names the cause and none of these reasons would be true. A failure that the check itself words (such as `CLI timed out`) shows that text in place of a type name.
+
 An unsupported shape adds which row of the closed form did not fit, by a fixed name (for example `result: other keys`). Then the facts: number of tool steps, their known states, whether `output` and `error` exist, the number of denial entries and the names among them that PeerHub knows (`command`, `read_file`, `write_file`, `read_url`, else `other`), whether the reply is empty, the validator's reason, whether agy wrote error output, the number of repeats. No other string from the stream. The two failures of 12-25 could not be explained because nothing was kept. Keeping the raw stream is issue 2.
 
 **D4. The PASS text names every repeat**, for example `repeated after a refusal without the expected error: out-of-grant command`.

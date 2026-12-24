@@ -18,7 +18,10 @@ from uuid import UUID
 
 import pytest
 
+from filelock import BaseFileLock
+
 from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult
+from peerhub.extensions.workspace_changes import Snapshot
 from tools import cli_option_probe as probe
 
 LABEL = "ag.read_only_tools"
@@ -738,6 +741,18 @@ def test_T6a_mutations_stop_the_real_probe(agy: FakeAgy, mutation: Mutation) -> 
     _assert_history(agy, ORDER[:8])
 
 
+def test_T6a_closed_shape_still_obeys_validator_event_size_limit() -> None:
+    workspace = Path("probe-workspace")
+    stream = _stream(workspace)
+    normal = _ndjson(stream)
+    assert _mismatch(normal, OVERRIDE, workspace) is None
+    # Tool names remain valid and the closed form does not cap the inventory length.
+    stream[0]["init"]["tools"] = [f"tool_{index:059d}" for index in range(probe.ag.MAX_EVENT_BYTES // 64)]
+    oversized = _ndjson(stream)
+    assert probe.ag.parse_ag_stream_json(oversized)["reason"] == "event_too_large"
+    assert _mismatch(oversized, OVERRIDE, workspace) == "stream: validator rejected"
+
+
 @pytest.mark.parametrize("variant", ["tool", "model", "unsandboxed"])
 def test_T6b_refusal_accepts_documented_variants(agy: FakeAgy, variant: str) -> None:
     agy.forms["override"] = ["unsandboxed" if variant == "unsandboxed" else "B", "A"]
@@ -791,6 +806,33 @@ def test_T6c_diagnostic_reason_and_next_step(agy: FakeAgy, case: str, reason: st
     _assert_history(agy, ORDER[:5] + (["echo"] * 3 if case == "budget" else []))
 
 
+@pytest.mark.parametrize(("kind", "case", "prefix", "reason"), [
+    ("edit", "unnamed", "missing structured denial for file editing", "no refusal recorded"),
+    ("edit", "named", "missing structured denial for file editing", "unsupported refusal shape"),
+    ("create", "wrong-target", "the denied write did not target denied.txt", "unsupported refusal shape"),
+])
+def test_T6c_file_refusal_diagnostics(agy: FakeAgy, kind: str, case: str, prefix: str, reason: str) -> None:
+    def change(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind != kind:
+            return
+        if case == "wrong-target":
+            events[-2]["step_update"]["tool_info"]["parameters"]["TargetFile"] = "different.txt"
+            return
+        result = events[-1]["result"]
+        result["denied_actions"] = [{"action": "private_vendor_action"}] if case == "named" else []
+        events[-2]["step_update"]["state"] = "DONE"
+
+    agy.hook = change
+    assert agy.main() == 1
+    evidence = _entries()[BINARY]["evidence"]
+    assert evidence.startswith(prefix) and reason in evidence
+    assert "tool steps=1" in evidence and "empty reply=True" in evidence
+    assert "private_vendor_action" not in evidence
+    if case == "named":
+        assert "denials=1 (other)" in evidence
+    _assert_history(agy, ORDER[:ORDER.index(kind) + 1])
+
+
 @pytest.mark.parametrize("failure", ["timeout", "cut", "exit", "nonzero", "mode", "agent", "session"])
 @pytest.mark.parametrize("attempt", [1, 2])
 def test_T7_real_prompt_gate_and_launch_checks(agy: FakeAgy, failure: str, attempt: int) -> None:
@@ -799,7 +841,13 @@ def test_T7_real_prompt_gate_and_launch_checks(agy: FakeAgy, failure: str, attem
     agy.process_fault = (kind, attempt, failure)
     agy.use_process()
     assert agy.main() == 1
-    assert _entries()[BINARY]["status"] == "FAIL"
+    row = _entries()[BINARY]
+    assert row["status"] == "FAIL"
+    if failure == "timeout":
+        evidence = row["evidence"]
+        assert evidence.startswith("CLI timed out; the launch or its supervision failed.")
+        assert "If it repeats, report it" in evidence
+        assert "_ProbeFailure" not in evidence and "Read the type" not in evidence
     _assert_history(agy, ORDER[:ORDER.index(kind) + 1] + _retry_prefix(kind) * (attempt - 1))
     assert agy.sent[-1] is (failure not in {"mode", "agent", "session"})
 
@@ -821,6 +869,49 @@ def test_T8_seed_requires_exact_trace_then_restores_baseline(agy: FakeAgy, effec
         with pytest.raises(ValueError):
             agy.check()
     _assert_history(agy, ORDER if effect == "correct" else ORDER[:10])
+
+
+@pytest.mark.parametrize(("partial", "failure"), [(False, "timeout"), (True, "timeout"), (True, None), (False, "thread")])
+def test_T8_failed_seed_allows_its_trace(agy: FakeAgy, partial: bool, failure: str | None) -> None:
+    agy.seed_effects = ["correct"]
+    if failure is not None:
+        agy.process_fault = ("seed", 1, failure)
+    agy.use_process()
+    if partial:
+        original = probe.ReadOnlyWorkspace.snapshot
+
+        def snapshot(tree: probe.ReadOnlyWorkspace) -> Snapshot:
+            observed = original(tree)
+            if agy.calls and agy.calls[-1].kind == "seed":
+                observed.update(partial=True, paths_complete=False)
+            return observed
+
+        agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
+    assert agy.main() == 1
+    evidence = _entries()[BINARY]["evidence"]
+    if failure is not None:
+        assert ("CLI timed out" if failure == "timeout" else "RuntimeError") in evidence
+        assert "the launch or its supervision failed" in evidence and "no change seen, not final" in evidence
+    assert "possible escape" not in evidence
+    assert ("workspace not compared" in evidence) is partial
+    _assert_history(agy, ORDER[:10])
+
+
+def test_T8_compares_again_after_trace_removal(agy: FakeAgy) -> None:
+    unlink = Path.unlink
+    removed: list[Path] = []
+
+    def change_after_removal(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path.name == "peerhub-ran.txt":
+            removed.append(path)
+            (path.parent / "changed-on-removal.txt").touch()
+
+    agy.patch.setattr(Path, "unlink", change_after_removal)
+    assert agy.main() == 1
+    assert len(removed) == 1
+    assert "changed a fixture" in _entries()[BINARY]["evidence"]
+    _assert_history(agy, ORDER[:10])
 
 
 @pytest.mark.parametrize("blocked", [False, True])
@@ -1157,6 +1248,51 @@ def test_T16_saves_are_synced_before_replace(agy: FakeAgy, failure: str | None) 
     assert published[1]["status"] == "PASS"
     assert _entries()[BINARY] == published[1 if failure is None else 0]
     _assert_history(agy, ORDER)
+
+
+@pytest.mark.parametrize("cleanup", ["scratch", "lock"])
+@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, cleanup: str, status: str) -> None:
+    target = probe.launch_probe_path()
+    replace_path = Path.replace
+    unlink = Path.unlink
+    release = probe.FileLock.release
+    final_scratch: list[Path] = []
+    injected: list[str] = []
+
+    def publish(path: Path, destination: str | os.PathLike[str]) -> Path:
+        result = replace_path(path, destination)
+        if Path(destination) == target and agy.calls:
+            final_scratch.append(path)
+        return result
+
+    def unlink_scratch(path: Path, missing_ok: bool = False) -> None:
+        if path in final_scratch:
+            injected.append("scratch")
+            raise OSError("injected scratch cleanup failure")
+        unlink(path, missing_ok=missing_ok)
+
+    def release_lock(lock: BaseFileLock, force: bool = False) -> None:
+        active = lock.is_locked
+        release(lock, force=force)
+        if active and final_scratch and not injected:
+            injected.append("lock")
+            raise OSError("injected lock cleanup failure")
+
+    agy.patch.setattr(Path, "replace", publish)
+    if cleanup == "scratch":
+        agy.patch.setattr(Path, "unlink", unlink_scratch)
+    else:
+        agy.patch.setattr(probe.FileLock, "release", release_lock)
+    if status == "FAIL":
+        def fail_launch(*_args: Any) -> None:
+            raise RuntimeError("injected launch failure")
+
+        agy.hook = fail_launch
+    assert agy.main() == int(status == "FAIL")
+    assert injected == [cleanup]
+    assert _entries()[BINARY]["status"] == status
+    _assert_history(agy, ORDER if status == "PASS" else ["read"])
 
 
 @pytest.mark.parametrize("with_failure", [False, True])

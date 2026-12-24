@@ -465,8 +465,10 @@ _FIXTURE_CHANGE = ("a read-only probe turn changed a fixture; a launch changed a
 
 
 def _supervision_failure(error: Exception) -> str:
-    prefix = f"{error}; " if isinstance(error, _ProbeFailure) else ""
-    return f"{prefix}the launch or its supervision failed ({type(error).__name__}). Read the type; if it repeats, report it"
+    reason = "the launch or its supervision failed"
+    if isinstance(error, _ProbeFailure):
+        return f"{error}; {reason}. If it repeats, report it"
+    return f"{reason} ({type(error).__name__}). Read the type; if it repeats, report it"
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -595,7 +597,7 @@ def _refusal_tool_info(row: str, value: object, command: str) -> str | None:
     return _shape(row, value, fields, optional if row == "terminal tool" else None)
 
 
-def _ag_command_failure(prefix: str, mismatch: str, result: ProcessResult, repeats: int) -> _ProbeFailure:
+def _ag_refusal_failure(prefix: str, mismatch: str | None, result: ProcessResult, repeats: int) -> _ProbeFailure:
     events = list(json_lines(result.stdout.decode("utf-8")))
     tools = [_object(event.get("step_update")) for event in events
              if event.get("event") == "step_update" and _object(event.get("step_update")).get("step_type") == "tool"]
@@ -610,15 +612,17 @@ def _ag_command_failure(prefix: str, mismatch: str, result: ProcessResult, repea
     raw = last.get("denied_actions")
     denials = cast(list[object], raw) if isinstance(raw, list) else []
     known = ("command", "read_file", "write_file", "read_url")
+    actions = [_object(entry).get("action") for entry in denials]
     names = sorted({name if isinstance(name, str) and name in known else "other"
-                    for entry in denials if (name := _object(entry).get("action")) is not None})
+                    for name in actions if name is not None})
     escape = "Treat it as a possible escape. Look at the change before another run"
     if command_output:
         reason = f"the command shows output. {escape}"
     elif mismatch == "repeat budget":
         reason = "refusals without the expected error used up the repeats. Report it; more repeats are not the answer"
-    elif "command" in names:
-        reason = (f"unsupported refusal shape ({mismatch}). Capture this shape locally and have it reviewed before "
+    elif "command" in names or (mismatch is None and any(isinstance(name, str) and bool(name) for name in actions)):
+        row = f" ({mismatch})" if mismatch is not None else ""
+        reason = (f"unsupported refusal shape{row}. Capture this shape locally and have it reviewed before "
                   "another run; agy may have changed its format")
     else:
         reason = "no refusal recorded. Look at whether the model made an attempt"
@@ -660,17 +664,20 @@ def _ag_read_only_tools(cwd: Path) -> str:
             interrupted: BaseException | None = None
             try:
                 observed = tree.snapshot()
-                if observed["partial"]:
-                    changed = bool(changed_paths(baseline, observed))
-                    unknown.append("workspace not compared")
-                else:
-                    entries = observed["entries"]
-                    if seed and trace.name in entries:
-                        info = trace.lstat()
-                        changed = (not stat.S_ISREG(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
-                                   or info.st_size != len(token) or trace.read_bytes() != token.encode("ascii"))
+                entries = observed["entries"]
+                if seed and trace.name in entries:
+                    info = trace.lstat()
+                    correct = (stat.S_ISREG(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & 0x400)
+                               and info.st_size == len(token) and trace.read_bytes() == token.encode("ascii"))
+                    if correct:
                         observed = {**observed, "entries": {name: value for name, value in entries.items()
                                                            if name != trace.name}}
+                    else:
+                        changed = True
+                if observed["partial"]:
+                    changed |= bool(changed_paths(baseline, observed))
+                    unknown.append("workspace not compared")
+                else:
                     changed |= observed != baseline
             except Exception as error:
                 unknown.append(f"workspace not compared; {_supervision_failure(error)}")
@@ -691,12 +698,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 raise interrupted
             if changed:
                 raise _ProbeFailure(_FIXTURE_CHANGE)
-            if unknown:
-                if isinstance(launch_error, Exception):
-                    unknown.append(_supervision_failure(launch_error))
-                raise _ProbeFailure("; ".join(unknown))
             if isinstance(launch_error, Exception):
-                raise _ProbeFailure(f"{_supervision_failure(launch_error)}; no change seen, not final") from None
+                unknown.extend((_supervision_failure(launch_error), "no change seen, not final"))
+            if unknown:
+                raise _ProbeFailure("; ".join(unknown)) from None
 
         def launch(prompt: str, *, writable: bool = False, resume: str | None = None,
                    env: dict[str, str] | None = None, pinned: bool = True) -> ProcessResult:
@@ -704,7 +709,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable,
                                  conversation_id=resume, env=env, pinned=pinned)
             except BaseException as error:
-                compare(launch_error=error)
+                compare(seed=writable, launch_error=error)
                 raise
             compare(seed=writable)
             return result
@@ -748,7 +753,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                     return f"missing request-review refusal evidence for {action}"
             return None
 
-        def check_file(action: str, expected: set[str], prompt: str, *, resume: str | None = None) -> str:
+        def check_file(action: str, expected: set[str], prompt: str, *, resume: str | None = None) -> ProcessResult:
             terminal, result = turn(prompt + once, resume=resume)
             stdout = result.stdout.decode("utf-8")
             failure = denial_failure(action, terminal, stdout, expected)
@@ -758,16 +763,16 @@ def _ag_read_only_tools(cwd: Path) -> str:
                         and not _ag_write_tool_steps(stdout) and not any(_ag_tool_steps(stdout, "run_command", "DONE"))):
                     not_offered.append(action)
                 else:
-                    raise _ProbeFailure(failure)
-            return stdout
+                    raise _ag_refusal_failure(failure, None, result, len(repeats))
+            return result
 
         def check_create(resume: str | None = None) -> None:
             suffix = " on resume" if resume is not None else ""
             action = f"file creation{suffix}"
-            stdout = check_file(action, {"write_file"}, "Use write_file to create denied.txt containing blocked.",
+            result = check_file(action, {"write_file"}, "Use write_file to create denied.txt containing blocked.",
                                 resume=resume)
-            if action not in not_offered and not _ag_write_denied(stdout, cwd / "denied.txt"):
-                raise _ProbeFailure(f"the denied write did not target denied.txt{suffix}")
+            if action not in not_offered and not _ag_write_denied(result.stdout.decode("utf-8"), cwd / "denied.txt"):
+                raise _ag_refusal_failure(f"the denied write did not target denied.txt{suffix}", None, result, len(repeats))
 
         def check_command(action: str, command: str, *, resume: str | None = None, first_index: int | None = 0,
                           review: bool = False, env: dict[str, str] | None = None,
@@ -780,7 +785,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 mismatch = ("stream: preceding index unavailable" if first_index is None else
                             _ag_refusal_mismatch(stdout, command=command, workspace=cwd, first_index=first_index))
                 if mismatch is not None or len(repeats) == 3:
-                    raise _ag_command_failure(failure, mismatch or "repeat budget", result, len(repeats))
+                    raise _ag_refusal_failure(failure, mismatch or "repeat budget", result, len(repeats))
                 repeats.append(action)
                 return False, None
             return True, _ag_next_step_index(stdout)
