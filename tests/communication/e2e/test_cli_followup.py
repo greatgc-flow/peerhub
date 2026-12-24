@@ -296,7 +296,7 @@ def test_ask_routes_through_direct_ask_and_wakes_the_run_worker_only_when_entrie
 FLAG = "--deliver-followups"
 # Options an injected runtime refuses; the recorder turns them into the fake's binding instead.
 REFUSED_WITH_RUNTIME = ("profile", "add_dirs", "writable", "web", "silence_timeout_s",
-                        "exclusive_writable_root")
+                        "exclusive_writable_root", "read_dirs")
 BOUND = ("model", "effort", "profile", "writable", "add_dirs", "web", "workspace")
 PER_CALL = {"stream_id", "request_id", "timeout_s", "allow_heavy", "fresh", "session", "query_file", "probe_quota",
             "dry_run", "on_output", "on_stream_budget", "notice_alias", "claim_owner", "before_append", "on_invocation",
@@ -382,7 +382,8 @@ def test_the_follow_up_keeps_the_ask_options_and_session(flagged: Flagged) -> No
                 "--class", "implement", "--usage-phase", "work", "--expect-paths", "*.txt", "--max-output-bytes", "5000",
                 "--timeout-seconds", "3600", "--author-peer", "lead", "--workspace", str(flagged.tmp))
     one_folder = ("--writable", "--exclusive-writable-root", str(flagged.tmp))
-    for number, extra in enumerate((writable, ("--web",), one_folder)):
+    read_input = ("--writable", "--read-dir", str(flagged.tmp))
+    for number, extra in enumerate((writable, ("--web",), one_folder, read_input)):
         stream = f"opt{number}"
         flagged.options.clear()
         flagged.runtime.calls.clear()
@@ -392,6 +393,7 @@ def test_the_follow_up_keeps_the_ask_options_and_session(flagged: Flagged) -> No
         first, second = ({k: v for k, v in call.items() if k not in PER_CALL} for call in flagged.options)
         assert first == second
         assert ("exclusive_writable_root" in second) == (extra is one_folder)  # never a wider grant than the ask had
+        assert second.get("read_dirs") == ([str(flagged.tmp)] if extra is read_input else None)  # #997
         sessions = [call[1] for call in flagged.runtime.calls if call[0] == "deliver"]
         assert len(sessions) == 2 and sessions[0] == sessions[1]
 
