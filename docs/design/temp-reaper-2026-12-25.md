@@ -1,6 +1,6 @@
 # Temp listing: show what PeerHub left in the temp folders (#1285)
 
-Status: Draft 5, read-only listing, not scored. Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
+Status: Draft 6, read-only listing, not passed yet. Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
 
 ## Today
 
@@ -9,11 +9,11 @@ Paths are under `peerhub/`.
 | Name | Made at | Left behind when |
 |---|---|---|
 | `peerhub-ask-` folder | `extensions/adapters/ask_scratch.py:228,235,253` | the process dies; a worker may be live; POSIX after some workers |
-| `peerhub-pytest-`, `peerhub-tmp-`, `peerhub-pycache-` folders | `extensions/adapters/cli_runtime.py:636` | the process dies; cleanup errors are ignored |
+| `peerhub-pytest-`, `peerhub-tmp-`, `peerhub-pycache-` folders | `extensions/adapters/cli_runtime.py:636` (formatted from the kind) | the process dies; cleanup errors are ignored |
 | `peerhub-schema-` folder | `cli_runtime.py:354` | same |
 | `peerhub-ag-` folder | `extensions/adapters/ag.py:751` | same |
 | `peerhub-gate-` folder | `extensions/adapters/gate_snapshot.py:36` | the process is killed |
-| `peerhub-proof-` folder | `extensions/adapters/cx.py:401` | the process dies |
+| `peerhub-proof-` folder | `extensions/adapters/cx.py:400,407` | the process dies |
 | `peerhub-job-` file | `extensions/runtime_port.py:419` (without a scratch folder) | the process dies |
 
 Not listed: `cc_instructions.py:140` uses Python's default `tmp*` name, which other programs use too; `peerhub-batch-` is beside the store (`batch.py:732`); backup and restore staging is beside its destination (`backup.py:261,476`); host-check scratch has its own private root (`host_check.py:758`).
@@ -22,10 +22,10 @@ Not listed: `cc_instructions.py:140` uses Python's default `tmp*` name, which ot
 
 New module `core/temp_names.py`:
 
-- The name prefixes of the table, each with a short label. Every creator takes its prefix from here instead of a literal. The names stay byte for byte the same.
-- `temp_candidates()`: every folder a creator can choose without a probe file, in order: `TMPDIR`, `TEMP`, `TMP`; on Windows `GetTempPathW` and the fallbacks of `tempfile` (`~\AppData\Local\Temp`, `%SYSTEMROOT%\Temp`, `c:\temp`, `c:\tmp`, `\temp`, `\tmp`); on POSIX `/tmp`, `/var/tmp`, `/usr/tmp`. `temp_parent_without_probe` (`ask_scratch.py:138`) picks from the same parts in the same order as now; its behaviour is pinned by a test.
+- The name prefixes of the table, each with a short label. Every creator takes its prefix from here instead of a literal. The names stay byte for byte the same, including the ones built by formatting (`cli_runtime.py:636`) and the proof name (`cx.py:400`).
+- `temp_candidates()`: every folder a creator can choose without a probe file, in order: `TMPDIR`, `TEMP`, `TMP`; on Windows `GetTempPathW` and the fallbacks of `tempfile` (`~\AppData\Local\Temp`, `%SYSTEMROOT%\Temp`, `c:\temp`, `c:\tmp`, `\temp`, `\tmp`); on POSIX `/tmp`, `/var/tmp`, `/usr/tmp`. Each value is made absolute with `os.path.abspath`, as `temp_parent_without_probe` (`ask_scratch.py:143`) and `tempfile` do, so a relative `TMPDIR` or `TEMP` names the folder a creator in the same current folder uses. `temp_parent_without_probe` (`ask_scratch.py:138`) picks from the same parts in the same order as now; its behaviour is pinned by a test.
 
-The listing reads all of them, so it does not matter which one a creator took. Not found, said in the help: folders made under an earlier temp setting, the current-folder fallback, the `ag` fallback in the config home (`ag.py:745`), ask scratch below an exclusive writable root, a custom scratch parent.
+The listing reads all of them, so it does not matter which one a creator took. Not found, said in the help: folders made under an earlier temp setting or, for a relative value, from another current folder; the fallback to the current folder itself (no temp folder usable); the `ag` fallback in the config home (`ag.py:745`), ask scratch below an exclusive writable root, a custom scratch parent.
 
 ## Command
 
@@ -35,7 +35,7 @@ A new command: `diag` and `store` are about a store (`cli/store_cmd.py:20`), and
 
 No store record is consulted. The one pointer from a store to a folder is the allocation name in an ask's `scratch_allocated` evidence, in whichever store served that ask; one temp folder serves all stores, so "no record found" would read as "unused".
 
-**Roots.** Candidates that do not exist are left out; the rest are deduplicated and each is printed with a state. A root is walked only when it is `ok`.
+**Roots.** Candidates that do not exist are left out (one that cannot be inspected is not absent: `unreadable`); the rest are deduplicated and each is printed with a state. A root is walked only when it is `ok`.
 
 | State | When |
 |---|---|
@@ -44,17 +44,19 @@ No store record is consulted. The one pointer from a store to a folder is the al
 | `unreadable` | cannot be inspected or listed |
 | `ok` | otherwise |
 
-Relative values are ignored. POSIX network mounts and linked parent folders are not detected.
+Windows attributes are read with `GetFileAttributesW` or the directory record (`st_file_attributes`), so every reparse tag counts, not only links, and nothing is followed to read them.
 
-**Entries.** The direct children of an `ok` root whose name starts with a shared prefix; no other entry is inspected. A symlink, junction or other reparse point is shown as `link`, not opened.
+**Network mounts, a stated limit (accepted by the lead for this read-only listing).** Windows says cheaply that a root is on a network drive. POSIX does not: telling it needs a per-system table of mounts and file system types, which is a second thing to keep right for a command that only reads. So POSIX network mounts and linked parent folders are not detected, and on Windows or POSIX a listing can block on an unresponsive mount inside or under a root. It changes nothing, and Ctrl+C is safe. The help says the same.
+
+**Entries.** All roots are enumerated first, then the found folders are sized. The entries are the direct children of an `ok` root whose name starts with a shared prefix; no other entry is inspected. A symlink, junction or other reparse point is shown as `link`, not opened.
 
 **Size and age.** Only no-follow metadata; no file is opened and no inner name is printed. A link inside counts as itself. After listing a folder its identity is checked again; if it changed, the entry is `unreadable`. Age is the time since the newest modification seen (a future time gives 0).
 
-**Bounds.** One run visits at most 200,000 entries and takes at most 30 s of walking, checked between entries. Entries reached after that are still listed, with `state` `cut` and the size counted so far shown as `>=` (or `?`). The summary says the listing was cut. One stuck system call cannot be interrupted.
+**Bounds.** One run reads at most 200,000 directory records, whether their names match or not, at the root level and inside folders together, and takes at most 30 s. At either limit it stops reading: no further record is read and no further folder or root is opened. Names already read are listed; a folder not fully counted has `state` `cut`. The text then says `May be incomplete: the limit was reached; entries and bytes may be missing.`, the JSON has `"incomplete": true`, and a root not fully enumerated has state `cut`. The time limit is cooperative: it is checked between records, so one stuck system call can exceed it.
 
-**Output.** Per entry: label, name, kind (`folder`, `file`, `link`), size, age, state (`ok`, `cut`, `unreadable`). Access denied marks the entry or root and the walk goes on. Totals per label. Names and roots have control characters escaped; long names are cut in the middle to fit 80 columns. The text ends with: `Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.` The help says the same.
+**Output.** Per entry: label, name, kind (`folder`, `file`, `link`, `unknown` when it vanished or was denied before it could be read), size, age, state (`ok`, `cut`, `unreadable`). Access denied marks the entry or root and the walk goes on. Totals per label. A size that is not complete (cut, unreadable or vanished parts) is shown `>=`, and so is every total that includes one. Names and roots have control characters escaped; long names are cut in the middle to fit 80 columns. The text ends with: `Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.` The help says the same.
 
-`--json` prints one document: `{"roots": [{"path", "state"}], "entries": [{"path", "label", "kind", "bytes", "age_seconds", "state"}], "totals": {label: {"count", "bytes"}}, "cut": bool, "ownership_proven": false}`. `bytes` is the counted sum (`null` if nothing could be counted), `age_seconds` `null` when unknown.
+`--json` prints one document: `{"roots": [{"path", "state"}], "entries": [{"path", "label", "kind", "bytes", "age_seconds", "state"}], "totals": {label: {"count", "bytes", "complete"}}, "incomplete": bool, "ownership_proven": false}`. `bytes` is the counted sum (`null` if nothing could be counted), `age_seconds` `null` when unknown.
 
 **Exit:** 0 listing printed (skipped or cut items included); 2 usage; 4 candidates exist but none is `ok`.
 
@@ -70,10 +72,12 @@ Relative values are ignored. POSIX network mounts and linked parent folders are 
 |---|---|
 | One entry per shared prefix, and unrelated names | listed with label, size, age; others absent |
 | Look-alike with user files | listed, the ownership sentence present, no inner name |
+| A reparse point that is not a link (injected attributes) | not entered |
 | Junction (Windows) or symlink as entry and inside, to a tree outside | `link` / counted as itself; outside sizes not included |
-| Root that is a symlink or junction; UNC value; relative value | `linked` / `network` (never accessed) / ignored |
+| Root that is a symlink or junction; UNC value | `linked` / `network` (never accessed) |
 | Access denied on a child, an entry, a root; entry that vanishes | marked, the rest listed; exit 0, or 4 with no `ok` root |
-| Entry limit and time limit (injected) | `cut`, `>=` |
+| Record limit (also filled by unrelated names) and time limit (injected) | no record read after the limit; `cut`, `>=`, the may-be-incomplete line |
+| Relative `TMPDIR` / `TEMP` with a current folder that holds it | listed; the root is the absolute path the creator uses |
 | Control characters in a name; 80 columns | escaped, fits |
 | Files, names and times before and after; no store; broken store; empty config home | unchanged; runs |
 | `temp_candidates` contains `tempfile.gettempdir()` and `temp_parent_without_probe()` under each temp-variable setting; the latter returns what it did | holds |
@@ -98,5 +102,5 @@ Marks written at creation, any proof of ownership or disuse, and removal of any 
 
 ## Review record
 
-cx.effort, pass bar 91 with no major. With removal: 49, 62, 74. List only with marks: 67. None passed.
-Draft 5 (read-only) scored 75 with three majors, **not passed**, no code. Open: POSIX roots and nested folders can be network mounts, undetected; the bounds do not stop enumeration (unrelated names are still read, matches still emitted after the cut); relative temp values are ignored by the listing while creators make them absolute. Minor: detect every reparse tag; unknown kind for a vanished entry; absent against denied root; mark partial totals; proof prefix also built at `cx.py:400`, pytest family formatted at `cli_runtime.py:636`.
+cx.effort, pass bar 91 with no major. With removal: 49, 62, 74. List only with marks: 67. Read-only: 75.
+Draft 5 had three majors (POSIX network mounts undetected; limits that did not stop enumeration; relative temp values ignored) and minor points; draft 6 closes all but the first, which is the stated limit above.
