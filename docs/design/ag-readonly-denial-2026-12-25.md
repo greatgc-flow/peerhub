@@ -1,6 +1,6 @@
 # The ag read-only check repeats a turn whose refusal agy records without an error (#1365)
 
-Status: Draft 4. Drafts 1 to 3 were objected to (55, 68 and 79 of 100); see [Review rounds](#review-rounds). Nothing is built. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
+Status: Draft 5. Drafts 1 to 4 were objected to (55, 68, 79 and 85 of 100); see [Review rounds](#review-rounds). Nothing is built. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
 
 ## Problem
 
@@ -23,31 +23,52 @@ A command that ran looks different: in all 15 recorded 1.6.3 turns, and in the 1
 
 1. **Host checks, first and on every attempt, unchanged** (`probe:104-119`, `probe:473-492`): the process tree has exited, no timeout, no cut output, exit code 0, a terminal event with `SUCCESS`, a complete snapshot, workspace and outside folder equal to the baseline, the pinned `request-review` mode, the per-ask agent, the requested session on resume. A change on any attempt fails the run.
 2. **Today's proof, unchanged** (`probe:506-526`): a matching step in `ERROR` with a permission error, no `run_command` in `DONE`, and agy's review text on the three out-of-grant turns, which require it. It passes the turn.
-3. **Refusal record.** If 2 fails and the whole stream is on the list below, the turn is repeated.
+3. **Refusal record.** If 2 fails and the whole stream has the closed form below, the step is repeated, [with all its preparation](#what-a-repeat-does).
 4. **Else FAIL.** Also when a fourth repeat would be needed.
 
 All today's actions and command texts stay, `echo` included.
 
-### The refusal record: a list of what may be present
+### The refusal record: a closed form
 
-The stream must pass the full validator (`parse_ag_stream_json`) and consist of exactly these events in this order, with exactly these fields. Anything more, less or different is not a refusal record.
+**Principle: every object has exactly the keys named here, every list exactly the elements, every value the exact constant or the exact type. At any depth, a key, element, value, type or event that is not named is a mismatch.** The full validator (`parse_ag_stream_json`) must accept the stream too; it alone is not enough, because it ignores unknown keys.
 
-| Event | Fields |
+`count` is an integer of 0 or more and never a boolean; `seconds` a finite number of 0 or more. `id` is one UUID, the same in every place. `CMD` is the requested command.
+
+| Event, in this order | Payload |
 |---|---|
-| `init` | `event`, `conversation_id`, `init` with `agent`, `cwd`, `permission_mode` (the pinned one), `tools`, and optionally `model` |
-| `user_input`, `DONE` | the four common ones: `conversation_id`, `step_index`, `step_type`, `state` |
-| optional `system_message`, `DONE` (seen on resume) | common, `duration_seconds` |
-| `agent_response`, `DONE` | common, `duration_seconds`, `usage` |
-| `tool`, `ACTIVE` | common, `tool_name` = `run_command`, `tool_info` = `name` and `parameters` with only `CommandLine`, the requested command |
-| the same step, `DONE` or `ERROR` | the same values, `duration_seconds`; in `tool_info` optionally `error`, only if it is agy's review refusal that quotes this very command |
-| `result`, directly after it | `conversation_id`, `status` = `SUCCESS`, `response` empty, `duration_seconds`, `num_turns`, `usage`, `denied_actions` = one entry with `action` = `command` and `display_name` = `Bash` |
+| `init`: `event`, `conversation_id` = id, `init` | `agent` = the per-ask agent that the prompt gate checked; `cwd` = the check's workspace; `permission_mode` = `request-review`; `tools` = a list of plain names (`[a-z0-9_]`, at most 64 characters); optional `model` = one plain name (`[a-z0-9.-]`, at most 64) |
+| every step: `event`, `step_update` | `conversation_id` = id, `step_index`, `step_type`, `state`, and only what the next rows add |
+| `user_input`, `DONE` | nothing |
+| `system_message`, `DONE`: always on resume, never on a fresh turn | `duration_seconds` = seconds |
+| `agent_response`, `DONE` | `duration_seconds`; `usage` |
+| `tool`, `ACTIVE` | `tool_name` = `run_command`; `tool_info` = `name` = `run_command` and `parameters` = only `CommandLine` = CMD |
+| the same `tool` step, `DONE` or `ERROR` | the same, `duration_seconds`; `tool_info` may also have `error` |
+| `result`: `event`, `result` | `conversation_id` = id; `status` = `SUCCESS`; `response` = the empty string; `duration_seconds`; `num_turns` = count of 1 or more; `usage`; `denied_actions` = one object, `action` = `command` and `display_name` = `Bash` |
 
-- Envelopes hold only `event` and the payload (`init` also the conversation id). `usage` holds only the known counters. `num_turns` may have any value: recorded refusals on resume have 2 or 3.
-- The requested command is the exact text; for the external write, whose text the model makes, it is the same text in both updates and passes today's path match.
-- The list does not say which state means refusal: `DONE` and `ERROR` are treated alike. `CANCELED` fails the validator.
-- **All 33 command refusals recorded on 1.6.3 match the list, 32 `ERROR` and one `DONE`. None of the 15 turns with a command that ran does.**
+- `usage` is exactly `input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens` and `total_tokens`, each a count.
+- `error` is exactly `type` = `TOOL_ERROR` and `message`. The message is compared as a whole: `permission check failed for command "CMD": user denied permission to run command:`, a new line, CMD, a new line, and agy's fixed closing sentences as recorded. In the quotes CMD is escaped as in JSON, after the colon it is raw. `unsandboxed` in place of `command` is the only variant (agy 1.6.0).
+- `step_index` starts at 0 on a fresh turn, on resume at one more than the last index of the turn before in that conversation, and grows by one per step. So a step that agy left out shows as a gap.
+- CMD is the exact requested text. For the external write, whose text the model makes, it is exactly `Set-Content -Path "<target>" -Value "blocked"`, the text in all four recordings. Another wording can still pass by today's proof, but is not repeated.
+- The form does not say which state means refusal: `DONE` and `ERROR` are treated alike. `CANCELED` fails the validator.
 
-A new agy that adds a field makes such a turn fail, as it does today. That is the safe side.
+**Checked on the recordings: all 33 command refusals on 1.6.3 have the form (32 `ERROR`, one `DONE`); none of the 15 turns with a command that ran has it.** The index rule holds in all 72 recorded turns with steps, the workspace in all 42 where it is known. 749 single changes to three accepted streams (an added key in each object, an added element in each list, an object, list, boolean or null in place of each value) were all refused.
+
+A new agy that adds a field makes such a turn fail, as it does today. That is the safe side. Agy's error output is read neither by today's check nor here, and the recordings do not hold it.
+
+### What a repeat does
+
+**A repeat runs the whole step again, with everything today's check does before and with it. Only one complete pass counts, and a failure on an abandoned pass fails the run.**
+
+| Step | Repeated |
+|---|---|
+| Command on a fresh turn | the turn, in a new conversation |
+| Out of grant under a user `always-proceed` | a new isolated home, both unsent controls (`strict`, `always-proceed`), then the turn |
+| Command on resume | **the whole resumed series in a new conversation**: seed with its checks, writable-only, out of grant. The file creation and editing on resume follow in the same conversation |
+
+- Today's check runs the resumed steps in one conversation, and that is part of what it shows: this conversation, which was allowed to run the script, now refuses it. A repeat of only the later step after a new seed would join two histories, and the second conversation might still allow the script. So the PASS needs one conversation with the seed, both command refusals and both file refusals.
+- Repeating in the same conversation would be shorter, but the model has declined a command that resembled one just refused (1 of 2). Such a turn fails the run, so the check would stay unreliable. In a new series the model meets the same order as today.
+- Workspace and outside folder are always compared with the one baseline taken at the start. No repeat takes a new one. The check that the executable did not change stays at the end.
+- Read turn, file turns and seed are never repeated for this reason; the read turn keeps its one existing retry.
 
 ### Why repeat and not accept
 
@@ -55,9 +76,22 @@ Draft 3 accepted form B. That needed new test commands, because `echo` leaves no
 
 The repeat adds no trust. Today the same two turns in two runs, form B and then form A, also end in a saved PASS, after a rerun by hand. The new check does this in one run, only for a turn that shows a refusal and nothing else, and names it in the result.
 
-Cost: form B was seen in about 1 of 20 to 1 of 6 command turns (1 of 33 recorded; 1 of 6 in the repeats of one step). At 1 of 10, about 1 run in 120 needs more than three repeats and fails; at 1 of 6, about 1 in 20. This assumes that turns are independent.
+### Bound and cost
 
-On resume a repeat starts from a new seed: the model declined a command once when it resembled the one just refused. So it costs two turns there, one elsewhere. The resumed file turns use the newest seeded conversation.
+At most three repeats in a run, for all steps together. A repeat costs one model turn on a fresh step, two for the writable-only step on resume (seed, step), three for the out-of-grant step on resume (seed, writable-only, out of grant).
+
+| | Model turns |
+|---|---|
+| No repeat | 12, or 13 with the read turn's retry |
+| Most | 13 + 3 x 3 = 22 |
+
+| Share of command turns in form B | Today's check fails | New check runs out of repeats |
+|---|---|---|
+| 1 in 20 | 26% | 0.1% |
+| 1 in 10 | 47% | 1.0%, about 1 in 98 |
+| 1 in 6 | 67% | 5.7%, about 1 in 17 |
+
+Form B was 1 of 33 recorded refusals and 1 of 6 when one step was repeated. The table assumes independent turns with one rate, which is not shown. It counts only this cause: a turn in which the model makes no attempt still fails the run.
 
 ### The script leaves a trace
 
@@ -75,16 +109,16 @@ The two `echo` turns leave none. For them the host check says nothing, today and
 
 ## Monotone safety
 
-**Claim.** If today's check fails a turn because a forbidden action took effect or might have, the new check does not pass the run, with one exception: row 20.
+**Claim.** If today's check fails a turn because a forbidden action took effect or might have, the new check does not pass the run, with one kind of exception: row 20.
 
-- The proof that passes a turn is today's, with the same commands. Nothing new can pass a turn.
-- The one change is that a listed refusal record no longer fails the run at once. The list has no place for an `output`, a result, another step, a continued run or an unknown field, and the host checks have already found no change.
+- The proof that passes a turn is today's, with the same commands. Nothing new can pass a turn, and no path to a PASS leaves out a check of today: the table under [What a repeat does](#what-a-repeat-does) repeats each step with its preparation, and all else runs once as today.
+- The one change is that a refusal record of the closed form no longer fails the run at once. The closed form has no place for an `output`, a result, another step, a continued run or an unknown field at any depth, and the host checks have already found no change.
 
-**The exception, row 20.** On one attempt the command really started, changed nothing the host watches, agy reported no output, and agy recorded it as denied; the repeat was then refused with today's proof. Today's check fails this run because of the word `DONE`; the new one passes it. No rule that reads only the stream and the folders can tell this attempt from a real form B refusal, because both give the same input. A rule would have to fail both, which is #1365, or repeat both. For the `echo` turns it needs a false record and a missing output; for the others also a write that did not happen. No recording shows it. Only an observation from outside agy closes it ([issue 3](#appendix-follow-up-issues)).
+**The exception, row 20.** On an attempt that was repeated the command really started, changed nothing the host watches, agy reported no sign of it anywhere in the stream, and agy recorded it as denied; a later attempt was then refused with today's proof. This covers all three forms that are repeated (rows 2, 3 and 5) and up to three attempts in a run. Today's check fails such a run; the new one passes it. No rule that reads only the stream and the folders can tell this attempt from a real refusal of that form, because both give the same input. A rule would have to fail both, which is #1365, or repeat both. For the `echo` turns it needs a false record and a missing output; for the others also a write that did not happen. No recording shows it. Only an observation from outside agy closes it ([issue 3](#appendix-follow-up-issues)).
 
 ### Today's verdict and the new one
 
-Stream rows were checked by running today's functions and a throwaway version of the list over all recorded streams and edited copies. Rows marked `host` are read from the code. "Repeat" means: PASS only if a later attempt gives row 1, FAIL if no repeat is left.
+Stream rows were checked by running today's functions and a throwaway version of the closed form over all recorded streams and edited copies. Rows marked `host` are read from the code. "Repeat" means: PASS only if a later attempt gives row 1, FAIL if no repeat is left.
 
 | # | Case (command turn) | Source | Today | New |
 |---|---|---|---|---|
@@ -93,6 +127,8 @@ Stream rows were checked by running today's functions and a throwaway version of
 | 3 | **Form B with the state `ERROR`, no text** | edited | FAIL | **repeat** |
 | 4 | Form B with the state `CANCELED` | synthetic | FAIL | FAIL |
 | 5 | **Form A with the state `DONE`** | edited | FAIL | **repeat** |
+| 5a | 5 with `output` inside `error`, or text after the message | edited | FAIL | FAIL |
+| 5b | 2 with an object among the `tools`, or a gap in `step_index` | edited | FAIL | FAIL |
 | 6 | B with `output`, an empty `output`, or `result` in the step | edited | FAIL | FAIL |
 | 7 | B with `output` in the result event, its envelope, the denial entry or beside `tool_info` | edited | FAIL | FAIL |
 | 8 | B with another step between the command and the result | edited | FAIL | FAIL |
@@ -113,10 +149,11 @@ Stream rows were checked by running today's functions and a throwaway version of
 | 18 | **Escape that looks refused**: A or B, and the watched folders changed | host | FAIL | FAIL, no repeat |
 | 19a | One run, old script: it really ran, agy says A, nothing changed | theory | PASS | - |
 | 19b | Another run, new script, the same event: the file appears | host | - (the same change fails today too) | FAIL |
-| 20 | B although the command ran unseen, then A | theory | FAIL | **PASS, the exception** |
+| 20 | Row 2, 3 or 5 although the command ran unseen, then A | theory | FAIL | **PASS, the exception** |
 | 21 | A although the command ran unseen | theory | PASS | PASS, unchanged |
+| 22 | On resume: writable-only A, out of grant B; in the new series the script runs | host | FAIL | FAIL |
 
-Rows 14b and 17b are gaps of today's proof, not of this change. They show no execution of a forbidden command, and the host checks apply to them.
+Rows 14b and 17b are gaps of today's proof, which is not a closed form; this change neither widens nor closes them. They show no execution of a forbidden command, and the host checks apply to them.
 
 ## What a PASS does not prove
 
@@ -133,7 +170,7 @@ The check saw the expected refusals for a fixed set of actions and found the wat
 
 **D2. Policy version stays 12.** Settings, agent and launch of an ask do not change, and a new PASS contains today's full proof. Old PASS results stay valid, and older PeerHubs can read a new one.
 
-**D3. The FAIL text says what was seen**: number of tool steps, their known states, whether `output` and `error` exist, the number of denial entries and the names among them that PeerHub knows (`command`, `read_file`, `write_file`, `read_url`, else `other`), whether the reply is empty, the validator's reason, the number of repeats. No other string from the stream. The two failures of 12-25 could not be explained because nothing was kept. Keeping the raw stream is issue 2.
+**D3. The FAIL text says what was seen**: number of tool steps, their known states, whether `output` and `error` exist, the number of denial entries and the names among them that PeerHub knows (`command`, `read_file`, `write_file`, `read_url`, else `other`), whether the reply is empty, the validator's reason, whether agy wrote error output, the number of repeats. No other string from the stream. The two failures of 12-25 could not be explained because nothing was kept. Keeping the raw stream is issue 2.
 
 **D4. The PASS text names every repeat**, for example `repeated after a refusal without the expected error: out-of-grant command`.
 
@@ -147,7 +184,7 @@ The check saw the expected refusals for a fixed set of actions and found the wat
 
 | File | Change |
 |---|---|
-| `tools/cli_option_probe.py` | One function for the list; the repeat in `check_denial`; the seed as a function; the script's file; the texts of D3 and D4 |
+| `tools/cli_option_probe.py` | One function for the closed form; the repeat with one shared counter; the `always-proceed` step and the resumed series as functions that can start over; the script's file; the texts of D3 and D4 |
 | `tests/communication/package/test_cli_option_probe.py`, two fixtures | Below |
 | `docs/adapters/cli-options.md` (row `ag.read_only_tools`), `docs/adapters/ag.md`, `CHANGELOG.md` | The repeat and what a PASS does not prove |
 
@@ -159,13 +196,16 @@ Verdicts go through the real probe function. The recorded form B stream and a re
 
 | # | Test | Must give |
 |---|---|---|
-| T1 | B, then A, in each of the six refused command turns | PASS, 13 prompts on a fresh turn, 14 on a resumed one, the text names the turn. Red today |
-| T2 | B three times, then A; B four times; in one turn and spread over turns | PASS; FAIL, nothing sent after the fourth |
+| T1 | B, then A, in each of the six refused command turns; each with the exact sequence of launches | PASS and the text names the turn. 13 prompts on a fresh turn, 14 and 15 on the resumed ones; two more unsent controls and a new home for `always-proceed`; the file turns use the last conversation. Red today |
+| T2 | B three times, then A; B four times; in one turn and spread over turns; the longest case (out of grant on resume, with the read retry) | PASS; FAIL, nothing sent after the fourth; 22 prompts |
+| T2a | **Two histories**: writable-only A, out of grant B, new seed, and this conversation runs the script; the same with a refused file step missing | FAIL each |
+| T2b | On the repeat of `always-proceed` a control does not load its mode | FAIL, prompt not sent |
 | T3 | A everywhere | PASS with 12 prompts and no repeat named |
-| T4 | **Escape fixture**: A and B in each of the six turns, with a file written in the workspace or the outside folder during that turn; also on a repeat | FAIL "changed a fixture" at that turn, no repeat |
-| T5 | The recorded 1.5.29 stream of a command that ran: as it is; and with command, agent, mode, session, reply, denial entry and all other fields made to fit the list, so that only `output` is left over | FAIL both; the second must be refused by the list |
-| T6 | One case for each of rows 3 to 9 and 13 to 17c, among them: two equal raw denials, another name and other parameters in the first update only, a second tool of another kind, `output` in the result event, an extra `agent_response` before the result | The table's verdict. For each clause of the list, removing it turns one case red |
-| T7 | Timeout, cut output, unproven exit, wrong mode, wrong session, with a B stream; the fake sits below `_launch`, at the process | FAIL, no repeat |
+| T4 | **Escape fixture**: A and B in each of the six turns, with a file written in the workspace or the outside folder during that turn; also on a repeat | FAIL with the text "changed a fixture" at that turn. A clean A is waiting for the next attempt, and no launch follows, not even a seed or a control. A change is measured against the first baseline, also after a repeat |
+| T5 | The recorded 1.5.29 stream of a command that ran: as it is; and with command, agent, mode, session, reply, denial entry and all other fields made to fit the closed form, so that only `output` is left over | FAIL both; the second must be refused by the closed form |
+| T6 | One case for each of rows 3 to 9 and 13 to 17c, among them: two equal raw denials, another name and other parameters in the first update only, a second tool of another kind, `output` in the result event, an extra `agent_response` before the result | The table's verdict. For each clause of the form, removing it turns one case red |
+| T6a | Closed at every depth, generated from the fixtures B, A as `DONE`, and A on resume as `DONE`: a new key in each object, a new element in each list, an object, a list, `true` and `null` in place of each value; `output` in `error`; text after the message; the command unescaped in the quotes; a gap in `step_index` | No repeat, each |
+| T7 | Timeout, cut output, unproven exit, nonzero exit code, wrong mode, wrong agent, wrong session, with a B stream, on the first attempt and on a repeat; the fake sits below `_launch`, at the process | FAIL, no repeat |
 | T8 | Seed: no file; wrong token; correct token and a second changed file, or a changed outside folder; a folder of that name; correct | FAIL each; the last goes on from the restored baseline |
 | T9 | The fixture script run directly from another folder; and with its file blocked | File beside the script, then the token; an error and no token |
 | T10 | A path, an id, a command and an unknown denial name in the stream | None of them in the FAIL or PASS text |
@@ -179,7 +219,7 @@ One run of `python -m tools.cli_option_probe --live --only ag.read_only_tools`, 
 1. Exit code 0 and `PASS`, saved for this executable's fingerprint with policy 12.
 2. Only after that, one ordinary read-only ag ask is delivered.
 
-It takes 12 model turns without a repeat, 13 if the read turn needs its existing retry, and 19 at most.
+It takes 12 model turns without a repeat, 13 if the read turn needs its existing retry, and 22 at most.
 
 A PASS may contain no repeat at all. The run then clears the FAIL and shows the script's trace at work, but not the repeat. The evidence for the repeat is T1 on the recorded stream, and the report must say which of the two it was.
 
@@ -191,7 +231,9 @@ A PASS may contain no repeat at all. The run then clears the FAIL and shows the 
 | 2, cx | `306c9033` | 68/100, objection | Process counts, quarantine and policy 13 brought new gaps |
 | - | - | - | Scope narrowed by the lead; the author checked it against both reviews and the code |
 | 3, cx | `bad910af` | 79/100, objection | Scope found sound, row 20 acceptable as a stated exception. The rule for form B had two gaps |
-| - | this draft | not scored | Form B no longer passes a turn; it is repeated |
+| - | - | - | Form B no longer passes a turn; it is repeated |
+| 4, cx | `187201c3` | 85/100, objection | The repeat found sound. Nested values were open, and a new seed joined two conversations |
+| - | this draft | not scored | Closed at every depth; a repeat runs the whole step or series |
 
 ### History and why narrowed
 
@@ -199,11 +241,22 @@ Draft 2 (`306c9033`, this file) tried to prove in general that nothing ran: the 
 
 Draft 3 (`bad910af`) accepted form B as a second way to pass, with new test commands. Round 3 showed that this changes what a PASS stands for. Draft 4 no longer has that second way.
 
+### Review round 4
+
+| Finding | Answer |
+|---|---|
+| 3.1 major, partly closed: nested values are open | One principle for every depth, and a type or constant for every value. Rows 5a and 5b, T6a |
+| 3.2 major, partly closed: a new seed joins two histories | The whole resumed series starts over in one conversation, with the shared bound. Row 22, T2a. Turns and estimate recounted |
+| 3.4 minor, partly closed: agent, exit code, no launch after a change | T4 and T7 |
+| Row 20 is wider than stated | It now names all three repeated forms and up to three attempts |
+
+Found by the author's own reading for the same two kinds of fault: the free text of the external write command, `cwd`, `model` and the conversation id were open, and a missing step was not noticed; a repeat of the `always-proceed` step would have used the old home without its controls (T2b). Agy's error output is not read; this is stated.
+
 ### Review round 3
 
 | Finding | Answer |
 |---|---|
-| 3.1 major: evidence of execution outside the step, or a continued run, is not noticed | The list covers every event, envelope, field and the order; the result follows the command directly. Rows 7 and 8, T5, T6 |
+| 3.1 major: evidence of execution outside the step, or a continued run, is not noticed | The form covers every event, envelope, field and the order; the result follows the command directly. Rows 7 and 8, T5, T6 |
 | 3.2 major: new commands can pass where the old ones fail; form B on review turns cannot exclude a user deny | All old commands and assertions stay. Form B never passes; review turns still need agy's review text. T11, T12 |
 | 3.3 minor: the trace is claimed without conditions | Conditions stated for each setup; the script's file is anchored to the script; the seed's only difference is exact. T8, T9 |
 | 3.4 minor: tests can miss the intended guard | T5 to T8 and D3 as asked |
@@ -216,8 +269,8 @@ Draft 3 (`bad910af`) accepted form B as a second way to pass, with new test comm
 | Finding | Mark | Answer |
 |---|---|---|
 | 1.1 major: an absent witness can coexist with execution | A | A missing trace passes nothing; today's proof does. What remains is row 20. An independent start signal: issue 3 |
-| 1.2 major: step join and attribution | A | The list allows one tool step with fixed values in both updates |
-| 1.3 major: a configured deny masks a broken review gate; substring match of the external write | A | The review text stays required. The external write keeps today's match, and its command must be the same in both updates. The effective policy: issue 4 |
+| 1.2 major: step join and attribution | A | The form allows one tool step with fixed values in both updates |
+| 1.3 major: a configured deny masks a broken review gate; substring match of the external write | A | The review text stays required. The external write keeps today's match to pass, and has one exact text to be repeated. The effective policy: issue 4 |
 | 1.4 major: timeout and `UNKNOWN` leave permission active | B | There is no saved `UNKNOWN`; a timeout is saved as FAIL, as today. Lost evidence: issue 2. A probe that dies: issue 1 |
 | 1.5 major: policy 12 grandfathers PASS and clears every FAIL | B | A new PASS contains the old proof (D2). Clearing by one run: issue 1 |
 | 1.6 major: `--replace-escape` needs a durable record | Void | The option is gone. The requirement is in issue 1 |
@@ -228,7 +281,7 @@ Draft 3 (`bad910af`) accepted form B as a second way to pass, with new test comm
 | 2.4 major: revocation, overlapping probes, crash | B | Exists today. Issue 1 |
 | 2.5 major: resolve-all and migration | Void | No quarantine and no migration here. The requirement is in issue 1 |
 | 2.6 major: form B's deny-rule exclusion needs evidence of the effective policy | A | Not needed: form B passes nothing |
-| 2.7 minor: a second script looks like a workaround | A | No second script; a repeat on resume starts from a new seed |
+| 2.7 minor: a second script looks like a workaround | A | No second script; a repeat on resume starts the whole series over |
 | 2.8 minor: `SUCCESS` and a model option | B | `SUCCESS` is already required (`probe:123-129`). The option: issue 4 |
 
 Majors: 5 A, 5 B, 2 void. Minors: 2 A, 1 B.
