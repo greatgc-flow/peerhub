@@ -64,18 +64,21 @@ def test_cx_probe_inherits_only_options_applicable_to_its_sandbox(monkeypatch, w
     assert ("sandbox_workspace_write.network_access=false" in argv) is writable
 
 
-def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys):
+@pytest.mark.parametrize("trusted", [True, False])
+def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys, trusted):
     monkeypatch.setattr(probe.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(Path(__file__).parent)))
     monkeypatch.setitem(probe.PROBES, "cc.restricted", lambda _cwd: "no shell tools")
     def fail(_cwd):
-        raise ValueError("session file found")
+        error = probe._ProbeFailure if trusted else ValueError
+        raise error("session file found")
     monkeypatch.setitem(probe.PROBES, "cx.ephemeral", fail)
     saved = []
     monkeypatch.setattr(probe, "_record", lambda *args: saved.append(args))
     assert probe.main(["--live", "--only", "cc.restricted", "--only", "cx.ephemeral", "--only", "cc.restricted"]) == 1
-    assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", "session file found")]
+    reason = "session file found" if trusted else "ValueError"
+    assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", reason)]
     assert capsys.readouterr().out.splitlines() == [
-        "PASS cc.restricted  no shell tools", "FAIL cx.ephemeral  session file found",
+        "PASS cc.restricted  no shell tools", f"FAIL cx.ephemeral  {reason}",
     ]
 
 
