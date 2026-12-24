@@ -99,3 +99,4 @@ Marks written at creation, any proof of ownership or disuse, and removal of any 
 ## Review record
 
 cx.effort, pass bar 91 with no major. With removal: 49, 62, 74. List only with marks: 67. None passed.
+Draft 5 (read-only) scored 75 with three majors, **not passed**, no code. Open: POSIX roots and nested folders can be network mounts, undetected; the bounds do not stop enumeration (unrelated names are still read, matches still emitted after the cut); relative temp values are ignored by the listing while creators make them absolute. Minor: detect every reparse tag; unknown kind for a vanished entry; absent against denied root; mark partial totals; proof prefix also built at `cx.py:400`, pytest family formatted at `cli_runtime.py:636`.
