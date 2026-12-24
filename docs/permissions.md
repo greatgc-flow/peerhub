@@ -197,6 +197,9 @@ The grant covers `python -m pytest`, `python -m pyright`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
 GitHub CLI use for peers. These rules apply to cc.
 
+`peerhub diag --plan` is deliberately not granted: the lead owns quota routing. For a task that needs the plan, the
+lead puts the output of `peerhub diag --plan --json --brief` into the brief.
+
 Claude Code checks each segment of a chain or pipeline separately. Use one plain
 command per call. A path operand can name a symlink or junction that leads outside the workspace, and a Bash glob
 cannot tell a path from a pattern ([#831](https://github.com/greatgc-flow/peerhub/issues/831)), so the gate checks each

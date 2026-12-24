@@ -114,6 +114,21 @@ def _run(capsys: pytest.CaptureFixture[str], found: SimpleNamespace, *args: str,
     return code, json.loads(capsys.readouterr().out)
 
 
+@windows
+def test_the_outside_paths_warning_counts_a_read_dir_as_granted(folders: SimpleNamespace,
+                                                                capsys: pytest.CaptureFixture[str]) -> None:
+    inside, outside = folders.input / "notes.md", folders.other / "x.md"
+    for named, expected in ((f'"{inside}"', None), (f'"{inside}" and "{outside}"', str(outside))):
+        assert main(["--db", str(folders.db), "ask", "cc", f"Read {named}", "-w", str(folders.ws), "--writable",
+                     "--read-dir", str(folders.input), "--dry-run", "--json"]) == 0
+        stderr = json.loads(capsys.readouterr().out)["stderr"]
+        if expected is None:
+            assert "absolute path" not in stderr
+        else:
+            assert ("names 1 absolute path(s) outside the workspace, --add-dir and --read-dir roots: "
+                    f"{expected}.") in stderr
+
+
 def _prompts(db: Path) -> list[dict[str, Any]]:
     with closing(sqlite3.connect(db)) as conn:
         return [json.loads(row[0]) for row in conn.execute("SELECT metadata_json FROM records WHERE kind='prompt'")]
@@ -726,6 +741,20 @@ def test_add_dir_off_refuses_read_dir(folders: SimpleNamespace, monkeypatch: pyt
     monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda *_: frozenset())
     with pytest.raises(PrespawnError, match=r"--read-dir is disabled by launch_options\.cc\.add_dir"):
         _ask(folders)
+    assert not _prompts(folders.db) and not _launches(folders)
+
+
+@windows
+def test_add_dir_off_keeps_the_outside_paths_warning(folders: SimpleNamespace,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    (folders.config / "models.toml").write_text('[launch_options.cc]\nadd_dir = "off"\n', encoding="utf-8")
+    inside = folders.input / "notes.md"
+    main(["--db", str(folders.db), "ask", "cc", f'Read "{inside}"', "-w", str(folders.ws), "--writable",
+          "--read-dir", str(folders.input), "--json"])
+    captured = capsys.readouterr()
+    assert (f"Warning: the prompt names 1 absolute path(s) outside the workspace and --add-dir roots: {inside}. "
+            "The peer may be denied them; inline the content.") in captured.err.splitlines()
+    assert "--read-dir is disabled by launch_options.cc.add_dir" in json.loads(captured.out)["error"]["message"]
     assert not _prompts(folders.db) and not _launches(folders)
 
 
