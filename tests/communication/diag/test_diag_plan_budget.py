@@ -5,6 +5,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -241,6 +242,19 @@ def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):
     bare = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor"))
     assert bare["monitor"] == full["monitor"]  # lead decision: the bare flag keeps the full projection
     assert "pools" in bare and "load" in bare
+
+
+def test_the_scripts_example_reads_brief_json_by_column_name(diag_plan_fixture, capsys, monkeypatch):
+    docs = (Path(__file__).parents[3] / "docs" / "commands.md").read_text(encoding="utf-8")
+    code = re.search(r"### For scripts\n.*?```python\n(.*?)```", docs, re.S).group(1)
+    assert len(code.splitlines()) <= 6
+    out = _run(diag_plan_fixture, capsys, "--plan", "--json", "--brief")
+    plan = json.loads(out)
+    assert plan["pools"] and {len(row) for row in plan["pools"]} == {len(plan["pool_cols"])}
+    assert {"ref", "state", "action"} <= set(plan["pool_cols"])
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(stdout=out))
+    exec(code, {})
+    assert capsys.readouterr().out == "ok\n"
 
 
 def test_pick_skips_top_tier_and_orders_by_pace(diag_plan_fixture, capsys, monkeypatch):
