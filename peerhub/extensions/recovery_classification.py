@@ -19,6 +19,11 @@ def _is_prompt_too_large_text(text: object) -> bool:
     return isinstance(text, str) and re.search(r"exceeding the \w+ inline limit", text) is not None
 
 
+def _is_read_dir_refusal_text(text: object) -> bool:
+    """#997: a delivery refusal of --read-dir, which names its guidance in the error text."""
+    return isinstance(text, str) and text.startswith("read_dir_refused ")
+
+
 def select_guidance_code(
     *,
     status: str | None = None,
@@ -96,6 +101,8 @@ def select_guidance_code(
         if processed_status == "not_executed":
             return "ask_refusal"
         if processed_status == "failed_not_started":
+            if _is_read_dir_refusal_text(detail_error):
+                return "read_dir_refused"
             if _is_prompt_too_large_text(detail_error):
                 return "ask_prompt_too_large"
             return "ask_launch_failed" if _is_launch_failure_text(detail_error) else "ask_delivery_failed"
@@ -113,6 +120,8 @@ def select_guidance_code(
     if status == "session_unavailable":
         return "ask_selector_error"
     if status == "failed_not_started":
+        if _is_read_dir_refusal_text(detail_error):
+            return "read_dir_refused"
         if _is_prompt_too_large_text(detail_error):
             return "ask_prompt_too_large"
         if _is_launch_failure_text(detail_error):

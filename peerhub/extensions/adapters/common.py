@@ -261,6 +261,17 @@ class InstructionCapture(Protocol):
     def finish(self, session: str | None) -> None: ...
 
 
+class SettingsRefusal(str):
+    """Why a launch cannot honour its settings, when the refusal has a stable `reason` code of its own."""
+
+    reason: str
+
+    def __new__(cls, message: str, reason: str) -> SettingsRefusal:
+        refusal = super().__new__(cls, message)
+        refusal.reason = reason
+        return refusal
+
+
 class ProviderSpec:
     """The one adapter interface (R-adapter-boundary): shared code asks these facts and never names a provider.
     `workspace_access` and `read_only_isolation` are defined by `peerhub.core.peer_kinds.ProviderTraits`."""
@@ -464,7 +475,8 @@ class ProviderSpec:
         return None
 
     def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
-        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can."""
+        """Why the installed CLI (`version`, None when unknown) cannot honour `settings`, or None when it can. A
+        `SettingsRefusal` also gives the reason code of the refusal."""
         return None
 
     def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:

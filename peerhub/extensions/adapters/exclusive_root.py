@@ -82,9 +82,13 @@ def on_local_drive(path: Path) -> bool:
 
 
 def link_free_entry(path: Path) -> os.stat_result | None:
-    """The entry of `path`, or None when a link or junction is in any component. OSError: one cannot be read."""
-    entries = [component.lstat() for component in (*reversed(path.parents), path)]
-    return None if any(map(_reparse, entries)) else entries[-1]
+    """The entry of `path`, or None when a link or junction is in any component. OSError: one cannot be read.
+    Nothing is read below the first link: a junction can lead to a network share."""
+    for component in reversed(path.parents):
+        if _reparse(component.lstat()):
+            return None
+    entry = path.lstat()
+    return None if _reparse(entry) else entry
 
 
 def _usable_folder(root: str) -> Path:

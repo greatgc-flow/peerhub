@@ -294,14 +294,16 @@ REGISTRY: dict[str, GuidanceEntry] = {
         meaning="An ask with --read-dir DIR was refused before a peer started. Reasons: unsupported_peer (only cc, on "
                 "Windows), not_writable (a read-only ask uses --add-dir), path (not an existing, readable folder in "
                 "the plain form below), overlap (DIR contains or lies in the workspace, an --add-dir folder, or a "
-                "temp, store or settings folder).",
+                "temp, store or settings folder), version (an older, prerelease or unknown Claude Code; found at "
+                "delivery only).",
         why="An accepted ask gives Claude Code two rules for DIR: Read, Grep and Glob are allowed, and Edit, Write "
             "and NotebookEdit are refused. Use DIR's full path. The file-tool guarantee excludes 8.3 aliases. Other "
             "user or managed rules can block the reads, and managed rules can switch both off. It is not a sandbox: "
             "scripts and tests can still read and change DIR, and PeerHub does not report that.",
         recover=[{"argv": ["peerhub", "ask", "cc", "--writable", "--read-dir", "DIR", "--dry-run", "--query-file",
                            "BRIEF.md"],
-                  "purpose": "Fix what the message names, then check the options without starting anything",
+                  "purpose": "Fix what the message names, then check the options without starting anything; the "
+                             "Claude Code version is checked at delivery",
                   "prereqs": "Claude Code 2.1.357 or later. DIR is a full local path without links, at most 247 "
                              "UTF-16 code units, with ASCII letters and digits, precomposed Hangul syllables, spaces "
                              "and . _ - ( ) & , ' only (NFC), not below a case-sensitive folder."},

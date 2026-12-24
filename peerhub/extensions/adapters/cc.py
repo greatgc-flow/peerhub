@@ -11,7 +11,9 @@ from string import ascii_letters, digits
 from typing import Any, Mapping, cast
 
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
-from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, git_display_env, json_lines
+from peerhub.extensions.adapters.common import (
+    InstructionCapture, ProviderSpec, SettingsRefusal, git_display_env, json_lines,
+)
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.instruction_evidence import user_home
@@ -208,12 +210,14 @@ READ_DIR_MIN_CLI_VERSION = (2, 1, 357)  # #997: the version the two --read-dir r
 
 
 def read_dir_version_error(version: str | None) -> str | None:
-    """#997: the two rules of --read-dir are measured from one Claude Code version; refuse an older or unknown one."""
+    """#997: the two rules of --read-dir are measured from one Claude Code version; refuse an older or unknown one.
+    A prerelease of that version is older than it."""
     minimum = ".".join(map(str, READ_DIR_MIN_CLI_VERSION))
-    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)(-)?", version or "")
     if parts is None:
         return f"cannot confirm Claude Code {minimum}+, which --read-dir needs: installed version unknown; update it"
-    if tuple(int(part) for part in parts.groups()) < READ_DIR_MIN_CLI_VERSION:
+    found = tuple(int(part) for part in parts.groups()[:3])
+    if (found, parts[4] is None) < (READ_DIR_MIN_CLI_VERSION, True):
         return f"Claude Code {version} is older than {minimum}, which --read-dir needs; update it"
     return None
 
@@ -333,12 +337,12 @@ class CcSpec(ProviderSpec):
                                    workspace=workspace, roots=roots, read_dirs=read_dirs)
 
     def launch_settings_need_version(self, settings: Mapping[str, Any]) -> bool:
-        return bool(settings.get("hooks"))
+        return bool(settings.get("hooks") or settings.get("permissions", {}).get("allow"))
 
     def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:
         # Only --read-dir adds an allow rule. Its floor is above the gate's, so it is named first.
         if settings.get("permissions", {}).get("allow") and (problem := read_dir_version_error(version)):
-            return problem
+            return SettingsRefusal(f"read_dir_refused version: {problem}", "version")
         return gate_version_error(version) if settings.get("hooks") else None
 
     def read_dir_note(self, folders: Sequence[Path]) -> str:

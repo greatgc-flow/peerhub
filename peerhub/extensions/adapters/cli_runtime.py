@@ -158,10 +158,11 @@ class CliRuntimeTarget:
                  on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
                  add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False,
-                 exclusive_root_store: str | Path | None = None, read_dirs: Iterable[str | Path] = ()) -> None:
+                 exclusive_root_store: str | Path | None = None, read_dirs: Iterable[str | Path] = (),
+                 read_dir_store: str | Path | None = None) -> None:
         """`exclusive_root_store`: the ask's store, given when `workspace` is its one writable folder (#1301).
         `read_dirs`: input folders the turn may read and may not edit with its file tools (#997), as the caller wrote
-        them; they are checked at delivery."""
+        them; they are checked at delivery, also against the folders of `read_dir_store`, the ask's store."""
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
         self._spec = registry.SPECS[kind]
@@ -170,8 +171,9 @@ class CliRuntimeTarget:
             raise ValueError("an exclusive writable folder needs a writable target without --add-dir")
         self._read_dir_texts = tuple(sorted((str(d) for d in read_dirs), key=os.path.normcase))
         self.read_dirs = input_dirs.request_key(self._read_dir_texts)
-        if self.read_dirs and not (writable and input_dirs.supported(self._spec)):
-            raise ValueError("read-only input folders need a writable target of a peer that has them")
+        if self.read_dirs and not (writable and input_dirs.supported(self._spec) and read_dir_store is not None):
+            raise ValueError("read-only input folders need a writable target of a peer that has them, and the store")
+        self._read_dir_store = None if read_dir_store is None else Path(read_dir_store).resolve()
         self._read_temp: Path | None = None
         InvalidWebGrant.check_mode(web=web, writable=writable)
         if web and not self._spec.supports_web:
@@ -573,19 +575,24 @@ class CliRuntimeTarget:
                 raise PrespawnError("cannot select the temp folder for --read-dir") from e
         return self._read_temp
 
-    def _checked_read_dirs(self) -> tuple[Path, ...]:
-        """#997: the input folders as they are now, after a possible wait."""
-        try:
-            return tuple(dict.fromkeys(input_dirs.plain_folder(text) for text in self._read_dir_texts))
-        except input_dirs.ReadDirRefusal as e:
-            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
+    def checked_read_dirs(self, env: Mapping[str, str]) -> tuple[Path, ...]:
+        """#997: the input folders as they are now, checked against what a launch with `env` protects."""
+        if not self.read_dirs:
+            return ()
+        assert self._read_dir_store is not None  # required with read_dirs
+        return input_dirs.checked_folders(self._read_dir_texts, input_dirs.protected_folders(
+            workspace=self._workspace, add_dirs=self.add_dirs, temp_parent=self.read_temp_parent,
+            db=self._read_dir_store, settings_home=self._spec.read_dir_settings_home(env)))
 
     def _read_dir_launch(self) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """#997: the line before the prompt, the settings' input folders and the temp folder to use, all empty for an
         ask without input folders. Kept out of the delivery, which pyright can no longer analyze with more branches."""
-        folders = self._checked_read_dirs()
-        if not folders:
+        if not self.read_dirs:
             return "", {}, {}
+        try:  # again, after a possible wait: a folder or a protected path may have changed
+            folders = self.checked_read_dirs(self._env)
+        except input_dirs.ReadDirRefusal as e:
+            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
         return (self._spec.read_dir_note(folders), {"read_dirs": tuple(map(str, folders))},
                 {"parent": self.read_temp_parent})
 
@@ -597,10 +604,7 @@ class CliRuntimeTarget:
         problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, env, san))
         if problem is None:
             return
-        if self.read_dirs:  # #997: its floor is the highest, so it is the one not met
-            raise PrespawnError(san.clean(f"read_dir_refused unsupported_peer: {problem}", common.EXCERPT_CHARS),
-                                reason="unsupported_peer")
-        raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
+        raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS), reason=getattr(problem, "reason", None))
 
     def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
         """#1025: a per-ask pytest basetemp, default temp directory and empty bytecode cache prefix outside the

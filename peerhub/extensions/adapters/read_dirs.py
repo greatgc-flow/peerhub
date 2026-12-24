@@ -41,10 +41,11 @@ def supported(facts: object) -> bool:
     return support is not None and sys.platform == support[0]
 
 
-def check_options(traits: object | None, *, writable: bool) -> None:
-    """The refusals the ask's own options decide. `traits` is None for an unknown peer, which its own error names."""
+def check_options(traits: object | None, *, writable: bool, unsupported: str) -> None:
+    """The refusals the ask's own options decide. `traits` is None for an unknown peer, which its own error names;
+    `unsupported` says which peers have the option."""
     if traits is not None and not supported(traits):
-        raise ReadDirRefusal("unsupported_peer", "only cc on Windows can take --read-dir")
+        raise ReadDirRefusal("unsupported_peer", unsupported)
     if not writable:
         raise ReadDirRefusal("not_writable", "a read-only ask reads other folders with --add-dir DIR")
 
@@ -135,16 +136,43 @@ def protected_folders(*, workspace: str | Path, add_dirs: Iterable[str | Path], 
     return (("the workspace", Path(workspace)),
             *(("an --add-dir folder", Path(folder)) for folder in add_dirs),
             ("the temp folder", temp_parent),
+            # The scratch folder itself too: it can be a link to somewhere the two above do not cover.
             ("the store folder", db.parent), ("the store folder", store_scratch_dir(db).parent),
+            ("the store folder", store_scratch_dir(db)),
             ("the PeerHub config folder", config_home()),
             *((("the settings folder", settings_home),) if settings_home is not None else ()))
 
 
-def check_overlap(given: str, folder: Path, protected: Iterable[tuple[str, Path]],
-                  within: Callable[[Path, Path], bool]) -> None:
-    """ReadDirRefusal `overlap`. `within(path, root)` is the file system identity test of the store check."""
-    for name, other in protected:
-        if within(other, folder):
-            raise ReadDirRefusal("overlap", f"{given} contains {name} ({other.resolve()}); name a subfolder without it")
-        if within(folder, other):
-            raise ReadDirRefusal("overlap", f"{given} is inside {name} ({other.resolve()}); use a folder outside it")
+def path_within(path: Path, root: Path) -> bool:
+    """True when ``path`` is ``root`` itself or inside it, by filesystem identity (links, case aliases, short names)."""
+    resolved = path.resolve()
+    if resolved.is_relative_to(root.resolve()):
+        return True
+    try:
+        root_stat = os.stat(root)
+    except OSError:
+        return False
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if os.path.samestat(os.stat(ancestor), root_stat):
+                return True
+        except OSError:
+            continue  # a store that does not exist yet: its existing ancestors still decide
+    return False
+
+
+def checked_folders(given: Iterable[str], protected: Iterable[tuple[str, Path]]) -> tuple[Path, ...]:
+    """The real paths of the input folders as they are now, or ReadDirRefusal `path` or `overlap`."""
+    protected = tuple(protected)
+    found: list[Path] = []
+    for folder in given:
+        real = plain_folder(folder)
+        for name, other in protected:
+            if path_within(other, real):
+                raise ReadDirRefusal("overlap",
+                                     f"{folder} contains {name} ({other.resolve()}); name a subfolder without it")
+            if path_within(real, other):
+                raise ReadDirRefusal("overlap",
+                                     f"{folder} is inside {name} ({other.resolve()}); use a folder outside it")
+        found.append(real)
+    return tuple(dict.fromkeys(found))

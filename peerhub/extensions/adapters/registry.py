@@ -10,6 +10,8 @@ CC_SPEC = cc.CcSpec()
 CX_SPEC = cx.CxSpec()
 AG_SPEC = ag.AgSpec()
 SPECS: dict[str, common.ProviderSpec] = {s.kind: s for s in (CC_SPEC, CX_SPEC, AG_SPEC)}
+# #997: what a peer without `read_dir_support` is told; named here, beside the specs, so shared code names no peer.
+READ_DIR_UNSUPPORTED = "only cc on Windows can take --read-dir"
 
 
 def resolve_binary(spec: common.ProviderSpec) -> list[str] | None:

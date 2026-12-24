@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 from peerhub.extensions import adapters, workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget, exclusive_root, read_dirs as input_dirs, registry
+from peerhub.extensions.adapters.read_dirs import path_within as _path_within
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
@@ -1464,24 +1465,6 @@ class _WorkspaceEvidence:
                 pass  # A retained registration conservatively suppresses later comparisons.
 
 
-def _path_within(path: Path, root: Path) -> bool:
-    """True when ``path`` is ``root`` itself or inside it, by filesystem identity (links, case aliases, short names)."""
-    resolved = path.resolve()
-    if resolved.is_relative_to(root.resolve()):
-        return True
-    try:
-        root_stat = os.stat(root)
-    except OSError:
-        return False
-    for ancestor in (resolved, *resolved.parents):
-        try:
-            if os.path.samestat(os.stat(ancestor), root_stat):
-                return True
-        except OSError:
-            continue  # a store that does not exist yet: its existing ancestors still decide
-    return False
-
-
 def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, dry_run: bool = False) -> None:
     """#1052: the store changes during the ask, so a read-only comparison that covers it can never pass."""
     lock = quota_refresh_lock_path(db)
@@ -1526,15 +1509,6 @@ def _refuse_store_in_read_only_workspace(db: Path, target: CliRuntimeTarget, *, 
                 pass  # Git did not return resolvable directories.
         for root in roots or candidates:
             check(root)
-
-
-def _check_read_dirs(given: Sequence[str | Path], target: CliRuntimeTarget, db: Path, env: Mapping[str, str]) -> None:
-    """#997: every input folder is a plain local folder that neither contains nor lies in a protected one."""
-    protected = input_dirs.protected_folders(
-        workspace=target.workspace, add_dirs=target.add_dirs, temp_parent=target.read_temp_parent, db=db,
-        settings_home=SPECS[target.runtime_kind].read_dir_settings_home(env))
-    for folder in map(str, given):
-        input_dirs.check_overlap(folder, input_dirs.plain_folder(folder), protected, _path_within)
 
 
 @storage_wait_budget(STORAGE_ADMISSION_SECONDS)
@@ -1654,7 +1628,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                          host_check=host_check)
             workspace = exclusive_writable_root  # one spelling from here on, whatever -w said
         if read_dirs:
-            input_dirs.check_options(provider_traits(kind), writable=writable)
+            input_dirs.check_options(provider_traits(kind), writable=writable,
+                                     unsupported=registry.READ_DIR_UNSUPPORTED)
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
@@ -1685,7 +1660,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                       on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       **({"exclusive_root_store": db} if exclusive_writable_root is not None else {}),
-                                      **({"read_dirs": read_dirs} if read_dirs else {}),
+                                      **({"read_dirs": read_dirs, "read_dir_store": db} if read_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
@@ -1733,8 +1708,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
             prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
-        if read_dirs:
-            prompt_metadata["read_dirs"] = list(input_dirs.request_key(read_dirs))  # #997
+        read_key: tuple[str, ...] = getattr(target, "read_dirs", ())
+        if read_key:
+            prompt_metadata["read_dirs"] = list(read_key)  # #997
         if task_class is not None:
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
         if usage_phase is not None:
@@ -1849,7 +1825,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 from peerhub.extensions.accounts import ROOT_VARS
 
                 launch_env = {**launch_env, ROOT_VARS[account_binding.provider]: account_binding.config_root}
-            _check_read_dirs(read_dirs, launch_target, db, launch_env)
+            launch_target.checked_read_dirs(launch_env)
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
@@ -2069,7 +2045,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
                         "timeout_event": None, "web": web}
             if read_dirs:
-                _check_read_dirs(read_dirs, cast(CliRuntimeTarget, target), db, cast(CliRuntimeTarget, target).env)
+                cast(CliRuntimeTarget, target).checked_read_dirs(cast(CliRuntimeTarget, target).env)
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             previous = _request_record(conn, sid, author, key)
