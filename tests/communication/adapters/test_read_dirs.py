@@ -492,6 +492,21 @@ def test_overlap_found_after_the_version_probe(folders: SimpleNamespace, monkeyp
     assert len(_launches(folders)) == 1 and len(_prompts(folders.db)) == 1
 
 
+@windows
+def test_overlap_found_when_temp_is_redirected_during_the_wait(folders: SimpleNamespace) -> None:
+    def redirect(*_: object) -> None:  # the scratch allocation would refuse the link first, with its own error
+        folders.temp.rename(folders.tmp / "temp-moved")
+        _junction(folders.temp, folders.input)
+
+    result = _ask(folders, request_id="temp", before_dispatch=redirect)
+    assert (result["status"], result.get("reason")) == ("failed_not_started", "overlap"), result
+    assert not _launches(folders)
+    os.rmdir(folders.temp)
+    folders.temp.mkdir()
+    assert _ask(folders, request_id="temp")["status"] == "delivered"
+    assert len(_launches(folders)) == 1 and len(_prompts(folders.db)) == 1
+
+
 # --- the flag decides what the record holds, not the runtime
 
 
