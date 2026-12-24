@@ -1,0 +1,1 @@
+- `ask --response-out`: when the reply file cannot be written, the result now says why (`reason`, the system's error code and message). On Windows, a file held briefly by another program, such as a virus scanner or an indexer, is waited for (under two seconds) instead of failing the ask.
