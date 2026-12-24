@@ -27,7 +27,6 @@ from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="--read-dir is measured on Windows only")
-VERSION = "2.1.357 (Claude Code)"
 
 
 @pytest.fixture
@@ -48,10 +47,11 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(found.config))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(found.settings))
     monkeypatch.setenv("FAKE_KIND", "cc")
-    monkeypatch.setenv("FAKE_VERSION", VERSION)
     monkeypatch.setenv("FAKE_LAUNCH_LOG", str(found.launched))
     monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: [sys.executable, FAKE])
     CoreStore(found.db)
+    found.version = "2.1.357"  # the suite's fake CLIs report an older one (conftest), too old for --read-dir
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", lambda self, base, env, san: found.version)
     return found
 
 
@@ -510,11 +510,11 @@ def test_unsettled_retry_refuses_a_replaced_folder(folders: SimpleNamespace) -> 
 
 @windows
 @pytest.mark.parametrize("version, message", [
-    ("2.1.356 (Claude Code)", "Claude Code 2.1.356 is older than 2.1.357, which --read-dir needs; update it"),
-    ("no version here", "cannot confirm Claude Code 2.1.357+, which --read-dir needs: installed version unknown")])
+    ("2.1.356", "Claude Code 2.1.356 is older than 2.1.357, which --read-dir needs; update it"),
+    (None, "cannot confirm Claude Code 2.1.357+, which --read-dir needs: installed version unknown")])
 def test_old_or_unknown_version_does_not_start(folders: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
-                                               version: str, message: str) -> None:
-    monkeypatch.setenv("FAKE_VERSION", version)
+                                               version: str | None, message: str) -> None:
+    folders.version = version
     result = _ask(folders)
     assert (result["status"], result.get("reason")) == ("failed_not_started", "unsupported_peer"), result
     assert message in json.dumps(result), result
@@ -532,7 +532,7 @@ def test_prompt_line_and_size_limit(folders: SimpleNamespace, launches: Mock, mo
     assert flagged.prompt.count(note) == 1 and note not in plain.prompt
     monkeypatch.setattr(common, "MAX_PROMPT_BYTES", len(plain.prompt.encode()) + 10)
     _launch(_target(folders), launches)
-    with pytest.raises(PrespawnError, match="exceeding"):
+    with pytest.raises(PrespawnError, match="exceed"):
         _launch(_target(folders, read_dirs=[str(folders.input)]), launches)
 
 

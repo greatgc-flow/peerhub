@@ -77,6 +77,16 @@ def _reparse(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def on_local_drive(path: Path) -> bool:
+    return not path.anchor.startswith("\\\\") and _local_windows_drive(path.anchor)
+
+
+def link_free_entry(path: Path) -> os.stat_result | None:
+    """The entry of `path`, or None when a link or junction is in any component. OSError: one cannot be read."""
+    entries = [component.lstat() for component in (*reversed(path.parents), path)]
+    return None if any(map(_reparse, entries)) else entries[-1]
+
+
 def _usable_folder(root: str) -> Path:
     def refuse(why: str) -> ExclusiveRootRefusal:
         return ExclusiveRootRefusal("path", f"{root} {why}")
@@ -84,15 +94,15 @@ def _usable_folder(root: str) -> Path:
     path = Path(root)
     if not path.is_absolute() or ".." in path.parts or any(ntpath.isreserved(part) for part in path.parts[1:]):
         raise refuse("is not a plain absolute path")
-    if path.anchor.startswith("\\\\") or not _local_windows_drive(path.anchor):
+    if not on_local_drive(path):
         raise refuse("is not on a local drive")
     try:
-        entries = [component.lstat() for component in (*reversed(path.parents), path)]
+        entry = link_free_entry(path)
     except OSError as exc:
         raise refuse("does not exist or cannot be read") from exc
-    if any(map(_reparse, entries)):
+    if entry is None:
         raise refuse("has a link or junction in it")
-    if not stat.S_ISDIR(entries[-1].st_mode):
+    if not stat.S_ISDIR(entry.st_mode):
         raise refuse("is not a folder")
     path = path.resolve()
     if path == Path(path.anchor):

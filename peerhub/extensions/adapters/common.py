@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protocol, cast
+from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protocol, Sequence, cast
 
 from peerhub.core.git_program import git_program, list_filter_drivers, run_trusted_git
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
@@ -316,6 +316,17 @@ class ProviderSpec:
     exclusive_root_platforms: tuple[str, ...] = ()
     exclusive_root_settings: tuple[str, ...] = ()  # settings folders that must not exist in that folder
 
+    # #997: the platform and lowest CLI version on which `--read-dir` is measured; None: the peer has no such option.
+    read_dir_support: tuple[str, tuple[int, ...]] | None = None
+
+    def read_dir_note(self, folders: Sequence[Path]) -> str:
+        """What a turn with read-only input folders is told, before its prompt."""
+        return ""
+
+    def read_dir_settings_home(self, env: Mapping[str, str]) -> Path | None:
+        """The settings folder of a launch with `env`, which no input folder may contain or lie in."""
+        return None
+
     def exclusive_root_rules_kept(self, env: Mapping[str, str]) -> bool:
         return False
 
@@ -440,14 +451,16 @@ class ProviderSpec:
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
                                     *, resumed: bool, settings: Mapping[str, Any] | None = None,
-                                    writable: bool = False) -> InstructionCapture | None:
-        """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it."""
+                                    writable: bool = False, parent: Path | None = None) -> InstructionCapture | None:
+        """A per-ask capture whose `args` pass a settings file. When `settings` is given, the file must carry it.
+        `parent` is the folder the file must lie in, when the ask has checked one."""
         return None
 
     def launch_settings(self, *, writable: bool, workspace: str | Path | None = None,
-                        roots: tuple[str, ...] = ()) -> dict[str, Any] | None:
+                        roots: tuple[str, ...] = (), read_dirs: tuple[str, ...] = ()) -> dict[str, Any] | None:
         """Settings every launch must carry through a per-ask file (`prepare_instruction_capture`), or None.
-        `roots` are the ask's added directories. Raises ValueError when the settings cannot be made safe."""
+        `roots` are the ask's added directories and `read_dirs` its read-only input
+        folders. Raises ValueError when the settings cannot be made safe."""
         return None
 
     def launch_settings_error(self, settings: Mapping[str, Any], version: str | None) -> str | None:

@@ -162,11 +162,12 @@ def test_cli_adapter_layers_import_only_their_dependencies():
                "telemetry"},
         "cc_instructions": {"cc_instruction_hook", "common"},
         "cli_runtime": {"ag", "ag_bypass", "ag_transport", "ask_scratch", "cc", "common", "event_parser", "exclusive_root",
-                        "live_output", "process", "profiles", "registry", "sanitize", "structured", "telemetry"},
+                        "live_output", "process", "profiles", "read_dirs", "registry", "sanitize", "structured", "telemetry"},
         "cx": {"ask_scratch", "common", "cx_rules", "event_parser", "exclusive_root", "process", "structured"},
         "exclusive_root": {"ask_scratch", "common"},  # provider facts are ProviderSpec methods (#1301)
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
         "live_output": {"common", "telemetry"},
+        "read_dirs": {"exclusive_root"},  # shares the drive and link checks (#997); provider facts are ProviderSpec members
         "registry": {"ag", "cc", "common", "cx"},
         "structured": set(),  # leaf: stdlib-only verdict schema and parser
     }

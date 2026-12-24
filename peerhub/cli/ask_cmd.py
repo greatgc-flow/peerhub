@@ -77,6 +77,11 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                                  "(cc --permission-mode acceptEdits, ag --mode accept-edits, cx --add-dir or "
                                  "writable_roots on resume; Windows cx drops roots under PEERHUB_TEST_SCRATCH), "
                                  "subject to provider policy and filesystem permissions.")
+    ask_parser.add_argument("--read-dir", dest="read_dirs", action="append", default=[], metavar="DIR",
+                            help="Windows, writable cc 2.1.357+: give Claude Code two rules for a folder outside the "
+                                 "workspace: its file tools may read there and may not edit, by its full path, not 8.3 "
+                                 "aliases (repeatable). Other user or managed rules can block the reads, managed rules "
+                                 "can switch both off, and scripts are not limited (peerhub explain read_dir_refused)")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--usage-phase", choices=ASK_USAGE_PHASES,
@@ -422,11 +427,12 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     from peerhub.extensions.quota_refusal import QuotaBlockedError, reset_in_seconds
     from peerhub.extensions.adapters.common import reset_match
     from peerhub.extensions.adapters.exclusive_root import ExclusiveRootRefusal
+    from peerhub.extensions.adapters.read_dirs import ReadDirRefusal
     from peerhub.extensions.runtime_contract import InvalidWebGrant, ReadOnlyWorkspaceStoreError
 
     if isinstance(exception, (InvalidWebGrant, ReadOnlyWorkspaceStoreError)):
         return {"class": exception.code}
-    if isinstance(exception, ExclusiveRootRefusal):
+    if isinstance(exception, (ExclusiveRootRefusal, ReadDirRefusal)):
         return {"class": exception.code, "cause": exception.reason, "reason": exception.reason}
     if isinstance(exception, QuotaBlockedError):
         return {"class": "quota", "reset_in": exception.reset_in, "pool": exception.pool}
@@ -980,6 +986,8 @@ def run_ask(args: argparse.Namespace) -> int:
             on_timeout_checkpoint=checkpoint_notice, orphan_receipts=True)
         if getattr(args, "exclusive_writable_root", None) is not None:
             turn_options["exclusive_writable_root"] = args.exclusive_writable_root
+        if getattr(args, "read_dirs", None):
+            turn_options["read_dirs"] = args.read_dirs
         result = _direct_ask(ask)(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      allow_heavy=args.allow_heavy, timeout_s=args.timeout_seconds,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,

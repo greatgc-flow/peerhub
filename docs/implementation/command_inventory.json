@@ -343,6 +343,16 @@
           "takes_value": false
         },
         {
+          "default": "[]",
+          "dest": "read_dirs",
+          "flags": [
+            "--read-dir"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": false,
           "dest": "receipt_only",
           "flags": [

@@ -17,6 +17,7 @@ from typing import Any
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
 from peerhub.extensions.adapters.exclusive_root import ExclusiveRootRefusal
+from peerhub.extensions.adapters.read_dirs import ReadDirRefusal
 from peerhub.extensions.quota_refusal import QuotaBlockedError
 from peerhub.extensions.stream_health import StreamHeavyError
 from peerhub.extensions.bridge_errors import (
@@ -467,6 +468,7 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "ExclusiveRootRefusal": [
         (ExclusiveRootRefusal("git", "DIR is inside a Git checkout"), "exclusive_root_refused"),  # #1301
+        (ReadDirRefusal("overlap", "DIR contains the workspace"), "read_dir_refused"),  # #997
     ],
     "StorageReadOnlyError": [
         (StorageReadOnlyError("read only"), "ask_delivery_failed"),

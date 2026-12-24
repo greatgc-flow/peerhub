@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, S
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.git_program import GitUnavailable, git_program
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
-from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, exclusive_root, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
+from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, exclusive_root, read_dirs as input_dirs, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser, parse_provider_events
 from peerhub.extensions.adapters.live_output import LiveOutput
@@ -158,14 +158,21 @@ class CliRuntimeTarget:
                  on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
                  add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False,
-                 exclusive_root_store: str | Path | None = None) -> None:
-        """`exclusive_root_store`: the ask's store, given when `workspace` is its one writable folder (#1301)."""
+                 exclusive_root_store: str | Path | None = None, read_dirs: Iterable[str | Path] = ()) -> None:
+        """`exclusive_root_store`: the ask's store, given when `workspace` is its one writable folder (#1301).
+        `read_dirs`: input folders the turn may read and may not edit with its file tools (#997), as the caller wrote
+        them; they are checked at delivery."""
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
         self._spec = registry.SPECS[kind]
         self._exclusive_store = None if exclusive_root_store is None else Path(exclusive_root_store).resolve()
         if self._exclusive_store is not None and (not writable or tuple(add_dirs)):
             raise ValueError("an exclusive writable folder needs a writable target without --add-dir")
+        self._read_dir_texts = tuple(sorted((str(d) for d in read_dirs), key=os.path.normcase))
+        self.read_dirs = input_dirs.request_key(self._read_dir_texts)
+        if self.read_dirs and not (writable and input_dirs.supported(self._spec)):
+            raise ValueError("read-only input folders need a writable target of a peer that has them")
+        self._read_temp: Path | None = None
         InvalidWebGrant.check_mode(web=web, writable=writable)
         if web and not self._spec.supports_web:
             raise InvalidWebGrant(f"{kind} does not support --web. Remove --web or use a web-capable CLI peer.")
@@ -363,6 +370,8 @@ class CliRuntimeTarget:
         """Check mandatory provider policy before a turn can launch."""
         if self.add_dirs and "add_dir" not in self._launch_options:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
+        if self.read_dirs and not self._allow_add_dir:  # #997: the same switch stops every extra folder
+            raise PrespawnError(f"--read-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
         if not self._writable and self._spec.read_only_launch_probe:  # the env exists only once an account is bound
             self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
 
@@ -424,6 +433,8 @@ class CliRuntimeTarget:
         scope = f"{os.path.normcase(str(Path(self._workspace).resolve()))}|{'w' if self._writable else 'r'}"
         if self.add_dirs:  # #517: other workspace roots are part of what a resumed session may access
             scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
+        if self.read_dirs:  # #997
+            scope += "|read:" + json.dumps(list(self.read_dirs))
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
         if not self._writable and self._spec.read_only_binding_revision is not None:
@@ -551,6 +562,46 @@ class CliRuntimeTarget:
             raise ValueError("the system temp directory is inside a monitored workspace path")
         return parent
 
+    @property
+    def read_temp_parent(self) -> Path:
+        """The one temp folder of an ask with input folders (#997): its scratch and settings file go there, and the
+        input folders are checked against it."""
+        if self._read_temp is None:
+            try:
+                self._read_temp = self._checked_temp_parent()
+            except (OSError, ValueError) as e:
+                raise PrespawnError("cannot select the temp folder for --read-dir") from e
+        return self._read_temp
+
+    def _checked_read_dirs(self) -> tuple[Path, ...]:
+        """#997: the input folders as they are now, after a possible wait."""
+        try:
+            return tuple(dict.fromkeys(input_dirs.plain_folder(text) for text in self._read_dir_texts))
+        except input_dirs.ReadDirRefusal as e:
+            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
+
+    def _read_dir_launch(self) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """#997: the line before the prompt, the settings' input folders and the temp folder to use, all empty for an
+        ask without input folders. Kept out of the delivery, which pyright can no longer analyze with more branches."""
+        folders = self._checked_read_dirs()
+        if not folders:
+            return "", {}, {}
+        return (self._spec.read_dir_note(folders), {"read_dirs": tuple(map(str, folders))},
+                {"parent": self.read_temp_parent})
+
+    def _require_settings_version(self, settings: Mapping[str, Any], base: list[str], env: Mapping[str, str],
+                                  san: Sanitizer) -> None:
+        """#676: fail closed when the installed CLI cannot honour the settings (cc: hook `onFailure`)."""
+        if not self._spec.launch_settings_need_version(settings):
+            return
+        problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, env, san))
+        if problem is None:
+            return
+        if self.read_dirs:  # #997: its floor is the highest, so it is the one not met
+            raise PrespawnError(san.clean(f"read_dir_refused unsupported_peer: {problem}", common.EXCERPT_CHARS),
+                                reason="unsupported_peer")
+        raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
+
     def _read_only_check_env(self, invocation: ExitStack, env: Mapping[str, str]) -> dict[str, str]:
         """#1025: a per-ask pytest basetemp, default temp directory and empty bytecode cache prefix outside the
         monitored roots, and the configured Git filters pinned off. #1233: Git runs by absolute path from outside the
@@ -670,6 +721,8 @@ class CliRuntimeTarget:
         prefix = _web_note(has_page_reader=self._spec.has_page_reader) if web else ""
         if input_roots := self.read_only_input_roots:
             prefix += "Additional read-only input directories: " + json.dumps(input_roots, ensure_ascii=False) + "\n\n"
+        input_note, input_rules, checked_temp = self._read_dir_launch()
+        prefix += input_note
         prompt = prefix + prompt
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
@@ -767,7 +820,8 @@ class CliRuntimeTarget:
             elif self._writable and self._allow_add_dir:
                 try:
                     scratch = allocate_ask_scratch(ask_resources if is_ag else invocation,
-                                                   Path(self._workspace), roots, self._note)
+                                                   Path(self._workspace), roots, self._note,
+                                                   **checked_temp)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
                     raise PrespawnError("cannot allocate per-ask scratch outside the workspace") from e
                 if not is_ag:
@@ -839,18 +893,16 @@ class CliRuntimeTarget:
                 peer_env.update(pins)
             # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
             try:
-                settings = self._spec.launch_settings(writable=self._writable, workspace=self._workspace,
-                                                      roots=tuple(roots))
+                settings = self._spec.launch_settings(
+                    writable=self._writable, workspace=self._workspace, roots=tuple(roots), **input_rules)
             except ValueError as e:  # #676: e.g. the cc gate snapshot would land inside a writable root
                 raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
-            if settings is not None and self._spec.launch_settings_need_version(settings):
-                # #676: fail closed when the installed CLI cannot honour the settings (cc: hook `onFailure`).
-                problem = self._spec.launch_settings_error(settings, self._settings_cli_version(base, peer_env, san))
-                if problem is not None:
-                    raise PrespawnError(san.clean(problem, common.EXCERPT_CHARS))
+            if settings is not None:
+                self._require_settings_version(settings, base, peer_env, san)
             capture =self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
                                                              roots, resumed=requested_vendor_session is not None,
-                                                             settings=settings, writable=self._writable)
+                                                             settings=settings, writable=self._writable,
+                                                             **checked_temp)
             if capture is None and settings is not None:
                 raise PrespawnError(f"cannot write the {self.runtime_kind} launch settings file")
             if capture is not None:
