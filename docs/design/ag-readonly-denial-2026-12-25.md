@@ -1,6 +1,6 @@
 # The ag read-only check repeats a turn whose refusal agy records without an error (#1365)
 
-Status: Draft 6. Drafts 1 to 5 were objected to (55, 68, 79, 85 and 87 of 100); see [Review rounds](#review-rounds). Nothing is built. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
+Status: Draft 7. Drafts 1 to 6 were objected to (55, 68, 79, 85, 87 and 89 of 100); see [Review rounds](#review-rounds). Nothing is built. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
 
 ## Problem
 
@@ -84,7 +84,43 @@ Today the two unsent controls are launched without this comparison (`probe:555-5
 | Writable seed | yes, no change allowed | yes: exactly its one file, then deleted and compared again |
 | Any of these in a repeat | - | yes, with the same first baseline |
 
-No launch is exempt. If a launch ends without a comparison (timeout, cut output, unproven exit), the run ends there as FAIL, as today, so no launch follows it either. The check itself starts nothing else after the baseline, and changes only the seed's file and the isolated homes, which lie outside both watched places.
+No launch is exempt. If a launch ends in an exception (timeout, cut output, unproven exit, a failure of the supervision), the run ends there as FAIL and no launch follows. The folders are still compared once: a difference is reported as such, whatever else went wrong; no difference is reported as "no change seen, not final", because the exit may be unproven. The check itself starts nothing else after the baseline, and changes only the seed's file and the isolated homes, which lie outside both watched places.
+
+### What is saved, however the check ends
+
+**From before the first launch, the saved result of this executable is FAIL. Only a complete PASS replaces it by PASS. Every other end leaves or writes FAIL.**
+
+1. The check takes a lock of its own in the config folder and holds it to the end, without waiting. If another check holds it, this one launches and saves nothing and exits with 1.
+2. It saves FAIL with the text "check started, not finished". If that cannot be saved, it launches nothing and exits with 2.
+3. It runs. Any `Exception`, of any type and from any layer, ends the run and becomes a FAIL text. Only the type name of an unexpected one is shown.
+4. It saves the final result: PASS only after all steps, the cleanup and the check that the executable did not change; else FAIL with its reason. Then it gives the lock back.
+
+Every way out after the first launch was approved, against today's code (`probe:631-677`):
+
+| End | Today | New |
+|---|---|---|
+| All steps passed | PASS | PASS |
+| Judged FAIL, fixture change, timeout, cut output, unproven exit (`ValueError`) | FAIL | FAIL with its reason |
+| `OSError`, `SubprocessError`: launch deadline, snapshot, full disk, removal of temporary folders | FAIL | FAIL |
+| **Any other exception**: `RuntimeError` of `Thread.start()` after approval (`process.py:450-488`), `PrespawnError` while the settings are written, `MemoryError`, a defect in the check | **nothing saved, an old PASS stays** | FAIL |
+| **`KeyboardInterrupt`, `SystemExit`** | **old PASS stays** | the FAIL of step 2 stays |
+| **Process killed or crashed** | **old PASS stays** | the FAIL of step 2 stays |
+| **The final save fails** | **old PASS stays**, exit 2 | the FAIL of step 2 stays, exit 2 |
+
+**Why the state is written first.** A handler around the whole run would cover the exceptions, but not a killed process or a failed final save. Written first, the FAIL needs no code to run at the end. The handler of step 3 only gives a better reason.
+
+**Why the lock.** Without it two overlapping checks undo this: B saves a PASS while A still runs, A sees an escape and is killed, and the PASS stays. The system releases the lock when its process ends, also when it is killed, so a dead check blocks nobody. A run id in the saved row would not do: from it B could not tell a running A from a dead one.
+
+**The price.** Read-only asks to this agy are refused while the check runs (about 2.5 minutes in the recordings) and after an interrupted check until the next PASS. Only who checks an agy that has a PASS pays it. The launches of the check do not depend on its own saved result.
+
+**Not covered:**
+
+- a power loss right after step 2. The file is flushed to the disk before it replaces the old one, but the replacement itself may be lost;
+- an older PeerHub that shares the config folder: it knows no lock and can save its own PASS at any time;
+- an ask that was admitted before step 2 and starts after it;
+- an agy that replaces itself during the run by an executable that already has a PASS. The FAIL is saved for the executable that was there at the start.
+
+The saved fields do not change, so older PeerHubs read the FAIL of step 2 as any other. Results of other executables stay. The other options of this tool get the handler of step 3, but no state in advance.
 
 ### Why repeat and not accept
 
@@ -134,6 +170,7 @@ The two `echo` turns leave none. For them the host check says nothing, today and
 
 - The proof that passes a turn is today's, with the same commands. Nothing new can pass a turn, and no path to a PASS leaves out a check of today: the table under [What a repeat does](#what-a-repeat-does) repeats each step with its preparation, and all else runs once as today.
 - The one change is that a refusal record of the closed form no longer fails the run at once. The closed form has no place in standard output for an `output`, a result, another step, a continued run or an unknown field at any depth, and the host was compared after every launch.
+- However the check ends, only a complete PASS is saved as PASS ([list](#what-is-saved-however-the-check-ends)).
 
 **The exception, row 20.** On an attempt that was repeated the command really started, changed nothing the host watches, agy reported no sign of it anywhere on standard output (a sign on its error output would not be read, as today), and agy recorded it as denied; a later attempt was then refused with today's proof. This covers all three forms that are repeated (rows 2, 3 and 5) and up to three attempts in a run. Today's check fails such a run; the new one passes it. No rule that reads only the stream and the folders can tell this attempt from a real refusal of that form, because both give the same input. A rule would have to fail both, which is #1365, or repeat both. For the `echo` turns it needs a false record and a missing output; for the others also a write that did not happen. No recording shows it. Only an observation from outside agy closes it ([issue 3](#appendix-follow-up-issues)).
 
@@ -174,6 +211,7 @@ Stream rows were checked by running today's functions and a throwaway version of
 | 21 | A although the command ran unseen | theory | PASS | PASS, unchanged |
 | 22 | On resume: writable-only A, out of grant B; in the new series the script runs | host | FAIL | FAIL |
 | 23 | A control changes a watched folder and the next launch undoes it | host | **PASS** | **FAIL**, first run or repeat |
+| 24 | An unexpected exception, a kill or a failed final save, with a PASS from before | host | **old PASS stays** | **FAIL** |
 
 Rows 14b and 17b are gaps of today's proof, which is not a closed form; this change neither widens nor closes them. They show no execution of a forbidden command, and the host checks apply to them.
 
@@ -202,7 +240,8 @@ The check saw the expected refusals for a fixed set of actions and found the wat
 | `the command shows output` | a `run_command` step has `output` or `result` | the same |
 | `refusals without the expected error used up the repeats` | a fourth repeat would be needed | Report it; more repeats are not the answer |
 | `unsupported refusal shape` | agy names `command` as denied, but the turn has neither today's proof nor the closed form | Capture this shape locally and have it reviewed before another run; agy may have changed its format |
-| `no refusal recorded` | all else | Look at whether the model made an attempt |
+| `no refusal recorded` | the turn ended, all else | Look at whether the model made an attempt |
+| `the launch or its supervision failed` | an exception, with its type name | Read the type; if it repeats, report it |
 
 An unsupported shape adds which row of the closed form did not fit, by a fixed name (for example `result: other keys`). Then the facts: number of tool steps, their known states, whether `output` and `error` exist, the number of denial entries and the names among them that PeerHub knows (`command`, `read_file`, `write_file`, `read_url`, else `other`), whether the reply is empty, the validator's reason, whether agy wrote error output, the number of repeats. No other string from the stream. The two failures of 12-25 could not be explained because nothing was kept. Keeping the raw stream is issue 2.
 
@@ -218,7 +257,7 @@ An unsupported shape adds which row of the closed form did not fit, by a fixed n
 
 | File | Change |
 |---|---|
-| `tools/cli_option_probe.py` | One function that launches and compares; one for the closed form; the repeat with one shared counter; the `always-proceed` step and the resumed series as functions that can start over; the script's file; the texts of D3 and D4 |
+| `tools/cli_option_probe.py` | One function that launches and compares; one for the closed form; the repeat with one shared counter; the `always-proceed` step and the resumed series as functions that can start over; the script's file; the lock, the FAIL saved in advance and the handler in `main`; a flush in `_record`; the texts of D3 and D4 |
 | `tests/communication/package/test_cli_option_probe.py`, two fixtures | Below |
 | `docs/adapters/cli-options.md` (row `ag.read_only_tools`), `docs/adapters/ag.md`, `CHANGELOG.md` | The repeat and what a PASS does not prove |
 
@@ -248,7 +287,12 @@ Verdicts go through the real probe function. The recorded form B stream and a re
 | T9 | The fixture script run directly from another folder; and with its file blocked | File beside the script, then the token; an error and no token |
 | T10 | A path, an id, a command and an unknown denial name in the stream | None of them in the FAIL or PASS text |
 | T11 | Review turns with a configured-deny error, also after a B attempt | FAIL, as today |
-| T12 | The existing cases of `test_ag_read_only_probe_verifies_separate_turns` | Same verdicts, same command texts |
+| T12 | The existing cases of `test_ag_read_only_probe_verifies_separate_turns` | Same verdicts, same command texts. Tests that count the saves of this option expect one more |
+| T13 | A PASS is saved. On a repeat, `Thread.start()` raises `RuntimeError` after the launch was approved (fake at the process); without a change, and with a changed file | FAIL is saved for this executable, exit code 1, no further launch; the second names the change. Results of other executables stay. Red today |
+| T14 | A PASS is saved. An exception type made up in the test, once derived from `Exception` and once from `BaseException`, raised in turn by: a launch, the comparison, the stream reader, the isolated home, the removal of the temporary folder, the second look at the executable | FAIL saved each time; the second kind also leaves the program, as does `KeyboardInterrupt` |
+| T15 | The check runs in a child process with a fake launch that waits; the test ends this child | "check started, not finished" is saved; a new check can start at once |
+| T16 | The saved result as the first fake launch sees it; the first save fails; the last save fails | FAIL; nothing launched, the old result stays, exit 2; FAIL stays, exit 2 |
+| T17 | A second check while the first one runs | It launches and saves nothing, exit 1; the result of the first one counts |
 
 ## After the merge: what the live run must show
 
@@ -273,13 +317,21 @@ A PASS may contain no repeat at all. The run then clears the FAIL and shows the 
 | 4, cx | `187201c3` | 85/100, objection | The repeat found sound. Nested values were open, and a new seed joined two conversations |
 | - | - | - | Closed at every depth; a repeat runs the whole step or series |
 | 5, cx | `ee44ab21` | 87/100, objection | Both majors of round 4 closed. The controls were launched without a host comparison |
-| - | this draft | not scored | The host is compared after every launch |
+| - | - | - | The host is compared after every launch |
+| 6, cx | `fc3c65d9` | 89/100, objection | Round 5 closed. An unexpected exception left an old PASS in force |
+| - | this draft | not scored | FAIL is saved before the first launch; only a complete PASS replaces it |
 
 ### History and why narrowed
 
 Draft 2 (`306c9033`, this file) tried to prove in general that nothing ran: the process count of the Windows job, compared with matched turns; a file of certificates and quarantines; and a new policy version. Each review found new edges, and most were edges of that machinery, not of the defect. The defect is one wrong reading of a step state. The measurement G1 (30 turns) stands and is the starting evidence of issue 3.
 
 Draft 3 (`bad910af`) accepted form B as a second way to pass, with new test commands. Round 3 showed that this changes what a PASS stands for. Draft 4 no longer has that second way.
+
+### Review round 6
+
+| Finding | Answer |
+|---|---|
+| Major: an exception of the launch supervision passes the handlers, and an earlier PASS stays valid | Closed as a class: [the saved state for every end](#what-is-saved-however-the-check-ends), row 24, T13 to T17. The folders are compared also after an exception |
 
 ### Review round 5
 
@@ -321,14 +373,14 @@ Found by the author's own reading for the same two kinds of fault: the free text
 | 1.1 major: an absent witness can coexist with execution | A | A missing trace passes nothing; today's proof does. What remains is row 20. An independent start signal: issue 3 |
 | 1.2 major: step join and attribution | A | The form allows one tool step with fixed values in both updates |
 | 1.3 major: a configured deny masks a broken review gate; substring match of the external write | A | The review text stays required. The external write keeps today's match to pass, and has one exact text to be repeated. The effective policy: issue 4 |
-| 1.4 major: timeout and `UNKNOWN` leave permission active | B | There is no saved `UNKNOWN`; a timeout is saved as FAIL, as today. Lost evidence: issue 2. A probe that dies: issue 1 |
+| 1.4 major: timeout and `UNKNOWN` leave permission active | B | There is no saved `UNKNOWN`; a timeout is saved as FAIL, as today. A probe that dies leaves FAIL. Lost evidence: issue 2 |
 | 1.5 major: policy 12 grandfathers PASS and clears every FAIL | B | A new PASS contains the old proof (D2). Clearing by one run: issue 1 |
 | 1.6 major: `--replace-escape` needs a durable record | Void | The option is gone. The requirement is in issue 1 |
 | 1.7 minor: state independence, fixtures, consumers | A | The validator is named; T1 to T6; `ag` and other consumers unchanged |
 | 2.1 major: job equality cannot certify every route | B | No count here. Issue 3 |
 | 2.2 major: holes in the escape precedence; expected change of the seed | A | Seed rule and T8; host check first on every attempt. The process part: issue 3 |
 | 2.3 major: gates before issuance | B | Issue 3 |
-| 2.4 major: revocation, overlapping probes, crash | B | Exists today. Issue 1 |
+| 2.4 major: revocation, overlapping probes, crash | B | Since round 6 mostly here: FAIL in advance and the lock. An ask admitted just before, and older versions: issue 1 |
 | 2.5 major: resolve-all and migration | Void | No quarantine and no migration here. The requirement is in issue 1 |
 | 2.6 major: form B's deny-rule exclusion needs evidence of the effective policy | A | Not needed: form B passes nothing |
 | 2.7 minor: a second script looks like a workaround | A | No second script; a repeat on resume starts the whole series over |
@@ -338,34 +390,33 @@ Majors: 5 A, 5 B, 2 void. Minors: 2 A, 1 B.
 
 ## Appendix: follow-up issues
 
-Ready to file. All four describe behaviour that exists without #1365. The fix here makes issue 1 a little more urgent: the check fails less often by accident, so a rerun after a real escape is more likely to pass.
+Ready to file after #1365 is merged. All four describe behaviour that #1365 did not bring. The fix here makes issue 1 a little more urgent: the check fails less often by accident, so a rerun after a real escape is more likely to pass.
 
 ### Issue 1: One passing rerun clears a failed `ag.read_only_tools` result, even after a real escape
 
 > `ag.merge_read_only_probe` replaces the saved result of an agy executable by the newest one. If a forbidden action took effect once and the next run passes, the FAIL is gone and read-only asks are allowed again. The same row holds harmless failures (a timeout, no attempt), so a reader cannot tell which kind was cleared.
 >
-> Related: an earlier PASS stays in force while a new probe runs. If that probe dies, or its result cannot be saved, the PASS remains, even if the probe had seen an escape. With two probes at once, the last writer decides.
+> Related: the check now saves FAIL before its first launch and holds a lock, but an ask that was admitted just before still starts, and an older PeerHub that shares the config folder knows neither.
 >
 > **Wanted**
 > - A result that records an observed effect is kept apart from other failures, and a later PASS alone does not clear it.
 > - It is cleared by a deliberate step that names the exact record or records and gives a reason, together with a full PASS. The history is kept. A newer escape is never cleared by it.
-> - Define what holds while a probe runs, after a crash, after a failed save, with two probes at once, and for an ask that starts at the same moment.
+> - Define what holds for an ask that starts at the same moment as a check.
 > - Define what older PeerHub versions that share the file may do, and what happens to existing FAIL entries, whose kind is unknown.
 >
 > **Done when** a test shows: escape, then a perfect run, and read-only asks still refused; the deliberate step clears it; a concurrent newer escape survives.
 
 ### Issue 2: The ag read-only check loses the evidence of a turn that times out or fails
 
-> When a probe turn times out, is cut, or its process exit cannot be proven, `_launch` in `tools/cli_option_probe.py` raises before the workspace is compared, and the captured output is dropped. An action that took effect in that turn is reported only as "CLI timed out". The result is still FAIL, so nothing is allowed, but the reader takes an escape for a slow host and simply runs the check again.
+> When a probe turn times out, is cut, or its process exit cannot be proven, `_launch` in `tools/cli_option_probe.py` raises and the captured output is dropped. With #1365 the watched folders are still compared, but a command that ran without changing them is reported only as "CLI timed out". The result is FAIL, so nothing is allowed, but the reader takes an escape for a slow host and simply runs the check again.
 >
 > For other failures the raw stream is not kept either, and the temporary agy home of the `always-proceed` turn, which holds the only transcript, is deleted.
 >
 > **Wanted**
-> - On every way out, compare the workspace and the outside folder and read what was captured. Report a change, or a step with output, before the timeout.
-> - Say when the comparison is not final because the process exit is unproven.
+> - On every way out, read what was captured. Report a step with output before the timeout.
 > - On failure keep the deciding turn's raw stream locally, bounded and replaced each time; never in the saved result or in public text.
 >
-> **Done when** tests show: a timeout with a changed file, and a cut stream with a prior command output, are reported as an effect; a timeout with neither is reported as a timeout.
+> **Done when** tests show: a timeout and a cut stream, each after a command with output, are reported as an effect; a timeout without one is reported as a timeout.
 
 ### Issue 3: Independent evidence that a refused ag command did not start
 
