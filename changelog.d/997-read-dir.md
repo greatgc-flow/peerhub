@@ -1,0 +1,1 @@
+- `peerhub ask cc --writable --read-dir DIR` (Windows, Claude Code 2.1.357+) lets a writable lane read a folder outside the workspace while Claude Code's file tools are refused edits there, by its full path. It is not a sandbox: scripts are not limited (#997).

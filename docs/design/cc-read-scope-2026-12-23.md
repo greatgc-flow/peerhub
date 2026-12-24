@@ -1,6 +1,6 @@
 # What a cc ask may read (#997, points 1 and 2)
 
-Status: 2026-12-23. Point 2 is implemented for 0.47.17. Point 1 (`--read-dir`) is on hold.
+Status: 2026-12-23. Point 2 is implemented for 0.47.17. Point 1 (`--read-dir`) was on hold here; it is built since (last part).
 The part to build scored 93 of 100 (cc.deepthink; first score 58, for both points); the scorer's remaining points are written in. "Today" means main `0356e6c6`; #1332 there changes `cc.py` and `ask_cmd.py` outside the texts below.
 ## Part to build: Git and repositories below `-w`
 **Need.** A read-only cc lane has `-w` on a parent folder and wants a commit, log, tree or file from a repository below it. The
@@ -97,6 +97,8 @@ the frame "PeerHub denied this command:".
   `ask_cmd.py`), each with its tests; then documents.
 
 ## On hold: a read-only input folder (point 1)
+Built later, on 2026-12-24: see [the cc adapter](../adapters/cc.md#read-only-input-folder) for what `--read-dir` does now. The text below is the earlier state.
+
 **Need.** A writable cc lane cannot read inputs outside `-w` (3 lanes, BLOCKED). Copies or an inline packet serve small inputs,
 read-only cc serves one-reply lanes, and `--writable --add-dir DIR` reads but also opens edits.
 **Decision for when it is resumed:** `--read-dir DIR`, cc only, as a `Read(//DIR/**)` allow rule without native `--add-dir`. DIR
