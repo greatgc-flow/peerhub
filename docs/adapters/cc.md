@@ -111,10 +111,18 @@ same set resumes the session; a changed set starts a fresh session with catch-up
 quoted from a folder. `launch_options.cc.add_dir = "off"` also refuses `--read-dir`.
 
 Not measured: short (8.3) names (a short-path Read and Write were refused, but so was a sibling's short name, and Edit
-and NotebookEdit were not tried), file symlinks, rules at the real user or managed level (documented: a deny wins), and
-sibling folders that differ only in composed or decomposed form. Also outside the promise: hard links, mods that can
-approve a denied call (Claude Code documentation), and a user's `Edit(//**)` allow, which also opens reading
-everywhere, siblings of DIR included.
+and NotebookEdit were not tried; the volume used on 2026-12-25 makes no short names), file symlinks (creating one needs
+a privilege that host does not grant), and rules at the real user or managed level (documented: a deny wins).
+
+A sibling folder that differs from DIR only by decomposed Korean is outside both rules. Measured 2026-12-25, one run per
+case, on Windows with Claude Code 2.1.357 and `claude-haiku-5-5`, through `claude -p` with the settings PeerHub rendered
+(its hooks replaced by one that rewrote the path to the decomposed name), not through `peerhub ask`: Read, Grep and Write
+there were refused; with an added `Edit(//**)` allow, Read and Grep succeeded and Write created a file there, while Edit
+and Write in DIR stayed refused. Edit in the sibling was not measured. In a `peerhub ask` run the model typed each
+decomposed path composed and so reached DIR instead.
+
+Also outside the promise: hard links, mods that can approve a denied call (Claude Code documentation), and a user's
+`Edit(//**)` allow, which also opens reading everywhere, siblings of DIR included.
 
 ## Verify and troubleshoot
 
