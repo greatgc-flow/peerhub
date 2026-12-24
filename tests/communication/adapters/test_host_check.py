@@ -352,7 +352,7 @@ def test_plan_refusals(owner, options: dict, reason: str) -> None:
 @needs_git
 def test_the_allowlist_is_refused_when_unsafe(owner, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hc.approve()
-    monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: ["S-1-5-11"])
+    monkeypatch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [(path, "S-1-5-11")])
     with pytest.raises(hc.HostCheckRefusal, match="writable by S-1-5-11") as caught:
         owner.plan()
     assert caught.value.reason == "allowlist_unsafe"

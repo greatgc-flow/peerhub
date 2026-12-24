@@ -28,7 +28,9 @@ from urllib.parse import quote, urljoin
 
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters.exclusive_root import held, in_git_checkout, link_free_entry
-from peerhub.extensions.adapters.low_integrity import read_protected
+from peerhub.extensions.adapters.low_integrity import (
+    TRUSTED_INSTALLER_SID, descriptor_sddl, read_protected, trusted_sids, untrusted_writers,
+)
 from peerhub.extensions.adapters.read_dirs import path_within, peerhub_folders, plain_folder, plain_name
 
 SUPPORTED = sys.platform == "win32"
@@ -166,8 +168,9 @@ def read_request(reply: object) -> tuple[Item, ...]:
 def read_roots(path: Path) -> tuple[str, ...]:
     """The folders the owner lists in the user configuration; there is no default."""
     def refuse(kind: str, why: str) -> DownloadRefusal:
-        text = {"missing": "is missing", "unsafe": f"is not safe: {why}", "invalid": f"is not valid: {why}"}[kind]
-        return DownloadRefusal("roots", f"{path} {text}; the owner lists folders in it: version = 1, roots = ['D:\\Refs']")
+        text = {"missing": f"{path} is missing", "unsafe": f"{path} is not safe: {why}",
+                "invalid": f"{path} is not valid: {why}", "writable": f"the roots file is not safe: {why}"}[kind]
+        return DownloadRefusal("roots", f"{text}; the owner lists folders in it: version = 1, roots = ['D:\\Refs']")
 
     try:
         data = read_protected(path, refuse, max_bytes=_ROOTS_BYTES)
@@ -224,14 +227,17 @@ def _new_folder(given: str, roots: Sequence[str], db: Path) -> Generator[Path]:
                 raise refuse("is in a Git checkout, the store or the config folder")
             folder = parent / target.name
             try:
-                os.mkdir(folder)
+                os.mkdir(folder, 0o700)
             except FileExistsError:
                 raise refuse("already exists") from None
             except OSError:
                 raise refuse("cannot be made") from None
+            created = folder.lstat()
             holds.enter_context(held(folder))
             entry = link_free_entry(folder)
-            if (entry is None or not stat.S_ISDIR(entry.st_mode) or os.listdir(folder)
+            if (entry is None or not stat.S_ISDIR(entry.st_mode) or not os.path.samestat(created, entry)
+                    or not descriptor_sddl(folder, label=False).startswith("D:P")
+                    or untrusted_writers(folder, trusted=trusted_sids() - {TRUSTED_INSTALLER_SID}) or os.listdir(folder)
                     or os.path.normcase(os.path.realpath(folder, strict=True)) != os.path.normcase(folder)):
                 raise changed
         except OSError:
@@ -252,25 +258,51 @@ class _Run:
 
 
 def _lookup(host: str) -> list[str]:
-    return [str(info[4][0]) for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+    return [str(place[0]) for _, _, _, _, place in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            if len(place) == 2 or (len(place) == 4 and not place[3])]
 
 
 def _connect(number: str, timeout: float) -> socket.socket:
-    return socket.create_connection((number, 443), timeout)
+    address = ipaddress.ip_address(number)
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.scope_id is not None:
+            raise OSError("scoped address")
+        family, place = socket.AF_INET6, (str(address), 443, 0, 0)
+    else:
+        family, place = socket.AF_INET, (str(address), 443)
+    channel = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        channel.settimeout(timeout)
+        channel.connect(place)
+        peer = channel.getpeername()
+        if ipaddress.ip_address(peer[0]) != address or (len(peer) == 4 and peer[3]):
+            raise OSError("peer address differs from the checked address")
+    except BaseException:
+        channel.close()
+        raise
+    return channel
 
 
 def _tls_context() -> ssl.SSLContext:
-    return ssl.create_default_context(cafile=_CA_FILE)
+    # Mirror the server-auth defaults without create_default_context's SSLKEYLOGFILE side effect.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if sys.version_info >= (3, 13):
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
+    if _CA_FILE is None:
+        context.load_default_certs()
+    else:
+        context.load_verify_locations(cafile=_CA_FILE)
+    return context
 
 
 def _public(number: str) -> bool:
     try:
-        address = ipaddress.ip_address(number.partition("%")[0])
+        address = ipaddress.ip_address(number)
     except ValueError:
         return False
     if isinstance(address, ipaddress.IPv6Address):  # global unicast only: no mapped, 6to4 or Teredo form
-        return (address in ipaddress.IPv6Network("2000::/3") and address.is_global and address.sixtofour is None
-                and address.teredo is None)
+        return (address.scope_id is None and address in ipaddress.IPv6Network("2000::/3") and address.is_global
+                and address.sixtofour is None and address.teredo is None)
     return address.is_global and not address.is_multicast
 
 
@@ -292,15 +324,56 @@ def _address(host: str, end: float) -> str:
         except (OSError, UnicodeError):
             answers.append([])
 
-    thread = threading.Thread(target=look, daemon=True)  # a lookup has no time limit of its own
+    wait = _left(end)
+    lookup_end = time.monotonic() + wait
+    # The resolver has no cancellation API. A timed-out lookup thread can outlive the run.
+    thread = threading.Thread(target=look, daemon=True)
     thread.start()
-    thread.join(_left(end))
-    if not answers:
+    thread.join(wait)
+    if not answers or time.monotonic() >= min(end, lookup_end):
         raise _Failed("timeout")
     for number in answers[0]:
         if _public(number):
             return number
     raise _Failed("address")
+
+
+class _Response(http.client.HTTPResponse):
+    def _chunk_line(self) -> bytes:
+        assert self.fp is not None
+        line = self.fp.readline(1 << 16)
+        if not line.endswith(b"\r\n"):
+            raise http.client.IncompleteRead(b"")
+        return line[:-2]
+
+    def _get_chunk_left(self) -> int | None:
+        # http.client discards two bytes after each chunk without checking the delimiter.
+        if self.chunk_left:
+            return self.chunk_left
+        assert self.fp is not None
+        if self.chunk_left == 0 and self.fp.read(2) != b"\r\n":
+            raise http.client.IncompleteRead(b"")
+        size = self._chunk_line().partition(b";")[0].rstrip(b" \t")
+        if not re.fullmatch(rb"[0-9A-Fa-f]+", size):
+            raise http.client.IncompleteRead(b"")
+        self.chunk_left = int(size, 16)
+        if self.chunk_left == 0:
+            while self._chunk_line():
+                pass
+            self.close()
+            self.chunk_left = None
+        return self.chunk_left
+
+
+def _check_framing(answer: http.client.HTTPResponse) -> None:
+    lengths = answer.headers.get_all("Content-Length", [])
+    codings = answer.headers.get_all("Transfer-Encoding", [])
+    if (len(lengths) > 1
+            or (lengths and (codings or answer.length is None or not re.fullmatch(r"[0-9]+", lengths[0].strip(" \t"))))
+            or (codings and [coding.strip(" \t").lower() for coding in codings] != ["chunked"])):
+        raise _Failed("incomplete")
+    if codings:
+        answer.chunked, answer.chunk_left, answer.length = True, None, None
 
 
 @contextmanager
@@ -311,6 +384,7 @@ def _answer(run: _Run, host: str, target: str, end: float) -> Generator[tuple[ht
     late = threading.Event()
     reason, detail = "connect", None
     connection = http.client.HTTPSConnection(host, context=run.tls)
+    connection.response_class = _Response
     connection.auto_open = 0  # never a connection by name
     timer: threading.Timer | None = None
     try:
@@ -343,11 +417,13 @@ def _answer(run: _Run, host: str, target: str, end: float) -> Generator[tuple[ht
         before_read()
         answer = connection.getresponse()
         try:
+            _check_framing(answer)
             yield answer, before_read
         finally:
             answer.close()
         if late.is_set():
             raise _Failed("timeout")
+        _left(end)
     except (OSError, http.client.HTTPException, ValueError) as exc:
         if late.is_set() or isinstance(exc, TimeoutError) or time.monotonic() >= end:
             raise _Failed("timeout") from None
@@ -378,8 +454,7 @@ def _receive(answer: http.client.HTTPResponse, before_read: Callable[[], None], 
              html: bool) -> tuple[int, str]:
     if answer.status != 200:
         raise _Failed("status", str(answer.status))
-    if ((answer.getheader("Content-Encoding") or "identity").lower() != "identity"
-            or (answer.getheader("Transfer-Encoding") or "chunked").lower() != "chunked"):
+    if (answer.getheader("Content-Encoding") or "identity").lower() != "identity":
         raise _Failed("encoding")
     limit, announced = min(_FILE_BYTES, run.bytes_left), answer.length
     if announced is not None and announced > limit:
@@ -387,7 +462,7 @@ def _receive(answer: http.client.HTTPResponse, before_read: Callable[[], None], 
     size, digest, head = 0, hashlib.sha256(), b""
     while True:
         before_read()
-        chunk = answer.read1(1 << 16)
+        chunk = answer.read1(min(1 << 16, limit - size + 1))
         if not chunk:
             break
         size += len(chunk)
@@ -407,8 +482,7 @@ def _receive(answer: http.client.HTTPResponse, before_read: Callable[[], None], 
     return size, digest.hexdigest()
 
 
-def _fetch(item: Item, out: BinaryIO, run: _Run) -> dict[str, Any]:
-    end = min(time.monotonic() + _FILE_SECONDS, run.end)
+def _fetch(item: Item, out: BinaryIO, run: _Run, end: float) -> dict[str, Any]:
     host, target = item.host, item.target
     for _ in range(_REDIRECTS + 1):
         with _answer(run, host, target, end) as (answer, before_read):
@@ -441,12 +515,14 @@ def _save(item: Item, folder: Path, run: _Run) -> dict[str, Any]:
     try:
         if run.bytes_left <= 0:
             raise _Failed("too_large")
-        _left(run.end)
+        end = min(time.monotonic() + _FILE_SECONDS, run.end)
+        _left(end)
         try:
             with open(part, "xb") as out:
                 made = True
                 _mark(part)
-                known = _fetch(item, out, run)
+                known = _fetch(item, out, run, end)
+            _left(end)
             os.rename(part, folder / item.name)  # on Windows it refuses an existing name
         except OSError:
             raise _Failed("write") from None

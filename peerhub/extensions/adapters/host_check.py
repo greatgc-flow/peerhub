@@ -145,7 +145,8 @@ def require_windows() -> None:
 
 
 def _read_protected(path: Path, writable_roots: Sequence[Path], *, missing: str) -> tuple[bytes, str]:
-    reasons = {"missing": missing, "unsafe": "allowlist_unsafe", "invalid": "allowlist_invalid"}
+    reasons = {"missing": missing, "unsafe": "allowlist_unsafe", "writable": "allowlist_unsafe",
+               "invalid": "allowlist_invalid"}
     data = low_integrity.read_protected(path, lambda kind, why: HostCheckRefusal(reasons[kind], why), writable_roots,
                                         max_bytes=MAX_ALLOWLIST_BYTES)
     return data, hashlib.sha256(data).hexdigest()

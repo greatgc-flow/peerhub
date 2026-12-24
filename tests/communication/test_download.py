@@ -739,8 +739,9 @@ def test_a_part_file_that_stays_is_reported(world: World, monkeypatch: pytest.Mo
         unlink(path, **options)
 
     world.net.routes["/b.pdf"] = answer(PDF)
-    monkeypatch.setattr(os, "unlink", busy)
-    result = world.saved(entry("/none"), entry("/b.pdf"), code=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", busy)
+        result = world.saved(entry("/none"), entry("/b.pdf"), code=1)
     assert (result["files"][0]["reason"], result["files"][0]["detail"]) == ("status", "404, its .part file stays")
     assert result["files"][1]["status"] == "saved" and "SECRET" not in json.dumps(result)
     assert sorted(os.listdir(world.dir)) == ["00-receipt.json", "01-a.pdf.part", "02-a.pdf"]
@@ -784,8 +785,8 @@ def test_roots_file(world: World, content: str | bytes | None, text: str) -> Non
 @windows
 def test_unsafe_roots_file(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as patch:
-        patch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: ["S-1-1-0"])
-        world.refused("roots", f"{world.roots_file} is not safe: ")
+        patch.setattr(low_integrity, "writable_by_others", lambda path, **kwargs: [(path, "S-1-1-0")])
+        world.refused("roots", f"{world.roots_file} is writable by S-1-1-0")
     junction(world.tmp / "linked", world.config)
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(world.tmp / "linked"))
     world.refused("roots", f"{world.tmp / 'linked' / 'download-roots.toml'} is not safe: ")
@@ -1007,6 +1008,7 @@ def test_receipt_that_cannot_be_written(world: World) -> None:
     result = world.saved(entry(), code=1)
     assert (result["status"], result["receipt"]) == ("saved", None)
     assert sorted(os.listdir(world.dir)) == ["00-receipt.json", "01-a.pdf"]
+    assert (world.dir / "00-receipt.json").read_text(encoding="utf-8") == "theirs"
 
 
 @windows
@@ -1044,6 +1046,27 @@ def test_destination_dacl(world: World, monkeypatch: pytest.MonkeyPatch, swap: s
         assert low_integrity.untrusted_writers(world.dir) == []
         assert low_integrity.untrusted_writers(world.dir / "01-a.pdf") == []
     assert sentinel.read_bytes() == b"keep"
+
+
+@windows
+def test_destination_refuses_an_inherited_dacl(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = world.root / "private"
+    low_integrity.create_private_dir(parent, low=False)
+    world.dir = parent / "set1"
+    mkdir = os.mkdir
+
+    def ignore_mode(path, mode=0o777, *, dir_fd=None):
+        if Path(path) == world.dir:
+            mode = 0o777
+        return mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", ignore_mode)
+    world.net.routes["/a.pdf"] = answer(PDF)
+    code, out, err = world.save(entry())
+    assert (code, out) == (2, ""), (code, out, err)
+    assert low_integrity.untrusted_writers(world.dir) == []
+    assert "changed while it was made" in err and not list(world.dir.iterdir())
+    assert world.net.lookups == []
 
 
 @windows
@@ -1180,8 +1203,12 @@ def test_production_connector_stays_on_the_checked_endpoint(world: World, monkey
         monkeypatch.setenv("ALL_PROXY", origin)
         monkeypatch.setattr(socket, "socket", LocalSocket)
         if wrong_peer:
-            def no_tls(*args, **kwargs):
-                pytest.fail("TLS started on an unchecked endpoint")
+            wrap = ssl.SSLContext.wrap_socket
+
+            def no_tls(context, *args, **kwargs):
+                if not kwargs.get("server_side"):
+                    pytest.fail("TLS started on an unchecked endpoint")
+                return wrap(context, *args, **kwargs)
 
             monkeypatch.setattr(ssl.SSLContext, "wrap_socket", no_tls)
             assert world.failed(entry())[0] == "connect"
@@ -1221,11 +1248,13 @@ def test_connector_supplies_a_numeric_socket_address(monkeypatch: pytest.MonkeyP
     (b"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n\r\n", "incomplete"),
     (b"Transfer-Encoding: gzip, chunked\r\n", b"", "incomplete"),
     (b"Transfer-Encoding: chunked\r\n", b"3\r\nabcXX0\r\n\r\n", "incomplete"),
+    pytest.param(b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n", "incomplete", id="missing-trailer-end"),
 ])
 def test_broken_framing_leaves_only_a_failure_receipt(world: World, headers: bytes, body: bytes, reason: str) -> None:
     def raw(response: bytes) -> Callable[[BaseHTTPRequestHandler], None]:
         def write(handler: BaseHTTPRequestHandler) -> None:
             handler.wfile.write(response)
+            _goodbye(handler)
         return write
 
     world.net.routes["/a.pdf"] = raw(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n" + body)
@@ -1319,6 +1348,7 @@ def test_dns_answer_after_the_idle_limit_is_refused(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(download, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(download, "_WAIT_SECONDS", 0.4)
     monkeypatch.setattr(download, "_lookup", lambda host: [PUBLIC])
+
     class DelayedThread(threading.Thread):
         def join(self, timeout: float | None = None) -> None:
             assert timeout is not None and timeout <= 0.4
@@ -1328,7 +1358,6 @@ def test_dns_answer_after_the_idle_limit_is_refused(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(download, "threading", SimpleNamespace(Thread=DelayedThread))
     with pytest.raises(download._Failed, match="timeout"):  # pyright: ignore[reportPrivateUsage]
         download._address(FILES, 120.0)  # pyright: ignore[reportPrivateUsage]
-    assert (world.dir / "00-receipt.json").read_text(encoding="utf-8") == "theirs"
 
 
 # --- 17

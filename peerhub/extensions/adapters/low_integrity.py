@@ -8,6 +8,7 @@ none.
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
 import shutil
 import stat
@@ -15,6 +16,8 @@ import sys
 from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from pathlib import Path
+
+from peerhub.extensions.adapters.exclusive_root import held, link_free_entry, on_local_drive
 
 SYSTEM_SID = "S-1-5-18"
 ADMINISTRATORS_SID = "S-1-5-32-544"
@@ -238,29 +241,23 @@ def untrusted_writers(path: Path, *, ancestor: bool = False, trusted: frozenset[
         kernel.LocalFree(descriptor)
 
 
-def writable_by_others(path: Path, *, folder: bool = False, trusted: frozenset[str] | None = None) -> list[str]:
+def writable_by_others(path: Path, *, folder: bool = False,
+                       trusted: frozenset[str] | None = None) -> list[tuple[Path, str]]:
     """`untrusted_writers` for `path`, the folder holding it (unless `folder`: `path` is the folder), and (with the
     ancestor mask) every folder above."""
     trusted = trusted if trusted is not None else trusted_sids()
-    found = untrusted_writers(path, trusted=trusted)
     holder = path if folder else path.parent
-    if not folder:
-        found += untrusted_writers(holder, trusted=trusted)
-    for folder_above in holder.parents:
-        found += untrusted_writers(folder_above, ancestor=True, trusted=trusted)
-    return list(dict.fromkeys(found))
+    entries = (holder,) if folder else (path, holder)
+    return [(entry, sid) for entry in (*entries, *holder.parents)
+            for sid in untrusted_writers(entry, ancestor=entry not in entries, trusted=trusted)]
 
 
 def has_link_component(path: Path) -> bool:
     """Whether `path` or any folder above it is a symbolic link, junction or other reparse point."""
-    for item in (path, *path.parents):
-        try:
-            info = os.lstat(item)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            return True
-    return False
+    try:
+        return link_free_entry(path) is None
+    except FileNotFoundError:
+        return False
 
 
 def inside(path: Path, roots: Sequence[Path]) -> bool:
@@ -278,33 +275,68 @@ def inside(path: Path, roots: Sequence[Path]) -> bool:
     return False
 
 
+def _open_protected(name: str, flags: int) -> int:
+    import _winapi
+    import msvcrt
+
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+    handle = _winapi.CreateFile(name, 0x80000000, 1, 0, 3, 0x00200000, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+
+
 def read_protected(path: Path, refuse: Callable[[str, str], Exception], writable_roots: Sequence[Path] = (), *,
                    max_bytes: int) -> bytes:
-    """Read a user-config file once, from one handle, after the link, location and DACL checks (T9). `refuse` makes the
-    exception from `missing`, `unsafe` or `invalid` and the reason."""
-    if has_link_component(path):
-        raise refuse("unsafe", f"{path} or a folder above it is a link or junction")
+    """Read once from the checked file while it and its folder are pinned against replacement."""
+    _require_windows()
+    if (not path.is_absolute() or any(part == ".." or ntpath.isreserved(part) for part in path.parts[1:])
+            or not on_local_drive(path)):
+        raise refuse("unsafe", f"{path} must be an absolute local file path")
+    folder = path.parent
+    link = f"{path} or a folder above it is a link or junction"
+    changed = f"{path} changed while it was opened"
     try:
-        before = os.lstat(path)
+        parent = link_free_entry(folder)
+        if parent is None:
+            raise refuse("unsafe", link)
+        if not stat.S_ISDIR(parent.st_mode):
+            raise refuse("unsafe", f"{folder} is not a folder")
+        before = path.lstat()
     except FileNotFoundError:
         raise refuse("missing", f"{path} does not exist") from None
     except OSError as exc:
         raise refuse("unsafe", f"cannot read {path}: {exc}") from None
-    if not stat.S_ISREG(before.st_mode):
-        raise refuse("unsafe", f"{path} is not a regular file")
-    if inside(path, writable_roots):
-        raise refuse("unsafe", f"{path} lies under a writable root of this ask")
     try:
-        writers = writable_by_others(path)
+        with held(folder):
+            entry = link_free_entry(path)
+            if entry is None:
+                raise refuse("unsafe", link)
+            if not os.path.samestat(parent, folder.lstat()) or not os.path.samestat(before, entry):
+                raise refuse("unsafe", changed)
+            if not stat.S_ISREG(entry.st_mode):
+                raise refuse("unsafe", f"{path} is not a regular file")
+            with open(path, "rb", opener=_open_protected) as handle:
+                opened = os.fstat(handle.fileno())
+                current = link_free_entry(path)
+                if current is None or not os.path.samestat(entry, opened) or not os.path.samestat(current, opened):
+                    raise refuse("unsafe", changed)
+                if inside(path, writable_roots):
+                    raise refuse("unsafe", f"{path} lies under a writable root of this ask")
+                try:
+                    writers = writable_by_others(path)
+                except OSError as exc:
+                    raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
+                if writers:
+                    details = [f"{entry} is writable by {sid}" for entry, sid in writers[:3]]
+                    if len(writers) > 3:
+                        details.append(f"{len(writers) - 3} more")
+                    raise refuse("writable", "; ".join(details))
+                data = handle.read(max_bytes + 1)
     except OSError as exc:
-        raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
-    if writers:
-        raise refuse("unsafe", f"{path} or a folder above it is writable by {', '.join(writers[:3])}")
-    with open(path, "rb") as handle:
-        opened = os.fstat(handle.fileno())
-        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-            raise refuse("unsafe", f"{path} changed while it was opened")
-        data = handle.read(max_bytes + 1)
+        raise refuse("unsafe", f"cannot read {path}: {exc}") from None
     if len(data) > max_bytes:
         raise refuse("invalid", f"{path} is larger than {max_bytes} bytes")
     return data
