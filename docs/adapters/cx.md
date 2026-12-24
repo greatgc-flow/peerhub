@@ -252,7 +252,7 @@ Limits:
 `tests/communication/adapters/test_exclusive_root_codex.py` repeats the sandbox measurements with the installed Codex
 against a local fake model server, without quota. Run it after a Codex update. It passed on codex-cli 0.180.0 on 2026-12-24,
 where a [live check](../design/exclusive-writable-root-2026-12-22.md#live-turns-2026-12-24) on one Windows 11 host also
-found that a first and a resumed turn wrote in DIR and at none of the four targets tried outside it.
+found that a first and a resumed exclusive turn (`unelevated` sandbox) wrote in DIR and at none of the four targets tried outside it.
 
 ## Host checks
 
