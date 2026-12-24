@@ -55,6 +55,7 @@ flag and stay. Resolve the kind for Texts 3 and 4 into its own variable inside t
 
 Since `--read-dir` (#997), a writable cc ask on Windows with `add_dir` on says instead:
 `add --read-dir DIR for each directory that is only read, --add-dir DIR for each that may also be changed, or inline the content`.
+Only such an ask counts its `--read-dir` folders as granted and names `--read-dir` roots in the first sentence.
 
 ### Text 4: a launch advisory
 `ask` (not `batch run` or its workers) follows the shared [pre-dispatch warning rule](../commands.md),

@@ -939,8 +939,8 @@ def run_ask(args: argparse.Namespace) -> int:
             from peerhub.extensions.adapters.profiles import enabled_launch_options
             from peerhub.extensions.adapters.read_dirs import supported as read_dirs_supported
 
-            read_dirs: list[str] = getattr(args, "read_dirs", None) or []
-            outside = outside_root_paths(caller_text, host_roots([workspace, *(args.add_dir or []), *read_dirs]))
+            roots: list[str | Path] = [workspace, *(args.add_dir or [])]
+            outside = outside_root_paths(caller_text, host_roots(roots))
             advisory_kind = None
             if outside or not args.writable:  # the only asks whose advice depends on the peer
                 with suppress(OSError, RuntimeError, sqlite3.DatabaseError):
@@ -948,7 +948,7 @@ def run_ask(args: argparse.Namespace) -> int:
             advisory_spec = SPECS.get(advisory_kind) if advisory_kind else None
             # These CLIs gate added reads and Git through provider permissions.
             policy_cli = advisory_spec if advisory_spec is not None and advisory_spec.read_only_isolation == "provider_policy" else None
-            action = "inline the content"
+            action, scope = "inline the content", "the workspace and --add-dir roots"
             if outside and policy_cli is not None:
                 # Dispatch owns launch configuration errors. Inline input can be advised without that configuration.
                 with suppress(DispatchConfigError):
@@ -956,10 +956,13 @@ def run_ask(args: argparse.Namespace) -> int:
                         if args.writable and read_dirs_supported(policy_cli):  # #997: reading without edits
                             action = ("add `--read-dir DIR` for each directory that is only read, `--add-dir DIR` for "
                                       "each that may also be changed, or inline the content")
+                            read_dirs: list[str] = getattr(args, "read_dirs", None) or []
+                            if read_dirs:  # only here can this ask have them
+                                outside = outside_root_paths(caller_text, host_roots([*roots, *read_dirs]))
+                                scope = "the workspace, --add-dir and --read-dir roots"
                         else:
                             change = " (the peer may then also change it)" if args.writable else ""
                             action = f"add `--add-dir DIR` for each needed directory{change} or inline the content"
-            scope = "the workspace, --add-dir and --read-dir roots" if read_dirs else "the workspace and --add-dir roots"
             if warning := outside_roots_warning(outside, scope=scope, action=action):
                 _pre_dispatch_warning(args, warning)
             if not args.writable and policy_cli is not None and (advisory := nested_git_advisory(workspace)):

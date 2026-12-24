@@ -15,6 +15,7 @@ from peerhub._model_config import BATCH_TIMEOUT_ENV, batch_timeout_scope, encode
 from peerhub.cli import ask_cmd, prompt_roots
 from peerhub.cli.app import main
 from peerhub.cli.prompt_roots import host_roots, outside_root_paths, outside_roots_warning
+from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.runtime_contract import reply_evidence
 
 OUTSIDE = "Z:/my dir (1)/notes.md"  # a drive path is outside every POSIX root and every other drive on any host
@@ -331,6 +332,20 @@ def test_ask_advice_follows_the_registered_adapter(tmp_path: Path, capsys: pytes
     stderr = json.loads(capsys.readouterr().out)["stderr"]
     assert "add `--add-dir DIR` for each needed directory or inline the content" in stderr
     assert "'repo' below the workspace has its own .git" in stderr
+
+
+@pytest.mark.parametrize("supported,action", [(True, WRITABLE_READ), (False, WRITABLE_ADD)])
+def test_writable_ask_advice_follows_the_adapter_fact_not_the_peer_name(
+        supported: bool, action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(type(SPECS["cc"]), "read_dir_support", (sys.platform if supported else "other", (0,)))
+    db = str(tmp_path / "core.db")
+    assert main(["--db", db, "peer", "register", "--peer", "reviewer", "--adapter", "cc"]) == 0
+    capsys.readouterr()
+    assert main(["--db", db, "ask", "reviewer", f'Read "{OUTSIDE}"', "-w", str(tmp_path), "--writable", "--dry-run",
+                 "--json"]) == 0
+    assert f"The peer may be denied them; {action}." in json.loads(capsys.readouterr().out)["stderr"]
 
 
 def test_nested_git_advisory_names_the_first_readable_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

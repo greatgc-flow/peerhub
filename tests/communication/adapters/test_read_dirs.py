@@ -744,6 +744,20 @@ def test_add_dir_off_refuses_read_dir(folders: SimpleNamespace, monkeypatch: pyt
     assert not _prompts(folders.db) and not _launches(folders)
 
 
+@windows
+def test_add_dir_off_keeps_the_outside_paths_warning(folders: SimpleNamespace,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    (folders.config / "models.toml").write_text('[launch_options.cc]\nadd_dir = "off"\n', encoding="utf-8")
+    inside = folders.input / "notes.md"
+    main(["--db", str(folders.db), "ask", "cc", f'Read "{inside}"', "-w", str(folders.ws), "--writable",
+          "--read-dir", str(folders.input), "--json"])
+    captured = capsys.readouterr()
+    assert (f"Warning: the prompt names 1 absolute path(s) outside the workspace and --add-dir roots: {inside}. "
+            "The peer may be denied them; inline the content.") in captured.err.splitlines()
+    assert "--read-dir is disabled by launch_options.cc.add_dir" in json.loads(captured.out)["error"]["message"]
+    assert not _prompts(folders.db) and not _launches(folders)
+
+
 # --- 13
 
 
