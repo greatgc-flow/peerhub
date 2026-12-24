@@ -1,0 +1,1 @@
+- `diag health` shows when the last record was appended and, when `PEERHUB_DB` selects the store, hints at a discovered store that it hides (#1341).
