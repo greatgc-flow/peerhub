@@ -2108,6 +2108,22 @@ def test_ag_granted_pytest_ignores_workspace_namesake(tmp_path):
     assert project.returncode == 0, project.stdout + project.stderr
 
 
+@pytest.mark.parametrize("web", [True, False], ids=["web", "no_web"])
+def test_resumed_read_only_stream_turn_carries_the_web_note_only_with_the_grant(kit, monkeypatch, web):
+    """#1347: a resumed conversation reads its stdin line, so ag's `WEB:` line must be on that path too."""
+    monkeypatch.setattr(ag, "require_read_only_probe", lambda *_: None)  # the fake CLI is not a probed agy
+    target = kit.target(writable=False, web=web)
+    assert target.resume_session("ext-1", vendor_session_id="c1") == "ok"
+    list(target.deliver("ext-1", SimpleNamespace(body="hello", metadata={"web": web}), []))
+    (message,) = kit.messages
+    content = message["message"]["message"]["content"]
+    (launch,) = _lines(kit.launch_log)
+    assert launch["argv"][launch["argv"].index("--conversation") + 1] == "c1"
+    assert content.startswith("WEB: this ask grants the CLI's web search tool only. ") is web
+    assert ("WEB:" in content) is web and ("no page reader" in content) is web
+    assert "read_url_content" not in content
+
+
 @pytest.mark.parametrize("session", [None, "c1"], ids=["fresh", "resumed"])
 @pytest.mark.parametrize("agent", ["none", "peerhub-read-only-0000000000000000"], ids=["missing", "other"])
 def test_read_only_prompt_waits_for_the_per_ask_agent(kit, monkeypatch, session, agent):

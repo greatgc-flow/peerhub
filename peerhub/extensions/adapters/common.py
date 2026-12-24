@@ -308,6 +308,7 @@ class ProviderSpec:
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     checks_venv_base = False  # #1044: warn before dispatch when the project venv base interpreter is unreadable
     supports_web = False
+    has_page_reader = True  # whether a --web turn can open a page; its `WEB:` line says so
     contains_read_only_checks = False  # #1025: read-only asks get `read_only_check_env` (granted pytest and Git)
     supports_host_check = False  # #1213: writable asks may take `--host-check` and register with the host-wide lock
 

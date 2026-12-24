@@ -60,9 +60,12 @@ inside the ask's private `peerhub-ag-*` settings directory. The turn adds only t
 `settings.json` is under no root agy is given, and `--agent` selects the agent. A denial continuation rewrites the file
 by replacing it, and refuses to launch if a folder on its path has become a link or junction. Its frontmatter sets
 `excludeDefaultComponents: true`, `inheritCustomizations: false`, `subagent: false` and the tools `read_file`,
-`run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web` and
-`read_url_content` with `--web`. In four read-only web asks on agy 1.6.3 the model omitted `read_url_content` from its
-own tool list. [Live check](../model-profiles/live-check-2026-12-23.md#agy-163) · [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+`run_command` and `command_status` (agy 1.6.1 offers the last as `manage_task`), plus `search_web`
+with `--web`. PeerHub configures no page reader, so `ag --web` is set up to search only. For work that needs a page,
+use `cx` or `cc` with `--web`, or put the page text in the prompt. Observed with agy 1.6.1 and 1.6.3 on one Windows PC
+(2026-12-23 and 24): agy logged that `read_url_content` "is deprecated and has no effect", no tried setup opened a
+page, and no successor name was found.
+[Live check](../model-profiles/live-check-2026-12-23.md#agy-163) · [#1347](https://github.com/greatgc-flow/peerhub/issues/1347)
 
 The agent's prompt names the workspace folder: `excludeDefaultComponents` also drops
 agy's own prompt, which does, and `read_file` refuses a relative path. agy then offers none of `invoke_subagent`, `browser_subagent`, `manage_subagents`,

@@ -57,7 +57,8 @@ Packaged defaults `2026-12-23.1` advance the three observed versions. No model, 
   read-only model named none of them. So the withholding of a read-only turn that
   delegates was not run live on 1.6.3.
 - The model listed `read_file`, `run_command` and `manage_task` for a read-only ask. In all four read-only `--web` asks
-  on agy 1.6.3 it listed `search_web` and omitted `read_url_content`, which PeerHub names in the agent file. The page
-  reader observation rests on the model's own answers. [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+  on agy 1.6.3 it listed `search_web` and omitted `read_url_content`, which PeerHub then named in the agent file. The page
+  reader observation rested on the model's own answers. [#1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+  Cause, measured 2026-12-24: agy 1.6.1 and 1.6.3 logged that `read_url_content` "is deprecated and has no effect".
 - Two read-only asks received PeerHub's Git guidance (#997) and ran one plain `git log`, without `git -C`. In a folder above
   a repository Git answered `not a git repository`, and PeerHub had printed the nested-repository warning before launch.
