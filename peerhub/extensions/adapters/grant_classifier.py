@@ -174,7 +174,9 @@ _VALUE_RULES = {"A": r"[0-9]+", "B": r"[0-9]+", "C": r"[0-9]+", "m": r"[0-9]+", 
                 "--max-depth": r"[0-9]+"}
 
 
-PathCheck = Callable[[str], bool]  # the operand is an existing plain file or directory inside the workspace
+# (operand, may_be_new): a plain file or directory inside the workspace, reached through no link. It must exist unless
+# `may_be_new`, which a command that writes passes for the names it may create.
+PathCheck = Callable[[str, bool], bool]
 
 
 def _search_allowed(args: list[str], switches: str, value_flags: str, long_values: set[str], listing: bool,
@@ -221,7 +223,7 @@ def _search_allowed(args: list[str], switches: str, value_flags: str, long_value
         elif arg.startswith("-"):
             return False
         elif pattern or files:
-            if arg != "." and (path_ok is None or not path_ok(arg)):
+            if arg != "." and (path_ok is None or not path_ok(arg, False)):
                 return False  # a path operand can name a link (#787)
             path = True
         else:
@@ -415,7 +417,9 @@ def _classify(words: list[str], writable: bool, windows: bool, packages: Collect
         return _git_grep_allowed(words[2:])
     if writable and words[:2] == ["git", "mv"]:
         operands = [arg for arg in words[2:] if arg not in ("-f", "-k", "-n", "-v", "--")]
-        return len(operands) >= 2 and all(":" not in arg and _git_operand(arg) and arg not in _GIT_FLAGS for arg in operands)
+        # Git writes through a link on the way to the source or the destination, so each operand is checked on disk.
+        return path_ok is not None and len(operands) >= 2 and all(
+            ":" not in arg and _git_operand(arg) and arg not in _GIT_FLAGS and path_ok(arg, True) for arg in operands)
     if words[:2] == ["gh", "--version"]:
         return len(words) == 2
     if words[:1] == ["gh"]:
@@ -574,8 +578,8 @@ def allows(command: str, *, writable: bool, packages: Collection[str] = (), read
 
     `bash_only` is the cc profile. cc's Bash tool always runs a POSIX shell, so the command is read only as POSIX sh,
     with the Windows device checks still on (Git Bash on Windows opens devices too), and cc's stricter shell rules
-    apply (`_cc_allowed`). ag's runner varies, so ag reads all three. `path_ok` checks search and reader path operands
-    on the filesystem; without it (ag, whose static rules cannot) every path but `.` is denied.
+    apply (`_cc_allowed`). ag's runner varies, so ag reads all three. `path_ok` checks `rg` and `git mv` path operands
+    on the filesystem; without it (ag, whose static rules cannot) every `rg` path but `.` and every `git mv` is denied.
     """
     readings = _readings(command, bash_only)
     if readings is None:

@@ -32,19 +32,20 @@ def _deny(reason: str) -> int:
 _REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: symlinks, junctions and other Windows reparse points
 
 
-def path_check(workspace: str) -> Callable[[str], bool]:
+def path_check(workspace: str) -> Callable[[str, bool], bool]:
     """The classifier's `path_ok` (#787): a workspace-relative operand without a root, drive, `..`, `:` (drive, stream
-    or `CON:` device alias) or device name, whose every component exists and is read with lstat, never followed: no
-    symlink, junction or other reparse point, directories on the way, and an ordinary file or directory at the end (no
-    FIFO, socket or device, which could block). The operand is joined under the resolved workspace, so no case-folded
-    comparison is involved."""
+    or `CON:` device alias) or device name, whose every component is read with lstat, never followed: no symlink,
+    junction or other reparse point, directories on the way, and an ordinary file or directory at the end (no FIFO,
+    socket or device, which could block). Every component must exist, except that with `may_be_new` the path may stop
+    at a missing name: nothing below it can be a link. The operand is joined under the resolved workspace, so no
+    case-folded comparison is involved."""
     import stat
 
     from peerhub.extensions.adapters.grant_classifier import names_device
 
     base = Path(workspace).resolve()
 
-    def ok(word: str) -> bool:
+    def ok(word: str, may_be_new: bool) -> bool:
         parts = [part for part in word.split("/") if part not in ("", ".")]
         if word.startswith("/") or ":" in word or ".." in parts or names_device(word, "/"):
             return False
@@ -55,6 +56,8 @@ def path_check(workspace: str) -> Callable[[str], bool]:
             current = current / part
             try:
                 info = os.lstat(current)
+            except FileNotFoundError:
+                return may_be_new
             except OSError:
                 return False
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
