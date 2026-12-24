@@ -181,26 +181,36 @@ No peer saves files from the web. A peer lists them, and `peerhub download` save
    > {"url": "https://...", "name": "short-name.pdf"} (ASCII letters, digits, Hangul, space and `._()&,'-` only in
    > names): direct links to files, at most 20. Do not download them yourself.
 
-2. The owner lists, once, the folders that may receive files in `<config home>/download-roots.toml`
-   (`PEERHUB_CONFIG_HOME` moves it with the other settings). Nothing is saved without this file:
+2. The owner lists the folders that may receive files in `<config home>/download-roots.toml`.
+   By design, `PEERHUB_CONFIG_HOME` moves this file with the other settings. Nothing is saved without it.
+   Only the user, SYSTEM, Administrators and TrustedInstaller (Windows itself) may write the file or its
+   folder. The check also covers every folder above it up to the drive root, for rights that can delete, rename or
+   re-own entries. A config home moved to a data drive can fail this check. The refusal names the writable path.
+   The default home on the system drive had no other writer on the one Windows 11 host where it was read.
 
    ```toml
    version = 1
    roots = ['D:\Refs']
    ```
 
-3. `peerhub download ID` shows the list and its hosts and connects to nothing.
+3. `peerhub download ID` shows the hosts and full URLs, including signed queries. It connects to nothing.
 4. `peerhub download ID --to D:\Refs\set1 --host files.example.org` saves the files as `01-short-name.pdf` and so on.
    Name a host only if you trust it, not because the list has it.
 
 The whole list is checked before a folder is made or a server contacted: one bad entry, or one host that `--host` does
 not name, refuses all of it. DIR is a full path of at most 150 characters below a listed folder; it must not exist, nor
-lie in a Git checkout, the store or the config folder. While PeerHub saves, neither DIR nor a folder above it can be
+lie in a Git checkout, the store or the config folder. Only the user, SYSTEM and Administrators can open the new DIR.
+While PeerHub saves, neither DIR nor a folder above it can be
 renamed or swapped for a link. Files come over HTTPS on port 443 with Python's certificate checks, without a proxy,
 cookies or a login. The connection goes to a public address of the host only, also after a redirect (at most 5, to named
-hosts). Limits: 100 MiB per file and 500 MiB together, 5 minutes per file, 15 minutes together and 30 seconds without
-data. A web page that comes instead of a file, a compressed answer and a body cut short fail. A failed file is removed
-and the others go on; `00-receipt.json` in DIR is written last, so a folder without it is not finished.
+hosts). The size limits count body bytes after transfer decoding, including bytes read for failed files.
+The limits are 100 MiB per file and 500 MiB together. Time limits are 5 minutes per file, 15 minutes together and
+30 seconds without data. For a name that does not end in `.html`, PeerHub checks only the first 1 KiB for
+an HTML signature. This proves nothing about the content. A compressed answer or a body cut short fails.
+
+PeerHub removes failed files and reports any temporary file it cannot remove. It writes `00-receipt.json` last.
+The receipt records hosts only, without URLs. Exit 1 can leave saved files without a receipt. A refusal after
+PeerHub makes DIR can leave the empty folder.
 
 Limits of the promise:
 

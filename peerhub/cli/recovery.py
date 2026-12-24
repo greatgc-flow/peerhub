@@ -324,18 +324,19 @@ REGISTRY: dict[str, GuidanceEntry] = {
         code="download_refused",
         meaning="peerhub download refused before it contacted a server, or a file in its result failed. Refusals: "
                 "unsupported_platform (saving works on Windows only), roots (download-roots.toml in the PeerHub "
-                "config folder is missing, not safe or not valid; the owner writes version = 1 and roots = ['D:\\Refs'] "
-                "in it), folder "
+                "config folder is missing, unsafe or invalid. PEERHUB_CONFIG_HOME moves it. Unsafe permissions name "
+                "the writable path. The owner writes version = 1 and roots = ['D:\\Refs'] in it), folder "
                 "(DIR exists, is not a plain local path, is not below a listed root, or is in a Git checkout, the store "
                 "or the config folder), request (the reply has no list in the right form), host (the list needs a host "
                 "that --host does not name). Reasons of a file: address (no public address), connect, tls, status (the "
                 "HTTP status is not 200), redirect (to a host that --host does not name, or more than 5), too_large "
-                "(100 MiB per file, 500 MiB together), timeout (5 minutes per file, 15 together, 30 s without data), "
-                "incomplete, encoding, html (a page came instead of the file), write.",
+                "(100 MiB per file, 500 MiB together, counting body bytes after transfer decoding), timeout "
+                "(5 minutes per file, 15 together, 30 s without data), incomplete, encoding, html (an HTML signature "
+                "in the first 1 KiB of a file whose name does not end in .html), write.",
         why="A model that read the web wrote the list. PeerHub saves only from hosts the caller named, into a new folder "
             "below a root the owner listed.",
         recover=[{"argv": ["peerhub", "download", "ID"],
-                  "purpose": "Read the list and its hosts",
+                  "purpose": "Read the full URLs, including any signed queries",
                   "prereqs": "The ask's prompt or reply ID, in the original store and as the original caller."},
                  {"argv": ["peerhub", "download", "ID", "--to", "NEW_DIR", "--host", "HOST"],
                   "purpose": "Try again, with a redirect's host if you trust it",

@@ -1001,6 +1001,7 @@ def ask_read_dir_effect(e):
     assert not db.exists()
 
 
+@patch.dict(os.environ, PEERHUB_OWNER="fixture-reader", CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="")
 def download_effect(e, option):
     # #987: the list of the named reply; saving is refused for a host or a folder nobody named, and off Windows.
     db = e.fresh(False)

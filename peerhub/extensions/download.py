@@ -28,9 +28,7 @@ from urllib.parse import quote, urljoin
 
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters.exclusive_root import held, in_git_checkout, link_free_entry
-from peerhub.extensions.adapters.low_integrity import (
-    TRUSTED_INSTALLER_SID, descriptor_sddl, read_protected, trusted_sids, untrusted_writers,
-)
+from peerhub.extensions.adapters import low_integrity
 from peerhub.extensions.adapters.read_dirs import path_within, peerhub_folders, plain_folder, plain_name
 
 SUPPORTED = sys.platform == "win32"
@@ -40,6 +38,7 @@ FILE_TYPES = ("pdf hwp hwpx doc docx xls xlsx ppt pptx odt ods odp rtf epub txt 
               "jpeg gif webp tif tiff")
 MAX_FILES = 20
 _FENCE = "```peerhub-download"
+_PART_STAYS = "its .part file stays"
 _BLOCK_BYTES = 64 << 10
 _URL_CHARS = 2048
 _NAME_CHARS = 80
@@ -60,7 +59,7 @@ _HTML = re.compile(rb"(?:\xef\xbb\xbf)?\s*+(?:<\?xml[^>]*+>\s*+)?(?><!--.*?-->\s
 
 
 class DownloadRefusal(ValueError):
-    """Nothing was made or contacted; `reason` is the stable code `peerhub explain download_refused` lists."""
+    """A refusal before any server is contacted. `reason` is the stable code listed by `explain download_refused`."""
 
     code = "download_refused"
 
@@ -89,7 +88,8 @@ class Item:
     target: str
 
     def result(self, status: str, **known: Any) -> dict[str, Any]:
-        return {"n": self.n, "name": self.name, "url": self.url, "status": status, "reason": None, "detail": None,
+        origin = {"url": self.url} if status == "listed" else {"host": self.host}
+        return {"n": self.n, "name": self.name, **origin, "status": status, "reason": None, "detail": None,
                 "final_host": None, "bytes": None, "sha256": None, **known}
 
 
@@ -139,15 +139,15 @@ def read_request(reply: object) -> tuple[Item, ...]:
     def invalid(rule: str) -> DownloadRefusal:
         return DownloadRefusal("request", f"the peerhub-download block is not valid: {rule}")
 
-    lines = [line.rstrip(" \t\r") for line in reply.split("\n")] if isinstance(reply, str) else []
-    starts = [index for index, line in enumerate(lines) if line == _FENCE]
+    lines = reply.split("\n") if isinstance(reply, str) else []
+    starts = [index for index, line in enumerate(lines) if line.rstrip(" \t\r") == _FENCE]
     if len(starts) > 1:
         raise DownloadRefusal("request", f"the reply has {len(starts)} peerhub-download blocks; it must have one")
-    if not starts or "```" not in lines[starts[0]:]:
+    first = starts[0] + 1 if starts else len(lines)
+    last = next((index for index in range(first, len(lines)) if lines[index].rstrip(" \t\r") == "```"), None)
+    if last is None:
         raise DownloadRefusal("request", "the reply has no complete peerhub-download block")
-    assert isinstance(reply, str)
-    first = starts[0] + 1
-    text = "\n".join(reply.split("\n")[first:lines.index("```", first)])
+    text = "\n".join(lines[first:last])
     if len(text.encode("utf-8", "surrogatepass")) > _BLOCK_BYTES:
         raise invalid("it is larger than 64 KiB")
     try:
@@ -173,7 +173,7 @@ def read_roots(path: Path) -> tuple[str, ...]:
         return DownloadRefusal("roots", f"{text}; the owner lists folders in it: version = 1, roots = ['D:\\Refs']")
 
     try:
-        data = read_protected(path, refuse, max_bytes=_ROOTS_BYTES)
+        data = low_integrity.read_protected(path, refuse, max_bytes=_ROOTS_BYTES)
     except OSError:
         raise refuse("unsafe", "it cannot be read") from None
     try:
@@ -211,23 +211,26 @@ def _new_folder(given: str, roots: Sequence[str], db: Path) -> Generator[Path]:
     def not_plain(why: str) -> DownloadRefusal:
         return refuse(f"is not a plain local path: {why}")
 
+    def bad_parent(why: str) -> DownloadRefusal:
+        return refuse(f"has an invalid parent: {why}")
+
     target, changed = Path(given), refuse("changed while it was made")
     if not plain_name(target.name) or target.name == "..":
         raise not_plain("its own name may use only ASCII letters, digits, Hangul, space and ._()&,'-")
     if len(str(target)) > _FOLDER_CHARS:
         raise not_plain(f"it is longer than {_FOLDER_CHARS} characters")
-    parent = plain_folder(str(target.parent), not_plain)  # judged before it is opened: it could be on another computer
+    parent = plain_folder(str(target.parent), bad_parent)  # judged before it is opened: it could be on another computer
     with ExitStack() as holds:
         try:
             holds.enter_context(held(parent))
-            parent = plain_folder(str(parent), not_plain)
+            parent = plain_folder(str(parent), bad_parent)
             if not _approved(parent, roots):
                 raise refuse(f"is not below an approved root ({', '.join(roots)})")
             if in_git_checkout(parent) or any(path_within(parent, kept) for _, kept in peerhub_folders(db)):
                 raise refuse("is in a Git checkout, the store or the config folder")
             folder = parent / target.name
             try:
-                os.mkdir(folder, 0o700)
+                low_integrity.create_private_dir(folder, low=False)
             except FileExistsError:
                 raise refuse("already exists") from None
             except OSError:
@@ -236,8 +239,8 @@ def _new_folder(given: str, roots: Sequence[str], db: Path) -> Generator[Path]:
             holds.enter_context(held(folder))
             entry = link_free_entry(folder)
             if (entry is None or not stat.S_ISDIR(entry.st_mode) or not os.path.samestat(created, entry)
-                    or not descriptor_sddl(folder, label=False).startswith("D:P")
-                    or untrusted_writers(folder, trusted=trusted_sids() - {TRUSTED_INSTALLER_SID}) or os.listdir(folder)
+                    or not low_integrity.is_private_dir(folder, low=False)
+                    or low_integrity.untrusted_writers(folder) or os.listdir(folder)
                     or os.path.normcase(os.path.realpath(folder, strict=True)) != os.path.normcase(folder)):
                 raise changed
         except OSError:
@@ -529,7 +532,7 @@ def _save(item: Item, folder: Path, run: _Run) -> dict[str, Any]:
     except _Failed as failed:
         detail = failed.detail
         if made and not _removed(part):
-            detail = f"{detail}, its .part file stays" if detail else "its .part file stays"
+            detail = f"{detail}, {_PART_STAYS}" if detail else _PART_STAYS
         return item.result("failed", reason=failed.reason, detail=detail)
     return item.result("saved", **known)
 
@@ -544,8 +547,8 @@ def _write_receipt(folder: Path, result: dict[str, Any]) -> None:
         os.rename(part, folder / RECEIPT_NAME)
     except OSError:
         result["receipt"] = None
-        if made:
-            _removed(part)
+        if made and not _removed(part):
+            result["receipt_detail"] = f"{part.name} stays"
 
 
 def _now() -> str:
@@ -554,7 +557,7 @@ def _now() -> str:
 
 def _result(status: str, ids: dict[str, str], hosts: Sequence[str], files: list[dict[str, Any]], **known: Any) -> dict[str, Any]:
     return {"schema_version": 1, "status": status, **ids, "to": None, "roots_file": None, "hosts": list(hosts),
-            "receipt": None, "started_at": None, "finished_at": None, **known, "files": files}
+            "receipt": None, "receipt_detail": None, "started_at": None, "finished_at": None, **known, "files": files}
 
 
 def preview(reply: object, ids: dict[str, str]) -> dict[str, Any]:

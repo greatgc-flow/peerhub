@@ -1,17 +1,17 @@
 usage: peerhub download [-h] [--to DIR] [--host HOST[,HOST]] [--json] ID
 
-Read the file list in a verified reply (peerhub result ID). Without --to it prints the list and
-its hosts and connects to nothing. With --to and --host it saves the files over HTTPS in a new
-folder (Windows only). Your brief must ask for the list: see peerhub explain download_refused.
+Read the file list in a verified reply (peerhub result ID). Without --to it prints the full URLs,
+including signed queries, and connects to nothing. With --to and --host it saves over HTTPS in a
+new private folder (Windows only). The receipt records hosts without URLs. See peerhub explain
+download_refused for the brief to send.
 
 positional arguments:
   ID                  Prompt ID, reply ID, STREAM@POSITION or run ID
 
 options:
   -h, --help          show this help message and exit
-  --to DIR            Full path of the folder to make for the files; it must not exist, and the
-                      owner must have listed a folder above it in <config home>/download-
-                      roots.toml
+  --to DIR            Full path of a new folder below an approved root in <config home>/download-
+                      roots.toml. PEERHUB_CONFIG_HOME moves the roots file.
   --host HOST[,HOST]  A host the files may come from, redirects included (repeatable, no
                       wildcards). Name only hosts you trust; it is not enough that the list has
                       them

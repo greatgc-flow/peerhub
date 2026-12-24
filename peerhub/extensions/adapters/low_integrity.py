@@ -98,7 +98,7 @@ def current_user_sid() -> str:
 
 
 def trusted_sids() -> frozenset[str]:
-    """Who may write host-check inputs: this user, SYSTEM, Administrators and TrustedInstaller."""
+    """Who may write the user configuration that is read here: this user, SYSTEM, Administrators and TrustedInstaller."""
     return frozenset({current_user_sid(), SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID})
 
 
@@ -172,13 +172,17 @@ def canonical_sddl(sddl: str) -> str:
 
 
 def is_private_low_dir(path: Path) -> bool:
-    """`path` is a real folder (no link) with exactly the protected private DACL and the inherited Low label."""
+    return is_private_dir(path, low=True)
+
+
+def is_private_dir(path: Path, *, low: bool) -> bool:
+    """Check the protected private DACL and, for Low scratch, the inherited Low label."""
     try:
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return False
-        text = descriptor_sddl(path)
-        expected = canonical_sddl(private_descriptor_sddl(current_user_sid(), low=True))
+        text = descriptor_sddl(path, label=low)
+        expected = canonical_sddl(private_descriptor_sddl(current_user_sid(), low=low))
     except OSError:
         return False
     return _split_sddl(text) == _split_sddl(expected)

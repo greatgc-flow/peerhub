@@ -45,7 +45,7 @@ WINDOWS = sys.platform == "win32"
 windows = pytest.mark.skipif(not WINDOWS, reason="peerhub download --to is Windows only")
 Entry = dict[str, Any]
 FIELDS = {"schema_version", "status", "prompt_id", "response_record_id", "to", "roots_file", "hosts", "receipt",
-          "started_at", "finished_at", "files"}
+          "receipt_detail", "started_at", "finished_at", "files"}
 
 
 class Site(ThreadingHTTPServer):
@@ -155,10 +155,10 @@ class World:
         n = next(self._n)
         return ask_module.ask(self.db, "cx", "find files", request_id=f"r{n}", stream_id=f"s{n}", runtime=runtime)
 
-    def run(self, *args: str) -> tuple[int, str, str]:
+    def run(self, *args: str, db: Path | None = None) -> tuple[int, str, str]:
         self.capsys.readouterr()
         try:
-            code = main(["--db", str(self.db), *args])
+            code = main(["--db", str(self.db if db is None else db), *args])
         except SystemExit as exc:
             code = cast(int, exc.code)
         printed = self.capsys.readouterr()
@@ -249,7 +249,7 @@ def test_preview_only_reads(world: World) -> None:
     assert json.loads(out) == {
         "schema_version": 1, "status": "listed", "prompt_id": asked["requested_record_id"],
         "response_record_id": asked["response_record_id"], "to": None, "roots_file": None, "hosts": [FILES, OTHER],
-        "receipt": None, "started_at": None, "finished_at": None,
+        "receipt": None, "receipt_detail": None, "started_at": None, "finished_at": None,
         "files": [{"n": 1, "name": "01-자료 1.pdf", "url": f"https://{FILES}/자료.pdf", "status": "listed", **unknown},
                   {"n": 2, "name": "02-b.HWP", "url": f"https://{OTHER}/b", "status": "listed", **unknown}]}
     code, out, err = world.run("download", asked["requested_record_id"])
@@ -260,6 +260,44 @@ def test_preview_only_reads(world: World) -> None:
     assert [path for path in sorted(world.tmp.rglob("*")) if world.db.parent not in path.parents] == [
         path for path in before if world.db.parent not in path.parents]
     assert world.net.lookups == world.net.connects == []
+
+
+def test_plain_terminal_result_and_download_share_caller_scope(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in tuple(os.environ):
+        if key == "PEERHUB_OWNER" or key.startswith(("CLAUDE", "CODEX")):
+            monkeypatch.delenv(key)
+    record = world.reply(block([entry()]))["requested_record_id"]
+    result = world.run("result", record)
+    listed = world.run("download", record)
+    assert result == listed and result[0] == 1 and "[unknown_id]" in result[2]
+
+
+def test_unicode_host_is_rejected_before_case_folding(world: World) -> None:
+    code, out, err = world.save(entry(host="files.example.kr"), hosts="files.example.Kr")
+    assert (code, out) == (2, "") and "download --host takes full host names" in err, err
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_missing_explicit_store_precedes_download_platform_check(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                 supported: bool) -> None:
+    monkeypatch.setattr(download, "SUPPORTED", supported)
+    db = world.tmp / "missing.db"
+    code, out, err = world.run("download", "absent", "--to", str(world.dir), "--host", FILES, db=db)
+    assert (code, out) == (5, "") and "[store_missing]" in err
+    assert not db.exists() and not world.dir.exists()
+
+
+def test_request_splits_reply_once() -> None:
+    class Reply(str):
+        calls = 0
+
+        def split(self, sep=None, maxsplit=-1):
+            self.calls += 1
+            return super().split(sep, maxsplit)
+
+    reply = Reply(block([entry()]))
+    assert download.read_request(reply)[0].host == FILES
+    assert reply.calls == 1
 
 
 @pytest.mark.parametrize("args", [("--to", "DIR"), ("--host", FILES), ("--to", "DIR", "--host", "*.example.org"),
@@ -521,7 +559,7 @@ def test_redirects(world: World) -> None:
         net.answers[FILES], net.answers[OTHER] = (iter([[numbers[0]], [numbers[1]]]) if final == FILES else iter([[numbers[0]]]),
                                                   iter([[numbers[1]]]))
         result = world.saved(entry(path), folder=world.root / f"ok{n}")
-        assert (result["files"][0]["final_host"], result["files"][0]["url"]) == (final, f"https://{FILES}{path}")
+        assert (result["files"][0]["final_host"], result["files"][0]["host"]) == (final, FILES)
         assert net.lookups == [FILES, final] and net.connects == list(numbers), path
         net.lookups.clear()
         net.connects.clear()
@@ -716,10 +754,10 @@ def test_partial_failure(world: World) -> None:
     assert result == {
         "schema_version": 1, "status": "partial", "prompt_id": asked["requested_record_id"],
         "response_record_id": asked["response_record_id"], "to": str(world.dir), "roots_file": str(world.roots_file),
-        "hosts": [FILES, OTHER], "receipt": "00-receipt.json",
-        "files": [{"n": 1, "name": "01-a.pdf", "url": f"https://{FILES}/none", "status": "failed", "reason": "status",
+        "hosts": [FILES, OTHER], "receipt": "00-receipt.json", "receipt_detail": None,
+        "files": [{"n": 1, "name": "01-a.pdf", "host": FILES, "status": "failed", "reason": "status",
                    "detail": "404", "final_host": None, "bytes": None, "sha256": None},
-                  {"n": 2, "name": "02-b.pdf", "url": f"https://{FILES}/b.pdf", "status": "saved", "reason": None,
+                  {"n": 2, "name": "02-b.pdf", "host": FILES, "status": "saved", "reason": None,
                    "detail": None, "final_host": FILES, "bytes": len(PDF), "sha256": digest}]}
     assert sorted(os.listdir(world.dir)) == ["00-receipt.json", "02-b.pdf"]
     assert (world.dir / "00-receipt.json").read_text(encoding="utf-8") == out
@@ -793,6 +831,18 @@ def test_unsafe_roots_file(world: World, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @windows
+def test_windows_own_a_drive_root(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TrustedInstaller owns the system drive on a normal Windows: the default config home must not be refused for it."""
+    def drive_root_owner(path: Path, *, ancestor: bool = False, trusted: frozenset[str]) -> list[str]:
+        owner = low_integrity.TRUSTED_INSTALLER_SID
+        return [owner] if ancestor and path == Path(path.anchor) and owner not in trusted else []
+
+    monkeypatch.setattr(low_integrity, "writable_by_others", WRITERS)
+    monkeypatch.setattr(low_integrity, "untrusted_writers", drive_root_owner)
+    assert download.read_roots(world.roots_file) == (str(world.root),)
+
+
+@windows
 def test_only_the_config_home_gives_roots(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     world.net.routes["/a.pdf"] = answer(PDF)
     workspace, moved = world.tmp / "ws", world.tmp / "moved"
@@ -832,6 +882,7 @@ def _long(world: World) -> Path:
 
 
 PLAIN, BELOW = "is not a plain local path", "is not below an approved root ("
+BAD_PARENT = "has an invalid parent:"
 KEPT = "is in a Git checkout, the store or the config folder"
 FOLDERS: dict[str, tuple[Callable[[World], str | Path], str]] = {
     "exists": (lambda world: _at(world, "Refs/set1", "Refs/set1"), "already exists"),
@@ -842,19 +893,19 @@ FOLDERS: dict[str, tuple[Callable[[World], str | Path], str]] = {
     "git": (lambda world: _at(world, "Refs/repo/docs/set1", "Refs/repo/.git", "Refs/repo/docs"), KEPT),
     "store": (lambda world: _at(world, "store/set1", roots=world.tmp), KEPT),
     "config": (lambda world: _at(world, "config/set1", roots=world.tmp), KEPT),
-    "dot-dot": (lambda world: f"{world.root}\\x\\..\\set1", PLAIN),
+    "dot-dot": (lambda world: f"{world.root}\\x\\..\\set1", BAD_PARENT),
     "dot-dot-last": (lambda world: f"{world.root}\\..", PLAIN),
-    "junction": (_linked, f"{PLAIN}: "),
-    "short-name": (lambda world: world.tmp / "REFS~1" / "set1", PLAIN),
+    "junction": (_linked, BAD_PARENT),
+    "short-name": (lambda world: world.tmp / "REFS~1" / "set1", BAD_PARENT),
     "short-own-name": (lambda world: world.root / "SET~1", PLAIN),
     "trailing-dot": (lambda world: f"{world.dir}.", PLAIN),
     "trailing-space": (lambda world: f"{world.dir} ", PLAIN),
     "reserved": (lambda world: world.root / "NUL", PLAIN),
     "stream": (lambda world: f"{world.dir}:x", PLAIN),
-    "relative": (lambda world: "set1", PLAIN),
-    "network": (lambda world: "\\\\server\\share\\set1", PLAIN),
+    "relative": (lambda world: "set1", BAD_PARENT),
+    "network": (lambda world: "\\\\server\\share\\set1", BAD_PARENT),
     "drive-root": (lambda world: world.root.anchor, PLAIN),
-    "no-parent": (lambda world: world.root / "none" / "set1", f"{PLAIN}: "),
+    "no-parent": (lambda world: world.root / "none" / "set1", BAD_PARENT),
     "too-long": (_long, PLAIN),
 }
 
@@ -886,14 +937,14 @@ def test_accepted_folders(world: World) -> None:
 @pytest.mark.parametrize(("rival", "text"), [("", "already exists"), ("01-a.pdf.part", "changed while it was made")])
 def test_two_at_once(world: World, monkeypatch: pytest.MonkeyPatch, rival: str, text: str) -> None:
     """Another program makes the folder first, or puts a file in it before it is held."""
-    mkdir = os.mkdir
+    create = low_integrity.create_private_dir
 
-    def making(path: Any, *args: Any) -> None:
-        mkdir(path, *args)
+    def making(path: Path, *, low: bool) -> None:
+        create(path, low=low)
         if str(path) == str(world.dir):
-            (world.dir / rival).write_bytes(b"theirs") if rival else mkdir(path, *args)
+            (world.dir / rival).write_bytes(b"theirs") if rival else create(path, low=low)
 
-    monkeypatch.setattr(os, "mkdir", making)
+    monkeypatch.setattr(low_integrity, "create_private_dir", making)
     code, out, err = world.save(entry())
     assert (code, out) == (2, "") and f"download_refused folder: {world.dir} {text}" in err, err
     assert os.listdir(world.dir) == ([rival] if rival else []) and world.net.lookups == []
@@ -919,12 +970,12 @@ def test_folders_cannot_be_swapped(world: World, monkeypatch: pytest.MonkeyPatch
     parent = world.root / "mid"
     parent.mkdir()
     target, swaps = parent / "set1", list[str]()
-    mkdir, rename = os.mkdir, os.rename
+    create, rename = low_integrity.create_private_dir, os.rename
 
-    def making(path: Any, *args: Any) -> None:
+    def making(path: Path, *, low: bool) -> None:
         if str(path) == str(target) and moment == "parent-before-mkdir":
             swaps.append(_swap(parent, world.outside))
-        mkdir(path, *args)
+        create(path, low=low)
         if str(path) == str(target) and moment == "dir-before-its-hold":
             swaps.append(_swap(target, world.outside))
 
@@ -933,7 +984,7 @@ def test_folders_cannot_be_swapped(world: World, monkeypatch: pytest.MonkeyPatch
         if str(goal).endswith("01-a.pdf") and moment == "dir-during-its-hold":  # no file is open now
             swaps.append(_swap(target, world.outside))
 
-    monkeypatch.setattr(os, "mkdir", making)
+    monkeypatch.setattr(low_integrity, "create_private_dir", making)
     monkeypatch.setattr(os, "rename", renaming)
     code, out, err = world.save(entry(), entry(), folder=target)
     if moment == "dir-before-its-hold":
@@ -1012,6 +1063,69 @@ def test_receipt_that_cannot_be_written(world: World) -> None:
 
 
 @windows
+def test_receipt_uses_original_host_and_preview_keeps_url(world: World) -> None:
+    path = "/a.pdf?signature=example#fragment"
+    url = f"https://{FILES}{path}"
+    request = entry(path)
+    record = world.ask_id(block([request]))
+    assert json.loads(world.preview(block([request]))[1])["files"][0]["url"] == url
+    assert url in world.run("download", record)[1]
+    world.net.routes.update({"/a.pdf?signature=example": to(f"https://{OTHER}/b.pdf"), "/b.pdf": answer(PDF)})
+    result = world.saved(request)
+    receipt = json.loads((world.dir / download.RECEIPT_NAME).read_bytes())
+    assert receipt == result
+    file = receipt["files"][0]
+    assert file.get("host") == FILES and file["final_host"] == OTHER
+    assert "url" not in file and "signature" not in json.dumps(receipt)
+
+
+@windows
+def test_leftover_receipt_part_is_reported(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.net.routes["/a.pdf"] = answer(PDF)
+    part = world.dir / f"{download.RECEIPT_NAME}.part"
+    record = world.ask_id(block([entry()]))
+    rename, unlink = os.rename, os.unlink
+
+    def busy(source, operation, *args, **kwargs):
+        if Path(source) == part:
+            raise PermissionError("simulated receipt failure")
+        return operation(source, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "rename", lambda path, *args, **kwargs: busy(path, rename, *args, **kwargs))
+        fault.setattr(os, "unlink", lambda path, *args, **kwargs: busy(path, unlink, *args, **kwargs))
+        code, out, err = world.run("download", record, "--to", str(world.dir), "--host", FILES, "--json")
+    assert (code, json.loads(out)["receipt"]) == (1, None)
+    assert part.name in err and "stays" in err
+    assert json.loads(out)["receipt_detail"] == f"{part.name} stays"
+    assert part.is_file() and (world.dir / "01-a.pdf").read_bytes() == PDF
+
+
+@windows
+def test_parent_folder_refusal_names_each_path_once(world: World) -> None:
+    target = world.root / "missing" / "set1"
+    code, out, err = world.save(entry(), folder=target)
+    assert (code, out) == (2, "")
+    message = f"download_refused folder: {target} has an invalid parent: {target.parent} does not exist or cannot be opened"
+    assert message in err, err
+
+
+@windows
+def test_destination_uses_native_private_creation(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.net.routes["/a.pdf"] = answer(PDF)
+    mkdir = os.mkdir
+
+    def block_target(path, *args, **kwargs):
+        if Path(path) == world.dir:
+            raise OSError("the interpreter's mkdir must not create the destination")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", block_target)
+    assert world.save(entry())[0] == 0
+    assert low_integrity.untrusted_writers(world.dir) == []
+
+
+@windows
 @pytest.mark.parametrize("swap", ["none", "loose", "private"])
 def test_destination_dacl(world: World, monkeypatch: pytest.MonkeyPatch, swap: str) -> None:
     everyone = "S-1-1-0"
@@ -1053,14 +1167,7 @@ def test_destination_refuses_an_inherited_dacl(world: World, monkeypatch: pytest
     parent = world.root / "private"
     low_integrity.create_private_dir(parent, low=False)
     world.dir = parent / "set1"
-    mkdir = os.mkdir
-
-    def ignore_mode(path, mode=0o777, *, dir_fd=None):
-        if Path(path) == world.dir:
-            mode = 0o777
-        return mkdir(path, mode, dir_fd=dir_fd)
-
-    monkeypatch.setattr(os, "mkdir", ignore_mode)
+    monkeypatch.setattr(low_integrity, "create_private_dir", lambda path, *, low: path.mkdir())
     world.net.routes["/a.pdf"] = answer(PDF)
     code, out, err = world.save(entry())
     assert (code, out) == (2, ""), (code, out, err)
@@ -1136,9 +1243,8 @@ def test_roots_file_is_held_during_the_acl_check(world: World, monkeypatch: pyte
 
 @windows
 def test_roots_refusal_names_the_writable_ancestor(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    everyone = "S-1-1-0"
     loose = world.outside
-    subprocess.run(["icacls", str(loose), "/grant", f"*{everyone}:(OI)(CI)M"], check=True, capture_output=True)
+    subprocess.run(["icacls", str(loose), "/grant", "*S-1-1-0:(OI)(CI)M"], check=True, capture_output=True)
     config = loose / "config"
     low_integrity.create_private_dir(config, low=False)
     roots = config / download.ROOTS_NAME
@@ -1149,7 +1255,7 @@ def test_roots_refusal_names_the_writable_ancestor(world: World, monkeypatch: py
         download.read_roots(roots)
     message = str(caught.value)
     assert caught.value.reason == "roots"
-    assert f"{loose} is writable by {everyone}" in message
+    assert f"{loose} is writable by S-1-1-0" in message
     assert str(roots) not in message
 
 

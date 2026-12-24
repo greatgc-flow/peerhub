@@ -20,14 +20,15 @@ if TYPE_CHECKING:
 def register_download_parser(subparsers: Subparsers) -> None:
     parser = subparsers.add_parser(
         "download", help="Show or save the files a verified reply lists",
-        description="Read the file list in a verified reply (peerhub result ID). Without --to it prints the list and its "
-                    "hosts and connects to nothing. With --to and --host it saves the files over HTTPS in a new folder "
-                    "(Windows only). Your brief must ask for the list: see peerhub explain download_refused.",
+        description="Read the file list in a verified reply (peerhub result ID). Without --to it prints the full URLs, "
+                    "including signed queries, and connects to nothing. With --to and --host it saves over HTTPS in "
+                    "a new private folder (Windows only). The receipt records hosts without URLs. "
+                    "See peerhub explain download_refused for the brief to send.",
     )
     parser.add_argument("record_id", metavar="ID", help="Prompt ID, reply ID, STREAM@POSITION or run ID")
     parser.add_argument("--to", metavar="DIR",
-                        help="Full path of the folder to make for the files; it must not exist, and the owner must have "
-                             "listed a folder above it in <config home>/download-roots.toml")
+                        help="Full path of a new folder below an approved root in <config home>/download-roots.toml. "
+                             "PEERHUB_CONFIG_HOME moves the roots file.")
     parser.add_argument("--host", dest="hosts", action="append", default=[], metavar="HOST[,HOST]",
                         help="A host the files may come from, redirects included (repeatable, no wildcards). Name only "
                              "hosts you trust; it is not enough that the list has them")
@@ -38,9 +39,10 @@ def validate_download_args(args: argparse.Namespace, parser: ArgumentParser) -> 
 
     if (args.to is None) != (not args.hosts):
         parser.error("download --to and --host need each other")
-    args.hosts = list(dict.fromkeys(host.strip().lower() for value in args.hosts for host in value.split(",")))
-    if not all(valid_host(host) for host in args.hosts):
+    hosts = [host.strip() for value in args.hosts for host in value.split(",")]
+    if not all(host.isascii() and valid_host(host.lower()) for host in hosts):
         parser.error("download --host takes full host names such as files.example.org, separated by commas")
+    args.hosts = list(dict.fromkeys(host.lower() for host in hosts))
 
 
 def _print_text(result: dict[str, Any]) -> None:
@@ -82,5 +84,7 @@ def run_download(args: argparse.Namespace) -> int:
     if failed:
         print(f"{failed} of {len(result['files'])} files failed; next: peerhub explain download_refused", file=sys.stderr)
     if unwritten:
-        print("the receipt could not be written; the saved files stay", file=sys.stderr)
+        detail = result["receipt_detail"]
+        leftover = f" ({detail})" if detail else ""
+        print(f"the receipt could not be written{leftover}; the saved files stay", file=sys.stderr)
     return 1 if failed or unwritten else 0

@@ -1,6 +1,6 @@
 # `peerhub download`, and no delete command (#987)
 
-Status: draft, not ready to merge. Built on branch `feat/download-command` (code at `f6633b61`), offline tests pass, an independent code review objected (63 of 100); see [State on 2026-12-25](#state-on-2026-12-25). Design revision 3 was written for main `9e6e0b06` and scored 70, then 91; the points of that review are in this text. Where the build departed from it, this text says what was built. Code paths are below `peerhub/`. Evidence: offline probes on Windows 11 with Python 3.15.3 and a loopback server, and D1, four live delete turns (below). Where neither is named, the behaviour is **not measured**.
+Status: draft, not ready to merge. Built on branch `feat/download-command`. An independent code review of `f6633b61` objected (63 of 100); its findings are fixed or refused with a reason, and the new commit still needs a review and a live check; see [State on 2026-12-25](#state-on-2026-12-25). Design revision 3 was written for main `9e6e0b06` and scored 70, then 91; the points of that review are in this text. Where the build departed from it, this text says what was built. Code paths are below `peerhub/`. Evidence: offline probes on Windows 11 with Python 3.15.3 and a loopback server, and D1, four live delete turns (below). Where neither is named, the behaviour is **not measured**.
 
 **Choice.** One host command, `peerhub download`: it reads the file list in a peer's verified reply and saves the files. `ask` does not change. Build no delete:
 document the measured limit of the cx sandbox and say openly that this half of the issue is not met.
@@ -48,7 +48,7 @@ peerhub download ID                                              # preview: the 
 peerhub download ID --to DIR --host HOST[,HOST] [--host HOST]    # save
 ```
 
-`--to` and `--host` need each other (`invalid_arguments`, exit 2). Host values are lowercased, then checked.
+`--to` and `--host` need each other (`invalid_arguments`, exit 2). PeerHub checks that host values are ASCII before lowercasing them.
 
 **The whole list is checked before anything is created or contacted.** One bad entry refuses all; the message has its number and the rule, never its text.
 
@@ -65,12 +65,12 @@ PeerHub puts the entry number first: `01-short-name.pdf`. Names are then unique 
 - HTTPS to port 443 with Python's default certificate and name checks. No proxy, cookies or login.
 - PeerHub resolves the host, keeps only public addresses and connects to the first of these numbers, so a private address gets no connection. None left: `address`. Multicast, mapped and transition addresses do not count as public (21 addresses probed).
 - At most 5 redirects; each target passes the URL and host rules before it is resolved, or the file fails (`redirect`) and `detail` names the new host. Its address is then checked like the first (`address`).
-- Size: 100 MiB per file, 500 MiB together; bytes of failed files count. Time: 5 minutes per file, 15 together, 30 s without data. All constants.
+- Size: 100 MiB per file and 500 MiB together. The limits count body bytes after transfer decoding, including bytes read for failed files. Time: 5 minutes per file, 15 together, 30 s without data.
 - Every wait (lookup, connect, TLS, read) gets the smallest of 30 s, the time left for the file and the time left for the run. The lookup runs in its own thread for this. When the run's time is used up, the remaining files fail `timeout` without a lookup.
   A timer also closes the connection at the file's limit: it ended a server that sent its headers byte by byte (probed). It did not end a silent TLS start (probed); the wait limit does that, so a file can overrun by at most 30 s.
 - Only status 200 without content encoding. PeerHub compares the byte count with the announced length itself: `read1` returned 3 of 10 bytes without an error (probed).
-- A body whose first 1 KiB starts as an HTML page under a name that does not end in `.html` fails (`html`): often an error or login page.
-- A `Transfer-Encoding` other than `chunked` fails (`encoding`). A body without an announced length is saved only if the server ends TLS properly (`close_notify`); otherwise it fails `incomplete`.
+- For names that do not end in `.html`, PeerHub checks only the first 1 KiB for an HTML signature (`html`). This proves nothing about the content.
+- Duplicate lengths, a length with a transfer coding, or a coding other than a single `chunked` fail (`incomplete`), including on redirects. Malformed chunks also fail. A close-delimited body requires a proper TLS shutdown (`close_notify`).
 
 **Partial failure.** A failed file is removed (`detail` says so if its `.part` could not be), the others go on and stay. Exit 1 if any failed.
 
@@ -78,13 +78,16 @@ PeerHub puts the entry number first: `01-short-name.pdf`. Names are then unique 
 
 ```json
 {"schema_version": 1, "status": "partial", "prompt_id": "...", "response_record_id": "...", "to": "D:\\Refs\\set1",
- "roots_file": "...", "hosts": ["files.example.org"], "receipt": "00-receipt.json", "started_at": "...", "finished_at": "...",
- "files": [{"n": 1, "name": "01-a.pdf", "url": "https://...", "status": "saved", "reason": null, "detail": null,
+ "roots_file": "...", "hosts": ["files.example.org"], "receipt": "00-receipt.json", "receipt_detail": null,
+ "started_at": "...", "finished_at": "...",
+ "files": [{"n": 1, "name": "01-a.pdf", "host": "files.example.org", "status": "saved", "reason": null, "detail": null,
             "final_host": "files.example.org", "bytes": 1234, "sha256": "..."}]}
 ```
 
-`status` is `listed` (preview), `saved`, `partial` or `failed`; a file's is `listed`, `saved` or `failed`. Every field is always present, and null where nothing applies: in a preview `to`, `roots_file`, `receipt` and both times, in a file what is not
-known. If the receipt cannot be written, `receipt` is null, the files stay and the exit is 1. The listed URL is kept in full: the reply in the store holds the same text, and a document link can be only a query (`?id=...`). A redirect's URL is not kept, as it can hold a signed key.
+`status` is `listed` (preview), `saved`, `partial` or `failed`. A file's status is `listed`, `saved` or `failed`.
+The preview prints each full `url`, including signed queries. Saved-run output and receipts use the original `host`
+instead. If the receipt cannot be written, `receipt` is null, the files stay and the exit is 1.
+If the receipt's temporary file cannot be removed, `receipt_detail` names it and the CLI prints a warning.
 
 Text output: a status line, then per file `NN STATUS BYTES SHA256 NAME`, or `NN failed REASON DETAIL NAME`; a preview prints `NN HOST NAME URL`.
 
@@ -95,14 +98,15 @@ DIR must not exist; PeerHub makes this one folder.
    Its own case flag does not matter: the new folder is held, and its files differ by number.
 2. The parent is an approved root or lies below one. DIR is not in a Git checkout, the store folder or the PeerHub config folder: by `read_dirs.path_within` and the `.git` walk of `exclusive_root.check` (`:191`), moved into one helper.
 3. DIR's own name follows the same text rules (characters, no reserved name, no dot or space at the end). DIR has at most 150 units; the longest path, with `.part:Zone.Identifier`, then has 255.
-4. `mkdir`, which fails if the name exists. Then DIR is held too, and must be a real folder with the expected real path, and empty.
+4. PeerHub creates DIR with a protected access list. Only the user, SYSTEM and Administrators can open it.
+   Creation fails if the name exists. With DIR held, PeerHub checks its identity, permissions, real path and emptiness.
 5. Each file starts as an empty `NN-name.part`, never over an existing one, marked as from the internet (`Zone.Identifier`) before the first request, and is renamed when complete. A volume that cannot hold the mark fails the file (`write`) and costs no transfer.
 
 Probed: with the parent held, it could not be swapped for a junction and `mkdir` landed inside; without the hold the new folder appeared outside. With DIR held, neither it nor a folder above it could be renamed; without, all could. A junction
 in DIR's place is seen, the final rename refuses an existing name, and the mark survives it.
 
-**Not done, with reasons.** Refusing roots that other accounts may write, or a private access list on DIR: a plain new folder on the test host already lets other accounts write (`low_integrity.writable_by_others`), so the rule would refuse ordinary
-folders. Writes and renames bound to handles: with both folders held, only a program that may write in DIR can interfere, and it could as well change the finished file.
+The approved destination roots may be shared folders. DIR has its own private access list. Programs running as the
+same user can still change saved files. A refusal after PeerHub creates DIR can leave the empty folder.
 
 **Saved files are untrusted bytes.** PeerHub never opens or unpacks them and hands them to no peer. The mark lets Windows programs warn; it makes nothing safe. Text converted from a saved file is web text: data, never instructions.
 
@@ -122,8 +126,12 @@ version = 1
 roots = ['D:\Refs']
 ```
 
-The file is read once, with the checks of `host-checks.toml` (no link, writable only by the user, SYSTEM and Administrators). A missing file, wrong TOML, an unknown key or version, an empty list or a
-relative path refuses every `--to`; there is no default. The same check covers every folder above the file (see the live check in [State on 2026-12-25](#state-on-2026-12-25)). A root must pass `plain_folder` itself when it exists, so a drive root, a link or a short name matches nothing, and neither does a root that is gone. The parent
+PeerHub reads the file once from a checked handle. It refuses links. Only the user, SYSTEM, Administrators and
+TrustedInstaller (Windows itself, owner of the system drive) may write the file or its folder. The check covers every folder above it up to the drive root for rights that can delete,
+rename or re-own entries. A config home moved to a data drive can be refused. The refusal names the writable path.
+The default config home on the system drive had no other writer on the one Windows 11 host where it was read.
+A missing file, wrong TOML, an unknown key or version, an empty list or a relative path refuses every `--to`.
+A root must pass `plain_folder` itself when it exists, so a drive root, a link or a short name matches nothing, and neither does a root that is gone. The parent
 matches a root when its real path equals the root's or lies below it by whole path parts, letter case ignored. No option, workspace file, prompt or reply adds a root or a host.
 
 `PEERHUB_CONFIG_HOME` moves this file with the whole config folder, as it does for host checks (`adapters/host_check.py:122`, `docs/adapters/cx.md:270`). Ignoring it only here would surprise an owner
@@ -138,19 +146,21 @@ One code, `download_refused REASON: ...`, exit 2, before a server is contacted:
 | Reason | Text after it |
 |---|---|
 | `unsupported_platform` | saving works on Windows only; without --to the list is shown |
-| `roots` | FILE is missing / is not safe: WHY / is not valid: WHY; the owner lists folders in it: version = 1, roots = ['D:\Refs'] |
-| `folder` | DIR already exists / is not a plain local path: WHY / cannot be made / is not below an approved root (ROOTS) / is in a Git checkout, the store or the config folder / changed while it was made |
+| `roots` | The file is missing, invalid or unsafe. Unsafe permissions name the writable path and account. |
+| `folder` | DIR already exists / is not a plain local path: WHY / has an invalid parent: PATH WHY / cannot be made / is not below an approved root (ROOTS) / is in a Git checkout, the store or the config folder / changed while it was made |
 | `request` | the reply has no complete peerhub-download block / has N of them / is not valid: RULE / entry N: RULE |
 | `host` | the list needs HOSTS; name each with --host if you trust it |
 
-An unknown ID, a held reply (exit 3) and store errors answer as `result` does. File reasons (exit 1): `address`, `connect`, `tls`, `status`, `redirect`, `too_large`, `timeout`, `incomplete`, `encoding`, `html`, `write`.
+An unknown ID, a held reply (exit 3) and store errors answer as `result` does. A missing explicitly selected store
+returns exit 5 for `--to` on every platform. The missing-store check runs before the Windows-only save check.
+File reasons (exit 1): `address`, `connect`, `tls`, `status`, `redirect`, `too_large`, `timeout`, `incomplete`, `encoding`, `html`, `write`.
 `detail` is built only from fixed words, numbers and a host name that matched the form in the Host rule; a redirect target that does not match is reported as `invalid`. No exception text and no part of a response goes into it.
 
 **`explain download_refused`**
 - Meaning: `peerhub download` refused before it contacted a server, or a file in its result failed (both sets of reasons follow).
 - Why: A model that read the web wrote the list. PeerHub saves only from hosts the caller named, into a new folder below a root the owner listed.
 - Avoid: Do not name a host only because the list has it, and do not run a saved file.
-- Recover 1: `peerhub download ID`. Read the list and its hosts.
+- Recover 1: `peerhub download ID`. Read the full URLs, including any signed queries.
 - Recover 2: `peerhub download ID --to NEW_DIR --host HOST`. Try again, with a redirect's host if you trust it.
 - Recover 3: `peerhub ask PEER_ID --web --query-file BRIEF.md`. Get a list in the right form; the brief needs the request text (shown here in full).
 
@@ -175,7 +185,7 @@ leaves finished files, perhaps a `.part`, and no receipt: no receipt means not f
 | Docs | `commands.md`, `permissions.md` (web access), `requirements.md` (`R-download-request`, `R-download-folder`, `R-download-transfer`), generated `guidance-reference.md` and `command_inventory.json`, `changelog.d` |
 | Golden and structure tests | `help/peerhub.txt`, `help/download.txt`, `explain/download_refused.txt`, `test_cli_contract.py`, `test_arch_extension_graph.py`, `test_m2_m3_exit_gates.py`, `test_cli_recovery.py`, `cli_extension_effects.py`, `test_integration_manifest.py`, `test_skip_ratchet.py` (one Windows-only skip), a test CA under `fixtures/download_tls/` |
 
-**Tests first**, `tests/communication/test_download.py` (the table is the plan; the file has 36 test functions, 125 cases). "Unknown command" proves nothing, so the first commit has the parser and a stub that reports success and does nothing; 1 to 16 must then fail at their own assertions. 17 and 18 are guards: they pass from the start and
+**Tests first**, `tests/communication/test_download.py` (the table is the plan; the file now has 62 test functions, 168 cases). "Unknown command" proves nothing, so the first commit has the parser and a stub that reports success and does nothing; 1 to 16 must then fail at their own assertions. 17 and 18 are guards: they pass from the start and
 are proven by their mutation. Three seams: name lookup, TCP connect (to a loopback server), CA file. Tests shorten the time limits. TLS is real, with a committed test CA used nowhere else. Refusal tests assert no folder, no lookup and no connection.
 
 | # | Test | Mutation it catches |
@@ -239,48 +249,42 @@ After the merge the owner writes `download-roots.toml` once; until then `--to` i
 
 ## State on 2026-12-25
 
-The work is on branch `feat/download-command` (draft pull request, not to be merged yet). It is based on main `9e6e0b06`; bring it up to current main before the merge. Command help and behaviour: [permissions](../permissions.md), `peerhub explain download_refused`.
+The work is on branch `feat/download-command` (draft pull request, not to be merged yet). Main `e8d7bcdd` is merged into it. Command help and behaviour: [permissions](../permissions.md), `peerhub explain download_refused`.
 
 ### Built and tested offline
 
-- `tests/communication/test_download.py`: 125 passed (Windows 11, Python 3.15.3), with a real TLS server on loopback and no outside network. The first commit's stub run gave 122 failed, 1 passed (the pass is the guard that `ask` never loads the module); two cases were added later and their red run was not recorded.
-- 46 deliberate faults put into the finished code were each caught by a test; three more had no effect on behaviour (TLS start wait, read refresh, store precheck). The review below says the third does change behaviour.
-- pyright on the whole package: 0 errors. `python -m tools.ci_local pre-pr --base origin/main`: all pass, nothing regenerated. Related test groups passed; the wider suite was not run to the end locally.
+- `tests/communication/test_download.py`: 168 passed (Windows 11, Python 3.15.3), with a real TLS server on loopback and no outside network. Tests of the first build and of the fixes were written first and failed for the stated reason; two cases of the first build have no recorded red run.
+- 46 deliberate faults put into the code at `f6633b61` were each caught by a test. Two more had no effect on behaviour (TLS start wait, read refresh); a third, leaving out the store check before the platform check, does change the answer off Windows and now has a test (simulated on Windows). The deliberate faults were not repeated on the fixed code.
+- Focused tests of the touched areas passed: 275 (download, host check, extension graph) and 924 (command contract, recovery, help, views, package checks) with the variables of a calling session unset. pyright on the whole package: 0 errors.
 
-### CI on the draft pull request: fails
+### CI on the draft pull request
 
-Run on commit `6461afd9` (same code as `f6633b61`): the Windows shards fail in 11 tests (each on Python 3.14 and 3.15) that the local runs did not include.
+On commits `6461afd9` and `b2de16f8` the Windows shards failed in 11 tests (each on Python 3.14 and 3.15). Causes, all fixed:
 
-- `test_cli_contract.py::test_option_has_observable_effect[download record_id]`, `[download --to]`, `[download --host]`, `[download --json]`
-- `test_cli_recovery.py::test_inventory_driven_ask_path_outcomes_cover_entire_registry` (the `download` command line)
-- `test_view_field_consistency.py::test_sealed_fixture_cross_view_consistency` and four tests of `test_residual_view_audit.py`: `missing or conflicting output cases: ['download']`
-- `test_py311_fstring_quotes.py`: `tests/communication/test_download.py:144` reuses a quote inside an f-string (a syntax error on Python 3.11)
+- `test_cli_contract.py` (4 cases) and `test_cli_recovery.py` (1): the tests took their caller from the shell. They passed only in a shell that a lead session had started; without one, `download` and `result` alike answer `unknown_id`. The tests now set their own caller.
+- `test_view_field_consistency.py` (1) and `test_residual_view_audit.py` (4): the command had no case in the list of views.
+- `test_py311_fstring_quotes.py` (1): a quote reused inside an f-string of a test.
 
-The cause of the first two groups is not yet analysed; several of them answer `unknown_id` for the recorded ID.
+### Independent review of the code at f6633b61: OBJECT, 63 of 100
 
-### Independent review of the code: OBJECT, 63 of 100
+What was done with each finding. The review worked from an export without Git and ran no test.
 
-The findings are **not yet judged by the author**; each line is what the reviewer said and the fix it asks for. The review worked from an export without Git and ran no test or live check.
-
-Blocking:
-
-1. `extensions/download.py` (folder and `.part` handling): an ordinary folder swapped in after `mkdir`, or a swapped `.part`, passes; create DIR with a protected DACL, verify its identity, bind marking, publication and cleanup to the created entries, add tests for both swaps.
-2. `extensions/download.py` (TLS context): with `SSLKEYLOGFILE` set, a refusal can write that file; use a context with the same trust and checks but no key logging, and test refusal and a completed connection with the variable set.
-3. `extensions/adapters/low_integrity.py`, `extensions/download.py` (roots file): links and access lists are checked by path, not on the object that is read; require an absolute local config path, walk top-down, check the opened objects, test in the download and host-check suites (the download tests stub the DACL verdict).
-4. `extensions/download.py` (`_public`, `_connect`): a scoped address such as `2606:4700::1111%5` passes and is connected as text; reject scopes, connect to a numeric socket address, confirm the peer before TLS, and test the production connector.
-5. `extensions/download.py` (`_receive`): a broken chunked body, duplicate `Content-Length`, or `Transfer-Encoding` with `Content-Length` is not refused; validate framing and header count and add raw TLS fixtures that publish nothing.
-6. `extensions/download.py` (`_receive`, limits): a read can pass the remaining budget by almost 64 KiB; cap each read to the remainder plus one byte, say in help and documents that the limit counts body bytes, assert read sizes.
-7. `extensions/download.py` (deadlines): success can be reported after the deadline if the timer is late; check the clock before the lookup and after the last read or redirect, test with a delayed timer, describe lookup threads that outlive the run, and tighten the `<15 s` assertion.
-8. Branch scope: the reviewer saw the #681 matrix, the `diag --plan --json --brief` example, its test and fragment, and `NOW.md` rolled back; rebase on current main and check the diff. (Fact: `git diff origin/main...HEAD` on the branch does not touch those files; main had moved past the branch's base.)
-
-Minor:
-
-9. `cli/download_cmd.py`: `--host` is lowercased before the ASCII check, so a Kelvin sign becomes `k`; check ASCII first and add a command-line case.
-10. `extensions/download.py` (`_HTML`), `docs/permissions.md`, `docs/requirements.md`: the page test is only a first-1-KiB signature for non-HTML names; keep the pattern and say so.
-11. `extensions/download.py` (receipt), documents and pull request text: the receipt copies full URLs, signed queries included; keep them in the preview and keep only the host in the receipt, warn that the preview shows URLs, report a leftover receipt `.part`, and document that exit 1 can leave files without a receipt and a refusal after `mkdir` can leave DIR.
-12. `cli/app.py`, `cli/download_cmd.py`: off Windows, a save with a missing store now answers `unsupported_platform` (exit 2) where it was exit 5; pin the intended order, correct the count of equivalent faults, and show the red run of the two later cases.
-13. `cli/download_cmd.py`, `extensions/download.py`: remove the doubled wording in the parent-folder refusal, split the reply's lines once, and state exactly that `ask` avoids the broker import (the command's parser loads for every command).
-14. Confirmed, with two asks: record in user documents that `PEERHUB_CONFIG_HOME` moves the roots file, and add an `HTTPS_PROXY` sentinel test on the production connector.
+| # | Finding | Result |
+|---|---|---|
+| 1 | A swapped DIR or `.part` passes | Fixed: DIR is created with a private access list and its identity, owner and list are checked once it is held. Handle-bound renames refused: after that only programs of the user, SYSTEM or Administrators can write in DIR, and they are out of scope (section 5) |
+| 2 | `SSLKEYLOGFILE` is written | Fixed: own context without key logging; a test compares it with Python's default |
+| 3 | The roots file is checked by path | Fixed for `download-roots.toml` and `host-checks.toml` together: links are looked for from the drive root down, folder and file are held open during the check, and the file is read from that handle |
+| 4 | A scoped address passes; the peer is not confirmed | Fixed: scopes refused, numeric address, peer compared before TLS, proxy variables have no effect. A translator inside the public address space cannot be recognised from the address |
+| 5 | Broken framing is accepted | Fixed: duplicate or mixed length headers, other codings and bad chunk ends fail `incomplete` |
+| 6 | A read passes the budget by up to 64 KiB | Fixed: at most the remainder plus one byte |
+| 7 | Success after the deadline | Fixed: the clock is read after the lookup, the last read, redirects and before the rename. A lookup that timed out can outlive the run as an idle thread |
+| 8 | The branch rolls back other work | Refused: `git diff origin/main...HEAD` never touched those files; the export was compared with a newer main |
+| 9 | Kelvin sign in `--host` | Fixed |
+| 10 | The HTML check is only a signature | Documented |
+| 11 | Receipt holds full URLs; leftover receipt `.part` | Fixed and documented: hosts only in the result of a saving run and in the receipt |
+| 12 | Order of the store and platform checks | Pinned by a test: a missing store answers first (exit 5) |
+| 13 | Doubled wording, two splits | Fixed. `ask` does not load `extensions/download.py`; the command's parser loads with every command |
+| 14 | `PEERHUB_CONFIG_HOME`, proxy test | Documented; test added |
 
 ### Live check at f6633b61
 
@@ -298,10 +302,7 @@ One Windows 11 host, real public files, Claude Code 2.1.357 with a Haiku model; 
 
 Not run: a non-`https` URL in the list (live), the Windows properties dialog, L1 with `ask cx`. The live check must be repeated on the final commit.
 
-Two faults it found:
-
-1. The `roots` refusal names no folder: it says the file "or a folder above it is writable by" some account IDs, not which folder.
-2. The documents do not say that folders above the configuration home count, so a configuration home moved to a data drive can be refused without a clear reason. The default home on the system drive passed.
+Two faults it found, both fixed after it: the `roots` refusal named no folder (now the writable path and the account), and the documents did not say that folders above the configuration home count.
 
 ### Rerunning the live check
 
@@ -317,9 +318,7 @@ Words proposed for `docs/adapters/cx.md` (PR 2): "In the exclusive mode, the Cod
 
 ### Steps that remain, in order
 
-1. Make the 11 failing CI tests pass (run them locally first).
-2. Judge the findings above; for each accepted one, and for the two live faults, write the failing test first, then fix.
-3. Bring the branch up to main, run the related tests, pyright and the pre-PR gate.
-4. Independent review of the new commit.
-5. Live check again on the final commit.
-6. Merge PR 1, then the documents-only PR 2; report on #987 that the delete half is not built.
+1. The pre-PR gate and CI on the new commit.
+2. Independent review of the new commit.
+3. Live check again on the final commit. Its script must expect `host` instead of `url` in the result of a saving run, and the new `roots` text.
+4. Merge PR 1, then the documents-only PR 2; report on #987 that the delete half is not built.
