@@ -1,6 +1,6 @@
 # Temp reaper: list and remove PeerHub's own leftover temp folders (#1285)
 
-Status: Draft 2, not passed (draft 1 scored 49). Goal: a user can see which folders in the temp root PeerHub left behind, how large and old they are, and remove those proven to be PeerHub's and no longer in use. It lists by default. Losing user data is the failure that matters; keeping a leftover is not.
+Status: Draft 3, not passed (scores 49, 62). Goal: a user can see which folders in the temp root PeerHub left behind, how large and old they are, and on Windows remove those proven to be PeerHub's and no longer in use. It lists by default. Losing user data is the failure that matters; keeping a leftover is not.
 
 ## Today
 
@@ -19,33 +19,29 @@ Not covered: `peerhub-proof-<nonce>` (`cx.py:401-420`, its bare `mkdir` is part 
 
 ## Rule
 
-One rule for every folder: **removable only if the folder itself carries PeerHub's mark for this very folder, the machine has restarted since the mark was written, and nothing in it changed for 24 hours.** A name is necessary and never sufficient. There is no rule per kind.
+One rule for every folder: **removable only if the folder itself carries PeerHub's mark for this very folder, the current user owns both, the machine has restarted since the mark was written, and nothing in it changed for the threshold (`--older-than`, default 24 hours).** A name is necessary and never sufficient. There is no rule per kind.
 
-Why a restart: a live ask's workers can outlive their launcher (POSIX `setsid`; Windows launches without a job, jobs that do not kill on close, `win_job.py:155-161`; work handed to a service). No lock, PID or job check proves all of them gone. A restart does, with no tracking at launch and no change to how workers start. The price: a leftover is reclaimed only after the next restart.
+Why a restart: a live ask's workers can outlive their launcher (Windows launches without a job, jobs that do not kill on close, `win_job.py:155-161`; work handed to a service). No lock, PID or job check proves all of them gone. A restart does, with no tracking at launch and no change to how workers start. The price: a leftover is reclaimed only after the next restart.
 
-The contract for contents: these are PeerHub's per-ask and per-process temp folders. PeerHub already removes each with everything in it when the ask or process ends (`ask_scratch.py:286`, `cli_runtime.py:636`). The reaper only finishes that cleanup, later and more carefully.
+The contract for contents: these are PeerHub's per-ask and per-process temp folders. PeerHub already removes each with everything in it when the ask or process ends (`ask_scratch.py:286`, `cli_runtime.py:636`). The reaper only finishes that cleanup, later and more carefully. A resumed session has no claim on an earlier ask's folder for the same reason.
+
+**Removal is Windows only.** Elsewhere the command lists and never removes (`platform_list_only`). Safe removal there needs proof against bind mounts, directories moved while open and boot identities that differ between containers sharing one temp volume; the leftovers that started this are on Windows, and Linux and macOS commonly empty temp at boot. Platform support is one declared list, as for exclusive writable roots.
 
 ### Mark
 
 New module `core/temp_owner.py`: `mark(folder, kind)`, called right after each creation site above makes its folder, and before the path is handed to anyone. Creation code (parents, modes, ACL inheritance, pins) stays as it is, except that `cc_instructions` gets the prefix `peerhub-cc-`.
 
-- File `~peerhub.owner` inside the folder (`~` is listed late, so a failed normal cleanup tends to keep it). JSON: format version, folder name, the folder's device and file ID, creation time (UTC), boot identity, host name, platform.
+- File `peerhub.owner` inside the folder. JSON: format version, folder name, the folder's identity, creation time (UTC), boot identity, host name. The identity is `ask_scratch._identity`: volume, file ID and birth time (`ask_scratch.py:107`).
 - A folder that cannot be marked is still used; it is only never reaped. Marking never fails an ask.
-- Inside, not beside: a removed and recreated folder has no mark, even if the file system reuses the file ID. A copy has the mark but another file ID. Nothing extra appears next to user files (an exclusive writable root).
+- Inside, not beside: a removed and recreated folder has no mark, even if the file system reuses the file ID (the birth time differs too). A copy has the mark but another identity. Nothing extra appears next to user files (an exclusive writable root).
 - `peerhub-pytest` hands pytest the subfolder `<folder>/b` as `--basetemp` (`common.py:163`), because pytest removes and remakes its basetemp.
 - A worker can delete or damage the mark of its own folder; the folder is then kept.
 
-### Boot identity
+### Restarted since the mark
 
-"Restarted since the mark" must be certain; anything unreadable means no.
+Both must hold, and anything unreadable means no: the `BootId` counter (`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters`, read without elevation on the PkgDev host) differs from the recorded one, and `psutil.boot_time()` is later than the creation time.
 
-| Platform | Proof |
-|---|---|
-| Linux | `/proc/sys/kernel/random/boot_id` differs (`process_tree.boot_id`) |
-| macOS | `sysctl kern.bootsessionuuid` differs |
-| Windows | both: the `BootId` counter (`HKLM\...\Memory Management\PrefetchParameters`, readable without elevation on the PkgDev host) differs, and `psutil.boot_time()` is later than the creation time |
-
-Windows is not measured yet. Task 1 records both values across restart, shutdown with fast startup, hibernation, sleep and a clock change. A case where processes of the old boot survive and both conditions hold makes Windows listing-only until another proof passes the same trial.
+Not measured yet. Task 1 records both values across restart, shutdown with fast startup, hibernation, sleep and a clock change. A case where processes of the old boot survive and both conditions hold stops the removal tasks; the command then only lists until another proof passes the same trial.
 
 No check of running processes is needed: every process that was given the path belonged to an earlier boot. A process started later has no reason to know a random name.
 
@@ -53,14 +49,16 @@ No check of running processes is needed: every process that was given the path b
 
 All must hold:
 
-1. A direct child of a scanned temp root, a real directory (no symlink, junction or other reparse point), named `peerhub-<kind>-<suffix>`.
-2. The mark is a regular file (not a link), at most 4 KiB, well formed, of a known format version, and names this folder, this host and this platform.
-3. The folder's device and file ID equal the recorded ones.
-4. POSIX: folder and mark are owned by the current user. Windows: the folder's ACL decides; what cannot be deleted is reported.
+1. A direct child of a scanned temp root, a real directory (no junction, symlink or other reparse point), named `peerhub-<kind>-<suffix>`.
+2. The mark is a regular file (not a link), at most 4 KiB, well formed, of a known format version, and names this folder and this host.
+3. The folder's identity equals the recorded one.
+4. The owner SID of the folder and of the mark is the current user's (`GetNamedSecurityInfoW`, as in `low_integrity.py:217`). Another user's genuine allocation in a shared temp root is kept. Folders owned by anyone else, including the Administrators group or a sandbox account, are kept.
+
+Refused: requiring that no other principal can write. On the PkgDev host the temp root grants write to 17 other account SIDs and to Authenticated Users, and every folder above it to Authenticated Users (measured 12-25), so such a rule would keep everything. A principal that can rewrite a mark there can delete the folder's content itself.
 
 ### Age
 
-The newest modification time of the folder and of everything in it (directories included, so a file moved in counts) is more than `--older-than` old: default 24 h, not below 1 h. A future time counts as new.
+The newest modification time of the folder and of everything in it (directories included, so a file moved in counts) is more than the threshold old. A future time counts as new. `DURATION` is a whole number followed by `m`, `h` or `d`; default `24h`; below `1h` or any other form is a usage error.
 
 ## Command
 
@@ -68,61 +66,60 @@ The newest modification time of the folder and of everything in it (directories 
 
 A new command, because no present one fits: `diag` promises to be read-only (`cli/diag_cmd.py:81`), `store` maintains one store (`cli/store_cmd.py:20`), and the temp root is neither. It is exempted from store selection (`cli/app.py`): it opens no store and runs with none or a broken one. `--apply` follows `store retarget`; without it the command writes and removes nothing.
 
-- Roots: the folder `temp_parent_without_probe()` returns (`ask_scratch.py:139`) and the folders named by `TMPDIR`, `TEMP` and `TMP`, resolved, deduplicated, local and existing; each printed. This covers both selectors the creation sites use (`tempfile` and `GetTempPathW`) without writing a probe file. No option names another folder.
+- Roots: the folder `temp_parent_without_probe()` returns (`ask_scratch.py:139`) and the folders named by `TMP`, `TEMP` and `TMPDIR`, resolved, deduplicated, existing, local drives only, and none equal to or inside the PeerHub config home; each printed. No option names another folder, and no probe file is written.
+- Not found, by design: folders made under an earlier temp setting, the `ag` fallback in the config home (`ag.py:745-752`), and ask scratch below an exclusive writable root (`exclusive_root.py`). The guide says so.
 - One line per entry whose name starts with `peerhub-`: name, size, age, `removable` or `kept`, reason; totals by verdict. Long names are cut in the middle to fit 80 columns, control characters escaped. `--json` prints one document: `{"roots", "older_than_seconds", "applied", "entries": [{"path", "bytes", "age_seconds", "removable", "reason", "outcome"}], "totals"}`; `bytes` and `age_seconds` are `null` when not fully readable, `outcome` is `null` without `--apply`, else `removed`, `skipped` or `partial`.
-- Reasons (stable codes, first match): `not_a_directory`, `no_mark`, `bad_mark`, `other_owner`, `identity_differs`, `other_host`, `unreadable`, `mounted`, `not_restarted`, `too_new`, then `removable`.
+- Reasons (stable codes, first match): `not_a_directory`, `no_mark`, `bad_mark`, `other_owner`, `identity_differs`, `other_host`, `platform_list_only`, `unreadable`, `not_restarted`, `too_new`, then `removable`. Off Windows, item 4 is the file owner's user ID and the identity check is the same.
 - `no_mark` covers look-alikes and everything made by earlier versions. The reaper never removes them.
-- Exit: 0 listing done, or every removable entry removed; 1 a removable entry was skipped or partial; 2 usage; 4 no temp root can be read.
+- Exit: 0 listing done, or every removable entry removed; 1 a removable entry was skipped or partial; 2 usage, including `--apply` on a platform that only lists; 4 no temp root can be read.
 
 ## Removal
 
-Listing and `--apply` call the same `judge(entry)`; there is no second set of conditions. `--apply` can only refuse more, when the operating system refuses. Nothing is renamed.
+Listing and `--apply` call the same `judge(entry)`; there is no second set of conditions. `--apply` can only refuse more, when Windows refuses. Nothing is renamed.
 
-For each removable entry:
+The existing `_remove_scratch_entry` (`ask_scratch.py:286`) already does what is needed: it opens the folder once with delete access without sharing delete (`_pin_entry(delete=True)`, `:35-49`, which blocks renaming or replacing it), checks the expected identity, removes each child by its own handle (a junction, symlink or volume mount point as a link), and disposes the folder through the first handle. It gains one optional step inside that pin; no second handle is opened on the folder:
 
-1. Hold the folder itself: POSIX, open the root without following links, then the folder relative to it (`O_NOFOLLOW`); Windows, pin root and folder as at allocation (`ask_scratch._pin_entry`, which also blocks renaming them).
-2. Judge again through that handle.
-3. Remove everything except the mark, then the mark, then the empty folder.
-   - POSIX: a walk by directory descriptors; every step is relative to the held folder, so swapping the name afterwards cannot redirect it. A link is unlinked, never entered. Linux: each directory's mount ID (`/proc/self/fdinfo/<fd>`) must equal the folder's, checked on the descriptor being emptied, so a bind mount of the same device is refused too. Other POSIX: the device must be equal. Unreadable mount ID: keep. `shutil.rmtree` is not used, it crosses mounts. The final `rmdir` removes only an empty directory and follows one more identity check.
-   - Windows: the existing `_remove_scratch_entry` (`ask_scratch.py:286`) per child and then for the folder with the expected identity. It removes a junction, symlink or volume mount point as a link.
-4. The judging walk applies the same mount test and reports `mounted`, so the listing and the run agree.
+1. Pin the root and its ancestors as at allocation (`ask_scratch.py:240-245`).
+2. Open the folder as above and judge again while it is held.
+3. Remove every child except the mark, then the mark, then dispose the folder.
 
-Access denied, a file in use or any other error: reported, that entry is left, the others continue. No permission is changed to force it. A removal that fails partway is `partial`; the mark is still there, and a later run takes the entry again once it is old enough again (the failed removal itself renewed its time). Two runs at once remove the same proven folders; what one finds gone it reports `skipped`.
+A file in use, access denied or any other error: reported, that entry is left, the others continue. No permission is changed to force it. A failure before the mark is removed is `partial` with the mark intact, and a later run takes the entry again once it is old enough again. A failure to dispose of the folder after the mark is gone leaves an empty unmarked folder, which stays (`partial`; it holds nothing). Two runs at once: the second cannot open a held folder and reports `skipped`.
 
 ## Reachable cases
 
-Removable in practice: any marked folder, of every kind in the table, after a restart and 24 h. Never: folders from earlier versions; Windows without a readable boot counter; a temp root that the system empties at boot (nothing is left to reap there).
+Removable on Windows: any marked folder, of every kind in the table, owned by the current user, after a restart and the threshold. Never: folders from earlier versions, elevated or sandbox-owned folders, a host without a readable boot counter, any folder off Windows.
 
 ## Not done
 
 - Nothing outside the temp roots: not the store, its `.peerhub/tmp`, the config home, or a workspace.
 - No other program's temp entries, and no `tmp*`, `pytest-of-*` or test leftovers.
 - No removal of unmarked folders, so the present backlog is not cleared by this command. No force option.
-- No removal before a restart.
+- No removal before a restart, and none off Windows.
 - No automatic run at `ask` start and no count in `diag`, which the issue also proposed: the owner approved a reaper that lists by default.
-- A user who keeps files in a PeerHub temp folder past a restart and the age loses them with `--apply`; the guide says so. A program of the same user that forges a mark inside a matching folder can delete that folder itself anyway.
+- A user who keeps files in a PeerHub temp folder past a restart and the threshold loses them with `--apply`; the guide says so. A program of the same user that forges a mark inside a matching folder can delete that folder itself anyway.
 
 ## Tests first
 
-`tests/communication/temp/`, each with its own temp root and an injected boot identity. All fail today (no command, no mark).
+`tests/communication/temp/`, each with its own temp root and an injected boot identity. All fail today (no command, no mark). Removal tests run on real marked folders on Windows.
 
 | Case | Expected |
 |---|---|
-| Marked folder, earlier boot, old | removable; `--apply` removes it |
-| Same, current boot; boot identity unreadable; Windows with only one of the two conditions | kept `not_restarted` |
+| Marked folder, earlier boot, old | removable; `--apply` removes it completely |
+| Same, current boot; boot counter unreadable; only one of the two conditions | `not_restarted` |
+| Same off Windows | `platform_list_only`; `--apply` exits 2 and changes nothing |
 | Look-alike `peerhub-ask-<32 hex>` with user files, no mark | `no_mark`; all files still there after `--apply` |
-| Copy of a marked folder under the same or another name; recreated folder with the recorded ID and no mark | `identity_differs` / `no_mark` |
+| Copy of a marked folder under the same or another name; recreated folder without a mark | `identity_differs` / `no_mark` |
 | Mark a symlink, oversized, broken, unknown version, other host | kept |
-| Junction (Windows), symlink (POSIX) inside, pointing out of the root | link removed, target unchanged |
+| Folder or mark owned by another SID (injected) | `other_owner` |
+| Junction inside, pointing out of the root | link removed, target unchanged |
 | Junction or symlink as the top entry | `not_a_directory`, target unchanged |
-| Linux: same-device bind mount inside (needs privilege, else injected mount ID) | `mounted`, mounted files unchanged |
-| Mount or link swapped in between listing and removal (injected) | refused, target unchanged |
-| Unreadable child; file held open (Windows) | `unreadable` / `partial`; other entries still removed |
-| Fresh file deep in an old folder; future time | `too_new` |
-| Failure between steps | mark still present; a later run completes |
+| Folder replaced between listing and removal | refused, replacement unchanged |
+| Unreadable child; file held open | `unreadable` / `partial`; other entries still removed |
+| Fresh file deep in an old folder; future time; `--older-than 2h`, `30m`, `x` | `too_new`; usage error for the last two |
+| Failure before the mark is removed / at folder disposal | a later run completes / empty folder stays, `partial` |
 | Listing creates, changes and removes nothing; list and apply give equal verdicts above | holds |
 | No store, broken store, no config | command works |
-| Each creation site in the table leaves a marked folder; a marking failure does not fail the ask; pytest run keeps the mark | holds |
+| Each creation site in the table leaves a marked folder; a marking failure does not fail the ask; a pytest run keeps the mark | holds |
 
 ## Documents
 
