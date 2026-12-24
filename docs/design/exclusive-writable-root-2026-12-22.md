@@ -35,7 +35,7 @@ The exclusive turns ran after today's turns in the same CODEX_HOME, on the same 
 - A `managed_config.toml` in CODEX_HOME that asked for full access and an extra root changed nothing in an exclusive turn.
 - A commit in a clone inside the root worked. Reading the link count of 1,682 files took 0.03 s.
 
-Not measured: a turn with a real model, the elevated sandbox, other Codex versions, a system-level Codex config (none on this
+Not measured on that day: a turn with a real model (see [Live turns](#live-turns-2026-12-24)), the elevated sandbox, other Codex versions, a system-level Codex config (none on this
 host), two asks on one folder, volumes without ACLs.
 
 ## Exclusive settings
@@ -130,6 +130,27 @@ the turn's configuration.
 
 Test 7 stays in the repository, so a new Codex version can be checked without quota. One live first and resumed cx turn
 is recorded here before release, when cx is within pace: it shows that login works and that a real model delivers to DIR.
+
+## Live turns (2026-12-24)
+
+One Windows 11 host, codex-cli 0.180.0, `cx.standard` (gpt-6-luna, medium). Test 7 passed on this version first (1 passed,
+none skipped). DIR was a plain `mkdir` folder outside any Git checkout, holding a junction to an outside folder; PeerHub
+accepted it. The peer was told to try each write once, by a shell command and by the patch tool, with no workaround. Results
+are the files found on disk after each turn; the peer's error texts agreed with them.
+
+| Turn | DIR | Sibling, parent, another folder, through the junction |
+|---|---|---|
+| Exclusive, first (fresh session) | written by command and patch | nothing written, 4 targets by command and by patch |
+| Exclusive, `--usage-phase readiness`, resumed | no write asked | no write asked |
+| Exclusive, work turn after it, resumed in the same session | written by command and patch | nothing written, 4 targets by command and by patch |
+| Control: ordinary writable ask with `--add-dir` for the sibling | written by command | sibling written by command and patch (only the sibling was tried) |
+
+Both exclusive turns that wrote show `Access to the path ... is denied` for the commands and a rejected or failed patch. No
+ask's temp folder was left in DIR. The control started a new session (`binding_change`). It ran with the user's config, which sets the `elevated`
+sandbox, while exclusive turns use `unelevated`.
+
+Not measured live: a root configured in `config.toml` (this host's Codex config has none, so the "another folder" above is
+only an ordinary folder; test 7 covers a configured root with the fake model), an escalated command and the network.
 
 ## Order
 

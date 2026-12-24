@@ -250,7 +250,8 @@ Limits:
 - Two asks may use one DIR at a time only if the launcher accepts that each can change the other's files.
 
 `tests/communication/adapters/test_exclusive_root_codex.py` repeats the sandbox measurements with the installed Codex
-against a local fake model server, without quota. Run it after a Codex update.
+against a local fake model server, without quota. Run it after a Codex update. It passed on codex-cli 0.180.0 on 2026-12-24,
+and [live turns](../design/exclusive-writable-root-2026-12-22.md#live-turns-2026-12-24) on that version wrote in DIR only.
 
 ## Host checks
 
