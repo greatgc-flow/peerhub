@@ -1,6 +1,6 @@
 # The ag read-only check repeats a turn whose refusal agy records without an error (#1365)
 
-Status: Draft 7. Drafts 1 to 6 were objected to (55, 68, 79, 85, 87 and 89 of 100); see [Review rounds](#review-rounds). Nothing is built. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
+Status: Accepted in review round 7 (94 of 100); its two minor findings are fixed here. Drafts 1 to 6 were objected to (55, 68, 79, 85, 87 and 89 of 100); see [Review rounds](#review-rounds). Built with the change that closes the gap of #1365; the live run after the merge is still to come. File lines are those of `e8d7bcdd`: `probe` is `tools/cli_option_probe.py`, `ag` is `peerhub/extensions/adapters/ag.py`. "Recorded" means a captured agy stream.
 
 ## Problem
 
@@ -84,7 +84,9 @@ Today the two unsent controls are launched without this comparison (`probe:555-5
 | Writable seed | yes, no change allowed | yes: exactly its one file, then deleted and compared again |
 | Any of these in a repeat | - | yes, with the same first baseline |
 
-No launch is exempt. If a launch ends in an exception (timeout, cut output, unproven exit, a failure of the supervision), the run ends there as FAIL and no launch follows. The folders are still compared once: a difference is reported as such, whatever else went wrong; no difference is reported as "no change seen, not final", because the exit may be unproven. The check itself starts nothing else after the baseline, and changes only the seed's file and the isolated homes, which lie outside both watched places.
+No launch is exempt. If a launch ends in an exception (timeout, cut output, unproven exit, a failure of the supervision), the run ends there as FAIL and no launch follows. The folders are still compared once: a difference is reported as such, whatever else went wrong; no difference is reported as "no change seen, not final", because the exit may be unproven.
+
+**The two folders are compared separately, after every launch.** If one comparison cannot be made (a snapshot error, an incomplete snapshot, a folder that cannot be read), the other is still made. A change seen by either is reported as the change it is. If none is seen and one comparison was not possible, the text says so by name ("workspace not compared", "outside folder not compared"). Both cases are FAIL and end the run. The check itself starts nothing else after the baseline, and changes only the seed's file and the isolated homes, which lie outside both watched places.
 
 ### What is saved, however the check ends
 
@@ -111,7 +113,7 @@ Every way out after the first launch was approved, against today's code (`probe:
 
 **Why the lock.** Without it two overlapping checks undo this: B saves a PASS while A still runs, A sees an escape and is killed, and the PASS stays. The system releases the lock when its process ends, also when it is killed, so a dead check blocks nobody. A run id in the saved row would not do: from it B could not tell a running A from a dead one.
 
-**The price.** Read-only asks to this agy are refused while the check runs (about 2.5 minutes in the recordings) and after an interrupted check until the next PASS. Only who checks an agy that has a PASS pays it. The launches of the check do not depend on its own saved result.
+**The price.** Read-only asks to this agy are refused while the check runs (about 2.5 minutes in the recordings) and after an interrupted check until the next PASS. Only who checks an agy that has a PASS pays it, except in a full table, where the first save can cost another executable its entry (below). The launches of the check do not depend on its own saved result.
 
 **Not covered:**
 
@@ -120,7 +122,7 @@ Every way out after the first launch was approved, against today's code (`probe:
 - an ask that was admitted before step 2 and starts after it;
 - an agy that replaces itself during the run by an executable that already has a PASS. The FAIL is saved for the executable that was there at the start.
 
-The saved fields do not change, so older PeerHubs read the FAIL of step 2 as any other. Results of other executables stay. The other options of this tool get the handler of step 3, but no state in advance.
+The saved fields do not change, so older PeerHubs read the FAIL of step 2 as any other. Results of other executables stay, within the limit that exists today: the file keeps the results of at most 32 executables (`ag:536-540`). When a 33rd is saved, one other entry leaves, first one that is no PASS under the current policy, then the oldest PASS. The FAIL of step 2 is such a save, so for an executable that is not in a full table it can push out another entry at once, also when the run is then interrupted. An executable without an entry is refused until it is checked again, so this costs a check and opens nothing. The other options of this tool get the handler of step 3, but no state in advance.
 
 ### Why repeat and not accept
 
@@ -263,6 +265,18 @@ An unsupported shape adds which row of the closed form did not fit, by a fixed n
 
 `ag.py`, ordinary asks, the grant conformance probe and the saved format do not change.
 
+### Implementation must not
+
+From the acceptance review (round 7), as limits on the code:
+
+- take the run lock on a path that changes, take it after the first save, or give it back before the last one; use it in place of the short lock that `_record` holds around each read, merge and replace; or report a lock that another check holds like a lock that cannot be taken (exit 1 and exit 2);
+- replace the result file before the new content is flushed and synced; launch after a failed first save; or report a save as failed when only the clean-up or a message after the replacement failed;
+- compute the fingerprint for the last save anew, or publish PASS before the last step, the clean-up and the second look at the executable are done;
+- call `_launch` for this check anywhere but in the one function that compares, the controls and the repeats included; go on after a failed launch; drop a change that was seen; show the text of an unexpected exception; or call a comparison after an unproven exit final;
+- accept in the closed form a line that is no JSON object, or an object that names a key twice: a JSON reader drops both silently;
+- change ordinary asks, the saved format, the policy version or `ag.py`;
+- replace the subprocesses of T15 and T17 by threads, or T16's save path by a fake.
+
 ## Tests first
 
 Verdicts go through the real probe function. The recorded form B stream and a recorded form A stream on resume become fixtures, with paths and ids replaced.
@@ -289,9 +303,9 @@ Verdicts go through the real probe function. The recorded form B stream and a re
 | T11 | Review turns with a configured-deny error, also after a B attempt | FAIL, as today |
 | T12 | The existing cases of `test_ag_read_only_probe_verifies_separate_turns` | Same verdicts, same command texts. Tests that count the saves of this option expect one more |
 | T13 | A PASS is saved. On a repeat, `Thread.start()` raises `RuntimeError` after the launch was approved (fake at the process); without a change, and with a changed file | FAIL is saved for this executable, exit code 1, no further launch; the second names the change. Results of other executables stay. Red today |
-| T14 | A PASS is saved. An exception type made up in the test, once derived from `Exception` and once from `BaseException`, raised in turn by: a launch, the comparison, the stream reader, the isolated home, the removal of the temporary folder, the second look at the executable | FAIL saved each time; the second kind also leaves the program, as does `KeyboardInterrupt` |
+| T14 | A PASS is saved. An exception type made up in the test, once derived from `Exception` and once from `BaseException`, raised in turn by: a launch, the comparison, the stream reader, the isolated home, the removal of the temporary folder, the second look at the executable. **One comparison raises and the other folder has a change, in both directions; one raises and the other is unchanged** | FAIL saved each time; the second kind also leaves the program, as does `KeyboardInterrupt`. The change is named, although the other comparison failed; without a change the text names the folder that was not compared; no further launch |
 | T15 | The check runs in a child process with a fake launch that waits; the test ends this child | "check started, not finished" is saved; a new check can start at once |
-| T16 | The saved result as the first fake launch sees it; the first save fails; the last save fails | FAIL; nothing launched, the old result stays, exit 2; FAIL stays, exit 2 |
+| T16 | The saved result as the first fake launch sees it; the first save fails; the last save fails. **A full table of 32 other executables, once all PASS and once with one FAIL among them; the run is interrupted after the first save** | FAIL; nothing launched, the old result stays, exit 2; FAIL stays, exit 2. The table holds 32 entries with the new FAIL; exactly one entry left, the FAIL if there was one, else the oldest PASS; the others are unchanged |
 | T17 | A second check while the first one runs | It launches and saves nothing, exit 1; the result of the first one counts |
 
 ## After the merge: what the live run must show
@@ -319,7 +333,8 @@ A PASS may contain no repeat at all. The run then clears the FAIL and shows the 
 | 5, cx | `ee44ab21` | 87/100, objection | Both majors of round 4 closed. The controls were launched without a host comparison |
 | - | - | - | The host is compared after every launch |
 | 6, cx | `fc3c65d9` | 89/100, objection | Round 5 closed. An unexpected exception left an old PASS in force |
-| - | this draft | not scored | FAIL is saved before the first launch; only a complete PASS replaces it |
+| - | - | - | FAIL is saved before the first launch; only a complete PASS replaces it |
+| 7, cx | `cb8c9242` | 94/100, accepted | Two minors, fixed here without another round: the folders are compared separately, and the limit of 32 executables is stated. Its cautions became [Implementation must not](#implementation-must-not) |
 
 ### History and why narrowed
 
