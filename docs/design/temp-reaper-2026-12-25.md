@@ -1,110 +1,101 @@
-# Temp listing: show PeerHub's own leftover temp folders (#1285)
+# Temp listing: show what PeerHub left in the temp folders (#1285)
 
-Status: Draft 4, list only, not scored. The earlier drafts also removed folders and did not pass; see "Not in this PR" and the review record. Goal: a user can see which `peerhub-*` entries in the temp root PeerHub left behind, how large and old they are, and why each is or is not known to be PeerHub's. The command changes nothing and contains no removal code.
+Status: Draft 5, read-only listing, not scored. Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
 
 ## Today
 
-Paths are under `peerhub/`. No folder carries anything that says who made it.
+Paths are under `peerhub/`.
 
-| Folder | Made at | Normally removed by | Left behind when |
-|---|---|---|---|
-| `peerhub-ask-<32 hex>` | `extensions/adapters/ask_scratch.py:228,235,253` | `AskScratch.cleanup` | the process dies; a worker may be live; POSIX after any worker |
-| `peerhub-pytest-*`, `peerhub-tmp-*`, `peerhub-pycache-*` | `extensions/adapters/cli_runtime.py:636` | the invocation's exit stack | the process dies; errors are ignored |
-| `peerhub-schema-*` | `cli_runtime.py:354` | same | same |
-| `peerhub-ag-*` | `extensions/adapters/ag.py:751` | `_cleanup_settings` | same |
-| `peerhub-gate-*` | `extensions/adapters/gate_snapshot.py:36` | `atexit` | the process is killed |
-| `tmp*` (no PeerHub name) | `extensions/adapters/cc_instructions.py:140` | its own cleanup | same |
+| Name | Made at | Left behind when |
+|---|---|---|
+| `peerhub-ask-` folder | `extensions/adapters/ask_scratch.py:228,235,253` | the process dies; a worker may be live; POSIX after some workers |
+| `peerhub-pytest-`, `peerhub-tmp-`, `peerhub-pycache-` folders | `extensions/adapters/cli_runtime.py:636` | the process dies; cleanup errors are ignored |
+| `peerhub-schema-` folder | `cli_runtime.py:354` | same |
+| `peerhub-ag-` folder | `extensions/adapters/ag.py:751` | same |
+| `peerhub-gate-` folder | `extensions/adapters/gate_snapshot.py:36` | the process is killed |
+| `peerhub-proof-` folder | `extensions/adapters/cx.py:401` | the process dies |
+| `peerhub-job-` file | `extensions/runtime_port.py:419` (without a scratch folder) | the process dies |
 
-Not marked: `peerhub-proof-<nonce>` (`cx.py:401-420`, its bare `mkdir` and `rmdir` are part of a sandbox proof), `peerhub-job-*.out` (a file, `runtime_port.py:419`), `peerhub-batch-*` beside the store (`batch.py:732`), the host-check scratch (its own private root, `host_check.py:758`). `cc-ws-*`, named in the issue, is made only by tests.
+Not listed: `cc_instructions.py:140` uses Python's default `tmp*` name, which other programs use too; `peerhub-batch-` is beside the store (`batch.py:732`); backup and restore staging is beside its destination (`backup.py:261,476`); host-check scratch has its own private root (`host_check.py:758`).
 
-## Mark
+## One definition, shared with the creators
 
-New module `core/temp_owner.py`. `mark(folder)` is called at each creation site in the table, directly after the folder exists and before its path is handed to anyone. Creation code stays as it is, except that `cc_instructions` gets the prefix `peerhub-cc-`.
+New module `core/temp_names.py`:
 
-- File `peerhub.owner` inside the folder, created with exclusive create (`O_CREAT | O_EXCL`): an existing file or link is never opened or overwritten. JSON: format version 1, folder name, identity, creation time (UTC), host name.
-- Identity: device and file ID of the folder; on Windows also its creation time, so a reused file ID does not match. On POSIX the change time moves with every new file and is not used.
-- `mark` never raises. A folder that cannot be marked works as before and is listed `no_mark`. A half-written mark is listed `bad_mark`. A creation that fails before the mark leaves an unmarked folder. No failure makes a folder look more owned than it is.
-- Inside, not beside: nothing appears next to user files (an exclusive writable root), and a copy or a recreated folder has another identity.
-- pytest removes and remakes its basetemp, so a read-only ask passes `<folder>/b` as `--basetemp` (`common.py:163`).
+- The name prefixes of the table, each with a short label. Every creator takes its prefix from here instead of a literal. The names stay byte for byte the same.
+- `temp_candidates()`: every folder a creator can choose without a probe file, in order: `TMPDIR`, `TEMP`, `TMP`; on Windows `GetTempPathW` and the fallbacks of `tempfile` (`~\AppData\Local\Temp`, `%SYSTEMROOT%\Temp`, `c:\temp`, `c:\tmp`, `\temp`, `\tmp`); on POSIX `/tmp`, `/var/tmp`, `/usr/tmp`. `temp_parent_without_probe` (`ask_scratch.py:138`) picks from the same parts in the same order as now; its behaviour is pinned by a test.
+
+The listing reads all of them, so it does not matter which one a creator took. Not found, said in the help: folders made under an earlier temp setting, the current-folder fallback, the `ag` fallback in the config home (`ag.py:745`), ask scratch below an exclusive writable root, a custom scratch parent.
 
 ## Command
 
 `peerhub temp [--json]`
 
-A new command: `diag` reports on a store and `store` maintains one (`cli/store_cmd.py:20`); the temp root is neither, and a later removal issue would not fit a read-only `diag`. Like `sandbox` and `host-check` it is exempt from store selection (`cli/app.py`): it opens no store and runs with none or a broken one.
+A new command: `diag` and `store` are about a store (`cli/store_cmd.py:20`), and the temp folders serve every store. It is exempt from store selection, like `sandbox` and `host-check` (`cli/app.py`), and runs with no store or a broken one.
 
-**Roots.** The folder `temp_parent_without_probe()` returns (`ask_scratch.py:139`) and the folders named by `TMP`, `TEMP` and `TMPDIR`. Each must be absolute, on Windows on a local drive (checked before the path is touched, so no network path is opened), and an existing directory; resolved and deduplicated; each printed. No option names another folder and no probe file is written. Not found: folders made under an earlier temp setting, the `ag` fallback in the config home (`ag.py:745`), ask scratch below an exclusive writable root, a custom scratch parent. The help text says so.
+No store record is consulted. The one pointer from a store to a folder is the allocation name in an ask's `scratch_allocated` evidence, in whichever store served that ask; one temp folder serves all stores, so "no record found" would read as "unused".
 
-**Entries.** Every direct child of a root whose name starts with `peerhub-`. Nothing else is read.
+**Roots.** Candidates that do not exist are left out; the rest are deduplicated and each is printed with a state. A root is walked only when it is `ok`.
 
-**Reason**, one per entry, first match. These are facts about ownership; the command makes no claim that an entry is unused or safe to delete, and prints that once below the list.
+| State | When |
+|---|---|
+| `network` | Windows: a UNC or device path (decided from the text, before any access) or a drive that is not local (`GetDriveTypeW`, `ask_scratch.py:116`) |
+| `linked` | Windows: any component, from the drive down, is a reparse point (checked one by one without following); POSIX: the root itself is a symlink |
+| `unreadable` | cannot be inspected or listed |
+| `ok` | otherwise |
 
-| Code | Meaning | `owner` |
-|---|---|---|
-| `not_a_directory` | a file, symlink, junction or other reparse point; not opened | `unproven` |
-| `unreadable` | the folder or its mark cannot be read | `unproven` |
-| `no_mark` | no mark: a look-alike, an earlier version, or marking failed | `unproven` |
-| `bad_mark` | not a regular file, over 4 KiB, not the JSON above, unknown version, or naming another folder | `unproven` |
-| `identity_differs` | a copy, a restore or a recreated folder | `unproven` |
-| `other_host` | marked on another host that shares this temp root | `unproven` |
-| `marked` | PeerHub made this folder | `peerhub` |
+Relative values are ignored. POSIX network mounts and linked parent folders are not detected.
 
-A program that can write in the folder can forge a mark; the listing is information, not authority.
+**Entries.** The direct children of an `ok` root whose name starts with a shared prefix; no other entry is inspected. A symlink, junction or other reparse point is shown as `link`, not opened.
 
-**Size and age.** A walk below a directory entry, with no-follow metadata only: a symlink, junction or other reparse point counts as itself and is never entered. Only sizes and modification times are read; no file is opened except the mark, and no inner name is printed. Age is the time since the newest modification in the walk; a future time gives age 0. If any part cannot be read, or an entry vanishes during the walk, `bytes` and `age` are unknown (`?`, `null`); the listing goes on. A folder swapped for a link between the check and the listing of it can make the sum include a tree outside the root; nothing is changed or named.
+**Size and age.** Only no-follow metadata; no file is opened and no inner name is printed. A link inside counts as itself. After listing a folder its identity is checked again; if it changed, the entry is `unreadable`. Age is the time since the newest modification seen (a future time gives 0).
 
-**Mark reading** cannot hang or follow: `lstat` must say regular file (a FIFO or link is `bad_mark`), then open with `O_NOFOLLOW | O_NONBLOCK` where the platform has them, check the handle is a regular file, read at most 4097 bytes.
+**Bounds.** One run visits at most 200,000 entries and takes at most 30 s of walking, checked between entries. Entries reached after that are still listed, with `state` `cut` and the size counted so far shown as `>=` (or `?`). The summary says the listing was cut. One stuck system call cannot be interrupted.
 
-**Output.** One line per entry: name, size, age, owner, reason; then the roots' totals by reason. Names are cut in the middle to fit 80 columns, control characters escaped. `--json` prints one document: `{"roots": [...], "entries": [{"path", "bytes", "age_seconds", "owner", "reason"}], "totals": {reason: {"count", "bytes"}}}`. `path` is the root joined with the entry name; `totals.bytes` sums the known sizes. Exit: 0 listing done; 2 usage; 4 no root can be read.
+**Output.** Per entry: label, name, kind (`folder`, `file`, `link`), size, age, state (`ok`, `cut`, `unreadable`). Access denied marks the entry or root and the walk goes on. Totals per label. Names and roots have control characters escaped; long names are cut in the middle to fit 80 columns. The text ends with: `Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.` The help says the same.
 
-**Changes nothing.** No create, write, rename or delete anywhere, including the config home. Access times are the file system's own.
+`--json` prints one document: `{"roots": [{"path", "state"}], "entries": [{"path", "label", "kind", "bytes", "age_seconds", "state"}], "totals": {label: {"count", "bytes"}}, "cut": bool, "ownership_proven": false}`. `bytes` is the counted sum (`null` if nothing could be counted), `age_seconds` `null` when unknown.
+
+**Exit:** 0 listing printed (skipped or cut items included); 2 usage; 4 candidates exist but none is `ok`.
+
+**Writes nothing:** no create, write, rename or delete by the command, the config home included. Interpreter bytecode caches and file-system access times are outside this.
+
+**Residual.** In a shared temp root another process can change entries during the run; the listing can then be stale. A folder swapped for a link and back within one folder listing could add another tree to a size; nothing from it is named and nothing is changed.
 
 ## Tests first
 
-`tests/communication/temp/`, each with its own temp root. All fail today (no command, no mark).
+`tests/communication/temp/`, temp variables pointing at test folders and `temp_candidates` narrowed to them. All fail today.
 
 | Case | Expected |
 |---|---|
-| `mark` a folder, list | `marked`, `peerhub`, size and age |
-| Look-alike `peerhub-ask-<32 hex>` with user files | `no_mark`; no inner name in the output |
-| Copy of a marked folder under another name; mark moved to a recreated folder | `bad_mark` / `identity_differs` |
-| Mark broken, oversized, unknown version, a directory, a symlink, a FIFO (POSIX); other host | `bad_mark` / `other_host`; no hang |
-| `mark` where `peerhub.owner` exists or is a link; folder missing | returns, target unchanged |
-| New file added to a marked folder | still `marked` (POSIX change time) |
-| Top entry a junction (Windows) or symlink, a file | `not_a_directory`, target not read |
-| Junction or symlink inside, to a large or unreadable tree outside | counted as itself |
-| Unreadable child; entry that vanishes | size `null`, others listed, exit 0 |
-| Listing leaves every file, name and time as it was; no store, broken store | holds |
-| UNC or relative temp variable | ignored, not opened |
-| Each creation site in the table leaves a marked folder; a marking failure does not fail the ask; a pytest run keeps the mark | holds |
-| `temp` has no removal call: its modules call no `remove`, `unlink`, `rmdir`, `rmtree`, `rename`, `replace` on paths | holds |
+| One entry per shared prefix, and unrelated names | listed with label, size, age; others absent |
+| Look-alike with user files | listed, the ownership sentence present, no inner name |
+| Junction (Windows) or symlink as entry and inside, to a tree outside | `link` / counted as itself; outside sizes not included |
+| Root that is a symlink or junction; UNC value; relative value | `linked` / `network` (never accessed) / ignored |
+| Access denied on a child, an entry, a root; entry that vanishes | marked, the rest listed; exit 0, or 4 with no `ok` root |
+| Entry limit and time limit (injected) | `cut`, `>=` |
+| Control characters in a name; 80 columns | escaped, fits |
+| Files, names and times before and after; no store; broken store; empty config home | unchanged; runs |
+| `temp_candidates` contains `tempfile.gettempdir()` and `temp_parent_without_probe()` under each temp-variable setting; the latter returns what it did | holds |
+| Every creator's prefix comes from `temp_names` (scan of `peerhub/` for `"peerhub-` temp literals) | holds |
 
 ## Documents
 
-`docs/requirements.md` (requirement naming the tests), guide and CLI help, `docs/adapters/feature-matrix.md` if it lists commands, `changelog.d/`, the issue.
+`docs/requirements.md` (requirement naming the tests), guide and CLI help, `changelog.d/`, the issue.
 
 ## Not in this PR
 
-Removal of any kind, including a hidden or disabled path, and any automatic run or `diag` count. Removal is [#1375](https://github.com/greatgc-flow/peerhub/issues/1375): it needs its own design after a Windows restart trial.
+Marks written at creation, any proof of ownership or disuse, and removal of any kind, including a hidden or disabled path. All are [#1375](https://github.com/greatgc-flow/peerhub/issues/1375). No automatic run and no `diag` count.
 
 ## Alternatives
 
-- Name prefix and age (the host cleanup script): cannot tell a look-alike from PeerHub's folder.
-- Record beside the folder or in the config home: outlives the folder and can match a replacement.
-- A subcommand of `diag` or `store`: see Command.
+- A mark at creation: needed for removal, not for listing; it touches every launch path.
+- Probing with `tempfile.gettempdir()`: writes a file.
 
 ## Task order
 
-1. `temp_owner` and `mark` at the creation sites. 2. Command. 3. Documents. One lane.
+1. `temp_names`, creators use it. 2. Listing and command. 3. Documents. One lane.
 
 ## Review record
 
-Independent review by cx.effort, pass bar 91 with no major. With removal: draft 1 scored 49, draft 2 62, draft 3 74 (not passed). Every major was about removal or its proof of disuse.
-Draft 4 (list only) scored 67 with five majors, **not passed**, no code. Open:
-
-- Major: a mark in `peerhub-pycache-*` makes the cache prefix nonempty, and the cc gate refuses read-only Python module runs on that (`cli_runtime.py:635`, `python_grant.py:116`). Consumers need an empty child folder.
-- Major: a local drive letter does not keep a root local (a link or junction to a share); on POSIX `temp_parent_without_probe` probes relative values and can fall back to the working folder.
-- Major: listing and creators choose temp folders differently (`GetTempPathW` against `tempfile` fallbacks); one probe-free selection is needed, with errors isolated per root.
-- Major: the walk and the mark read go by path, so a replacement between check and open redirects them; anchor them on verified directory handles.
-- Major: `mark(folder)` by path can stamp a replacement made between creation and marking; pass the verified allocation handle and keep the parent pinned.
-- Minor: mark point per allocation (partial three-folder unpack); backup and restore staging in the exclusions; reused or unusable file IDs; `RecursionError` on a deeply nested mark; literal Windows names; escape root strings; say whether "changes nothing" covers interpreter bytecode caches; POSIX cleanup claim in the table.
+cx.effort, pass bar 91 with no major. With removal: 49, 62, 74. List only with marks: 67. None passed.
