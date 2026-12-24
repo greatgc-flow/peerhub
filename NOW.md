@@ -2,7 +2,7 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md. Keep this file at most 30 lines (`test_now_handoff_contract`).
 
-Updated: 2026-12-23
+Updated: 2026-12-25
 
 ## State
 
@@ -11,9 +11,11 @@ Updated: 2026-12-23
 - Venvs: each host moves from 0.47.16 to 0.47.17 when it has no running ask or open monitor. Host cc 2.1.357, codex 0.180.0; agy replaced itself with 1.6.3 on 2026-12-23.
 - The event-shape probe passed for cc 2.1.357, codex 0.180.0 and agy 1.6.3 (2026-12-23), and all cc, cx and ag profiles answered on them; they are the packaged observed versions of 0.47.17. One writable ask on codex 0.180.0 passed. The ag bypass check is measured on 1.6.3. Live checks run in PkgDev, not via NW (owner, 2026-12-20).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). For npm CLIs, stage the candidate and run the event-shape probe before upgrading by hand. Update agy in place by hand, then run its read-only tool check followed by the event-shape probe. [Upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis)
-- On main for the next version: lessons for shared hosts and delegation, hints for a unique subcommand name, retired profiles are named (#1334, #1335, #1339), a short `update --plan` text (#1349), and a guide for moving to one store per project (part of #1341, which stays open for the move on the maintainer's host). #997 point 1 (`--read-dir`) is on hold until live checks L2 to L5 and L9 of its [design](docs/design/cc-read-scope-2026-12-23.md) pass.
+- For the next version, shared-host and delegation guidance expanded, invalid subcommands can suggest an exact match, retired profiles are identified, and `update --plan` shows the five newest hints when more are available (#1334, #1335, #1339, #1349).
+- The per-project store guide is in. Store-wide `diag health` shows when the last record was appended and may flag a store hidden by `PEERHUB_DB` (#1352, #1353). The maintainer's host move remains open (#1341).
+- `ag --web` is search-only (#1354). The cx exclusive-folder live check is documented (#1355). The cc Git gate refuses `git mv` through links (#1356), and `ask --response-out` reports a code when writing fails (#1357). On Windows, `ask cc --writable --read-dir DIR` adds file-tool rules with Claude Code 2.1.357+ (#1358, #997 point 1), and the outside-path warning explains when to use it (#1359).
 - Design 08 is implemented except #796 E2/E4 (parked). Plan 10 keeps the conditions for resuming carried work on each issue.
-- Open part of #1295: part 1 (cost of resuming a session) is released. #681: `ask --deliver-followups` (opt-in) is in; live check for cc only, cx and ag are open.
+- Open part of #1295: part 1 (cost of resuming a session) is released. #681: Opt-in follow-up delivery resumed the same session in one cc writable run (Dec 23) and one Windows run per mode on cx and ag (Dec 25). Further cc writable runs (Dec 25) covered a batch of three, the time limit and a hard kill, which did not stop the provider. The read-only runs used a retry of a completed ask ([limits](docs/design/followup-delivery-2026-12-22.md#what-is-not-known)).
 - Closed as low value or vendor-bound, with the reason and the trigger to reopen on each issue: #1258, #1263, #1259, #1218, #1201, #1042, #1067, #504, PRs #1093 and #1227. #1236 residuals: the owner decided to document them. The Low-integrity host check (#1213) is closed; its measured spike result is on the issue.
 
 ## Next (ordered)
