@@ -232,7 +232,12 @@ Guard tests that pass today and must keep passing: without the flag, a queued en
   - Writable: one entry queued while each ask process was alive was sent once in the same provider session. Each reply gave the first prompt's word, which could also have been read from the store. The receipt and Git status showed only the named file changed, plus an ignored `.pytest_cache` for ag. Writes elsewhere were outside the scan. The 45-second test command's execution was unverified.
   - Read-only: a retry of a finished ask's request ID with the flag sent the entry, with no new first turn; the session was resumed and the file was not changed.
   - Without the flag the entry stayed `pending`. The ag entry was queued during the turn. The cx entry was queued after the turn, not during it, and was still `pending` after 60 s.
-  - Not run: several entries in one batch, the time limit, kill or Ctrl-C, a failed or uncertain follow-up, `--add-dir`, `--web`.
+  - Not run on cx and ag: several entries in one batch, the time limit, kill or Ctrl-C, a failed or uncertain follow-up. Not run on any peer: `--add-dir`, `--web`.
+- Live, cc (2026-12-25, Windows, Claude Code 2.1.357, `cc.standard`, `claude-haiku-5-5`, writable, tiny prompts), one run per case:
+  - Three entries queued during one ask were sent once, in order, as one turn in the same session.
+  - A follow-up cut by a 180 s total left partial writes, `status=unsettled reason=uncertain`, the entry `held` and the stream blocked. A retry of the ask reported `held` and sent nothing.
+  - A hard kill of the ask process alone during the follow-up did not stop the provider: it finished its writes about 3 minutes later, inside the 900 s total. The entry read `claimed`; a retry after the provider had ended held it (`started_unreconciled`) and sent nothing. The reaper's cut of an orphan at the total limit was not run live.
+  - Not run: Ctrl-C, and a follow-up that fails by itself (one try with `--max-output-bytes 150000` produced no failure: it was delivered normally, and a retry sent nothing).
 - Whether the lead's tool keeps stdout when it kills a long command.
 - Whether leads need `--json` with the flag. Recommended: wait for a request.
 - Whether `run work` should keep the original options. Recommended: a separate issue, since it needs new queue columns.
