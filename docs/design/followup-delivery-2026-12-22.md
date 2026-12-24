@@ -1,6 +1,6 @@
 # Queued follow-ups delivered by the running ask
 
-Status: **IMPLEMENTED** on its branch 2026-12-23, not merged; proposed 2026-12-22 and approved at 92/100 with the review's points folded in. Package P3 of `PLAN.md`, issue #681. Tested with the fake runtime only: order-of-work steps 6 and 7 are open. Line numbers cite the code before the change.
+Status: **IMPLEMENTED** 2026-12-23, merged (#1323) and released (0.47.15); proposed 2026-12-22 and approved at 92/100 with the review's points folded in. Package P3 of `PLAN.md`, issue #681. Tested with the fake runtime, and live on cc (2026-12-23), cx and ag (2026-12-25); the limits of those runs are under "What is not known". Line numbers cite the code before the change.
 
 ## Problem
 
@@ -165,9 +165,9 @@ New guidance text:
 - Avoid: `Do not resend the prompt with ask while the entry is open; cancel it first.`
 - Drain purpose: `Deliver in the foreground once the stream is free, with the default model, read-only, in the current directory`
 
-## Tests that fail today
+## Pre-implementation tests
 
-All in `tests/communication/e2e/test_cli_followup.py`, with the fake runtime. Today each stops at the unknown flag.
+These cases use the fake runtime in `tests/communication/e2e/test_cli_followup.py`. Before implementation, they stopped at the unknown flag.
 
 `ask` refuses `profile`, `add_dirs`, `writable` and `web` with the injected fake (`ask.py:1425-1435`), and the fake's binding ignores options (`fakes/runtime.py:95-98`). So the wrapper records the kwargs of both calls, strips the ones `ask` refuses (also `silence_timeout_s`, and `expect_paths` with `writable`, `ask.py:1442-1443`), and calls `runtime.set_binding()` from them: a dropped option gives a new session. `--web` refuses `--writable` (`ask.py:1424`), so the options test uses two asks, one writable and one web.
 
@@ -227,7 +227,12 @@ Guard tests that pass today and must keep passing: without the flag, a queued en
 
 - The owner lifted the hold in #681 for this path on 2026-12-23, after a live run.
 - Whether the 600 s floor is right. No follow-up durations are recorded. It is below the 1800 s packaged total for writable effort profiles (`_model_config.py:268-271`); a cut leaves partial writes and entries that cannot be cancelled.
-- Live, cc only (2026-12-23, `cc.standard`, writable): an entry queued about 2 s after the start of a 39 s ask was sent when it ended, in the same provider session (96% of the input came from cache), and wrote a file with a word that only the first prompt held. One run. cx and ag have not been run live.
+- Live, cc (2026-12-23, `cc.standard`, writable): an entry queued about 2 s after the start of a 39 s ask was sent when it ended, in the same provider session (96% of the input came from cache), and wrote a file with a word that only the first prompt held. One run.
+- Live, cx and ag (2026-12-25, Windows, codex-cli 0.180.0 on `cx.standard`, agy 1.6.3 on `ag.sonnet`), one run per peer and mode, one queued entry, tiny prompts:
+  - Writable: one entry queued while each ask process was alive was sent once in the same provider session. Each reply gave the first prompt's word, which could also have been read from the store. The receipt and Git status showed only the named file changed, plus an ignored `.pytest_cache` for ag. Writes elsewhere were outside the scan. The 45-second test command's execution was unverified.
+  - Read-only: a retry of a finished ask's request ID with the flag sent the entry, with no new first turn; the session was resumed and the file was not changed.
+  - Without the flag the entry stayed `pending`. The ag entry was queued during the turn. The cx entry was queued after the turn, not during it, and was still `pending` after 60 s.
+  - Not run: several entries in one batch, the time limit, kill or Ctrl-C, a failed or uncertain follow-up, `--add-dir`, `--web`.
 - Whether the lead's tool keeps stdout when it kills a long command.
 - Whether leads need `--json` with the flag. Recommended: wait for a request.
 - Whether `run work` should keep the original options. Recommended: a separate issue, since it needs new queue columns.
