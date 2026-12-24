@@ -20,8 +20,8 @@ from peerhub.cli.app import main
 from peerhub.core.store import CoreStore, IdempotencyConflictError
 from peerhub.extensions import accounts
 from peerhub.extensions import ask as ask_module
-from peerhub.extensions.adapters import CliRuntimeTarget, ask_scratch, cc, cli_runtime, common, exclusive_root
-from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.adapters import CliRuntimeTarget, ask_scratch, cli_runtime, common, exclusive_root
+from peerhub.extensions.adapters.registry import CC_SPEC
 from peerhub.extensions.bridge_errors import SessionBindingMismatchError
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
@@ -68,6 +68,8 @@ def launches(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 def _target(found: SimpleNamespace, **options: Any) -> CliRuntimeTarget:
     options.setdefault("writable", True)
+    if options.get("read_dirs"):
+        options.setdefault("read_dir_store", found.db)
     return CliRuntimeTarget("cc", found.ws, command=[sys.executable, FAKE], **options)
 
 
@@ -79,7 +81,7 @@ def _launch(target: CliRuntimeTarget, process: Mock, *, resume: bool = False) ->
         assert next(events)[0] == "started"
         argv = process.call_args.args[0]
         path = Path(argv[argv.index("--settings") + 1])
-        return SimpleNamespace(argv=argv, settings=json.loads(path.read_text(encoding="ascii")), settings_path=path,
+        return SimpleNamespace(argv=argv, env=process.call_args.kwargs["env"], settings=json.loads(path.read_text(encoding="ascii")), settings_path=path,
                                prompt=process.call_args.kwargs["stdin"].decode())
     finally:
         getattr(events, "close")()
@@ -150,56 +152,102 @@ def _junction(link: Path, to: Path) -> None:
 def test_launch_carries_both_rules_and_no_native_add_dir(folders: SimpleNamespace, launches: Mock) -> None:
     second = folders.tmp / "r&d, kim's (a)_1.x-y 자료"
     second.mkdir()
-    target = _target(folders, read_dirs=[str(folders.input), str(second)])
+    target = _target(folders, read_dirs=[str(second) + "\\", str(folders.input)])
+    base = str(folders.tmp.resolve())
+    prefix = f"//{base[0].lower()}{base[2:]}".replace("\\", "/")
+    rules = [f"{prefix}/in put/**", f"{prefix}/r&d, kim's (a)_1.x-y 자료/**"]
     for resume in (False, True):
         turn = _launch(target, launches, resume=resume)
         assert ("--resume" in turn.argv) is resume
         permissions = turn.settings["permissions"]
-        rules = sorted(_rule_path(folder) for folder in (folders.input, second))
-        assert sorted(permissions["allow"]) == [f"Read({path})" for path in rules]
-        assert sorted(rule for rule in permissions["deny"] if rule.startswith("Edit(")) == [f"Edit({p})" for p in rules]
+        assert permissions["allow"] == [f"Read({rule})" for rule in rules]
+        assert permissions["deny"][-2:] == [f"Edit({rule})" for rule in rules]
+        assert not [rule for rule in permissions["deny"][:-2] if not rule.startswith("Bash(")]
+        assert "blockWritesOutsideWorkingDirectories" not in json.dumps(turn.settings)
         (added,) = _values(turn.argv, "--add-dir")  # the ask's scratch only
         assert Path(added).name.startswith("peerhub-ask-")
         assert _note(folders.input, second) in turn.prompt
         assert turn.prompt.index(_note(folders.input, second)) < turn.prompt.index("hello")
 
 
-# --- 2 (passes at 03cc4e02): the values below are that commit's
+# --- 2 (passes without the feature): the values below were taken at af95b9ff, with the run's paths replaced
+
+_GIT_PINS = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"),
+             ("status.showUntrackedFiles", "normal"))
+FROZEN: dict[str, Any] = {
+    "argv": ["PYTHON", "FAKE", "--settings", "SETTINGS", "-p", "-", "--output-format", "stream-json", "--verbose",
+             "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
+             "--permission-mode", "acceptEdits", "--add-dir", "SCRATCH", "--append-system-prompt"],
+    "digests": {"note": "434fef511dc76a8250ed07c65b1ebd436c349b75f51ffe2d7358303f4e08fc01",
+                "settings": "f6815bbb74eceef59adf8d76d094d8b6e3708991e1d628b1d3d4c788817ee9bb",
+                "prompt": "3f0cbdcd4b7f6467d07b93610081b11db84c4e9f1042223a8de62776389abf96"},
+    "environment": {
+        "DISABLE_AUTOUPDATER": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_CONFIG_PARAMETERS": "",
+        "GIT_CONFIG_COUNT": "8", **{f"GIT_CONFIG_{part}_{index}": pin[position] for index, pin in enumerate(_GIT_PINS * 2)
+                                    for position, part in enumerate(("KEY", "VALUE"))},
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "RIPGREP_CONFIG_PATH": "",
+        "PEERHUB_PEER": "cc", "PEERHUB_STREAM": "stream"},
+    "record": {"runtime_kind": "cc", "session_selector": "latest", "web": False, "ask_workspace": "WS",
+               "adapter_fingerprint": "adapter:cc:v2"},
+}
+_ADAPTER_ENV = ("DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+                "RIPGREP_CONFIG_PATH", "PEERHUB_PEER", "PEERHUB_STREAM")
 
 
+def _digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _normalized(value: Any, paths: dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        return {key: _normalized(item, paths) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalized(item, paths) for item in value]
+    if isinstance(value, str):
+        for path, name in paths.items():
+            value = value.replace(path, name)
+    return value
+
+
+@windows  # the values were taken there; paths and hook spellings differ elsewhere
 def test_without_read_dir_nothing_changes(folders: SimpleNamespace, launches: Mock,
                                           monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda *_: frozenset({"add_dir", "no_chrome"}))
+    for name in list(os.environ):
+        if name.startswith("GIT_") or name in _ADAPTER_ENV:
+            monkeypatch.delenv(name)
+    parent = dict(os.environ)
     target = _target(folders)
     turn = _launch(target, launches)
     (scratch,) = _values(turn.argv, "--add-dir")
-    assert turn.argv == [
-        sys.executable, FAKE, "--settings", str(turn.settings_path), "-p", "-", "--output-format", "stream-json",
-        "--verbose", "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
-        "--permission-mode", "acceptEdits", "--add-dir", scratch, "--append-system-prompt", cc.HEADLESS_NOTE]
-    assert set(turn.settings) - {"hooks"} == {"permissions", "disableAllHooks"}
-    assert turn.settings["permissions"] == {
-        "allow": [], "deny": [f"Bash({p})" for p in (*cc._BASH_DENIES, *cc._BASH_PYTHON_DENIES)]}  # pyright: ignore[reportPrivateUsage]
-    assert turn.settings["disableAllHooks"] is False
     (hook,) = turn.settings["hooks"]["PreToolUse"]
-    args = hook["hooks"][0]["args"]
-    assert args[3:] == ["--workspace", str(folders.ws.resolve()), "--packages", "", "--writable", "--root", scratch]
-    record = SimpleNamespace(body="hello", stream_id="stream")
-    assert turn.prompt == (
-        f"Files the brief asks for are delivered where it says, otherwise in {folders.ws.resolve()}; the scratch "
-        f"directory {scratch} is only for disposable files, deleted after this ask.\n\n"
-        + common.render_prompt(record, [], tools=SPECS["cc"].brief_tools_for(writable=True), scratch=Path(scratch)))
+    paths = {str(turn.settings_path): "SETTINGS", str(turn.settings_path.parent): "SPOOL",
+             str(Path(cli_runtime.__file__).with_name("cc_instruction_hook.py")): "HOOK", scratch: "SCRATCH", str(folders.ws.resolve()): "WS",
+             hook["hooks"][0]["args"][2]: "GATE", sys.executable: "PYTHON", FAKE: "FAKE"}
+    argv = _normalized(turn.argv, paths)
+    assert argv[:-1] == FROZEN["argv"]
+    settings = _normalized(turn.settings, paths)
+    observed = {"note": _digest(argv[-1]), "settings": _digest(settings),
+                "prompt": _digest(_normalized(turn.prompt, paths))}
+    assert observed == FROZEN["digests"]
+    assert {name: value for name, value in turn.env.items() if parent.get(name) != value} == FROZEN["environment"]
+    assert not set(parent) - set(turn.env)
     scope = f"{os.path.normcase(str(folders.ws.resolve()))}|w"
     assert target.binding() == f"default/default#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
 
 
-def test_without_read_dir_the_record_is_unchanged(folders: SimpleNamespace) -> None:
-    result = ask_module.ask(folders.db, "cc", "hello", writable=True, workspace=folders.ws)
-    assert result["status"] == "delivered", result
-    (metadata,) = _prompts(folders.db)
-    assert set(metadata) - {"ask_workspace_head"} == {
-        "runtime_kind", "binding", "session_selector", "web", "adapter_fingerprint", "workspace_generation",
-        "ask_workspace"}
+def test_without_read_dir_the_record_and_resume_are_unchanged(folders: SimpleNamespace) -> None:
+    for request in ("first", "second"):
+        result = ask_module.ask(folders.db, "cc", "hello", writable=True, workspace=folders.ws, stream_id="s",
+                                request_id=request)
+        assert result["status"] == "delivered", result
+    first, second = _prompts(folders.db)
+    scope = f"{os.path.normcase(str(folders.ws.resolve()))}|w"
+    assert first == second
+    assert len(first.pop("workspace_generation")) == 32
+    assert _normalized(first, {str(folders.ws.resolve()): "WS"}) == {
+        **FROZEN["record"], "binding": f"default/default#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"}
+    assert [_values(argv, "--resume") for argv in _launches(folders)] == [[], ["s1"]]
 
 
 # --- 3
@@ -392,6 +440,66 @@ def test_overlap_refusals_of_an_account_root(folders: SimpleNamespace, monkeypat
     assert not _prompts(folders.db) and not _launches(folders)
 
 
+@windows
+@pytest.mark.parametrize("given", ["elsewhere", "elsewhere/inner", "elsewhere/inner/sub"])
+def test_overlap_refusals_follow_a_linked_store_scratch(folders: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+                                                        given: str) -> None:
+    from peerhub.core.workspace import store_scratch_dir
+
+    (folders.tmp / "elsewhere" / "inner" / "sub").mkdir(parents=True)
+    scratch = store_scratch_dir(folders.db)
+    scratch.parent.mkdir(exist_ok=True)
+    _junction(scratch, folders.tmp / "elsewhere" / "inner")
+    folder = folders.tmp / given
+    words = "is inside" if given.endswith("sub") else "contains"
+    _refused(folders, capsys, "overlap", f"{folder} {words} the store folder (", folder=folder)
+
+
+# --- point 2 of the code review: the folders around DIR can change during the wait
+
+
+@windows
+def test_overlap_found_after_the_wait(folders: SimpleNamespace) -> None:
+    def redirect(*_: object) -> None:
+        folders.settings.rmdir()
+        _junction(folders.settings, folders.input)
+
+    result = _ask(folders, request_id="wait", before_dispatch=redirect)
+    assert (result["status"], result.get("reason")) == ("failed_not_started", "overlap"), result
+    assert "contains the settings folder" in json.dumps(result), result
+    assert not _launches(folders)
+    os.rmdir(folders.settings)
+    folders.settings.mkdir()
+    assert _ask(folders, request_id="wait")["status"] == "delivered"
+    assert len(_launches(folders)) == 1 and len(_prompts(folders.db)) == 1
+
+
+# --- links are followed no further than the first one
+
+
+@windows
+@pytest.mark.parametrize("check", ["read-dir", "exclusive-root"])
+def test_no_entry_is_read_on_another_drive_or_below_a_link(folders: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+                                                           check: str) -> None:
+    from peerhub.extensions.adapters import read_dirs
+
+    judge = read_dirs.plain_folder if check == "read-dir" else exclusive_root._usable_folder  # pyright: ignore[reportPrivateUsage]
+    (folders.input / "sub" / "deeper").mkdir(parents=True)
+    link = folders.tmp / "link"
+    _junction(link, folders.input)
+    read: list[Path] = []
+    lstat = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda self: read.append(self) or lstat(self))
+    with pytest.raises(ValueError, match="has a link or junction in it"):
+        judge(str(link / "sub" / "deeper"))
+    assert link in read and not [path for path in read if link in path.parents]
+    read.clear()
+    monkeypatch.setattr(exclusive_root, "_local_windows_drive", lambda _: False)
+    with pytest.raises(ValueError, match="is not on a local drive"):
+        judge(str(folders.input / "sub"))
+    assert not read
+
+
 # --- 5
 
 
@@ -507,18 +615,35 @@ def test_unsettled_retry_refuses_a_replaced_folder(folders: SimpleNamespace) -> 
 
 # --- 10
 
+OLD = "is older than 2.1.357, which --read-dir needs; update it"
+UNKNOWN = "cannot confirm Claude Code 2.1.357+, which --read-dir needs: installed version unknown"
+
 
 @windows
 @pytest.mark.parametrize("version, message", [
-    ("2.1.356", "Claude Code 2.1.356 is older than 2.1.357, which --read-dir needs; update it"),
-    (None, "cannot confirm Claude Code 2.1.357+, which --read-dir needs: installed version unknown")])
-def test_old_or_unknown_version_does_not_start(folders: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    ("2.1.356", f"Claude Code 2.1.356 {OLD}"), ("2.1.357-rc.1", f"Claude Code 2.1.357-rc.1 {OLD}"), (None, UNKNOWN)])
+def test_old_or_unknown_version_does_not_start(folders: SimpleNamespace, capsys: pytest.CaptureFixture[str],
                                                version: str | None, message: str) -> None:
     folders.version = version
-    result = _ask(folders)
-    assert (result["status"], result.get("reason")) == ("failed_not_started", "unsupported_peer"), result
-    assert message in json.dumps(result), result
+    code, payload = _run(capsys, folders, "--dry-run")
+    assert code == 0, payload  # a dry run checks the options; the version is checked at delivery
+    code, payload = _run(capsys, folders)
+    assert (code, payload["status"]) == (1, "failed_not_started"), payload
+    assert f"read_dir_refused version: {message}" in json.dumps(payload), payload
+    assert payload["guidance"]["explain_cmd"] == "peerhub explain read_dir_refused", payload
     assert not _launches(folders)
+
+
+@windows
+@pytest.mark.parametrize("version", ["2.1.357", "2.1.357+build.1", "2.1.358-rc.1", "2.2.0"])
+def test_old_or_unknown_version_leaves_the_floor_and_later_alone(folders: SimpleNamespace, version: str) -> None:
+    folders.version = version
+    assert _ask(folders)["status"] == "delivered"
+
+
+def test_old_or_unknown_version_is_asked_for_whenever_the_rules_are_there() -> None:
+    settings = CC_SPEC.launch_settings(writable=True, read_dirs=("D:\\in",))
+    assert settings is not None and CC_SPEC.launch_settings_need_version(settings)
 
 
 # --- 11
