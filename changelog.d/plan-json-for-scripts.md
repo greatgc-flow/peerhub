@@ -1,0 +1,1 @@
+- `docs/commands.md` has a "For scripts" section: read `diag --plan --json --brief` by the names in `pool_cols`, not the columns of the text table.

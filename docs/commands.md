@@ -271,7 +271,7 @@ The first refresh is needed because the summary `pick` does not say when it come
 from an aged reading. `not_before` is PeerHub's time; a ceiling tests the routing
 pool's PACE, so your own limit can clear sooner.
 
-Use `diag --plan --json` for scripts. JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
+Scripts read the JSON, not the text table: see [For scripts](#for-scripts). JSON preserves numeric precision. `load.ram_free_gb` and `load.ram_min_gb` are binary GiB despite their historical names; `host.ram_free_gib` is the same reading.
 The [monitor field catalog](monitor-fields.md) lists the plan's top-level keys and every `monitor --json` path.
 Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
 `resets_in_seconds`. A scoped weekly parent can cap quota and shorten the
@@ -318,6 +318,22 @@ Bare `diag --json` preserves the observation payload's reporting step and relati
 | `observation refresh` | Write refreshed quota and account evidence. This may contact providers. |
 
 Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale pool that would change your decision. Use the refresh command printed in the plan, such as `peerhub observation refresh --peers <peer>`, then reread `peerhub diag --plan`. A pool marked `not reported by the last refresh` has no refresh command: the newest refresh answered without it, so another would most likely omit it again. `--system-dir PATH` points to a portable provider installation. The probe timeout defaults to 15 seconds and doubles at 80% CPU load or higher. See [what each probe consumes](implementation/OBSERVATION_PROBES.md).
+
+### For scripts
+
+Run `peerhub diag --plan --json --brief`; the columns of the text table may
+change. Check `v`, then read each `pools` row by the names in `pool_cols`:
+`state` is the text table's STATE and `action` its DO. A pool can be left out
+(`pools_omitted`), and an oversized field is listed in `omitted_fields`.
+
+```python
+import json, subprocess
+run = subprocess.run("peerhub diag --plan --json --brief".split(), capture_output=True, text=True)
+plan = json.loads(run.stdout)
+assert plan["v"] == "2.0"
+pools = {row[0]: dict(zip(plan["pool_cols"], row)) for row in plan["pools"]}
+print(pools["quota:cx:X-7D"]["state"])
+```
 
 ### Quota words
 
