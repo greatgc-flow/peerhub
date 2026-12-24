@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import pytest
 from peerhub.extensions.adapters import host_check as hc
 from peerhub.extensions.adapters import host_check_tree as tree
 from peerhub.extensions.adapters import low_integrity
+from tests.communication.helpers import DELETE, GENERIC_WRITE, can_open
 
 # Host checks run only on Windows, and these tests need Git on PATH: one marker for both.
 windows = pytest.mark.skipif(sys.platform != "win32" or shutil.which("git") is None,
@@ -396,31 +398,38 @@ def test_allowlist_and_folder_are_held_during_the_acl_check(tmp_path: Path,
     low_integrity.create_private_dir(config, low=False)
     allowlist = config / hc.ALLOWLIST_NAME
     allowlist.write_bytes(_doc())
-    missing = tmp_path / "renamed"
-    attempts: list[Path] = []
-    moved: list[Path] = []
-    check = low_integrity.writable_by_others
+    open_to_others: list[tuple[bool, bool, bool]] = []
+    writers = low_integrity.writable_by_others
 
-    def try_rename(path: Path, **kwargs):
-        for entry in (config, allowlist):
-            attempts.append(entry)
-            try:
-                entry.rename(missing)
-            except PermissionError:
-                continue
-            else:
-                moved.append(entry)
-                missing.rename(entry)
-        return check(path, **kwargs)
+    def check(path: Path, **kwargs):
+        # Rename or remove the folder, replace the file, change its text: the hold, any open file, the opener stop them.
+        open_to_others.append((can_open(config, DELETE), can_open(allowlist, DELETE), can_open(allowlist, GENERIC_WRITE)))
+        return writers(path, **kwargs)
 
-    monkeypatch.setattr(low_integrity, "writable_by_others", try_rename)
+    monkeypatch.setattr(low_integrity, "writable_by_others", check)
     try:
         assert hc.read_allowlist(path=allowlist).path == allowlist
     except hc.HostCheckRefusal as exc:
         # The runner's own ancestor folders can carry unrelated write grants.
         assert exc.reason == "allowlist_unsafe" and "writable by" in str(exc)
-    assert attempts == [config, allowlist]
-    assert moved == []
+    assert open_to_others == [(False, False, False)]
+
+
+@windows
+@pytest.mark.parametrize("path", [Path("config") / hc.ALLOWLIST_NAME, Path(r"\\server\share\config") / hc.ALLOWLIST_NAME,
+                                  Path("C:/config/NUL")], ids=["relative", "network", "reserved"])
+def test_an_allowlist_off_a_local_drive_is_refused_untouched(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(low_integrity, "link_free_entry", lambda entry: pytest.fail(f"{entry} was looked at"))
+    with pytest.raises(hc.HostCheckRefusal, match="absolute local file path") as caught:
+        hc.read_allowlist(path=path)
+    assert caught.value.reason == "allowlist_unsafe"
+
+
+@windows
+def test_an_account_is_named_with_its_sid() -> None:
+    assert re.fullmatch(r"S-1-1-0 \([^()]+\)", low_integrity.account_text("S-1-1-0"))
+    for sid in ("S-1-5-21-1-2-3-4", "*"):  # no such account; no single account
+        assert low_integrity.account_text(sid) == sid
 
 
 @windows

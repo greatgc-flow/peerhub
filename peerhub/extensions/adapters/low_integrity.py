@@ -77,6 +77,25 @@ def _sid_text(advapi: ctypes.CDLL, kernel: ctypes.CDLL, sid: int | None) -> str:
         kernel.LocalFree(text)
 
 
+def account_text(sid: str) -> str:
+    """`sid` with the account name this computer knows for it: `S-1-1-0 (Everyone)`; only `sid` when it knows none."""
+    advapi, kernel = _dlls()
+    advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.LookupAccountSidW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_int)]
+    binary = ctypes.c_void_p()
+    if not advapi.ConvertStringSidToSidW(sid, ctypes.byref(binary)):
+        return sid
+    try:
+        name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        if not advapi.LookupAccountSidW(None, binary, name, wintypes.DWORD(256), domain, wintypes.DWORD(256), ctypes.c_int()):
+            return sid
+        return f"{sid} ({domain.value}\\{name.value})" if domain.value else f"{sid} ({name.value})"
+    finally:
+        kernel.LocalFree(binary)
+
+
 def current_user_sid() -> str:
     """The token user SID of this process."""
     advapi, kernel = _dlls()
@@ -334,10 +353,11 @@ def read_protected(path: Path, refuse: Callable[[str, str], Exception], writable
                 except OSError as exc:
                     raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
                 if writers:
-                    details = [f"{entry} is writable by {sid}" for entry, sid in writers[:3]]
+                    details = [f"{entry} is writable by {account_text(sid)}" for entry, sid in writers[:3]]
                     if len(writers) > 3:
                         details.append(f"{len(writers) - 3} more")
-                    raise refuse("writable", "; ".join(details))
+                    raise refuse("writable", f"{', '.join(details)}; remove that right, or set PEERHUB_CONFIG_HOME "
+                                             "to a folder that no other account can change, nor any folder above it")
                 data = handle.read(max_bytes + 1)
     except OSError as exc:
         raise refuse("unsafe", f"cannot read {path}: {exc}") from None

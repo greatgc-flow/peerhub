@@ -324,8 +324,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         code="download_refused",
         meaning="peerhub download refused before it contacted a server, or a file in its result failed. Refusals: "
                 "unsupported_platform (saving works on Windows only), roots (download-roots.toml in the PeerHub "
-                "config folder is missing, unsafe or invalid. PEERHUB_CONFIG_HOME moves it. Unsafe permissions name "
-                "the writable path. The owner writes version = 1 and roots = ['D:\\Refs'] in it), folder "
+                "config folder is missing, unsafe or invalid. The owner writes version = 1 and roots = ['D:\\Refs'] in "
+                "it. When another account can change it or a folder above it, the message names the path and the account: "
+                "remove that right, or set PEERHUB_CONFIG_HOME to a folder that no other account can change), folder "
                 "(DIR exists, is not a plain local path, is not below a listed root, or is in a Git checkout, the store "
                 "or the config folder), request (the reply has no list in the right form), host (the list needs a host "
                 "that --host does not name). Reasons of a file: address (no public address), connect, tls, status (the "

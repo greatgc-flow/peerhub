@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import select
 import socket
 import sqlite3
@@ -33,6 +34,7 @@ from peerhub.extensions import ask as ask_module
 from peerhub.extensions import download
 from peerhub.extensions.adapters import low_integrity
 from tests.communication.fakes import FakeRuntimeTarget
+from tests.communication.helpers import DELETE, GENERIC_WRITE, can_open
 
 REPO = Path(__file__).resolve().parents[2]
 TLS = Path(__file__).with_name("fixtures") / "download_tls"
@@ -1220,17 +1222,11 @@ def test_roots_file_is_held_during_the_acl_check(world: World, monkeypatch: pyte
     low_integrity.create_private_dir(world.tmp / "private", low=False)
     roots = world.tmp / "private" / download.ROOTS_NAME
     roots.write_bytes(world.roots_file.read_bytes())
-    renamed = roots.with_suffix(".renamed")
-    moved: list[bool] = []
+    open_to_others: list[tuple[bool, bool, bool]] = []
 
     def check(path: Path, **kwargs):
-        try:
-            roots.rename(renamed)
-        except PermissionError:
-            moved.append(False)
-        else:
-            moved.append(True)
-            renamed.rename(roots)
+        # Rename or remove the folder, replace the file, change its text: the hold, any open file, the opener stop them.
+        open_to_others.append((can_open(roots.parent, DELETE), can_open(roots, DELETE), can_open(roots, GENERIC_WRITE)))
         return WRITERS(path, **kwargs)
 
     monkeypatch.setattr(low_integrity, "writable_by_others", check)
@@ -1238,7 +1234,7 @@ def test_roots_file_is_held_during_the_acl_check(world: World, monkeypatch: pyte
         assert download.read_roots(roots) == (str(world.root),)
     except download.DownloadRefusal as exc:
         assert exc.reason == "roots" and "writable by" in str(exc)
-    assert moved == [False]
+    assert open_to_others == [(False, False, False)]
 
 
 @windows
@@ -1255,7 +1251,9 @@ def test_roots_refusal_names_the_writable_ancestor(world: World, monkeypatch: py
         download.read_roots(roots)
     message = str(caught.value)
     assert caught.value.reason == "roots"
-    assert f"{loose} is writable by S-1-1-0" in message
+    assert re.search(re.escape(f"{loose} is writable by S-1-1-0") + r" \([^()]+\)", message)
+    assert "; remove that right, or set PEERHUB_CONFIG_HOME to a folder that no other account can change" in message
+    assert "version = 1" not in message  # the form of the file is not the fault
     assert str(roots) not in message
 
 
@@ -1355,6 +1353,10 @@ def test_connector_supplies_a_numeric_socket_address(monkeypatch: pytest.MonkeyP
     (b"Transfer-Encoding: gzip, chunked\r\n", b"", "incomplete"),
     (b"Transfer-Encoding: chunked\r\n", b"3\r\nabcXX0\r\n\r\n", "incomplete"),
     pytest.param(b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n", "incomplete", id="missing-trailer-end"),
+    (b"Junk line\r\nContent-Length: 100\r\n", b"abc", "incomplete"),
+    (b"Junk line\r\nTransfer-Encoding: chunked\r\n", b"3\r\nabc\r\n0\r\n\r\n", "incomplete"),
+    (b" Content-Length: 100\r\n", b"abc", "incomplete"),
+    (b": x\r\nContent-Length: 3\r\n", b"abc", "incomplete"),
 ])
 def test_broken_framing_leaves_only_a_failure_receipt(world: World, headers: bytes, body: bytes, reason: str) -> None:
     def raw(response: bytes) -> Callable[[BaseHTTPRequestHandler], None]:
@@ -1374,6 +1376,7 @@ def test_broken_framing_leaves_only_a_failure_receipt(world: World, headers: byt
     (b"Content-Length: 0\r\nContent-Length: 0\r\n", "incomplete"),
     (b"Content-Length: 0\r\nTransfer-Encoding: chunked\r\n", "incomplete"),
     (b"Transfer-Encoding: gzip\r\n", "incomplete"),
+    (b"Junk line\r\nContent-Length: 0\r\n", "incomplete"),
 ])
 def test_redirect_framing_is_checked_before_following(world: World, headers: bytes, reason: str) -> None:
     def redirect(handler: BaseHTTPRequestHandler) -> None:
@@ -1384,6 +1387,16 @@ def test_redirect_framing_is_checked_before_following(world: World, headers: byt
     assert world.net.site.requests == [(FILES, "/a.pdf")]
     receipt = json.loads((world.dir / download.RECEIPT_NAME).read_bytes())
     assert receipt["files"][0]["reason"] == reason
+
+
+@windows
+def test_a_multipart_label_is_no_broken_framing(world: World) -> None:
+    """The header parser also notes defects of a multipart body, which it never sees here."""
+    def send(handler: BaseHTTPRequestHandler) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed\r\nContent-Length: %d\r\n\r\n" % len(PDF) + PDF)
+
+    world.net.routes["/a.pdf"] = send
+    world.saved(entry())
 
 
 @windows

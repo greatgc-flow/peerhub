@@ -185,7 +185,8 @@ No peer saves files from the web. A peer lists them, and `peerhub download` save
    By design, `PEERHUB_CONFIG_HOME` moves this file with the other settings. Nothing is saved without it.
    Only the user, SYSTEM, Administrators and TrustedInstaller (Windows itself) may write the file or its
    folder. The check also covers every folder above it up to the drive root, for rights that can delete, rename or
-   re-own entries. A config home moved to a data drive can fail this check. The refusal names the writable path.
+   re-own entries. A config home moved to a data drive can fail this check. The refusal names the writable path
+   and the account. Remove that right, or set `PEERHUB_CONFIG_HOME` to a folder that no other account can change.
    The default home on the system drive had no other writer on the one Windows 11 host where it was read.
 
    ```toml

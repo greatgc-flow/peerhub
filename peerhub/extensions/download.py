@@ -6,6 +6,7 @@ written. Saving is Windows only: the hold (`exclusive_root.held`) is a Windows m
 from __future__ import annotations
 
 import hashlib
+import email.errors
 import http.client
 import ipaddress
 import json
@@ -168,9 +169,10 @@ def read_request(reply: object) -> tuple[Item, ...]:
 def read_roots(path: Path) -> tuple[str, ...]:
     """The folders the owner lists in the user configuration; there is no default."""
     def refuse(kind: str, why: str) -> DownloadRefusal:
-        text = {"missing": f"{path} is missing", "unsafe": f"{path} is not safe: {why}",
-                "invalid": f"{path} is not valid: {why}", "writable": f"the roots file is not safe: {why}"}[kind]
-        return DownloadRefusal("roots", f"{text}; the owner lists folders in it: version = 1, roots = ['D:\\Refs']")
+        form = "; the owner lists folders in it: version = 1, roots = ['D:\\Refs']"
+        return DownloadRefusal("roots", {
+            "missing": f"{path} is missing{form}", "invalid": f"{path} is not valid: {why}{form}",
+            "unsafe": f"{path} is not safe: {why}", "writable": f"the roots file is not safe: {why}"}[kind])
 
     try:
         data = low_integrity.read_protected(path, refuse, max_bytes=_ROOTS_BYTES)
@@ -341,6 +343,10 @@ def _address(host: str, end: float) -> str:
     raise _Failed("address")
 
 
+_BROKEN_HEADERS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
+                   email.errors.MisplacedEnvelopeHeaderDefect, email.errors.InvalidHeaderDefect)
+
+
 class _Response(http.client.HTTPResponse):
     def _chunk_line(self) -> bytes:
         assert self.fp is not None
@@ -369,6 +375,9 @@ class _Response(http.client.HTTPResponse):
 
 
 def _check_framing(answer: http.client.HTTPResponse) -> None:
+    # The parser drops what it cannot read, a length after a broken line included, and only notes it here.
+    if any(isinstance(defect, _BROKEN_HEADERS) for defect in answer.headers.defects):
+        raise _Failed("incomplete")
     lengths = answer.headers.get_all("Content-Length", [])
     codings = answer.headers.get_all("Transfer-Encoding", [])
     if (len(lengths) > 1
