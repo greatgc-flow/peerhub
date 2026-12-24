@@ -215,7 +215,7 @@ configuration produces a `profile_config_error` for value PICK.
 
 Quota collection and diagnostics match Codex and Claude readings by the local authenticated account fingerprint when the CLI state supplies an account ID. Two config roots for the same account can share measurements. If the ID is unavailable, PeerHub uses the config-root fingerprint. When a reader switches to an account fingerprint, previous root-scoped readings are historical. The plan shows them as aged with unknown reserve until a scoped refresh records new evidence.
 
-`diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. When PICK names a profile and others were skipped, a `SKIP` line gives the counts by reason. [Quota words](#quota-words) explains the `POOL` table. With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
+`diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. When PICK names a profile and others were skipped, a `SKIP` line gives the counts by reason. [Quota words](#quota-words) explains the `POOL` table; scripts read the JSON instead ([For scripts](#for-scripts)). With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
 
 `diag --json` reports stream totals, counts by state and up to five stream IDs in `streams`. Use `diag --json --all` to include the full list at `sections.streams.data.streams`.
 
@@ -323,8 +323,10 @@ Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale poo
 
 Run `peerhub diag --plan --json --brief`; the columns of the text table may
 change. Check `v`, then read each `pools` row by the names in `pool_cols`:
-`state` is the text table's STATE and `action` its DO. A pool can be left out
-(`pools_omitted`), and an oversized field is listed in `omitted_fields`.
+`state` is the text table's STATE. `action` is its DO, except for an aged, unknown
+or reset reading ([Quota words](#quota-words)): check `state` first. An n/a pool may
+have no row, `pools_omitted` counts rows over the list cap, and a field dropped for
+size is named in `omitted_fields`.
 
 ```python
 import json, subprocess

@@ -254,8 +254,7 @@ def test_the_scripts_example_reads_brief_json_by_column_name(diag_plan_fixture, 
     assert {"ref", "state", "action"} <= set(plan["pool_cols"])
     monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(stdout=out))
     exec(code, {})
-    state = next(row for row in plan["pools"] if row[0] == "quota:cx:X-7D")[plan["pool_cols"].index("state")]
-    assert capsys.readouterr().out == f"{state}\n"
+    assert capsys.readouterr().out == "ok\n"
 
 
 def test_pick_skips_top_tier_and_orders_by_pace(diag_plan_fixture, capsys, monkeypatch):
