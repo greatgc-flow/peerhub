@@ -25,6 +25,7 @@ from peerhub.extensions.adapters.registry import CC_SPEC
 from peerhub.extensions.bridge_errors import SessionBindingMismatchError
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
+from tests.communication.fakes.runtime import FakeRuntimeTarget
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="--read-dir is measured on Windows only")
 
@@ -85,11 +86,6 @@ def _launch(target: CliRuntimeTarget, process: Mock, *, resume: bool = False) ->
                                prompt=process.call_args.kwargs["stdin"].decode())
     finally:
         getattr(events, "close")()
-
-
-def _rule_path(folder: Path) -> str:
-    real = folder.resolve()
-    return "//" + real.drive[0].lower() + real.as_posix()[2:] + "/**"
 
 
 def _note(*folders_: Path) -> str:
@@ -224,6 +220,7 @@ def test_without_read_dir_nothing_changes(folders: SimpleNamespace, launches: Mo
     paths = {str(turn.settings_path): "SETTINGS", str(turn.settings_path.parent): "SPOOL",
              str(Path(cli_runtime.__file__).with_name("cc_instruction_hook.py")): "HOOK", scratch: "SCRATCH", str(folders.ws.resolve()): "WS",
              hook["hooks"][0]["args"][2]: "GATE", sys.executable: "PYTHON", FAKE: "FAKE"}
+    assert Path(hook["hooks"][0]["args"][2]).name == "cc_bash_gate.py"  # the replaced path still names its script
     argv = _normalized(turn.argv, paths)
     assert argv[:-1] == FROZEN["argv"]
     settings = _normalized(turn.settings, paths)
@@ -474,6 +471,42 @@ def test_overlap_found_after_the_wait(folders: SimpleNamespace) -> None:
     assert len(_launches(folders)) == 1 and len(_prompts(folders.db)) == 1
 
 
+@windows
+def test_overlap_found_after_the_version_probe(folders: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    probes: list[int] = []
+
+    def probe(*_: object) -> str:  # it can wait 30 seconds; the folders are redirected during the first one
+        if not probes:
+            folders.settings.rmdir()
+            _junction(folders.settings, folders.input)
+        probes.append(1)
+        return "2.1.357"
+
+    monkeypatch.setattr(CliRuntimeTarget, "_settings_cli_version", probe)
+    result = _ask(folders, request_id="probe")
+    assert probes and (result["status"], result.get("reason")) == ("failed_not_started", "overlap"), result
+    assert not _launches(folders)
+    os.rmdir(folders.settings)
+    folders.settings.mkdir()
+    assert _ask(folders, request_id="probe")["status"] == "delivered"
+    assert len(_launches(folders)) == 1 and len(_prompts(folders.db)) == 1
+
+
+# --- the flag decides what the record holds, not the runtime
+
+
+def test_an_injected_runtime_cannot_add_read_dirs_to_the_record(folders: SimpleNamespace) -> None:
+    runtime, plain = FakeRuntimeTarget(), FakeRuntimeTarget()
+    runtime.read_dirs = ("x",)  # pyright: ignore[reportAttributeAccessIssue]
+    runtime.script_deliver(("started", "i"), ("terminal", "OK"))
+    result = ask_module.ask(folders.db, "cc", "hello", request_id="same", runtime=runtime)
+    assert result["status"] == "delivered", result
+    (metadata,) = _prompts(folders.db)
+    assert "read_dirs" not in metadata
+    again = ask_module.ask(folders.db, "cc", "hello", request_id="same", runtime=plain)
+    assert again["status"] == "recovered_terminal", again
+
+
 # --- links are followed no further than the first one
 
 
@@ -629,6 +662,7 @@ def test_old_or_unknown_version_does_not_start(folders: SimpleNamespace, capsys:
     assert code == 0, payload  # a dry run checks the options; the version is checked at delivery
     code, payload = _run(capsys, folders)
     assert (code, payload["status"]) == (1, "failed_not_started"), payload
+    assert payload["reason"] == "version", payload
     assert f"read_dir_refused version: {message}" in json.dumps(payload), payload
     assert payload["guidance"]["explain_cmd"] == "peerhub explain read_dir_refused", payload
     assert not _launches(folders)
