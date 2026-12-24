@@ -98,8 +98,9 @@ may neither contain nor lie in the workspace, an `--add-dir` folder, the temp fo
 config folder or the Claude Code settings folder. See `peerhub explain read_dir_refused`.
 
 The options and folders are checked before the prompt is stored (exit 2), also by `--dry-run`. The folders are checked
-again at delivery, and the Claude Code version only there: an older, prerelease (`2.1.357-rc.1`) or unknown version
-ends the ask `failed_not_started` (exit 1).
+again at delivery, the last time just before the peer starts, and the Claude Code version only there: a version below
+2.1.357, including prereleases of 2.1.357 (`2.1.357-rc.1`), or an unknown version ends the ask `failed_not_started`
+(exit 1).
 
 A request remembers the set of folders. A retry repeats it, and a stored reply replays even when a folder is gone. The
 same set resumes the session; a changed set starts a fresh session with catch-up, which can repeat what earlier replies
