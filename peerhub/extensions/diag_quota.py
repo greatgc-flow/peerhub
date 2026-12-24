@@ -316,8 +316,7 @@ def read_quota_snapshot(db_path: str | Path, *, read_at: float | None = None, po
     reader = ReadonlyDiag(db_path, policy=policy, quota_scope=probe_quota_scope)  # #852: own aged reading stays
     sections = ["resource_pools", "observations"]
     if include_quota_samples:
-        read_options = {"read_at": read_at} if read_at is not None else {}
-        return reader.render(sections, include_quota_samples=True, **read_options)
+        return reader.render(sections, read_at=read_at, include_quota_samples=True)
     return reader.render(sections, read_at=read_at)
 
 

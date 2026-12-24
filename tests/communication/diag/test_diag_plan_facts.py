@@ -599,7 +599,7 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     running = [{"peer_id": "ag", "profile": running_profile, "relation": relation} for relation in ("mine", "other")]
     running.append({"peer_id": "ag", "profile": None, "relation": "unknown"})
 
-    def render(self, sections, *, include_quota_samples):
+    def render(self, sections, read_at=None, *, include_quota_samples):
         assert include_quota_samples
         return _report(absent, *_flash_windows())
 
