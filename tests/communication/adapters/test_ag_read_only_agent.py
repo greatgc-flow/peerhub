@@ -64,12 +64,13 @@ def test_read_only_settings_directory_holds_the_agent_and_argv_selects_it(privat
 
 
 def test_web_grant_adds_only_the_web_tools(private_temp: Path) -> None:
-    """#1162: search_web and the page reader exist only for a --web read-only ask."""
+    """#1162: search_web exists only for a --web read-only ask. #1347: agy's page reader has no effect."""
     with ExitStack() as invocation:
         path = ag.ask_settings_file(invocation, private_temp, (), writable=False, web=True, note=pytest.fail)
         agent = ag.read_only_agent_root(path) / ".agents" / "agents" / f"{ag.read_only_agent_name(path)}.md"
         assert _frontmatter(agent.read_text(encoding="ascii"))["tools"] == (
-            "[read_file, run_command, command_status, search_web, read_url_content]")
+            "[read_file, run_command, command_status, search_web]")
+        assert "read_url_content" not in agent.read_text(encoding="ascii")
         ag.write_read_only_agent(path, web=False, workspace=private_temp)
         assert "search_web" not in agent.read_text(encoding="ascii")
 

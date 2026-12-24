@@ -80,7 +80,7 @@ Windows normally removes it after the ask, once its job object is empty.
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled in Codex's settings (on Windows, `unelevated` does not enforce it; [measured limits](#cx-codex)); always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)`; agy has no permission action for `search_web`, so an ag ask can search without `--web` | agy's mode and permission rules |
+| `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)`; agy has no permission action for `search_web`, so an ag ask can search without `--web`; with `--web` search only, no page reader | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -155,16 +155,18 @@ The grant defaults to off and applies only to the requested turn. Without it, cx
 `-c web_search='disabled'`, because Codex otherwise defaults to cached search (#978). Ask JSON, receipts and prompt metadata record
 the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
 network restrictions in place. Each web turn starts with a `WEB:` line: the grant covers the CLI's web search
-and page-reading tools only, not shell downloads such as `curl`, and the peer reports search, page open and file
+and page-reading tools only (`ag`: search only), not shell downloads such as `curl`, and the peer reports search, page open and file
 download separately and falls back to the publisher page or abstract, naming each source it did not read in full.
 
 PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
 influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
 the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
-agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and configures `search_web` and
-`read_url_content` in the read-only ask's agent. Without `--web` the agent is configured with neither tool. In four
-read-only web asks on agy 1.6.3 the model omitted `read_url_content` from its own tool list.
-[Live check](model-profiles/live-check-2026-12-23.md#agy-163) · [Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)
+agy 1.5.25. agy has no permission action for `search_web`, so the grant adds `read_url(*)` and configures `search_web` in
+the read-only ask's agent. Without `--web` the agent is configured without it. `ag --web` searches only and cannot
+open a page: agy 1.6.1 and 1.6.3 log that their page reader `read_url_content` "is deprecated and has no effect",
+and no successor name was found. For work that needs a page, use `cx` or `cc` with `--web`, or put the page text in
+the prompt.
+[Live check](model-profiles/live-check-2026-12-23.md#agy-163) · [#1347](https://github.com/greatgc-flow/peerhub/issues/1347)
 
 A writable ag ask keeps agy's default agent and can search without `--web` (agy 1.5.32, 2026-12-16; read-only agent 2026-12-19,
 [#1162](https://github.com/greatgc-flow/peerhub/issues/1162)).

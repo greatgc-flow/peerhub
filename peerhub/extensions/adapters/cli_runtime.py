@@ -55,10 +55,15 @@ def _now() -> str:
 PEER_ENV = "PEERHUB_PEER"  # peer CLI kind (cc, cx or ag) of a process started by `peerhub ask` or `batch`
 STREAM_ENV = "PEERHUB_STREAM"  # its conversation stream
 # #759 I759-1: a --web ask states search, page open and download as separate facts; the grant itself is unchanged.
-WEB_NOTE = ("WEB: this ask grants the CLI's web search and page-reading tools only. Shell network commands "
+def web_note(spec: common.ProviderSpec | type[common.ProviderSpec]) -> str:
+    """The `WEB:` line of one adapter's --web turn: it declares its tools and what to do without a page."""
+    return (f"WEB: this ask grants the CLI's {spec.web_tools} only. Shell network commands "
             "(curl, Invoke-WebRequest, pip or git downloads) are not granted. Report web search, page open and "
-            "file download separately as used, denied or not tried. If a page or file is blocked, continue from "
-            "the publisher page, abstract or search result, and name each source you did not read in full.\n\n")
+            f"file download separately as used, denied or not tried. {spec.web_blocked_advice}, and name each "
+            "source you did not read in full.\n\n")
+
+
+WEB_NOTE = web_note(common.ProviderSpec)  # the note of an adapter that declares nothing else
 
 
 @dataclass(frozen=True)
@@ -659,7 +664,7 @@ class CliRuntimeTarget:
                 raise PrespawnError(self._san.with_prompt(original_prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
         if decision is not None:
             stream = decision.transport == "stream"
-        prefix = WEB_NOTE if web else ""
+        prefix = web_note(self._spec) if web else ""
         if input_roots := self.read_only_input_roots:
             prefix += "Additional read-only input directories: " + json.dumps(input_roots, ensure_ascii=False) + "\n\n"
         prompt = prefix + prompt

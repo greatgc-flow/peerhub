@@ -1,0 +1,1 @@
+- `ag --web` can search but cannot open a page. The documents and the peer's `WEB:` line now say so, and the read-only ask no longer lists `read_url_content`, which agy 1.6.1 and 1.6.3 log as deprecated with no effect. For work that needs a page, use `cx` or `cc` with `--web`, or put the page text in the prompt (#1347).
