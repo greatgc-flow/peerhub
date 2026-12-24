@@ -100,3 +100,11 @@ Removal of any kind, including a hidden or disabled path, and any automatic run 
 ## Review record
 
 Independent review by cx.effort, pass bar 91 with no major. With removal: draft 1 scored 49, draft 2 62, draft 3 74 (not passed). Every major was about removal or its proof of disuse.
+Draft 4 (list only) scored 67 with five majors, **not passed**, no code. Open:
+
+- Major: a mark in `peerhub-pycache-*` makes the cache prefix nonempty, and the cc gate refuses read-only Python module runs on that (`cli_runtime.py:635`, `python_grant.py:116`). Consumers need an empty child folder.
+- Major: a local drive letter does not keep a root local (a link or junction to a share); on POSIX `temp_parent_without_probe` probes relative values and can fall back to the working folder.
+- Major: listing and creators choose temp folders differently (`GetTempPathW` against `tempfile` fallbacks); one probe-free selection is needed, with errors isolated per root.
+- Major: the walk and the mark read go by path, so a replacement between check and open redirects them; anchor them on verified directory handles.
+- Major: `mark(folder)` by path can stamp a replacement made between creation and marking; pass the verified allocation handle and keep the parent pinned.
+- Minor: mark point per allocation (partial three-folder unpack); backup and restore staging in the exclusions; reused or unusable file IDs; `RecursionError` on a deeply nested mark; literal Windows names; escape root strings; say whether "changes nothing" covers interpreter bytecode caches; POSIX cleanup claim in the table.
