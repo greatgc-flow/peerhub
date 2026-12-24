@@ -294,8 +294,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
         meaning="An ask with --read-dir DIR was refused before a peer started. Reasons: unsupported_peer (only cc, on "
                 "Windows), not_writable (a read-only ask uses --add-dir), path (not an existing, readable folder in "
                 "the plain form below), overlap (DIR contains or lies in the workspace, an --add-dir folder, or a "
-                "temp, store or settings folder), version (an older, prerelease or unknown Claude Code; found at "
-                "delivery only).",
+                "temp, store or settings folder), version (a Claude Code version below 2.1.357, including "
+                "prereleases of 2.1.357, or an unknown version; found at delivery only).",
         why="An accepted ask gives Claude Code two rules for DIR: Read, Grep and Glob are allowed, and Edit, Write "
             "and NotebookEdit are refused. Use DIR's full path. The file-tool guarantee excludes 8.3 aliases. Other "
             "user or managed rules can block the reads, and managed rules can switch both off. It is not a sandbox: "

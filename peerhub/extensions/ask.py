@@ -1708,9 +1708,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
             prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
-        read_key: tuple[str, ...] = getattr(target, "read_dirs", ())
-        if read_key:
-            prompt_metadata["read_dirs"] = list(read_key)  # #997
+        if read_dirs:  # #997: the flag decides, not an injected runtime's attributes
+            prompt_metadata["read_dirs"] = list(cast(CliRuntimeTarget, target).read_dirs)
         if task_class is not None:
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
         if usage_phase is not None:

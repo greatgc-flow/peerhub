@@ -584,15 +584,25 @@ class CliRuntimeTarget:
             workspace=self._workspace, add_dirs=self.add_dirs, temp_parent=self.read_temp_parent,
             db=self._read_dir_store, settings_home=self._spec.read_dir_settings_home(env)))
 
+    def _prespawn_read_dirs(self, check: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
+        try:
+            return check()
+        except input_dirs.ReadDirRefusal as e:
+            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
+
+    def _require_read_dirs(self, env: Mapping[str, str]) -> None:
+        """#997: the last step before the spawn, after every wait (the version probe can take 30 seconds): the folders
+        and what they must not overlap, with the environment the turn gets."""
+        self._prespawn_read_dirs(lambda: self.checked_read_dirs(env))
+
     def _read_dir_launch(self) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """#997: the line before the prompt, the settings' input folders and the temp folder to use, all empty for an
         ask without input folders. Kept out of the delivery, which pyright can no longer analyze with more branches."""
         if not self.read_dirs:
             return "", {}, {}
-        try:  # again, after a possible wait: a folder or a protected path may have changed
-            folders = self.checked_read_dirs(self._env)
-        except input_dirs.ReadDirRefusal as e:
-            raise PrespawnError(self._san.clean(str(e)), reason=e.reason) from e
+        # The line and the rules need the real paths now; `_require_read_dirs` judges the folders again before the spawn.
+        folders = self._prespawn_read_dirs(
+            lambda: tuple(dict.fromkeys(input_dirs.plain_folder(text) for text in self._read_dir_texts)))
         return (self._spec.read_dir_note(folders), {"read_dirs": tuple(map(str, folders))},
                 {"parent": self.read_temp_parent})
 
@@ -928,6 +938,7 @@ class CliRuntimeTarget:
             timeout_s = self._timeout_s if continuation is None else continuation.deadline - time.monotonic()
             if timeout_s <= 0:
                 raise PrespawnError("the original ask deadline elapsed before continuation")
+            self._require_read_dirs(peer_env)
             proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
                                   env=peer_env, timeout_s=timeout_s, max_bytes=self._max_bytes,
                                   silence_timeout_s=self._silence_timeout_s,

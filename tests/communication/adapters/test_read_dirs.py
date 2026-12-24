@@ -498,7 +498,7 @@ def test_overlap_found_after_the_version_probe(folders: SimpleNamespace, monkeyp
 def test_an_injected_runtime_cannot_add_read_dirs_to_the_record(folders: SimpleNamespace) -> None:
     runtime, plain = FakeRuntimeTarget(), FakeRuntimeTarget()
     runtime.read_dirs = ("x",)  # pyright: ignore[reportAttributeAccessIssue]
-    runtime.script_deliver(("started", "i"), ("terminal", "OK"))
+    runtime.script_deliver(("started", "i"), ("terminal", {"response": "OK"}))
     result = ask_module.ask(folders.db, "cc", "hello", request_id="same", runtime=runtime)
     assert result["status"] == "delivered", result
     (metadata,) = _prompts(folders.db)
