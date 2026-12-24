@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,49 @@ def test_cc_writable_grant_denies_git_mv_on_a_symlink(workspace, command):
 def test_git_mv_needs_the_on_disk_check():
     """Without it (no gate) no operand is known to stay inside the workspace."""
     assert not allows("git mv a b", writable=True, bash_only=True)
+
+
+# After the first `--` Git takes every word as an operand, so a dash word there is not a flag: the gate would leave it
+# unchecked (`git mv`), or read it and the next word as an option and its value (`git grep -e`, `git log -G`).
+DASH_AFTER_SEPARATOR = (
+    "git mv -- docs/a.md b.md -f", "git mv -- docs/a.md -v", "git mv -- -k docs/a.md b.md", "git mv -- docs/a.md -- b.md",
+    "git grep B2 -- -e nul", "git grep -e B2 -- -n",
+    "git log --no-ext-diff --no-textconv -- -G nul", "git log --no-ext-diff --no-textconv -- -S :/docs",
+    "git status -- -s", "git ls-files -- -s",
+)
+
+
+@pytest.mark.parametrize("command", DASH_AFTER_SEPARATOR)
+def test_cc_gate_denies_a_dash_word_after_the_separator(workspace, command):
+    (workspace / "-f").mkdir()
+    assert not _gate(workspace, command, True)
+
+
+@pytest.mark.parametrize("command", ["git mv -f -- docs/a.md b.md", "git grep -n -e B2 -- docs", "git grep -- B2 docs",
+                                     "git log --no-ext-diff --no-textconv -G B2 -- docs", "git status -s -- docs"])
+def test_cc_gate_grants_flags_before_the_separator(workspace, command):
+    assert _gate(workspace, command, True)
+
+
+@pytest.mark.parametrize("force", [[], ["-f"]], ids=["plain", "force"])
+@pytest.mark.parametrize("name", ["b.md", "sub"])
+def test_git_mv_does_not_write_through_a_link_at_the_destination_it_derives(tmp_path, name, force):
+    """`git mv NAME docs` writes `docs/NAME`, which the command does not spell, so the gate cannot check it: real Git
+    must leave a link there alone. The proof for docs/permissions.md."""
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    for directory in (repo / "docs", repo / "sub", outside):
+        directory.mkdir(parents=True)
+    (repo / "b.md").write_text("b\n")
+    (repo / "sub" / "f.md").write_text("f\n")
+    (outside / "sentinel.txt").write_text("sentinel\n")
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+
+    def git(*args: str) -> int:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, check=False).returncode
+
+    assert git("init", "-q") == 0 and git("add", "b.md", "sub") == 0
+    _link(repo / "docs" / name, outside)
+    code = git("mv", *force, name, "docs")
+    assert {path.name: path.read_text() for path in outside.iterdir()} == {"sentinel.txt": "sentinel\n"}
+    if os.name == "nt":  # POSIX -f replaces the link itself
+        assert code != 0 and (repo / name).exists()

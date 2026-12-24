@@ -394,6 +394,10 @@ def _display_args(args: list[str]) -> list[str] | None:
 
 def _classify(words: list[str], writable: bool, windows: bool, packages: Collection[str], read_only_checks: bool,
               path_ok: PathCheck | None = None) -> bool:
+    # After the first `--` Git takes every word as an operand. The forms below would still read a dash word there as a
+    # flag, or as an option with a value, and leave an operand unchecked.
+    if words[:1] == ["git"] and "--" in words and any(word.startswith("-") for word in words[words.index("--") + 1:]):
+        return False
     if words[:1] == ["rg"]:
         return _search_allowed(words[1:], _RG_SWITCHES, "ABCmtTg", {"--glob", "--max-depth"}, True, path_ok)
     if words[:1] == ["grep"]:
