@@ -19,5 +19,5 @@ Updated: 2026-12-23
 ## Next (ordered)
 
 1. By 2027-02-03, check reports on the lessons from #1334, #1335 and #1339 and the open parts of #1279, #1289 and #1291. Keep the question open after one report of a collision or missing start gap, and reopen the proposal after two. If no reports arrive, record the effect as unmeasured. Move the maintainer's host to one store per project (see State), not before the end of December. #1285 (temp-directory reaper) waits for the owner's decision.
-2. A host needs an `ag.read_only_tools` probe only where its agy executable (1.6.3 or older) has no matching PASS. [#1347](https://github.com/greatgc-flow/peerhub/issues/1347) needs no new one: `ag --web` is [configured to search only](docs/adapters/ag.md).
+2. Before a host uses read-only ag, run the `ag.read_only_tools` probe if its agy executable, of whatever version, has no saved, evidence-backed PASS under the current probe policy.
 3. Parked, each with a trigger: #843 (NW live), #812 (pool mappings once deltas accrue), the #676 umbrella, #551 and #504. W8 needs W2-W4 and an authorized E10 host-pact activation. W9 depends on the named Engram receiver and the G3 consumer/operator trust root; see the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
