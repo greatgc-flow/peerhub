@@ -5,6 +5,9 @@ file names the folders, the caller names the hosts, and the files go into a new 
 written. Saving is Windows only: the hold (`exclusive_root.held`) is a Windows mechanism. Saved files are never opened."""
 from __future__ import annotations
 
+import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -12,15 +15,16 @@ import socket
 import ssl
 import stat
 import sys
+import threading
 import time
 import tomllib
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, cast
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 from peerhub._model_config import config_home
 from peerhub.extensions.adapters.exclusive_root import held, in_git_checkout, link_free_entry
@@ -41,12 +45,16 @@ _FOLDER_CHARS = 150  # the longest file, with `.part:Zone.Identifier`, then has 
 _ROOTS_BYTES = 256 << 10
 _FILE_BYTES, _RUN_BYTES = 100 << 20, 500 << 20
 _FILE_SECONDS, _RUN_SECONDS, _WAIT_SECONDS = 300, 900, 30
+_REDIRECTS = 5
 _CA_FILE: str | None = None  # test seam; None: the certificates this computer trusts
 
 _HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # The scheme and host are matched as ASCII: without that, letter case alone turns other letters into `s` or `k`.
 _URL = re.compile(rf"(?ai:https://({_HOST}))(/[^\s\\\x00-\x20\x7f-\x9f\ud800-\udfff]*)?")
 _ASCII = "".join(map(chr, range(0x21, 0x7f)))
+# Possessive and atomic: a server chooses these bytes, and with plain repeats a row of comments takes exponential time.
+_HTML = re.compile(rb"(?:\xef\xbb\xbf)?\s*+(?:<\?xml[^>]*+>\s*+)?(?><!--.*?-->\s*+)*+<(?:!doctype\s+html|html)[\s>]",
+                   re.I | re.S)
 
 
 class DownloadRefusal(ValueError):
@@ -231,7 +239,7 @@ def _new_folder(given: str, roots: Sequence[str], db: Path) -> Generator[Path]:
         yield folder
 
 
-# ---------------------------------------------------------------- the transfer (next commit: every file fails for now)
+# ---------------------------------------------------------------- the transfer
 
 
 @dataclass
@@ -244,7 +252,7 @@ class _Run:
 
 
 def _lookup(host: str) -> list[str]:
-    return []
+    return [str(info[4][0]) for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
 
 
 def _connect(number: str, timeout: float) -> socket.socket:
@@ -255,15 +263,160 @@ def _tls_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=_CA_FILE)
 
 
+def _public(number: str) -> bool:
+    try:
+        address = ipaddress.ip_address(number.partition("%")[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address):  # global unicast only: no mapped, 6to4 or Teredo form
+        return (address in ipaddress.IPv6Network("2000::/3") and address.is_global and address.sixtofour is None
+                and address.teredo is None)
+    return address.is_global and not address.is_multicast
+
+
 def _left(end: float) -> float:
+    """How long the next wait may last."""
     left = end - time.monotonic()
     if left <= 0:
         raise _Failed("timeout")
     return min(_WAIT_SECONDS, left)
 
 
+def _address(host: str, end: float) -> str:
+    """The first public number of the host. The connection goes to this number, so no later answer can change it."""
+    answers: list[list[str]] = []
+
+    def look() -> None:
+        try:
+            answers.append(_lookup(host))
+        except (OSError, UnicodeError):
+            answers.append([])
+
+    thread = threading.Thread(target=look, daemon=True)  # a lookup has no time limit of its own
+    thread.start()
+    thread.join(_left(end))
+    if not answers:
+        raise _Failed("timeout")
+    for number in answers[0]:
+        if _public(number):
+            return number
+    raise _Failed("address")
+
+
+@contextmanager
+def _answer(run: _Run, host: str, target: str, end: float) -> Generator[tuple[http.client.HTTPResponse, Callable[[], None]]]:
+    """The server's answer to one GET, and a function to call before each read. An error while it is open becomes the
+    file's reason; past the time limit that is always `timeout`."""
+    number = _address(host, end)
+    late = threading.Event()
+    reason, detail = "connect", None
+    connection = http.client.HTTPSConnection(host, context=run.tls)
+    connection.auto_open = 0  # never a connection by name
+    timer: threading.Timer | None = None
+    try:
+        # A connection cut without the TLS goodbye is an error: a body without a length would look complete.
+        channel = run.tls.wrap_socket(_connect(number, _left(end)), server_hostname=host, do_handshake_on_connect=False,
+                                      suppress_ragged_eofs=False)
+        connection.sock = channel
+
+        def expire() -> None:  # the waits below restart with every byte; this does not
+            late.set()
+            try:
+                socket.socket.shutdown(channel, socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        def before_read() -> None:
+            if channel.fileno() >= 0:
+                channel.settimeout(_left(end))
+
+        timer = threading.Timer(max(end - time.monotonic(), 0), expire)
+        timer.daemon = True
+        timer.start()
+        reason = "tls"
+        before_read()
+        channel.do_handshake()
+        reason = "incomplete"
+        before_read()
+        connection.request("GET", target, headers={"Accept": "*/*", "Accept-Encoding": "identity", "Connection": "close",
+                                                   "User-Agent": "peerhub"})
+        before_read()
+        answer = connection.getresponse()
+        try:
+            yield answer, before_read
+        finally:
+            answer.close()
+        if late.is_set():
+            raise _Failed("timeout")
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        if late.is_set() or isinstance(exc, TimeoutError) or time.monotonic() >= end:
+            raise _Failed("timeout") from None
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            detail = "certificate"
+        raise _Failed(reason, detail) from None
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
+
+
+def _next_place(host: str, target: str, answer: http.client.HTTPResponse, run: _Run) -> tuple[str, str]:
+    """Where a redirect leads. It is judged before its host is looked up."""
+    place = quote((answer.getheader("Location") or "").encode("latin-1", "replace"), safe=_ASCII)
+    try:
+        parts = split_url(urljoin(f"https://{host}{target}", place)) if place else None
+    except ValueError:
+        parts = None
+    if parts is None or len("https://") + len(parts[0]) + len(parts[1]) > _URL_CHARS:
+        raise _Failed("redirect", "invalid")
+    if parts[0] not in run.hosts:
+        raise _Failed("redirect", parts[0])
+    return parts
+
+
+def _receive(answer: http.client.HTTPResponse, before_read: Callable[[], None], out: BinaryIO, run: _Run, *,
+             html: bool) -> tuple[int, str]:
+    if answer.status != 200:
+        raise _Failed("status", str(answer.status))
+    if ((answer.getheader("Content-Encoding") or "identity").lower() != "identity"
+            or (answer.getheader("Transfer-Encoding") or "chunked").lower() != "chunked"):
+        raise _Failed("encoding")
+    limit, announced = min(_FILE_BYTES, run.bytes_left), answer.length
+    if announced is not None and announced > limit:
+        raise _Failed("too_large")
+    size, digest, head = 0, hashlib.sha256(), b""
+    while True:
+        before_read()
+        chunk = answer.read1(1 << 16)
+        if not chunk:
+            break
+        size += len(chunk)
+        run.bytes_left -= len(chunk)
+        if size > limit:
+            raise _Failed("too_large")
+        head += chunk[:max(1024 - len(head), 0)]
+        digest.update(chunk)
+        try:
+            out.write(chunk)
+        except OSError:
+            raise _Failed("write") from None
+    if announced is not None and size != announced:
+        raise _Failed("incomplete", f"{size} of {announced} bytes")
+    if not html and _HTML.match(head):
+        raise _Failed("html")
+    return size, digest.hexdigest()
+
+
 def _fetch(item: Item, out: BinaryIO, run: _Run) -> dict[str, Any]:
-    raise _Failed("connect")
+    end = min(time.monotonic() + _FILE_SECONDS, run.end)
+    host, target = item.host, item.target
+    for _ in range(_REDIRECTS + 1):
+        with _answer(run, host, target, end) as (answer, before_read):
+            if answer.status not in (301, 302, 303, 307, 308):
+                size, digest = _receive(answer, before_read, out, run, html=item.name.lower().endswith(".html"))
+                return {"final_host": host, "bytes": size, "sha256": digest}
+            host, target = _next_place(host, target, answer, run)
+    raise _Failed("redirect", f"more than {_REDIRECTS}")
 
 
 # ---------------------------------------------------------------- the files and the receipt
