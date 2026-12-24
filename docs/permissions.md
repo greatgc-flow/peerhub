@@ -243,7 +243,9 @@ at any component, also one that leads back into the workspace or into an added d
 a link itself either. The gate sees only the names in the command: a directory moves with the links it holds, and for a
 destination it derives (`DIR/NAME`) it relies on Git: a test with Git for Windows 2.56 has a junction there, and
 `git mv`, with or without `-f`, refused to overwrite it. After the first `--` Git takes every word as an operand, so
-every granted Git command refuses a word there that begins with `-`. This is a check of the granted command, not a sandbox: a script the peer runs can write anywhere the
+every granted Git command refuses a word there that begins with `-`. The names are checked under the working directory:
+where Git is configured to use a work tree elsewhere (`core.worktree`, or a working directory that is the Git folder of
+another checkout), `git mv` acts in that tree and the check does not cover it. This is a check of the granted command, not a sandbox: a script the peer runs can write anywhere the
 user can.
 
 A standalone read-only cc or ag ask warns before launch when its workspace has no `.git` entry and a direct child
