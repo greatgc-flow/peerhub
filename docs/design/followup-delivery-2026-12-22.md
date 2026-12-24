@@ -237,7 +237,7 @@ Guard tests that pass today and must keep passing: without the flag, a queued en
   - Three entries queued during one ask were sent once, in order, as one turn in the same session.
   - A follow-up cut by a 180 s total left partial writes, `status=unsettled reason=uncertain`, the entry `held` and the stream blocked. A retry of the ask reported `held` and sent nothing.
   - A hard kill of the ask process alone during the follow-up did not stop the provider: it finished its writes about 3 minutes later, inside the 900 s total. The entry read `claimed`; a retry after the provider had ended held it (`started_unreconciled`) and sent nothing. The reaper's cut of an orphan at the total limit was not run live.
-  - Not run: Ctrl-C, and a follow-up that fails by itself.
+  - Not run: Ctrl-C, and a follow-up that fails by itself (one try with `--max-output-bytes 150000` produced no failure: it was delivered normally, and a retry sent nothing).
 - Whether the lead's tool keeps stdout when it kills a long command.
 - Whether leads need `--json` with the flag. Recommended: wait for a request.
 - Whether `run work` should keep the original options. Recommended: a separate issue, since it needs new queue columns.

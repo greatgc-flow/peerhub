@@ -118,8 +118,8 @@ A sibling folder that differs from DIR only by decomposed Korean is outside both
 case, on Windows with Claude Code 2.1.357 and `claude-haiku-5-5`, through `claude -p` with the settings PeerHub rendered
 (its hooks replaced by one that rewrote the path to the decomposed name), not through `peerhub ask`: Read, Grep and Write
 there were refused; with an added `Edit(//**)` allow, Read and Grep succeeded and Write created a file there, while Edit
-and Write in DIR stayed refused. Edit in the sibling was not measured. In a `peerhub ask` run the model typed each
-decomposed path composed and so reached DIR instead.
+and Write in DIR stayed refused. Edit, NotebookEdit and Glob in the sibling
+were not measured. In a `peerhub ask` run the model typed each decomposed path composed and so reached DIR instead.
 
 Also outside the promise: hard links, mods that can approve a denied call (Claude Code documentation), and a user's
 `Edit(//**)` allow, which also opens reading everywhere, siblings of DIR included.
