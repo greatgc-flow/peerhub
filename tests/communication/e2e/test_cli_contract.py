@@ -25,7 +25,7 @@ def test_inventory_file_equals_the_real_parser():
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "download", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "host-check approve", "host-check list", "host-check show", "host-check verify", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
-        "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "store retarget", "stream create", "stream list", "stream show", "temp", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -900,6 +900,24 @@ _HOST_CHECK_EFFECT_KEYS = (
     "host-check verify --host-check-arg", "host-check verify --expect-paths", "host-check verify --json",
     "ask --host-check", "ask --host-check-arg", "ask --host-check-retries")
 EFFECT.update({key: lambda e, key=key: _host_check_effect(e, key) for key in _HOST_CHECK_EFFECT_KEYS})
+
+
+def _temp_json_effect(e):
+    from peerhub.core import temp_names
+
+    root = e.tmp / "temp"
+    root.mkdir()
+    (root / f"{temp_names.JOB}example").write_bytes(b"abc")
+    db = e.tmp / "unused.db"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(temp_names, "temp_candidates", lambda: [str(root)])
+        code, text, err = e.run(db, "temp")
+        assert code == 0 and not err and f"{temp_names.JOB}example" in text
+        payload = e.j(db, "temp")
+    assert payload["entries"][0]["bytes"] == 3 and payload["ownership_proven"] is False
+
+
+EFFECT["temp --json"] = _temp_json_effect
 
 
 def test_every_published_option_has_an_effect_proof():

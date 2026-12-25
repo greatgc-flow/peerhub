@@ -52,3 +52,5 @@ Use [ask](docs/commands.md#ask) for follow-ups and retries.
 
 Run `peerhub guide` for the offline quick reference and `peerhub explain setup`
 before delegating.
+
+Run `peerhub temp` to list names used by PeerHub in system temp folders. [Temp command reference](docs/commands.md#temp-folders)

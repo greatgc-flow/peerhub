@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, S
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.git_program import GitUnavailable, git_program
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
+from peerhub.core.temp_names import PYCACHE, PYTEST, SCHEMA, TMP
 from peerhub.extensions.adapters import ag, ag_bypass, ag_transport, cc, common, exclusive_root, read_dirs as input_dirs, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser, parse_provider_events
@@ -351,7 +352,7 @@ class CliRuntimeTarget:
         """#979: argv with the verdict schema from a per-ask directory; unchanged (text parsing) when it cannot pass."""
         try:
             parent = None if self._writable else self._checked_temp_parent()  # writable asks keep tempfile's fallback
-            directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-schema-", dir=parent,
+            directory = invocation.enter_context(tempfile.TemporaryDirectory(prefix=SCHEMA, dir=parent,
                                                                             ignore_cleanup_errors=True))
             candidate = [*base, *self._spec.structured_turn(argv[len(base):], write_schema(Path(directory)))]
             check_argv(candidate)
@@ -633,9 +634,9 @@ class CliRuntimeTarget:
         try:
             parent = self._checked_temp_parent()
             basetemp, temp, pycache = (
-                invocation.enter_context(tempfile.TemporaryDirectory(prefix=f"peerhub-{kind}-", dir=parent,
+                invocation.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir=parent,
                                                                      ignore_cleanup_errors=True))
-                for kind in ("pytest", "tmp", "pycache"))
+                for prefix in (PYTEST, TMP, PYCACHE))
         except ValueError as e:
             raise PrespawnError(str(e)) from e
         except OSError as e:

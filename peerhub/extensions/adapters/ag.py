@@ -19,6 +19,7 @@ from typing import Any, NamedTuple, cast
 
 from peerhub._model_config import config_home
 from peerhub.core.peer_kinds import MODEL_SLUG_EFFORTS
+from peerhub.core.temp_names import AG
 from peerhub.extensions.adapters import ag_bypass, ag_self_update, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
@@ -748,7 +749,7 @@ def ask_settings_file(invocation: ExitStack, workspace: Path, add_dirs: tuple[st
             if any(parent.is_relative_to(root) for root in roots):
                 continue
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            directory = tempfile.TemporaryDirectory(prefix="peerhub-ag-", dir=parent)
+            directory = tempfile.TemporaryDirectory(prefix=AG, dir=parent)
             invocation.callback(_cleanup_settings, directory, note)
             path = Path(directory.name) / "settings.json"
             path.write_text(content, encoding="ascii")

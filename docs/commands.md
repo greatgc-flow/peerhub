@@ -2,6 +2,18 @@
 
 Use `peerhub COMMAND --help` for the current flags and defaults. Put the global `--db PATH` before the command. See [store selection](config-hierarchy.md#store).
 
+## Temp folders
+
+| Command | Purpose |
+| --- | --- |
+| `temp` | List matching temporary names. Use `--json` for machine-readable output. |
+
+`peerhub temp [--json]` lists names that match PeerHub's temp prefixes in the current candidate folders. It reports size, age, and scan state without selecting a store. The scan is bounded by 200,000 directory records and a cooperative 30-second limit. Text groups entries beneath their roots and states why each skipped root was not searched. Entries there, if any, are not listed or counted. JSON reports these roots in `roots_skipped` with their paths and state codes. Totals cover the searched roots: a skipped root does not make them lower bounds, a root left unfinished by a limit does. A partial entry makes its label total a lower bound. Text marks these totals with `>=` and JSON sets `complete: false`. Exit 0 includes partial listings. Exit 4 means candidates were found but none opened for enumeration.
+
+Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.
+
+See `peerhub temp --help` for the locations outside the search and the limits of detecting network mounts.
+
 ## Refused lookups and busy stores
 
 - An ID that does not exist is an error: `[stream_not_found]` or `[peer_not_found]`, exit 1. With `--json`, `followup list`, `record read`, `record append`, `offset` and `stream create` print `{"status": "NOT_FOUND", "error": {"code": ..., "message": ...}}` on stdout. A list filter such as `session list --stream` stays empty.

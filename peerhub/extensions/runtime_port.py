@@ -25,6 +25,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Sequence, cast
 
+from peerhub.core.temp_names import JOB
+
 
 class RuntimePortError(Exception):
     """Base exception for runtime port operations."""
@@ -416,7 +418,7 @@ class ProcessRuntimeAdapter(LoopbackRuntimeAdapter):
         argv = [template[0]] + [str(params[m.group(1)]) if (m := _PLACEHOLDER_WHOLE.match(p)) else p for p in template[1:]]
         if self._scratch_dir is not None:
             self._scratch_dir.mkdir(parents=True, exist_ok=True)
-        handle, out_path = tempfile.mkstemp(prefix="peerhub-job-", suffix=".out", dir=self._scratch_dir)
+        handle, out_path = tempfile.mkstemp(prefix=JOB, suffix=".out", dir=self._scratch_dir)
         os.close(handle)
         if not self._procs and not self._pending_unlinks:
             atexit.register(self.close)
