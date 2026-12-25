@@ -219,6 +219,10 @@ def test_profile_stats_since_uses_recorded_time_and_class(recorded_usage, monkey
             return now
 
     monkeypatch.setattr(profile_cmd, "datetime", Clock, raising=False)
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "_benchmarks",  # a benchmark older than every period
+                        lambda _: {"cx.standard": {"measured_at": datetime(2026, 1, 1, tzinfo=timezone.utc)}})
     cutoff = now - age
     conn = recorded_usage
     conn.execute("DROP TRIGGER records_immutable_update")  # Set the recorded times on the synthetic fixture.
