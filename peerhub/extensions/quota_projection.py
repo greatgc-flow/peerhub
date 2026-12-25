@@ -57,6 +57,28 @@ def _is_finite_num(val: object) -> TypeGuard[int | float]:
         return False
 
 
+class PaceSince(TypedDict):
+    at: float
+    remaining_fraction: float
+
+
+def parse_pace_since(value: object) -> PaceSince | None:
+    if isinstance(value, Mapping):
+        fields = cast(Mapping[str, object], value)
+        at, remaining = fields.get("at"), fields.get("remaining_fraction")
+        if _is_finite_num(at) and _is_finite_num(remaining) and 0 < remaining <= 1:
+            return {"at": at, "remaining_fraction": remaining}
+    return None
+
+
+def projection_baseline(value: object, start: object, measured: object, reset: object) -> PaceSince | None:
+    baseline = parse_pace_since(value)
+    if (baseline is not None and _is_finite_num(start) and _is_finite_num(measured) and _is_finite_num(reset)
+            and start <= min(baseline["at"], measured) and measured < reset and baseline["at"] - measured < 60):
+        return baseline
+    return None
+
+
 _EXACT = Context(prec=80)  # wide enough that subtracting two repr-exact floats loses nothing
 
 
@@ -106,6 +128,7 @@ def project_quota_payload(payload: Mapping[str, object], used_fraction: float | 
         used_fraction, payload.get("window_started_at"), measured_at, payload.get("resets_at"), read_at,
         evidence_state=evidence_state, anchor_basis=payload.get("anchor_basis"),
         remaining_fraction=payload.get("remaining_fraction"),
+        pace_since=payload.get("pace_since"),
     )
 
 
@@ -134,6 +157,7 @@ def project_exhaustion(
     evidence_state: object = "MEASURED",
     anchor_basis: object = None,
     remaining_fraction: object = None,
+    pace_since: object = None,
 ) -> ExhaustionProjection:
     """Derive one projection at a frame timestamp from evaluated evidence.
 
@@ -178,6 +202,7 @@ def project_exhaustion(
     if any(v is not None and not _is_finite_num(v) for v in (window_start, resets_at)):
         return suppress("unknown", "provided window anchors must be finite numbers")
     consistent = False
+    refill = None
     if _is_finite_num(window_start) and _is_finite_num(resets_at):
         start, reset = float(window_start), float(resets_at)
         if no_usage and start > meas:
@@ -188,14 +213,26 @@ def project_exhaustion(
         consistent = math.isfinite(duration) and math.isfinite(elapsed) and duration > 0 and start <= meas < reset
         if consistent:
             result["anchor_basis"] = result["anchor_basis"] or "reset_minus_duration_inferred"
-            result["pace_pt"] = PaceValue(exact_pace(exact_used_share(u, remaining_fraction), start, meas, reset))
+            used = exact_used_share(u, remaining_fraction)
+            baseline = projection_baseline(pace_since, window_start, meas, reset)
+            if baseline is None:
+                result["pace_pt"] = PaceValue(exact_pace(used, start, meas, reset))
+            else:
+                refill_at = min(baseline["at"], meas)
+                budget = _exact(baseline["remaining_fraction"])
+                burn = _EXACT.subtract(used, _EXACT.subtract(Decimal(1), budget))
+                refill = (refill_at, budget, burn)
+                elapsed_share = _EXACT.divide(_EXACT.subtract(_exact(meas), _exact(refill_at)),
+                                              _EXACT.subtract(_exact(reset), _exact(refill_at)))
+                result["pace_pt"] = PaceValue(_EXACT.multiply(Decimal(100),
+                    _EXACT.subtract(burn, _EXACT.multiply(budget, elapsed_share))))
     if expired:
         return suppress("expired", "quota window has reset")
     if evidence_state == "STALE":
         return suppress("stale", "measurement is stale at the frame timestamp")
     if evidence_state != "MEASURED":
         return suppress("unknown", "fresh measured evidence is required")
-    if u == 0.0:
+    if u == 0.0 and refill is None:
         return suppress("insufficient", "no usage yet")
     # Subtracting a small positive reserve from 1 can produce an apparent 100% used.
     exhausted = remaining_fraction == 0 if _is_finite_num(remaining_fraction) else u == 1.0
@@ -208,10 +245,16 @@ def project_exhaustion(
     duration, elapsed = reset - start, meas - start
     if not consistent:
         return suppress("unknown", "window ordering must satisfy start <= measurement < reset")
+    long_window = duration >= LONG_WINDOW_SECONDS
+    if refill is not None:
+        refill_at, budget, burn = refill
+        duration, elapsed = reset - refill_at, meas - refill_at
+        if burn <= 0:
+            return suppress("insufficient", "no usage since the refill")
+        u = float(_EXACT.divide(burn, budget))
     e = elapsed / duration
     if e == 0.0:
         return suppress("insufficient", "no elapsed time yet")
-    long_window = duration >= LONG_WINDOW_SECONDS
     minimum_elapsed = MIN_ELAPSED_LONG if long_window else MIN_ELAPSED_SHORT
     early_burn = long_window and u >= MIN_EARLY_USED_FRACTION
     # Compare in seconds: division can put an exact 10% boundary one ULP below it.
@@ -221,7 +264,12 @@ def project_exhaustion(
             elapsed_support = f"({elapsed_support} or >={MIN_EARLY_USED_FRACTION * 100:g} percentage points used)"
         return suppress("insufficient", f"not enough data: requires {elapsed_support} and "
                         f">={MIN_USED_FRACTION * 100:g} percentage points used")
-    pace, projected, exhaustion = result["pace_pt"] or 0.0, 100.0 * u / e, start + elapsed / u
+    pace, projected = result["pace_pt"] or 0.0, 100.0 * u / e
+    if refill is None:
+        exhaustion = start + elapsed / u
+    else:
+        _, budget, burn = refill
+        exhaustion = meas + float(_EXACT.subtract(budget, burn)) * elapsed / float(burn)
     if not all(math.isfinite(v) for v in (pace, projected, exhaustion)):
         return suppress("unknown", "projection is not finite")
     result.update(pace_pt=pace, projected_at_reset=projected,

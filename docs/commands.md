@@ -352,6 +352,18 @@ pools = {row[0]: dict(zip(plan["pool_cols"], row)) for row in plan["pools"]}
 print(pools["quota:cx:X-7D"]["state"])
 ```
 
+### Pace after a refill
+
+PACE compares use with an even line from 100% at the window start to 0% at the reset. A pool that is
+filled up again before its reset (its stored remaining share rises by more than 3 points between two
+readings of one window) is paced from that reading instead: PACE, even-left, the forecast, the margin and
+the rules that read them then use the line from the refill to the reset. `diag --plan` says so under the row
+(`paced from 03-20 01:20Z refill (100% left)`). The JSON field `pace_since` holds the same facts: in
+`diag --plan` pool rows, in the `window` of a `diag quota` item and in the monitor capacity measurements.
+It is absent when no refill is seen. The baseline is read from the stored readings each time; nothing new is
+stored. A rise of 3 points or less, and use between the last reading before a refill and the first one after
+it, are not seen.
+
 ### Quota words
 
 The `DO` column of the plan text:

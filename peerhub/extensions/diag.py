@@ -22,6 +22,7 @@ from peerhub.core.read_only_probe import probe_table_roots
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.delivery_reads import running_delivery_rows, running_progress_evidence
+from peerhub.extensions.quota_refill import quota_payload_at_capture
 from peerhub.extensions.quota_restarts import read_early_restarts
 from peerhub.extensions.observation_model import (
     INCONCLUSIVE_QUOTA_STATES,
@@ -372,10 +373,11 @@ class ReadonlyDiag:
                     latest_quota[peer] = view
         def item_of(v: ObservationView) -> dict[str, Any]:
             o = v.observation
+            payload = quota_payload_at_capture(conn, v.capture_seq, o.payload) if o.kind == "quota" else o.payload
             return {"observation_id": o.observation_id, "subject_ref": o.subject_ref, "kind": o.kind, "resource_pool_ref": o.resource_pool_ref,
                     "source": o.source, "stored_state": v.stored_state.value, "state": v.state.value, "age_seconds": v.age_seconds,
                     "ttl_seconds": v.ttl_seconds, "basis": v.basis, "skew_seconds": v.skew_seconds, "capture_seq": v.capture_seq,
-                    "observed_at": o.observed_at, "captured_at": o.captured_at, "payload": o.payload}
+                    "observed_at": o.observed_at, "captured_at": o.captured_at, "payload": payload}
 
         # #504: when a pool's newest probe could not tell (for example a partial cc /usage), its last conclusive
         # reading rides along for the derived pool views; `items` keeps the newest attempt.

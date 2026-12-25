@@ -34,6 +34,7 @@ from peerhub.extensions.observation_model import (
     valid_epoch_seconds,
 )
 from peerhub.extensions.quota_projection import project_quota_payload, quota_used_fraction
+from peerhub.extensions.quota_refill import quota_refill_payload
 from peerhub.extensions.quota_restarts import early_restarts_from_sql, latest_early_restarts
 from peerhub.extensions.quota_read_model import LastKnown, pool_states as pool_states
 from peerhub.extensions.quota_windows import quota_reset_at
@@ -385,8 +386,9 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                 if checked_remaining is not None and not 0 <= checked_remaining <= 1:
                     checked_remaining = None
                 resets_at = quota_reset_at({"observed_at": observed_at}, observation.payload, now)
+                payload = quota_refill_payload(observation.payload, row["pace_since"])
                 projection = project_quota_payload(
-                    observation.payload, quota_used_fraction(checked_remaining), measured_at, now,
+                    payload, quota_used_fraction(checked_remaining), measured_at, now,
                     evidence_state=freshness.state.value,
                 )
                 measurements = None
@@ -398,13 +400,15 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                 if freshness.state.value == "MEASURED":
                     if resets_at is not None:
                         reset_in_seconds = max(0.0, resets_at - now)
-                    measured: dict[str, int | float] = {}
+                    measured: dict[str, Any] = {}
                     for key in MEASUREMENT_KEYS.intersection(observation.payload):
                         value = observation.payload[key]
                         if (isinstance(value, (int, float)) and not isinstance(value, bool) and
                                 math.isfinite(float(value)) and value >= 0 and
                                 (key != "remaining_fraction" or value <= 1)):
                             measured[key] = value
+                    if "pace_since" in payload:
+                        measured["pace_since"] = payload["pace_since"]
                     measurements = measured
                 pool_ref = observation.resource_pool_ref
                 probe = (str(observation.subject_ref), _probe_source(observation.payload, observation.source))  # account key = peer id
@@ -557,6 +561,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                         "measurements": None, "projection": {}, "reset_in_seconds": None}
                 row = local_evidence.get(observation.observation_id)
             raw: dict[str, Any] = json.loads(row["payload_json"]) if row is not None else {}
+            raw = quota_refill_payload(raw, row["pace_since"] if row is not None else None)
             display = {**item, "last_measurements": raw, "resets_at": raw.get("resets_at"),
                        "projection_samples": row["samples"] if row else 0}
             if item["state"] in INCONCLUSIVE_QUOTA_STATES and item.get("pool_ref"):
@@ -566,7 +571,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                 if row["prior_at_us"] is not None and row["prior_state"] == "MEASURED":  # not behind a newer absence
                     prior: object = json.loads(row["prior_payload"])
                     if isinstance(prior, dict):
-                        display["_prior_measurement"] = prior
+                        display["_prior_measurement"] = quota_refill_payload(cast(dict[str, Any], prior), row["prior_pace_since"])
                         display["_prior_age"] = now - row["prior_at_us"] / 1_000_000
                         display["_prior_observed_at"] = row["prior_observed_at"]
             human_observations.append(display)

@@ -182,6 +182,7 @@ DIAG_MOD = "peerhub.extensions.diag"
 DELIVERY_READS_MOD = "peerhub.extensions.delivery_reads"
 BILLING_PORT_MOD = "peerhub.extensions.billing_port"
 DIAG_ALLOWED_INTERNAL = {"peerhub.extensions.observation_model", "peerhub.extensions.quota_restarts", DELIVERY_READS_MOD, BILLING_PORT_MOD,
+                         "peerhub.extensions.quota_refill",
                          "peerhub.core.models", "peerhub.core.peer_kinds", "peerhub.core.schema_version", "peerhub.core.read_only_probe"}
 DIAG_BANNED_STDLIB = {"subprocess", "socket", "shutil", "multiprocessing", "threading", "os", "tempfile", "ctypes", "http", "urllib",
                       "asyncio", "signal", "pty", "webbrowser", "smtplib", "ftplib", "pickle", "shelve"}
@@ -303,13 +304,13 @@ def test_arch_005_core_identity_is_not_runtime_identity(harness):
 # ----------------------------------------------------------------------------- extension independence (composition root = peerhub/cli)
 _OBSERVATION_DIAG = ("observation.py", "observation_model.py", "quota_capture.py", "quota_probes", "quota_types.py",
                      "diag.py", "diag_quota.py", "diag_read_model.py", "schema_guard.py",
-                     "quota_projection.py", "quota_read_model.py", "quota_windows.py", "delivery_reads.py")
+                     "quota_projection.py", "quota_read_model.py", "quota_refill.py", "quota_windows.py", "delivery_reads.py")
 _ALLOWED_EXTENSION_IMPORTS = {"peerhub.extensions.observation", "peerhub.extensions.observation_model", "peerhub.extensions.quota_types",
                               "peerhub.extensions.schema_guard", "peerhub.extensions.diag", "peerhub.extensions.quota_probes",
                               "peerhub.extensions.binary_resolution", "peerhub.extensions.process_tree", "peerhub.extensions.win_job",
                               "peerhub.extensions.diag_quota", "peerhub.extensions.pool_health", "peerhub.extensions.quota_projection",
                               "peerhub.extensions.quota_read_model", "peerhub.extensions.quota_windows", DELIVERY_READS_MOD,
-                              "peerhub.extensions.quota_restarts", BILLING_PORT_MOD}  # shared M1 readers and helpers
+                              "peerhub.extensions.quota_refill", "peerhub.extensions.quota_restarts", BILLING_PORT_MOD}  # shared M1 readers and helpers
 _ALLOWED_BY_FILE = {
     # The plan reads the reset-credit capability a ProviderSpec declares (#546).
     "diag_read_model.py": {"peerhub.extensions.adapters"},
