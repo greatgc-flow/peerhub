@@ -1,0 +1,20 @@
+usage: peerhub statusline [-h] [--format {two-line,bars,compact}] [--color {auto,always,never}]
+                          [--glyphs {auto,unicode,ascii}] [--json]
+                          {install,uninstall,status,refresh-host} ...
+
+positional arguments:
+  {install,uninstall,status,refresh-host}
+    install             Add statusLine to the user-level Claude settings.json
+    uninstall           Remove peerhub statusLine from user-level Claude settings.json
+    status              Show user-level statusLine state and any project overrides
+    refresh-host        Refresh cached host CPU/RAM/GPU metrics
+
+options:
+  -h, --help            show this help message and exit
+  --format {two-line,bars,compact}
+                        Status line layout (default: two-line)
+  --color {auto,always,never}
+                        ANSI colour mode (default: auto)
+  --glyphs {auto,unicode,ascii}
+                        Glyph mode (default: auto)
+  --json                Machine-readable JSON output

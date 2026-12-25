@@ -1,0 +1,6 @@
+usage: peerhub statusline uninstall [-h] [--dry-run] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --dry-run   Print changes without writing or backing up
+  --json      Machine-readable JSON output

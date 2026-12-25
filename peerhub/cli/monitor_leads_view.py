@@ -85,6 +85,23 @@ def _no_leads_hint(data: dict[str, Any]) -> str | None:
     return f"{FRAME_SECTIONS['leads']} none in {folders} Claude {noun} | others: PEERHUB_LEAD_DIRS"
 
 
+def format_token_count(value: object) -> str:
+    """Format a token count in the leads view's compact thousands form (`999`, `84k`)."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return "?"
+    return f"{value:,}" if value < 1000 else f"{value // 1000}k"
+
+
+def paint_context_cell(text: str, pct: float | None) -> str:
+    """Paint a `ctx ...` cell using the monitor's context roles."""
+    if not text.startswith("ctx "):
+        return text
+    if pct is None:  # no value: the meter is structure
+        meter, _, value = text[4:].partition(" ")
+        return f"ctx {paint_role(meter, 'dim')} {value}"
+    return f"ctx {paint_role(text[4:], 'bad')}" if pct >= LEAD_CONTEXT_MARK_PCT else text
+
+
 def context_cell(pct: float | None, count: object, unicode: bool, *, meter: bool = False) -> str:
     if pct is not None:
         cell = f"ctx {int(pct)}%" + ("!" if pct >= LEAD_CONTEXT_MARK_PCT else "")
@@ -270,13 +287,9 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
             chosen, columns = extended, extended_columns
 
     def painter(index: int, col: int, text: str) -> str:
-        if col != 3 or not text.startswith("ctx "):
+        if col != 3:
             return text
-        pct = pcts[index]
-        if pct is None:  # no value: the meter is structure
-            meter, _, value = text[4:].partition(" ")
-            return f"ctx {paint_role(meter, 'dim')} {value}"
-        return f"ctx {paint_role(text[4:], 'bad')}" if pct >= LEAD_CONTEXT_MARK_PCT else text
+        return paint_context_cell(text, pcts[index])
 
     rows = fit_table(chosen, width - 1, unicode, columns,
                   paint=painter if meters and paint else None)
@@ -464,12 +477,7 @@ def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: floa
     if not unicode:
         label, suffix = ascii_text(label, keep), ascii_text(suffix, keep)
 
-    def tokens(value: object) -> str:
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            return "?"
-        return f"{value:,}" if value < 1000 else f"{value // 1000}k"
-
-    used, limit = tokens(actor.get("used_tokens")), tokens(actor.get("limit_tokens"))
+    used, limit = format_token_count(actor.get("used_tokens")), format_token_count(actor.get("limit_tokens"))
     pair = f"{used}/{limit}"
     basis = actor.get("basis")
     if actor.get("limit_source") == "catalog" and role == "peer":

@@ -14,6 +14,16 @@ Listed by name only: a name does not prove PeerHub made it or that it is unused.
 
 See `peerhub temp --help` for the locations outside the search and the limits of detecting network mounts.
 
+## Status line
+
+| Command | Purpose |
+| --- | --- |
+| `statusline` | Print a compact status line for Claude Code or manage its install. See [statusline](statusline.md). |
+| `statusline install` | Add `statusLine` to the user-level Claude `settings.json`. |
+| `statusline uninstall` | Remove `peerhub statusline` from the user-level Claude `settings.json`. |
+| `statusline status` | Show user-level `statusLine` state and any project overrides. |
+| `statusline refresh-host` | Refresh cached host CPU/RAM/GPU metrics. |
+
 ## Refused lookups and busy stores
 
 - An ID that does not exist is an error: `[stream_not_found]` or `[peer_not_found]`, exit 1. With `--json`, `followup list`, `record read`, `record append`, `offset` and `stream create` print `{"status": "NOT_FOUND", "error": {"code": ..., "message": ...}}` on stdout. A list filter such as `session list --stream` stays empty.

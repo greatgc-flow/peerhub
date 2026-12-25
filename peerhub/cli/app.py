@@ -13,7 +13,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
 from peerhub.cli import (
     account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd,
-    run_cmd, session_cmd, sandbox_cmd, store_cmd, temp_cmd,
+    run_cmd, session_cmd, sandbox_cmd, statusline_cmd, store_cmd, temp_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
@@ -66,6 +66,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     sandbox_cmd.register_sandbox_parser(subparsers)
     temp_cmd.register_temp_parser(subparsers)
     host_check_cmd.register_host_check_parser(subparsers)
+    statusline_cmd.register_statusline_parser(subparsers)
     register_update_parser(subparsers)
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
@@ -130,6 +131,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return temp_cmd.run_temp(args)
         case "host-check":
             return host_check_cmd.run_host_check(args)
+        case "statusline":
+            return statusline_cmd.run_statusline(args)
         case "update":
             return run_update(args)
         case "explain":
@@ -151,6 +154,10 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
 
 def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
+    if args.subcommand == "statusline":
+        if explicit_db:
+            args._explicit_db = args.db
+        return
     if args.subcommand == "batch" and args.chain:
         args.chain_store_input = args.db if explicit_db else os.environ.get("PEERHUB_DB")
     workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None

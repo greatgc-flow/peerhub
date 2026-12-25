@@ -1,0 +1,4 @@
+- Added `peerhub statusline` (`--format two-line|bars|compact`, `--color auto|always|never`, `--glyphs auto|unicode|ascii`) reusing the monitor's pool order, labels, bars, pace, colours, context meter, and `RUN` counts.
+- Added user-level Claude Code settings management (`peerhub statusline install`, `uninstall`, `status`) with byte-preserving splicing, backups, and foreign-entry protection.
+- Added detached host metric caching (`peerhub statusline refresh-host`) via `helper_python` and a 1.5 s draw deadline that never creates a missing store.
+- Extracted shared helpers for monitor profiles, frame facts, pool bars/painting/names, `running_counts`, `host_readings`, short `host_format` forms, `paint_context_cell`, and `format_token_count`.

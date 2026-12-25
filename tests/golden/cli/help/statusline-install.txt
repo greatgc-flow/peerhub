@@ -1,0 +1,10 @@
+usage: peerhub statusline install [-h] [--format {two-line,bars,compact}] [--force] [--dry-run]
+                                  [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --format {two-line,bars,compact}
+                        Layout flag to record in the installed command (omitted when unset)
+  --force               Replace a foreign statusLine entry
+  --dry-run             Print changes without writing or backing up
+  --json                Machine-readable JSON output
