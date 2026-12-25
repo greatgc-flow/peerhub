@@ -353,10 +353,21 @@ def read_protected(path: Path, refuse: Callable[[str, str], Exception], writable
                 except OSError as exc:
                     raise refuse("unsafe", f"cannot read the access list of {path}: {exc}") from None
                 if writers:
-                    details = [f"{entry} is writable by {account_text(sid)}" for entry, sid in writers[:3]]
-                    if len(writers) > 3:
-                        details.append(f"{len(writers) - 3} more")
-                    raise refuse("writable", f"{', '.join(details)}; remove that right, or set PEERHUB_CONFIG_HOME "
+                    by_path: dict[Path, list[str]] = {}
+                    for writer_path, sid in writers:
+                        by_path.setdefault(writer_path, []).append(sid)
+                    details: list[str] = []
+                    for writer_path, sids in list(by_path.items())[:3]:
+                        accounts = list(dict.fromkeys(sids))
+                        shown = ", ".join(account_text(sid) for sid in accounts[:3])
+                        if len(accounts) > 3:
+                            omitted = len(accounts) - 3
+                            shown += f" ({omitted} more account{'s' if omitted != 1 else ''})"
+                        details.append(f"{writer_path} is writable by {shown}")
+                    if len(by_path) > 3:
+                        omitted = len(by_path) - 3
+                        details.append(f"{omitted} more path{'s' if omitted != 1 else ''}")
+                    raise refuse("writable", f"{'; '.join(details)}; remove that right, or set PEERHUB_CONFIG_HOME "
                                              "to a folder that no other account can change, nor any folder above it")
                 data = handle.read(max_bytes + 1)
     except OSError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,44 @@ from peerhub.extensions.adapters import low_integrity
 from peerhub.extensions.adapters.process import BoundedProcess, SpawnFailure
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Low integrity and Job Objects are Windows features")
+
+
+@pytest.mark.parametrize("writers, expected", [
+    pytest.param(
+        [("example-z", "101"), ("example-z", "102"), ("example-z", "103"), ("example-a", "104")],
+        "example-z is writable by S-1-5-99-101, S-1-5-99-102, S-1-5-99-103; "
+        "example-a is writable by S-1-5-99-104",
+        id="groups-folders",
+    ),
+    pytest.param(
+        [("example-z", "101"), ("example-z", "101"), ("example-a", "106"),
+         ("example-z", "102"), ("example-z", "103"), ("example-z", "104"), ("example-z", "105"),
+         ("example-b", "107"), ("example-c", "108"), ("example-d", "109"), ("example-d", "110")],
+        "example-z is writable by S-1-5-99-101, S-1-5-99-102, S-1-5-99-103 (2 more accounts); "
+        "example-a is writable by S-1-5-99-106; example-b is writable by S-1-5-99-107; 2 more paths",
+        id="bounds-and-counts-omissions",
+    ),
+])
+def test_read_protected_groups_writable_paths(monkeypatch: pytest.MonkeyPatch, writers: list[tuple[str, str]],
+                                              expected: str) -> None:
+    path = Path(__file__).resolve()
+    monkeypatch.setattr(low_integrity, "_require_windows", lambda: None)
+    monkeypatch.setattr(low_integrity, "on_local_drive", lambda _: True)
+    monkeypatch.setattr(low_integrity, "link_free_entry", Path.lstat)
+    monkeypatch.setattr(low_integrity, "held", nullcontext)
+    monkeypatch.setattr(low_integrity, "_open_protected", os.open)
+    monkeypatch.setattr(low_integrity, "writable_by_others", lambda _: [
+        (Path(entry), f"S-1-5-99-{sid}") for entry, sid in writers
+    ])
+    monkeypatch.setattr(low_integrity, "account_text", lambda sid: sid)
+
+    with pytest.raises(ValueError) as caught:
+        low_integrity.read_protected(path, ValueError, max_bytes=8192)
+
+    assert caught.value.args == (
+        "writable", expected + "; remove that right, or set PEERHUB_CONFIG_HOME "
+        "to a folder that no other account can change, nor any folder above it",
+    )
 
 
 def _environment(scratch: Path) -> dict[str, str]:
