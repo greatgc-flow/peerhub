@@ -21,7 +21,7 @@ platform branch. Existing users see one more sentence in cx prompts.
 
 ## Test first
 
-The cx TOOLS line holds the sentence (fails today). Control: the cc and ag lines do not.
+The cx TOOLS line holds the sentence (fails without the new sentence, passes with it). Control: the cc and ag lines do not.
 
 ## Documents
 
