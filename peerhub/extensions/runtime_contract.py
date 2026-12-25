@@ -36,7 +36,7 @@ class RuntimeTargetError(RuntimeError):
                  provider_telemetry: object = None, worker_exit: dict[str, Any] | None = None,
                  reason: str | None = None, evidence_detail: dict[str, Any] | None = None) -> None:
         super().__init__(message)
-        self.evidence_detail = evidence_detail  # persisted only with the prespawn_failure evidence; never the result reason
+        self.evidence_detail = evidence_detail  # persisted with prespawn_failure evidence, which can supply the ask reason
         self.termination_confirmed = termination_confirmed
         self.provider_telemetry = provider_telemetry
         self.worker_exit = worker_exit

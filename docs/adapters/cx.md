@@ -162,6 +162,13 @@ filesystem check, records them with the ask and keeps the Codex sandbox in
 read-only mode. Reads use the access already available to the sandbox, including
 the Windows ACLs on those paths.
 
+A read-only baseline refusal names the cause and the affected file or scanned
+folder when available. For hash, pack or entry limits, copy the files needed
+for review to a folder outside any Git repository and pass it with `-w`.
+If PeerHub withholds a reply after detecting a workspace change, it lists
+changed paths when available. Keep logs and reply files outside `-w` and every
+`--add-dir`. See [read-only reviews of a checkout](../permissions.md#read-only-reviews-of-a-checkout).
+
 In a linked Git worktree, run `git rev-parse --path-format=absolute --git-path index.lock`
 to locate the lock. It normally lives in the main repository at
 `.git/worktrees/<name>/index.lock`. When that path is outside the writable

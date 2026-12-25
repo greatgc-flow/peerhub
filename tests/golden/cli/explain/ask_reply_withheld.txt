@@ -1,0 +1,13 @@
+Guidance Code: ask_reply_withheld
+Meaning:       PeerHub withheld the reply because the read-only workspace changed or could not be
+               verified.
+Why:           PeerHub cannot tell whether the peer or another process wrote the changes. The
+               provider ran and used quota.
+Exit Code:     1
+Avoid:         Keep other processes from writing to the workspace while the read-only ask runs.
+Recovery Steps:
+  1. Command: peerhub ask PEER -w COPY --query-file BRIEF.md
+     Purpose: Check the changed paths; keep logs and reply files outside -w and every --add-dir,
+              then ask again
+     Prereqs: Check the listed paths and prepare the workspace before asking again.
+Documentation: docs/permissions.md

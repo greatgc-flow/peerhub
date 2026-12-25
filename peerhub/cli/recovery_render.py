@@ -31,7 +31,7 @@ def _instantiate_entry(
     """Instantiate trusted absolute DB and stream argv from the actual execution context."""
     if not db_path and not stream_id:
         return entry
-    abs_db = str(Path(db_path).resolve()) if db_path else None
+    abs_db = str(Path(db_path).resolve()) if db_path and entry.scope_to_db else None
     instantiated_recover: list[dict[str, Any]] = []
     for step in entry.recover:
         argv = list(step["argv"])
@@ -43,15 +43,7 @@ def _instantiate_entry(
         if stream_id and "STREAM_ID" in step["argv"] and step.get("prereqs") == "Provide the affected stream identifier.":
             new_step["prereqs"] = "None."
         instantiated_recover.append(new_step)
-    return GuidanceEntry(
-        code=entry.code,
-        meaning=entry.meaning,
-        why=entry.why,
-        recover=instantiated_recover,
-        avoid=entry.avoid,
-        docs=entry.docs,
-        exits=entry.exits,
-    )
+    return replace(entry, recover=instantiated_recover)
 
 
 def get_guidance(
@@ -128,7 +120,7 @@ def render_guidance_hint(entry: GuidanceEntry) -> str:
 
 def render_exception_guidance_hint(code: str, exception: BaseException | None) -> str:
     """Keep exception recovery specific to the pre-spawn policy that rejected execution."""
-    if code == "ask_prompt_too_large":
+    if code in ("ask_prompt_too_large", "ask_read_only_refused"):
         return render_guidance_hint(REGISTRY[code])
     if code == "peer_not_found":
         peer = getattr(exception, "peer_id", None)

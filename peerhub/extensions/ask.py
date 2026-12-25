@@ -211,6 +211,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "env_scrubbed", "partial_response", "usage",
                   "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types",
                   "denied_outside_roots", "test_scratch") if key in stored})
+    if status == "failed_not_started":
+        _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
@@ -537,6 +539,17 @@ def _evidence_detail(detail: str | None) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _restore_prespawn_refusal(conn: sqlite3.Connection, delivery_id: str, result: dict[str, Any]) -> None:
+    row = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure' "
+                       "ORDER BY seq DESC LIMIT 1", (delivery_id,)).fetchone()
+    if row is not None:
+        evidence = _evidence_detail(row[0])
+        if isinstance(reason := evidence.get("reason"), str) and isinstance(message := evidence.get("error"), str):
+            result["reason"] = reason
+            if isinstance(error := result.get("error"), dict):
+                result["error"] = {**cast("dict[str, Any]", error), "message": message}
 
 
 def _runtime_timeout(detail: str | None) -> dict[str, object]:
@@ -1219,9 +1232,11 @@ class _WorkspaceEvidence:
                     self.target.workspace_before_release = self.before_release
             if self.before["partial"]:
                 causes = sorted(set(self.before.get("partial_causes", ())))
+                at = workspace_changes.baseline_refusal_path(causes, self.before.get("partial_cause_paths", {}))
                 raise PrespawnError(
-                    workspace_changes.baseline_refusal(causes),
-                    evidence_detail={"reason": "read_only_baseline_partial", "partial_causes": causes})
+                    workspace_changes.baseline_refusal(causes, at=at),
+                    evidence_detail={"reason": "read_only_baseline_partial", "partial_causes": causes,
+                                     **({"at": at} if at is not None else {})})
             self.receipt = None
             self.target.read_only_workspace_paths = tuple(path for tree in self.read_only_trees for _, path in tree.paths)
             self.target.workspace_contain_tree = True
@@ -1284,12 +1299,15 @@ class _WorkspaceEvidence:
         entries: dict[str, workspace_changes.Entry] = {}
         partial = False
         causes: set[str] = set()
+        cause_paths: dict[str, str] = {}
         incomplete_prefixes: list[str] = []
         for prefix, tree in self._read_only_roots(trees):
             current = tree.baseline_snapshot() if baseline else tree.snapshot()
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
             partial = partial or current["partial"]
             causes.update(current.get("partial_causes", ()))
+            for cause, path in current.get("partial_cause_paths", {}).items():
+                cause_paths.setdefault(cause, path)
             if not current.get("paths_complete", not current["partial"]):
                 incomplete_prefixes.append(prefix)
         return {
@@ -1297,6 +1315,7 @@ class _WorkspaceEvidence:
             "entries": entries,
             "partial": partial,
             "partial_causes": sorted(causes),
+            "partial_cause_paths": cause_paths,
             "paths_complete": not incomplete_prefixes,
             "incomplete_prefixes": tuple(incomplete_prefixes),
         }
@@ -2197,6 +2216,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     if cycle_status == "delivered" and result.get("status") == "recovered_terminal" and delivered["certainty"] == "TERMINAL":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
+                    if cycle_status == "failed_not_started":
+                        _restore_prespawn_refusal(conn, result["delivery_id"], result)
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
                     if phase_usage := read_phase_usage(conn, result["delivery_id"]):
                         result["phase_usage"] = phase_usage

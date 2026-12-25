@@ -355,7 +355,11 @@ def test_receipt_keeps_quota_action(monkeypatch, capsysbinary):
     monkeypatch.setattr(ask, "ask", blocked)
     assert app.main(["--db", str(Path(__file__)), "ask", "worker", "fixture", "--receipt-only"]) == 2
     out, err = capsysbinary.readouterr()
-    assert out == FAILURE
+    expected, = json.loads(FAILURE)["rows"]
+    assert out == json.dumps({"batch_id": None, "rows": [{
+        **expected, "message": "ERROR: Cached plan blocks this ask",
+        "next": "peerhub explain quota_blocked",
+    }]}, separators=(",", ":")).encode() + b"\n"
     assert b"quota_blocked" in err and b"STOP:" not in err
 
 

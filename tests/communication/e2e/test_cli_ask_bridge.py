@@ -269,6 +269,8 @@ def test_final_only_reports_ask_exception_and_preserves_exit_code(monkeypatch, c
     output = capsys.readouterr()
     assert json.loads(output.out) == {
         "status": "error", "response": None, "requested_record_id": None, "session": None,
+        "error": {"code": "invalid_arguments", "message": "ERROR: invalid prompt",
+                  "next": "peerhub explain invalid_arguments"},
     }
     assert "[invalid_arguments]" in output.err and "invalid prompt" in output.err
 

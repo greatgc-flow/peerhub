@@ -1,0 +1,10 @@
+Guidance Code: ask_read_only_refused
+Meaning:       The read-only ask was refused before the provider ran.
+Why:           PeerHub could not complete the baseline check for the files the peer could read.
+Exit Code:     1
+Avoid:         Keep only the inputs needed for the review in the copied folder.
+Recovery Steps:
+  1. Command: peerhub ask PEER -w COPY --query-file BRIEF.md
+     Purpose: Review a copy of the needed files in a folder outside any Git repository
+     Prereqs: Copy the files needed for the review into COPY.
+Documentation: docs/permissions.md

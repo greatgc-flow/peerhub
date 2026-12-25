@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import sys
+from bisect import bisect_right
 from typing import Any, cast
 
 from peerhub.extensions.batch import format_receipt, receipt_scope
@@ -36,12 +37,19 @@ def _encode(receipt: dict[str, Any], *, ensure_ascii: bool = True) -> bytes:
     return line.encode("utf-8", errors="backslashreplace")
 
 
+def _message_prefix_length(message: str, available_bytes: int) -> int:
+    # The empty JSON string is already in the receipt. Count only its escaped contents.
+    return bisect_right(range(1, len(message) + 1), available_bytes,
+                        key=lambda length: len(json.dumps(message[:length], ensure_ascii=True)) - 2)
+
+
 def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     requested = result.get("requested_record_id")
     evidence_ref = (requested if isinstance(requested, str) and _PROMPT_ID.fullmatch(requested)
                     and requested == result.get("record_id") and result.get("prompt_stored") is not False else None)
-    error = result.get("error")
-    cause = result.get("cause") or (cast(dict[str, Any], error).get("code") if isinstance(error, dict) else None)
+    raw_error = result.get("error")
+    error = cast(dict[str, Any], raw_error) if isinstance(raw_error, dict) else {}
+    cause = result.get("cause") or error.get("code")
     reason = result.get("reason") or cause
     reason_action = _ACTION_FOR_REASON.get(reason) if isinstance(reason, str) else None
     cause_code = cause if isinstance(cause, str) and _CAUSE_CODE.fullmatch(cause) else "details_available"
@@ -50,7 +58,10 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         "task_id": None, "reason": reason,
     }]))
     row: dict[str, Any] = receipt["rows"][0]
-    if reason and "reason" not in row:
+    if (error.get("next") and isinstance(explicit_reason := result.get("reason"), str)
+            and _CAUSE_CODE.fullmatch(explicit_reason)):
+        row["reason"] = explicit_reason
+    elif reason and "reason" not in row:
         row["reason"] = cause_code
     row["evidence_ref"] = evidence_ref
     if evidence_ref and isinstance(model := result.get("answering_model"), str):
@@ -87,6 +98,22 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
                  and reply_verification(result) == "complete")
     if action or (row["inspect"] and can_fetch):
         row["next_action"] = action or "fetch"
+
+    if isinstance(message := error.get("message"), str) and isinstance(hint := error.get("next"), str):
+        message = message[:400]
+        row.update(message=message, next=hint[:200])
+        data = _encode(receipt)
+        if len(data) <= _MAX_RECEIPT_BYTES:
+            return data
+        row["message"] = ""
+        length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
+        if length < 120:
+            del row["next"]
+            length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
+        if length:
+            row["message"] = message[:length]
+            return _encode(receipt)
+        del row["message"]
 
     data = _encode(receipt)
     if len(data) <= _MAX_RECEIPT_BYTES:

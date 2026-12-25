@@ -25,6 +25,7 @@ class GuidanceEntry:
     avoid: str
     docs: str
     exits: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())
+    scope_to_db: bool = True
 
     @property
     def exit_code(self) -> int | None:
@@ -76,6 +77,20 @@ DOWNLOAD_REQUEST = (
     "names): direct links to files, at most 20. Do not download them yourself.")
 
 RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
+    "workspace_changed": ResultStatusEntry(
+        status="workspace_changed",
+        exit_code=1,
+        guidance_code="ask_reply_withheld",
+        meaning="The workspace changed during a read-only ask and PeerHub withheld the reply.",
+        safe_action="Check the changed paths and keep logs and reply files outside the workspace and added roots.",
+    ),
+    "workspace_check_unavailable": ResultStatusEntry(
+        status="workspace_check_unavailable",
+        exit_code=1,
+        guidance_code="ask_reply_withheld",
+        meaning="PeerHub could not verify the workspace after a read-only ask and withheld the reply.",
+        safe_action="Review the workspace check and keep logs and reply files outside the workspace and added roots.",
+    ),
     "ag_sandbox_bypass": ResultStatusEntry(
         status="ag_sandbox_bypass",
         exit_code=1,
@@ -125,9 +140,9 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
     "failed_not_started": ResultStatusEntry(
         status="failed_not_started",
         exit_code=1,
-        guidance_code="ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
+        guidance_code="ask_read_only_refused / ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
         meaning="Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check).",
-        safe_action="For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask.",
+        safe_action="For ask_read_only_refused, review a copy of the needed files outside any Git repository. For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id. For launch and delivery failures, inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask.",
     ),
     "not_executed": ResultStatusEntry(
         status="not_executed",
@@ -169,9 +184,15 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
             },
             {
                 "processed_status": "failed_not_started",
-                "guidance_code": "ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
+                "guidance_code": "ask_read_only_refused / ask_prompt_too_large / ask_launch_failed / ask_delivery_failed",
                 "meaning": "Earlier record failed before execution started (prompt limit, missing executable or pre-spawn policy check).",
-                "safe_action": "For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect provider binary and PATH configuration via peerhub diag health.",
+                "safe_action": "For ask_read_only_refused, review a copy of the needed files outside any Git repository. For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id. For launch and delivery failures, inspect provider binary and PATH configuration via peerhub diag health.",
+            },
+            {
+                "processed_status": "workspace_changed / workspace_check_unavailable",
+                "guidance_code": "ask_reply_withheld",
+                "meaning": "The provider ran for the earlier record. PeerHub withheld its reply after the workspace check.",
+                "safe_action": "Check the changed paths and keep logs and reply files outside the workspace and added roots before asking again.",
             },
             {
                 "processed_status": "uncertain / blocked_uncertain",
@@ -594,6 +615,34 @@ REGISTRY: dict[str, GuidanceEntry] = {
             {"code": 1, "context": "Adapter invocation failure, rejected pre-spawn execution policy, or general execution error (failed_not_started status or adapter exception)."},
             {"code": 4, "context": "Storage layer failure (StorageReadOnlyError, StorageFullError, StorageCorruptError)."},
         ],
+    ),
+    "ask_read_only_refused": GuidanceEntry(
+        code="ask_read_only_refused",
+        meaning="The read-only ask was refused before the provider ran.",
+        why="PeerHub could not complete the baseline check for the files the peer could read.",
+        recover=[{
+            "argv": ["peerhub", "ask", "PEER", "-w", "COPY", "--query-file", "BRIEF.md"],
+            "purpose": "Review a copy of the needed files in a folder outside any Git repository",
+            "prereqs": "Copy the files needed for the review into COPY.",
+        }],
+        avoid="Keep only the inputs needed for the review in the copied folder.",
+        docs="docs/permissions.md",
+        exits=[{"code": 1, "context": "Read-only baseline refusal before provider execution."}],
+        scope_to_db=False,
+    ),
+    "ask_reply_withheld": GuidanceEntry(
+        code="ask_reply_withheld",
+        meaning="PeerHub withheld the reply because the read-only workspace changed or could not be verified.",
+        why="PeerHub cannot tell whether the peer or another process wrote the changes. The provider ran and used quota.",
+        recover=[{
+            "argv": ["peerhub", "ask", "PEER", "-w", "COPY", "--query-file", "BRIEF.md"],
+            "purpose": "Check the changed paths; keep logs and reply files outside -w and every --add-dir, then ask again",
+            "prereqs": "Check the listed paths and prepare the workspace before asking again.",
+        }],
+        avoid="Keep other processes from writing to the workspace while the read-only ask runs.",
+        docs="docs/permissions.md",
+        exits=[{"code": 1, "context": "Reply withheld after a read-only workspace check."}],
+        scope_to_db=False,
     ),
     "ask_schema_version_error": GuidanceEntry(
         code="ask_schema_version_error",

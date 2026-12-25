@@ -16,7 +16,7 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 | `delivered` | 0 | (none) | Request executed successfully and terminal response was committed to the stream. | None required. Continue subsequent turns on the same stream to reuse the active session. |
 | `denied_empty` | 1 | `ask_denied_empty` | Turn ended (certainty TERMINAL) with an empty response after the provider denied tool action(s); not a usable answer and task effects are unverified. | Treat the reply as unusable. For ag, check denied_actions and ag_command_denial for the tool and any available command details (causes: `peerhub explain ag-recipe`). Do not resume the stream: start a new stream with the needed content inlined via --query-file, and verify the workspace. |
 | `denied_partial` | 1 | `ask_denied_empty` | The ag ask ended with a tool denial and no reply. | Check denied_actions, ag_command_denial and workspace_changes before retrying in a new stream. |
-| `failed_not_started` | 1 | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask. |
+| `failed_not_started` | 1 | `ask_read_only_refused / ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check). | For ask_read_only_refused, review a copy of the needed files outside any Git repository. For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id. For launch and delivery failures, inspect peer adapter availability and PATH configuration via `peerhub diag health`. A later ask on the stream closes a prompt that never started; follow what that error says: a queued follow-up batch or a detached run's prompt is not sent again as a new ask. |
 | `incomplete` | 1 | `incomplete` | An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal), or a provider usage limit ended an ag turn after tool steps (refusal_reason names the limit); the ask is not delivered, and any text is in partial_response. | Read the reason in the error message; rephrase, or use another profile or peer, on a new stream. Do not count the partial text as a reply. |
 | `not_executed` | 1 | `ask_refusal` | Provider explicitly refused execution before performing tool calls (e.g. quota exhausted, auth failure, invalid model). | Inspect quota pools and reset times via `peerhub diag quota` or verify profile configuration via `peerhub profile list`. |
 | `pending_earlier_record` | 1 | `context-dependent` | Cycle processed an earlier record on the stream rather than this prompt. Meaning and guidance depend on processed_status (earlier may have delivered, refused, failed, or ended uncertain). | Inspect processed_status: if earlier delivered, retry this queued prompt with the same request-id, prompt, binding and selector; check quota/health if refused/failed; if uncertain, follow the exits the error names or abandon the stream. A queued prompt is kept only until another ask arrives on the stream. |
@@ -24,6 +24,8 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 | `session_unavailable` | 2 | `ask_selector_error` | Session selector or handle validation failed before invocation could begin. | List valid sessions via `peerhub session list` or pass `--fresh` to allocate a fresh session, with a new request-id: a later ask on the stream closes this unstarted prompt. Only the unchanged request can reuse the request-id, before another ask arrives. |
 | `truncated` | 1 | `truncated` | An API peer (ca, oa, ga) reply was cut at its output limit (16,000 tokens for ca and oa; 32,000 for ga); the ask is not delivered, and the partial text is in partial_response. | Ask again on a new stream with a narrower question or a request for a shorter answer; a ca, oa or ga stream takes one ask only. |
 | `uncertain` | 1 | `ask_uncertain` | Request started execution but ended without terminal certainty (timeout or abort). | Inspect stream health via `peerhub diag health --stream STREAM_ID`. Do not retry or pass `--fresh` on this stream; abandon stream. |
+| `workspace_changed` | 1 | `ask_reply_withheld` | The workspace changed during a read-only ask and PeerHub withheld the reply. | Check the changed paths and keep logs and reply files outside the workspace and added roots. |
+| `workspace_check_unavailable` | 1 | `ask_reply_withheld` | PeerHub could not verify the workspace after a read-only ask and withheld the reply. | Review the workspace check and keep logs and reply files outside the workspace and added roots. |
 
 ### `pending_earlier_record` Case Matrix
 
@@ -35,7 +37,8 @@ When `peerhub ask` processes an earlier record instead of the requested prompt, 
 | `truncated / incomplete` | (none) | Earlier record was settled without a complete reply; this prompt did not run. | The earlier turn is settled without a complete reply. Send the same request ID again before any other ask on this stream. |
 | `paused / cancelled / would_run_earlier` | `(none) / ask_blocked_uncertain` | The stream is paused, the earlier record was cancelled, or (dry run only) the ask would settle or run a record without an ask key first. | Follow the error message; resume a paused stream, then send the same request ID again before any other ask on this stream. A pause behind a turn that may have run keeps ask_blocked_uncertain; inspect the workspace before resuming. |
 | `not_executed` | `ask_refusal` | Earlier record was refused by the provider (quota, auth, invalid model). | Inspect quota via peerhub diag quota or verify profile configuration. |
-| `failed_not_started` | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Earlier record failed before execution started (prompt limit, missing executable or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect provider binary and PATH configuration via peerhub diag health. |
+| `failed_not_started` | `ask_read_only_refused / ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Earlier record failed before execution started (prompt limit, missing executable or pre-spawn policy check). | For ask_read_only_refused, review a copy of the needed files outside any Git repository. For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id. For launch and delivery failures, inspect provider binary and PATH configuration via peerhub diag health. |
+| `workspace_changed / workspace_check_unavailable` | `ask_reply_withheld` | The provider ran for the earlier record. PeerHub withheld its reply after the workspace check. | Check the changed paths and keep logs and reply files outside the workspace and added roots before asking again. |
 | `uncertain / blocked_uncertain` | `ask_blocked_uncertain` | Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is normally not stored (prompt_stored: false). Behind a retry of an uncertain ask that failed or has not started, the error says the prompt is queued. | Follow the exits the error names (a retry of that request ID, or a new stream; a control.cancel does not release it); otherwise inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action. |
 
 ## Guidance Registry & Outcome Codes
@@ -59,7 +62,9 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `ask_launch_failed` | 1 | Provider CLI executable could not be found or failed to spawn before execution started. | `peerhub diag health` (Inspect peer adapter availability and PATH configuration) | Do not loop retries or pass --fresh until the provider CLI executable is installed and reachable on PATH. |
 | `ask_not_found` | 1 | The ask ID does not exist in the selected store. | `peerhub monitor --snapshot` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `ask_prompt_too_large` | 1 | The prompt exceeds the provider inline byte limit; no provider process started. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --request-id NEW_REQUEST_ID` (split the prompt into parts under the limit (one ask each); for an ag argv limit (old agy or PEERHUB_AG_TRANSPORT=argv), send it to a stdin peer permitted by this workspace instead (1,000,000-byte maximum) on a separate stream, since a stream belongs to one peer; if the prompt itself is under the limit, catch-up history pushed it over, so start a new --stream; a changed prompt needs a new request-id) | Do not retry an unchanged over-limit prompt or reuse its request-id for a changed prompt. |
+| `ask_read_only_refused` | 1 | The read-only ask was refused before the provider ran. | `peerhub ask PEER -w COPY --query-file BRIEF.md` (Review a copy of the needed files in a folder outside any Git repository) | Keep only the inputs needed for the review in the copied folder. |
 | `ask_refusal` | 1 | The provider explicitly refused execution before performing any tool calls (task outcome NOT_EXECUTED). | `peerhub diag quota` (Inspect provider quota pools and reset times) | Do not blindly retry the prompt with a new request ID without resolving the quota, auth, or model configuration issue. |
+| `ask_reply_withheld` | 1 | PeerHub withheld the reply because the read-only workspace changed or could not be verified. | `peerhub ask PEER -w COPY --query-file BRIEF.md` (Check the changed paths; keep logs and reply files outside -w and every --add-dir, then ask again) | Keep other processes from writing to the workspace while the read-only ask runs. |
 | `ask_schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub --version` (Check the installed version and use a PeerHub version compatible with this store) | Do not edit schema version metadata or downgrade the store to bypass this check. |
 | `ask_selector_error` | 1 or 2 (context-dependent) | Session selector or handle validation failed before invocation could begin. | `peerhub session list` (List available valid sessions and check session handles) | Do not invent session handles, do not combine --fresh with --session, and do not retry without correcting the session selector. |
 | `ask_stream_peer_mismatch` | 2 | The target stream is already bound to a different ask target peer. | `peerhub stream list` (Inspect existing streams and select or create a stream for this peer) | Do not mix multiple target peers on the same ask stream or force --fresh to override stream peer binding. |
@@ -282,6 +287,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not retry an unchanged over-limit prompt or reuse its request-id for a changed prompt.
 - **Documentation**: [docs/adapters/ag.md](adapters/ag.md)
 
+#### `ask_read_only_refused`
+
+- **Exit Code**: 1
+- **Meaning**: The read-only ask was refused before the provider ran.
+- **Why**: PeerHub could not complete the baseline check for the files the peer could read.
+- **Safe Recovery Actions**:
+  1. `peerhub ask PEER -w COPY --query-file BRIEF.md`: Review a copy of the needed files in a folder outside any Git repository (Prerequisites: Copy the files needed for the review into COPY.)
+- **Avoid**: Keep only the inputs needed for the review in the copied folder.
+- **Documentation**: [docs/permissions.md](permissions.md)
+
 #### `ask_refusal`
 
 - **Exit Code**: 1
@@ -292,6 +307,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   2. `peerhub profile list`: Review available model profiles and configured bindings (Prerequisites: None.)
 - **Avoid**: Do not blindly retry the prompt with a new request ID without resolving the quota, auth, or model configuration issue.
 - **Documentation**: [docs/adapters/README.md](adapters/README.md)
+
+#### `ask_reply_withheld`
+
+- **Exit Code**: 1
+- **Meaning**: PeerHub withheld the reply because the read-only workspace changed or could not be verified.
+- **Why**: PeerHub cannot tell whether the peer or another process wrote the changes. The provider ran and used quota.
+- **Safe Recovery Actions**:
+  1. `peerhub ask PEER -w COPY --query-file BRIEF.md`: Check the changed paths; keep logs and reply files outside -w and every --add-dir, then ask again (Prerequisites: Check the listed paths and prepare the workspace before asking again.)
+- **Avoid**: Keep other processes from writing to the workspace while the read-only ask runs.
+- **Documentation**: [docs/permissions.md](permissions.md)
 
 #### `ask_schema_version_error`
 

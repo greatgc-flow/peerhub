@@ -283,11 +283,14 @@ STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
     "fenced": "Bridge cycle fencing token conflict falls back to generic unexpected failure.",
     "idle": "Bridge loop idle tick without dispatch falls back to generic unexpected failure.",
     "paused": "Bridge loop pause state falls back to generic unexpected failure.",
-    "workspace_changed": "A read-only ask that changed its workspace falls back to generic unexpected failure.",
-    "workspace_check_unavailable": "A read-only ask whose workspace could not be verified falls back to generic unexpected failure.",
 }
 
+BASELINE_REFUSAL = "Read-only baseline refused: hash_budget (fixture limit)."
+
 STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
+    "workspace_changed": [({"certainty": "TERMINAL", "reason": "workspace_changed"}, "ask_reply_withheld")],
+    "workspace_check_unavailable": [({"certainty": "TERMINAL", "reason": "workspace_check_unavailable"},
+                                      "ask_reply_withheld")],
     "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
     # #1147: a read-only ag reply withheld after a BypassSandbox run (certainty TERMINAL).
     "ag_sandbox_bypass": [({"certainty": "TERMINAL", "reason": "ag_sandbox_bypass"}, "ag_sandbox_bypass")],
@@ -310,11 +313,15 @@ STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     "truncated": [({"certainty": "STARTED", "reason": "truncated"}, "truncated")],
     "incomplete": [({"certainty": "STARTED", "reason": "incomplete"}, "incomplete")],
     "failed_not_started": [
+        ({"detail_error": BASELINE_REFUSAL}, "ask_read_only_refused"),
         ({"detail_error": PROMPT_LIMIT_ERROR}, "ask_prompt_too_large"),
         ({"detail_error": "executable not found"}, "ask_launch_failed"),
         ({"detail_error": "unsupported runtime"}, "ask_delivery_failed"),
     ],
     "pending_earlier_record": [
+        ({"processed_status": "failed_not_started", "detail_error": BASELINE_REFUSAL}, "ask_read_only_refused"),
+        ({"processed_status": "workspace_changed"}, "ask_reply_withheld"),
+        ({"processed_status": "workspace_check_unavailable"}, "ask_reply_withheld"),
         ({"processed_status": "failed_not_started", "detail_error": PROMPT_LIMIT_ERROR}, "ask_prompt_too_large"),
         ({"processed_status": "denied_empty"}, "ask_denied_empty"),
         ({"processed_status": "denied_partial"}, "ask_denied_empty"),
@@ -1809,10 +1816,14 @@ def test_cli_denied_empty_exits_nonzero_with_json_guidance(monkeypatch, capsys):
     }
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: dict(result))
     assert main(["--db", str(Path(__file__).parent), "ask", "ag", "hello", "--json"]) == 1
-    payload = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
     guidance = payload.pop("guidance")
     assert payload.pop("started_at") and payload.pop("ms") >= 0
-    assert payload == {**result, "class": "tool_denied", "stderr": ""}
+    _, marker, next_step = captured.err.strip().partition("; next: ")
+    assert marker and next_step
+    assert payload == {**result, "class": "tool_denied", "stderr": "",
+                       "error": {**result["error"], "next": next_step}}
     generic = make_guidance_payload("ask_denied_empty", db_path=Path(__file__).parent, stream_id="s")
     assert guidance.keys() == generic.keys()
     assert (guidance["code"], guidance["explain_cmd"]) == (generic["code"], generic["explain_cmd"])
