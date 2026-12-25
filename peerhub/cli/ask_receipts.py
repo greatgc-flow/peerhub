@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import sys
+from bisect import bisect_right
 from typing import Any, cast
 
 from peerhub.extensions.batch import format_receipt, receipt_scope
@@ -34,6 +35,12 @@ _ACTION_FOR_REASON = {
 def _encode(receipt: dict[str, Any], *, ensure_ascii: bool = True) -> bytes:
     line = json.dumps(receipt, ensure_ascii=ensure_ascii, separators=(",", ":")) + "\n"
     return line.encode("utf-8", errors="backslashreplace")
+
+
+def _message_prefix_length(message: str, available_bytes: int) -> int:
+    # The empty JSON string is already in the receipt. Count only its escaped contents.
+    return bisect_right(range(1, len(message) + 1), available_bytes,
+                        key=lambda length: len(json.dumps(message[:length], ensure_ascii=True)) - 2)
 
 
 def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
@@ -93,11 +100,20 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         row["next_action"] = action or "fetch"
 
     if isinstance(message := error.get("message"), str) and isinstance(hint := error.get("next"), str):
-        row.update(message=message[:400], next=hint[:200])
+        message = message[:400]
+        row.update(message=message, next=hint[:200])
         data = _encode(receipt)
         if len(data) <= _MAX_RECEIPT_BYTES:
             return data
-        del row["message"], row["next"]
+        row["message"] = ""
+        length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
+        if length < 120:
+            del row["next"]
+            length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
+        if length:
+            row["message"] = message[:length]
+            return _encode(receipt)
+        del row["message"]
 
     data = _encode(receipt)
     if len(data) <= _MAX_RECEIPT_BYTES:

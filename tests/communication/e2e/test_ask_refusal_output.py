@@ -104,24 +104,36 @@ def test_incomplete_reply_keeps_its_hint(monkeypatch, capsys, mode):
         assert payload["error"] == {"code": "delivery_failed", "message": message, "next": hint}
 
 
-@pytest.mark.parametrize("character", ["a", "📝"])
-def test_receipt_drops_diagnostics_before_existing_fields(monkeypatch, capsys, character):
+@pytest.mark.parametrize(("path_part", "model_length", "keeps_hint"), [
+    ("long-name", 100, True),
+    ("x", 390, False),
+    ("📝", 200, False),
+])
+def test_receipt_fits_diagnostics_without_displacing_existing_fields(monkeypatch, capsys, path_part,
+                                                                      model_length, keeps_hint):
     record_id = "rec-123456789abc"
-    message = character * 450
+    path = "C:" + ("\\" + path_part) * 240 + "\\file.txt"
+    message = f"Read-only baseline refused: hash_budget (8 MiB a file, 256 MiB total) at {path}. Review a copy."
     result = dict(status="workspace_changed", certainty="TERMINAL", record_id=record_id,
                   requested_record_id=record_id, stream_id="review", reason="workspace_changed",
-                  error={"code": "workspace_changed", "message": message})
+                  answering_model="m" * model_length, error={"code": "workspace_changed", "message": message})
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, "--receipt-only"]) == 1
     stdout = capsys.readouterr().out
     row, = json.loads(stdout)["rows"]
     assert len(stdout.encode("utf-8")) <= 1000
     assert (row["reason"], row["evidence_ref"], row["inspect"]) == ("workspace_changed", record_id, True)
-    if character == "a":
-        assert row["message"] == message[:400]
+    assert row["answering_model"] == "m" * model_length
+    prefix = row["message"]
+    assert 0 < len(prefix) <= 400 and message.startswith(prefix)
+    if keeps_hint:
+        assert len(prefix) >= 120
         assert row["next"] == f"{WITHHELD_NEXT}. details: peerhub explain ask_reply_withheld"[:200]
     else:
-        assert "message" not in row and "next" not in row
+        assert "next" not in row
+    if len(prefix) < 400:
+        row["message"] = message[:len(prefix) + 1]
+        assert len((json.dumps({"batch_id": None, "rows": [row]}, separators=(",", ":")) + "\n").encode()) > 1000
 
 
 @READ_ONLY_HOST

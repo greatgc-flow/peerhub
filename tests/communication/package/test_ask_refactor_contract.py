@@ -196,6 +196,8 @@ def test_timeout_no_second_effect(ask_tape: AskTape) -> None:
     assert (row["status"], row["reason"], row["timeout_event"], row["response_record_id"]) == (
         "uncertain", "timeout_total", {"kind": "total", "limit_seconds": 17.0, "termination_confirmed": False}, None,
     )
+    assert row["message"] == "Runtime timed out after 17 seconds"
+    assert row["next"] == stderr.split(b"; next: ", 1)[1].splitlines()[0].decode()[:200]
     stored = ask_tape.trace()
     assert stored == StoredTrace(
         ((PROMPT_ID, "prompt", None),), ((PROMPT_ID, "STARTED", 0),),
@@ -205,7 +207,11 @@ def test_timeout_no_second_effect(ask_tape: AskTape) -> None:
     rc, replay_receipt, stderr = ask_tape.cli("--receipt-only")
     assert rc == 1 and stderr.startswith(b"[ask_blocked_uncertain]")
     replay, = json.loads(replay_receipt)["rows"]
-    assert replay == {**row, "status": "blocked_uncertain"}
+    blocked_message, hint = stderr.splitlines()[0].decode().removeprefix("[ask_blocked_uncertain] ").rsplit("; next: ", 1)
+    assert 120 <= len(replay["message"]) <= 400
+    assert (blocked_message + ".").startswith(replay["message"])
+    assert blocked_message.startswith(f"stream tape is blocked by earlier record {PROMPT_ID} (STARTED):")
+    assert replay == {**row, "status": "blocked_uncertain", "message": replay["message"], "next": hint[:200]}
     rc, worker_stdout, _ = ask_tape.cli("--json")
     assert batch.classify_worker(rc, worker_stdout)[0] == "UNCERTAIN"
     assert ask.read_replay_counts(ask_tape.db, [("tape", "cx", "first")]) == {"settled": 0, "uncertain": 1}

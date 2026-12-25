@@ -32,8 +32,10 @@ One object on every ask that does not succeed, filled in one place in `ask_cmd` 
   `read_only_baseline_partial` on the fresh result too (read from the stored evidence, so fresh and replay agree).
 
 Renderers, additive only: `--json` gains `error.next` (and `error` where it had none). `--final-only` gains `reason`
-(when set) and `error`. `--receipt-only` rows gain `message` (cut at 400 characters) and `next` (cut at 200); they are
-dropped before any existing field if the row would exceed its 1,000 bytes, and its `reason` becomes the reason above.
+(when set) and `error`. `--receipt-only` rows gain `message` (up to 400 characters) and `next` (up to 200 characters).
+If the encoded row would exceed 1,000 bytes, keep the longest message prefix that fits with `next`. If fewer than
+120 characters would fit, omit `next` and keep the longest message prefix that fits alone. Omit both fields if no
+message characters fit. The row's `reason` becomes the reason above.
 A successful ask prints exactly today's fields. ASK-RESULT lines keep their form.
 
 ## Classification and texts
