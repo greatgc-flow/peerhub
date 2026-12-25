@@ -302,6 +302,9 @@ def report_ask_error(
         hint = downstream.get("inspect_command", hint)
     result: dict[str, Any] = {"status": "error", "response": None, "session": session, "stream_id": sid}
     facts = _outcome_facts(result, message, exception)
+    if reason := facts.get("reason"):
+        result["error"] = {"reason": reason}
+    _set_output_error(result, hint, code=code, message=message)
     if _summary(args) or _compact(args):
         if facts["class"] == "failed" and (_summary(args) or action is not None):
             facts["class"] = code
@@ -313,11 +316,9 @@ def report_ask_error(
     if args.receipt_only:
         emit_receipt(args, {**result, "reason": code}, rc)
     elif args.final_only:
-        _print_final_result({"status": "error", "session": session})
+        _print_final_result(result)
     elif args.json:
-        payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
-        if reason := facts.get("reason"):
-            payload["error"]["reason"] = reason
+        payload = {key: value for key, value in result.items() if key != "stream_id"}
         if downstream is not None:
             payload["downstream"] = downstream
         if guidance_code:
@@ -670,7 +671,24 @@ def _print_final_result(result: dict[str, Any]) -> None:
     }
     payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause",
                                                   "response_output_code") if key in result})
+    if error := result.get("error"):
+        payload["error"] = error
+        if reason := result.get("reason"):
+            payload["reason"] = reason
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
+
+
+def _set_output_error(result: dict[str, Any], hint: str, *, code: str = "delivery_failed",
+                      message: str | None = None) -> None:
+    raw_error = result.get("error")
+    error = _record(raw_error) or {}
+    existing_message = raw_error if isinstance(raw_error, str) else error.get("message")
+    result["error"] = {
+        **error,
+        "code": error.get("code") or code,
+        "message": existing_message or message or f"Execution ended as {result['status']}.",
+        "next": " ".join(hint.split()),
+    }
 
 
 ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
@@ -1019,21 +1037,24 @@ def run_ask(args: argparse.Namespace) -> int:
         if closed_unstarted:  # a host-check retry replaces the result of the ask that closed them
             result["closed_unstarted"] = closed_unstarted
     except (DispatchConfigError, DispatchExcluded) as exc:
+        hint = f"peerhub explain {exc.code}"
+        failure = dict(status="error", response=None, session=None)
+        _set_output_error(failure, hint, code=exc.code, message=str(exc))
         if compact or summary:
-            _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
+            _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, hint)
         if compact:
             mark_ask_terminal(args, exc.exit_code, exc.code)
             return exc.exit_code
         if args.receipt_only:
-            emit_receipt(args, {"status": "error", "reason": exc.code}, exc.exit_code)
+            emit_receipt(args, {**failure, "reason": exc.code}, exc.exit_code)
         elif args.final_only:
-            _print_final_result({"status": "error", "session": None})
+            _print_final_result(failure)
         elif args.json:
             from peerhub.cli.recovery_render import make_guidance_payload
-            print(json.dumps(dict(status="error", response=None, session=None, error=dict(code=exc.code, message=str(exc)),
+            print(json.dumps(dict(failure,
                                   guidance=make_guidance_payload(exc.code, db_path=_explicit_db(args)),
                                   stderr=getattr(args, "ask_stderr", ""))))
-        error_line(exc.code, str(exc), f"peerhub explain {exc.code}")
+        error_line(exc.code, str(exc), hint)
         mark_ask_terminal(args, exc.exit_code, exc.code)
         return exc.exit_code
     except Exception:
@@ -1105,7 +1126,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if compact or summary or terminal_notices:
             from peerhub.extensions.profile_stats import read_receipt_measurements
             metrics = read_receipt_measurements(args.db, ask_id)
-    error: dict[str, Any] | None = result.get("error")
+    error = _record(result.get("error"))
     rc = 0 if is_success else 1
     if error is not None and error.get("code") != "session_lost" and (error.get("code") == "legacy_selector_unsupported" or str(error.get("code", "")).startswith("session_")):
         rc = 2
@@ -1156,6 +1177,19 @@ def run_ask(args: argparse.Namespace) -> int:
             action_hint = incomplete_hint(args.peer, stream)
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
+    hint = action_hint or ("retry with the same request ID and a writable --response-out path"
+            if facts["class"] == "response_output_failed" and settled_response is not None
+            else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
+            else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
+    error_code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
+    if rc:
+        output_error = facts["class"] == "response_output_failed"
+        message = (result.get("reply_omission") or result.get("response_output_error") if output_error
+                   else detail_error or result.get("message") or result.get("reason"))
+        _set_output_error(
+            result, hint or f"peerhub explain {error_code}",
+            code=facts["cause"] if output_error else "delivery_failed",
+            message=message)
 
     def deliver_queued() -> None:
         if deliver_followups:
@@ -1164,10 +1198,6 @@ def run_ask(args: argparse.Namespace) -> int:
             deliver_after_ask(args, result, rc, turn_options, show_budget_warning)
 
     if compact:
-        hint = action_hint or ("retry with the same request ID and a writable --response-out path"
-                if facts["class"] == "response_output_failed" and settled_response is not None
-                else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
-                else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
         _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0,
                           metrics=metrics)
         if output is None and settled_response:
@@ -1260,13 +1290,10 @@ def run_ask(args: argparse.Namespace) -> int:
     if advice and not summary:
         for line in _bypass_notices(result):
             print(line, file=sys.stderr)
-    if not is_success:
-        code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
-        hint = action_hint or (render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}")
-        error_obj: Any = result.get("error")
-        detail: object = (cast(dict[str, object], error_obj).get("message") if isinstance(error_obj, dict) else error_obj) or detail_error \
-            or result.get("reason") or result.get("status")
-        if code == "ask_prompt_too_large" and detail_error:
+    if rc:
+        carrier = result["error"]
+        detail = carrier["message"]
+        if error_code == "ask_prompt_too_large" and detail_error:
             detail = detail_error
         if result.get("status") == "not_executed":
             refusal_reason = str(result.get("reason") or "refusal")
@@ -1281,7 +1308,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if pl:
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
-        error_line(code, str(detail), hint)
+        error_line(facts["cause"] if is_success else error_code, str(detail), carrier["next"])
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)

@@ -211,6 +211,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "env_scrubbed", "partial_response", "usage",
                   "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types",
                   "denied_outside_roots", "test_scratch") if key in stored})
+    if status == "failed_not_started":
+        _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
@@ -537,6 +539,17 @@ def _evidence_detail(detail: str | None) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _restore_prespawn_refusal(conn: sqlite3.Connection, delivery_id: str, result: dict[str, Any]) -> None:
+    row = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure' "
+                       "ORDER BY seq DESC LIMIT 1", (delivery_id,)).fetchone()
+    if row is not None:
+        evidence = _evidence_detail(row[0])
+        if isinstance(reason := evidence.get("reason"), str) and isinstance(message := evidence.get("error"), str):
+            result["reason"] = reason
+            if isinstance(error := result.get("error"), dict):
+                result["error"] = {**cast("dict[str, Any]", error), "message": message}
 
 
 def _runtime_timeout(detail: str | None) -> dict[str, object]:
@@ -2197,6 +2210,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     if cycle_status == "delivered" and result.get("status") == "recovered_terminal" and delivered["certainty"] == "TERMINAL":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
+                    if cycle_status == "failed_not_started":
+                        _restore_prespawn_refusal(conn, result["delivery_id"], result)
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
                     if phase_usage := read_phase_usage(conn, result["delivery_id"]):
                         result["phase_usage"] = phase_usage

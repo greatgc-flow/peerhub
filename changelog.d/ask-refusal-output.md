@@ -1,0 +1,1 @@
+- Failed asks include their message and recovery hint in JSON output. Read-only baseline refusals and withheld replies have dedicated recovery guidance.
