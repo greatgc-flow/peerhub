@@ -4,7 +4,7 @@ from uuid import uuid4
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -201,6 +201,68 @@ def test_profile_stats_groups_empty_recorded_and_unknown_launch_options(recorded
     assert (empty["launch_options"], empty["n"]) == ([], 1)
     assert (on["launch_options"], on["n"], on["tokens_per_ask"]["input_tokens"]) == (["disable_analytics"], 2, 30_000)
     assert (unknown["launch_options"], unknown["n"]) == (None, 6)
+
+
+@pytest.mark.parametrize(("period", "age", "microsecond"), [
+    ("90m", timedelta(minutes=90), 123456),
+    ("24h", timedelta(hours=24), 0),
+    ("7d", timedelta(days=7), 123456),
+])
+def test_profile_stats_since_uses_recorded_time_and_class(recorded_usage, monkeypatch, capsys, period, age, microsecond):
+    from peerhub.cli import profile_cmd
+
+    now = datetime(2026, 12, 26, microsecond=microsecond, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(profile_cmd, "datetime", Clock, raising=False)
+    cutoff = now - age
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER records_immutable_update")  # Set the recorded times on the synthetic fixture.
+    for position, created, task_class, options in (
+        (2, cutoff, "vote", ["disable_analytics"]),
+        (4, cutoff - timedelta(microseconds=1), "vote", []),
+        (6, cutoff + timedelta(microseconds=1), "review", []),
+    ):
+        conn.execute("UPDATE records SET created_at=?, metadata_json=json_set(metadata_json,'$.task_class',?) "
+                     "WHERE record_id=?", (created.isoformat(), task_class, f"ask-{position}"))
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES (?,'s','cx','execution_metadata','NOT_STARTED',?)",
+                     (f"d{position}", json.dumps({"launch_options": options})))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats", "--class", "vote"]
+    assert main([*argv, "--json"]) == 0
+    full = json.loads(capsys.readouterr().out)
+    assert "since" not in full and next(row for row in full["profiles"] if row["profile"] == "cx.standard")["n"] == 2
+    assert main([*argv, "--since", period, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["class"], payload["since"]) == ("vote", period)
+    stats = {row["profile"]: row for row in payload["profiles"]}
+    cx, oa = stats["cx.standard"], stats["oa.standard"]
+    assert cx["n"] == 1 and cx["tokens_per_ask"]["input_tokens"] == 30_000
+    cohort, = cx["launch_option_cohorts"]
+    assert (cohort["launch_options"], cohort["n"]) == (["disable_analytics"], 1)
+    assert sum(cx["replies"].values()) == 1
+    assert oa["n"] == 0 and oa["p50_wall_seconds"] is None and oa["launch_option_cohorts"] == []
+    assert main([*argv, "--since", period]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == ["class: vote", f"since: {period}"]
+    assert lines[-1] == profile_cmd.BENCH_PERIOD_LEGEND
+    assert main(argv) == 0
+    assert profile_cmd.BENCH_PERIOD_LEGEND not in capsys.readouterr().out
+    assert max(map(len, lines)) <= 119
+
+
+def test_profile_stats_since_rejects_invalid_or_unrepresentable_durations(capsys):
+    for value in ("0m", "-1d", "+1h", "1.5h", "1h30m", "30", "1s", "1H", " 1m", "999999999d", "9" * 5000 + "m"):
+        with pytest.raises(SystemExit) as error:
+            main(["--db", __file__, "profile", "stats", f"--since={value}"])
+        assert error.value.code == 2
+        assert "argument --since:" in capsys.readouterr().err
 
 
 def test_resumed_budget_counts_resumed_turns_only(recorded_usage):
@@ -509,9 +571,16 @@ def test_stats_marks_changed_bindings_and_reads_latest_benchmark(monkeypatch):
         '{"profile":"cx.standard","model":"gpt-6-luna","effort":"low","finished_at":"2026-11-17T00:00:00Z"}\n'
         '{'
     ))
-    row, = profile_stats.read_profile_stats("unused.db", workspace, [profile])
+    row, = profile_stats.read_profile_stats("unused.db", workspace, [profile], since="2026-12-01T00:00:00+00:00")
     assert row["stale"] is True and row["n"] == 0
-    assert row["last_benchmark_run"] == "2026-11-18T00:00:00Z"
+    assert row["last_measured_at"] == row["last_benchmark_run"] == "2026-11-18T00:00:00Z"
+    unmeasured = {**profile, "fields": {**profile["fields"], "measurement": {"value": "unmeasured"}}}
+    row, = profile_stats.read_profile_stats("unused.db", workspace, [unmeasured], since="2026-12-01T00:00:00+00:00")
+    assert row["measurement"] == "unmeasured"  # no benchmark of the configured binding, no ask in the period
+    monkeypatch.setattr(Path, "open", lambda self, **opts: StringIO(json.dumps(
+        {"profile": "cx.standard", "model": row["model"], "effort": row["effort"], "finished_at": "2026-11-18T00:00:00Z"})))
+    row, = profile_stats.read_profile_stats("unused.db", workspace, [unmeasured], since="2026-12-01T00:00:00+00:00")
+    assert row["measurement"] == "measured" and row["stale"] is False
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
