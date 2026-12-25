@@ -315,7 +315,8 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
   programs are refused. The allowlist and approval files are refused when they or a folder above them is a link, lies
   under a writable root, or can be written by anyone but the user, SYSTEM, Administrators and TrustedInstaller
   (Windows itself). They are also refused while another program holds them open for writing. The config home must be
-  an absolute path on a local drive, not a network one. A refusal for access rights names the path and the account.
+  an absolute path on a local drive, not a network one. A refusal for access rights lists up to three paths and
+  three accounts per path, with separate counts for omitted accounts and paths.
 - The workspace must be a linked worktree registered in the entry's `root` Git folder, and that Git folder must lie
   outside every writable root (`git_dir_writable`): a main checkout's `.git` is writable by the peer, so it could
   move the `HEAD` that becomes the trusted base. The workspace's own `.git` file is never trusted. Git runs by its
