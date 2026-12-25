@@ -21,7 +21,7 @@ import pytest
 
 from filelock import BaseFileLock
 
-from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult
+from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, _HeadTailBuffer  # pyright: ignore[reportPrivateUsage]
 from peerhub.extensions.workspace_changes import Snapshot
 from tools import cli_option_probe as probe
 
@@ -981,7 +981,8 @@ def test_ag_refusal_failure_keeps_command_output(
     evidence = _entries()[BINARY]["evidence"]
     assert reason in evidence
     assert evidence.startswith(COMMAND_OUTPUT) is (failure != "changed")
-    assert marker not in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert marker not in printed.out + printed.err
     assert marker not in probe.launch_probe_path().read_text(encoding="utf-8")
     _assert_history(agy, ORDER[:ORDER.index(kind) + 1])
 
@@ -1053,7 +1054,7 @@ def test_ag_launch_fills_capture_before_raising(
             pass
 
         def start(self, **_kwargs: Any) -> Process:
-            assert capture.read_only_options == {frozenset({"sandbox_read_only"})}
+            assert not capture.read_only_options
             if failure == "spawn":
                 raise RuntimeError("example spawn")
             return self
@@ -1070,7 +1071,28 @@ def test_ag_launch_fills_capture_before_raising(
     with pytest.raises((ValueError, RuntimeError), match=reason):
         probe._launch("ag", probe.ag.READ_ONLY_PROBE, Path("."), probe.PONG, capture=capture)
     assert capture.stdout == (b"" if failure in {"spawn", "preparation"} else stdout)
-    assert bool(capture.read_only_options) is (failure != "preparation")
+    assert bool(capture.read_only_options) is (failure not in {"spawn", "preparation"})
+
+
+def test_ag_truncated_output_reads_no_line_across_the_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    limit = 1_000_000
+    kept = b'{"event":"init","init":{"model":"example-head"}}\n'
+    opening, closing = b'{"event":"init","init":{"model":"exam', b'ple-invented"}}\n'
+    last = b'{"event":"init","init":{"model":"example-tail"}}\n'
+    buffer = _HeadTailBuffer(limit)
+    buffer.feed(kept + b" " * (limit // 2 - len(kept) - len(opening) - 1) + b"\n" + opening)
+    buffer.feed(b"x" * 100)
+    buffer.feed(closing + b" " * (limit // 2 - len(closing) - len(last) - 1) + b"\n" + last)
+    assert buffer.truncated and b"example-invented" in buffer.get_bytes()
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: ["cc.fake"])
+    monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset())
+    monkeypatch.setattr(probe, "run_bounded", lambda *_args, **_kwargs: replace(
+        _result([]), stdout=buffer.get_bytes(), stdout_truncated=True))
+    capture = probe._LaunchCapture()
+    with pytest.raises(ValueError, match="truncated"):
+        probe._launch("cc", None, Path("."), probe.PONG, capture=capture)
+    capture.observe_models()
+    assert capture.observed_models == {"example-head", "example-tail"}
 
 
 @pytest.mark.parametrize("agy", [True], indirect=True)
@@ -1223,7 +1245,8 @@ def _old_pass(binary: str = BINARY) -> None:
     ("differ", "PASS", ["example-a", "example-seed", "example-z"], None),
     ("preparation", "FAIL", ["example-z"], ["sandbox_read_only"]),
     ("first-preparation", "FAIL", [], None),
-    ("spawn", "FAIL", ["example-z"], None),
+    ("spawn", "FAIL", ["example-z"], ["sandbox_read_only"]),
+    ("first-spawn", "FAIL", [], None),
 ])
 def test_ag_saved_conditions_cover_started_launches(
     agy: FakeAgy, capsys: pytest.CaptureFixture[str], scenario: str, status: str,
@@ -1244,11 +1267,11 @@ def test_ag_saved_conditions_cover_started_launches(
     agy.hook = model
     if scenario == "timeout":
         agy.process_fault = ("create", 1, "timeout")
-    if scenario == "spawn":
+    if scenario.endswith("spawn"):
         original_start = probe.BoundedProcess.start
 
         def start(process: Any, **kwargs: Any) -> Any:
-            if agy.kinds()[-1:] == ["create"]:
+            if scenario == "first-spawn" or agy.kinds()[-1:] == ["create"]:
                 raise RuntimeError("example spawn failure")
             return original_start(process, **kwargs)
 
@@ -1266,12 +1289,13 @@ def test_ag_saved_conditions_cover_started_launches(
     saved = probe.read_launch_probe_results()["ag"][probe.ag.READ_ONLY_PROBE]
     entry = _entries()[BINARY]
     assert entry["status"] == status and entry["policy_version"] == 12
-    if scenario == "first-preparation":
+    if scenario.startswith("first-"):
         assert "conditions" not in entry and "conditions" not in saved
     else:
         expected = {"requested_model": None, "observed_models": models, "launch_options": options}
         assert entry["conditions"] == saved["conditions"] == expected
-    assert invalid not in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert invalid not in printed.out + printed.err
     assert invalid not in probe.launch_probe_path().read_text(encoding="utf-8")
 
 

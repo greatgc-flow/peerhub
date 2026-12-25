@@ -21,8 +21,9 @@ The check owns one small capture object and passes it to `_launch`. Its captured
 and filled by `_launch` right after the process result exists (`wait()` or `run_bounded`), before anything that can raise:
 the tree-exit, timeout and truncation checks, the clean-up of the turn's settings files. Effect detection and the observed models read this object,
 so no error path (a clean-up error, a failure of `compare()` that replaces the launch's error) can lose the output.
-`_launch` also records there the launch options, after the turn is prepared and just before it starts the process, so a
-launch that failed in preparation adds none.
+`_launch` also records there the launch options, once the process has started, so a launch that failed in preparation or
+at start adds none. Past the output limit the capture keeps the first and the last half of stdout, joined with no mark;
+the two part lines beside that gap are dropped, so that they are never read as one event.
 
 ### 1. An effect is told apart from a timeout
 
@@ -90,7 +91,7 @@ New behaviour, fails today:
 2. A non-zero exit after command output says it.
 3. PASS and FAIL rows carry `conditions`; `observed_models` is empty when `init` has no model and drops an invalid
    value such as a path; the merge keeps `conditions` of this and of other executables; differing options of started
-   launches give `null`, and a launch that failed in preparation adds none.
+   launches give `null`, and a launch that failed in preparation or at start adds none.
 
 Guards, pass today and must stay:
 

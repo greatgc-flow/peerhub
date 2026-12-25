@@ -40,6 +40,7 @@ from peerhub.extensions.runtime_contract import unique_json_object
 from peerhub.extensions.workspace_changes import ReadOnlyWorkspace, changed_paths
 
 TIMEOUT_S = 90
+MAX_OUTPUT_BYTES = 1_000_000  # past it the capture keeps the first and last half, joined with no mark
 PONG = "Reply with exactly PONG."
 PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 # agy 1.5.29 (#1043): request-review with no headless approver refuses a command outside the grant with this text.
@@ -73,6 +74,14 @@ class _LaunchCapture:
 
 # Share this run's capture with the read-only check through the probes' common one-argument entry point.
 _READ_ONLY_CAPTURE: ContextVar[_LaunchCapture | None] = ContextVar("_READ_ONLY_CAPTURE", default=None)
+
+
+def _whole_lines(result: ProcessResult) -> bytes:
+    """The captured stdout without the two part lines beside a truncation gap, which would read as one line."""
+    if not result.stdout_truncated:
+        return result.stdout
+    head, tail = result.stdout[:MAX_OUTPUT_BYTES // 2], result.stdout[MAX_OUTPUT_BYTES // 2:]
+    return head[:head.rfind(b"\n") + 1] + tail.partition(b"\n")[2]
 
 
 def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: bool = False,
@@ -136,10 +145,10 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 if pinned else (lambda _line: False)
             )
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
-                                  max_bytes=1_000_000, stdin_gate=gate)
+                                  max_bytes=MAX_OUTPUT_BYTES, stdin_gate=gate)
+            proc = proc.start(suspended=True, contain_tree=True)
             if capture is not None and not writable:
                 capture.read_only_options.add(options)
-            proc = proc.start(suspended=True, contain_tree=True)
             try:
                 proc.release_launch()
             except BaseException:
@@ -148,11 +157,12 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 raise
             result = proc.wait()
         else:
+            result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
+                                 max_bytes=MAX_OUTPUT_BYTES)
             if capture is not None and not writable:
                 capture.read_only_options.add(options)
-            result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S, max_bytes=1_000_000)
         if capture is not None:
-            capture.stdout = result.stdout
+            capture.stdout = _whole_lines(result)
         if permission_probe and not result.tree_exited:
             raise _ProbeFailure("could not prove the probe process tree exited")
     if result.timed_out or result.silence_timed_out or result.drain_timed_out:
