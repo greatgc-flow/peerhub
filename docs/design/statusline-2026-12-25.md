@@ -59,14 +59,35 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
   repacks. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
   when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
   steps apply to it too (one very wide marked group therefore makes unmarked pools go before its bars do).
-- Line 1 removes, in order: context meter; peers with 0 running; token counts; per-peer counts; GPUs after the
-  first; GiB decimals (`RAM 128G free`, `GPU0 100% 24/24G`); effort; GPU; CPU and RAM; `RUN`; context percent; then cuts
-  the model name. Effort goes before the GPU because Claude Code shows it itself.
+- Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
+  name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
+  widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!`), token counts
+  `1000k/1000k`, running asks 999 in total and 999 for each of three peers, CPU 100%, RAM 999.9 GiB free, one GPU
+  at 100% with 999.9/999.9 GiB. Fields are joined by two spaces.
+
+| Step | Cells saved (at the maxima) | Widest line after it |
+|---|---|---|
+| full form | | 141 |
+| 1 context meter off (`ctx 100%!`) | 6 | 135 |
+| 2 peers with 0 running off | 0 (up to 21 when two or three are 0) | 135 |
+| 3 token counts off | 12 | 123 |
+| 4 per-peer counts off (`RUN 999`) | 21 | 102 |
+| 5 GPUs after the first off | 24 for each further GPU | 102 |
+| 6 whole GiB: `RAM 999G`, `GPU0 100% 999/999G` | 7 + 4 | 91 |
+| 7 effort off (Claude Code shows it itself) | 7 | 84 |
+| 8 model name limited to 16 cells | 8 | **76** |
+
+So at 80 columns (76 usable) **no section is dropped** for values up to the maxima. Only on a narrower terminal, or
+with values beyond them, sections go, one at a time and in this order: CPU, RAM, `RUN`, GPU with its VRAM, context;
+last, the model name is cut to the budget. GPU and VRAM go last of the host values because they are what the owner
+asked this line to show; CPU goes first because its value changes fastest and says least a moment later. A property
+test draws generated values up to the maxima (and some beyond) at every budget from 1 cell up: no line is wider than
+the budget, and a section is absent only if every section before it in this order is absent too.
 
 Sample with invented values, `COLUMNS=80`:
 
 ```text
-Fable 5.2/high  ctx 40% 80k/200k  RUN 3 cx 1 ag 1 cc 1  CPU 10%  RAM 8.0G free
+Fable 5.2/high  ctx 40%  RUN 3  CPU 10%  RAM 8.0G free  GPU0 20% 2.0/16.0G
 ! A-7D ███░│░░░ 10%! +40.00  A-5H 70% -5.00  B-7D 50% -5.00  C-7D 90% -20.00
 D-7D 60% +2.00
 ```
@@ -82,9 +103,10 @@ rendered line, more than the half second hoped for. About 0.04 s is the interpre
 0.6 s the monitor's store read, which grows with the store; rendering is under 0.01 s. The real CPU sample (0.25 s)
 and GPU probe run beside the read. The build measures the final code and replaces these numbers.
 
-Imports: leaving out the command tree was tried and saves nothing measurable, because the monitor's read path needs
-almost all of it. Making `jsonschema` load lazily in the core modules would save a few hundredths of a second for
-every command; it is a follow-up, not part of this change.
+The build trims what is avoidable, without any cache, and reports the time before and after: `jsonschema` is loaded
+when a validator is first built instead of at import; the status line draw imports no other command's module that
+its read does not need; the store is read by one call for both groups (if the monitor's functions allow fewer
+queries without copying them, those are used; a copied query is not).
 
 ## Install, uninstall, status
 
@@ -124,8 +146,8 @@ test shows that a test reaching one fails.
    probe got the 0.5 s limit; a stalled store read and a stalled output end at the limit with exit 0.
 2. Width: known `COLUMNS` and unknown; `--glyphs ascii`; groups never split across lines; one, two and three allowed lines; `+N` only
    after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget.
-3. Line 1 at 80 columns keeps the GPU for `Claude Sonnet 4.5/high`, context 95%, `RUN 12`, CPU 100%, RAM 128.0 GiB
-   free and one GPU at 100%, 23.9/24.0 GiB.
+3. Line 1: at the maxima and 80 columns every section is present; the property test above; each step is applied only
+   when the line before it is too wide.
 4. Install: recorded absolute launcher, each quoting branch, `--max-lines`, ours at another path, a wrapped command
    treated as foreign, foreign, blank object
    round trip, changed-before-replace; status for a path that no longer exists.
@@ -134,5 +156,5 @@ test shows that a test reaching one fails.
 
 ## Follow-ups (not here)
 
-Other layouts (`--format`), `install --project`, `padding` in the width, lazy `jsonschema`, `rate_limits`, reset
+Other layouts (`--format`), `install --project`, `padding` in the width, `rate_limits`, reset
 times, links.
