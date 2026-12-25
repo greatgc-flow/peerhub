@@ -18,11 +18,10 @@ See `peerhub temp --help` for the locations outside the search and the limits of
 
 | Command | Purpose |
 | --- | --- |
-| `statusline` | Print a compact status line for Claude Code or manage its install. See [statusline](statusline.md). |
-| `statusline install` | Add `statusLine` to the user-level Claude `settings.json`. |
+| `statusline` | Print Claude Code session, host and quota rows or manage the installation. See [statusline](statusline.md). |
+| `statusline install` | Add `statusLine` to Claude Code's user settings, with an optional `--max-lines` for quota rows. |
 | `statusline uninstall` | Remove `peerhub statusline` from the user-level Claude `settings.json`. |
 | `statusline status` | Show user-level `statusLine` state and any project overrides. |
-| `statusline refresh-host` | Refresh cached host CPU/RAM/GPU metrics. |
 
 ## Refused lookups and busy stores
 

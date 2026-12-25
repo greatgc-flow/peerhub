@@ -6,16 +6,15 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from peerhub._console import tolerant_streams
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
-from peerhub._version import __version__
 from peerhub.cli import (
     account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd,
     run_cmd, session_cmd, sandbox_cmd, statusline_cmd, store_cmd, temp_cmd,
 )
-from peerhub.cli.arguments import ArgumentParser
+from peerhub.cli.arguments import ArgumentParser, command_parser, configure_command_options
 from peerhub.cli.ask_cmd import with_writable
 from peerhub.cli.explain_cmd import register_explain_parser, run_explain
 from peerhub.cli.guide import register_guide_parser, render_guide, run_guide
@@ -35,20 +34,11 @@ from peerhub.core.store import (
     is_storage_busy,
 )
 
-__all__ = ["build_parser", "main", "with_writable"]
+__all__ = ["DEFAULT_DB_PATH", "build_parser", "main", "with_writable"]
 
 
 def build_parser(prog: str = "peerhub") -> ArgumentParser:
-    description = "PeerHub CLI"
-    parser = ArgumentParser(
-        prog=prog, description=description,
-        epilog='Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. '
-               'First ask: peerhub --db DB ask <peer> "prompt" --profile <profile> '
-               '--stream ID --request-id R1 --verbose',
-    )
-    parser.add_argument("--version", "-v", "-V", action="version", version=f"peerhub {__version__}")
-    parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database")
-    subparsers = parser.add_subparsers(dest="subcommand", required=True, metavar="COMMAND")
+    parser, subparsers = command_parser(prog)
 
     core_cmd.register_core_parser(subparsers)
     ask_cmd.register_ask_parser(subparsers)
@@ -79,23 +69,9 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     summary.add_argument("paths", nargs="+", metavar="PATH", help="UTF-8 review file paths in output order")
     summary.add_argument("--expect-sha", metavar="SHA", help="Require every review's Reviewed-SHA to match SHA")
 
-    def configure_options(node: argparse.ArgumentParser) -> None:
-        if "--json" not in node._option_string_actions:
-            node.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-        node._option_string_actions["--json"].default = argparse.SUPPRESS
-        node._option_string_actions["--json"].help = "Machine-readable JSON output"  # one text for every --json (#401)
-        for action in node._actions:
-            if action.dest == "record_id" and node.prog == f"{prog} show ask":
-                action.help = "ID of the retained ask prompt"
-            choices = cast(object, action.choices)
-            if isinstance(choices, dict):
-                for child in cast(dict[str, object], choices).values():
-                    if isinstance(child, argparse.ArgumentParser):
-                        configure_options(child)
     subparsers._choices_actions[:] = [action for action in subparsers._choices_actions
                                      if action.dest not in {"stream", "record", "offset"}]
-    configure_options(parser)
-    parser.set_defaults(json=False)
+    configure_command_options(parser, prog)
     return parser
 
 

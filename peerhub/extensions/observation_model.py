@@ -15,16 +15,17 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal, Mapping, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, cast
 
-from jsonschema import FormatChecker
-from jsonschema.validators import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from peerhub.core import quota_policy
 
 from peerhub.core.models import assert_json_value, is_rfc3339
 from peerhub.core.wire import WireValidationError
+
+if TYPE_CHECKING:
+    from jsonschema.validators import Draft202012Validator
 
 _SCHEMAS = Path(__file__).parent / "schemas"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -350,18 +351,19 @@ def row_to_observation(row: Any) -> tuple[Observation, int]:
 
 
 # ----------------------------------------------------------------------------- wire boundary
-_FORMATS = FormatChecker()
 def _check_date_time(v: object) -> bool:
     return is_rfc3339(v) if isinstance(v, str) else True
-
-
-_FORMATS.checks("date-time")(_check_date_time)
 _MODELS = {"peer-observation": Observation, "resource-pool": ResourcePool}
 
 
 @lru_cache(maxsize=None)
 def _validator(name: str) -> Draft202012Validator:
-    return Draft202012Validator(json.loads((_SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8")), format_checker=_FORMATS)
+    from jsonschema import FormatChecker
+    from jsonschema.validators import Draft202012Validator
+
+    formats = FormatChecker()
+    formats.checks("date-time")(_check_date_time)
+    return Draft202012Validator(json.loads((_SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8")), format_checker=formats)
 
 
 def _parse(name: str, obj: Any) -> Any:

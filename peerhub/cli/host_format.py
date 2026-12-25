@@ -9,9 +9,11 @@ from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
 
 
-def format_gib(value: object) -> str:
+def format_gib(value: object, *, whole: bool = False) -> str:
     number = finite_number(value, overflow_is_missing=True)
-    return "?" if number is None else f"{number:.1f}"
+    if number is None:
+        return "?"
+    return str(int(number)) if whole else f"{number:.1f}"
 
 
 def _percent(value: object) -> str:
@@ -19,7 +21,10 @@ def _percent(value: object) -> str:
     return "?" if number is None else f"{number:.0f}%"
 
 
-def cpu_ram_fields(cpu: object, ram_free: object, ram_total: object, *, short: bool = False) -> tuple[str, str]:
+def cpu_ram_fields(cpu: object, ram_free: object, ram_total: object, *, short: bool = False,
+                   whole: bool = False) -> tuple[str, str]:
+    if whole:
+        return f"CPU {_percent(cpu)}", f"RAM {format_gib(ram_free, whole=True)}G"
     if short:
         return f"CPU {_percent(cpu)}", f"RAM {format_gib(ram_free)}G free"
     return f"CPU {_percent(cpu)}", f"RAM {format_gib(ram_free)}/{format_gib(ram_total)} GiB free"
@@ -36,11 +41,11 @@ def gpu_readings(data: Mapping[str, Any]) -> list[dict[str, Any]]:
             for gpu in dict_items(data.get("gpus"))]
 
 
-def gpu_fields(gpus: Iterable[Mapping[str, Any]], *, short: bool = False) -> list[str]:
+def gpu_fields(gpus: Iterable[Mapping[str, Any]], *, short: bool = False, whole: bool = False) -> list[str]:
     unit = "G" if short else " GiB"
     fields = [
         f"GPU{gpu['index'] if gpu['index'] is not None else '?'} {_percent(gpu['util_pct'])} "
-        f"{format_gib(gpu['vram_used_gib'])}/{format_gib(gpu['vram_total_gib'])}{unit}"
+        f"{format_gib(gpu['vram_used_gib'], whole=whole)}/{format_gib(gpu['vram_total_gib'], whole=whole)}{unit}"
         for gpu in gpus
     ]
     return fields if short else (fields or ["GPU n/a"])

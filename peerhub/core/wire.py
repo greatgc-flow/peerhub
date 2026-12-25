@@ -8,23 +8,20 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import FormatChecker
-from jsonschema.validators import Draft202012Validator
 
 from .models import Offset, Peer, Record, Stream, compute_record_digest, is_rfc3339
 
+if TYPE_CHECKING:
+    from jsonschema.validators import Draft202012Validator
+
 _DIR = Path(__file__).parent / "schemas"
 _MODELS = {"peer": Peer, "stream": Stream, "record": Record, "offset": Offset}
-_FORMATS = FormatChecker()
 
 
 def _check_date_time(v: object) -> bool:
     return is_rfc3339(v) if isinstance(v, str) else True
-
-
-_FORMATS.checks("date-time")(_check_date_time)
 
 
 class WireValidationError(ValueError):
@@ -33,7 +30,12 @@ class WireValidationError(ValueError):
 
 @lru_cache(maxsize=None)
 def _validator(kind: str) -> Draft202012Validator:
-    return Draft202012Validator(json.loads((_DIR / f"{kind}.schema.json").read_text(encoding="utf-8")), format_checker=_FORMATS)
+    from jsonschema import FormatChecker
+    from jsonschema.validators import Draft202012Validator
+
+    formats = FormatChecker()
+    formats.checks("date-time")(_check_date_time)
+    return Draft202012Validator(json.loads((_DIR / f"{kind}.schema.json").read_text(encoding="utf-8")), format_checker=formats)
 
 
 def parse_wire(kind: str, obj: Any) -> Any:

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, BinaryIO, TextIO, cast
@@ -130,17 +129,18 @@ def resolve_columns(env: Mapping[str, str] | None = None, *, fallback: int | Non
     """Return the terminal column width from `COLUMNS`, else `fallback`, else 80."""
     source = os.environ if env is None else env
     raw = source.get("COLUMNS")
-    if isinstance(raw, str):
-        text = raw.strip()
-        if text.isdigit():
-            value = int(text)
-            if value > 0:
-                return value
-    if isinstance(fallback, int) and not isinstance(fallback, bool) and fallback > 0:
+    try:
+        value = int(raw) if raw is not None else 0
+    except ValueError:
+        value = 0
+    if value > WIDTH_MARGIN:
+        return value
+    if isinstance(fallback, int) and fallback > WIDTH_MARGIN:
         return fallback
     try:
-        detected = shutil.get_terminal_size((DEFAULT_COLUMNS, 24)).columns
-        if detected > 0:
+        # shutil.get_terminal_size would consult COLUMNS again.
+        detected = os.get_terminal_size().columns
+        if detected > WIDTH_MARGIN:
             return detected
     except (OSError, ValueError):
         pass
@@ -148,7 +148,5 @@ def resolve_columns(env: Mapping[str, str] | None = None, *, fallback: int | Non
 
 
 def resolve_budget(env: Mapping[str, str] | None = None, *, fallback: int | None = None) -> int:
-    """Return the usable width budget (`COLUMNS - 4`), treating missing/invalid/tiny values as 76."""
-    columns = resolve_columns(env, fallback=fallback)
-    budget = columns - WIDTH_MARGIN
-    return budget if budget >= 1 else DEFAULT_COLUMNS - WIDTH_MARGIN
+    """Return the usable width from COLUMNS, the terminal, or the default."""
+    return resolve_columns(env, fallback=fallback) - WIDTH_MARGIN

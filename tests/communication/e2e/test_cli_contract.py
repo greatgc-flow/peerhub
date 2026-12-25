@@ -25,7 +25,7 @@ def test_inventory_file_equals_the_real_parser():
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "download", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "host-check approve", "host-check list", "host-check show", "host-check verify", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
-        "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "statusline install", "statusline refresh-host", "statusline status", "statusline uninstall", "store retarget", "stream create", "stream list", "stream show", "temp", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "statusline install", "statusline status", "statusline uninstall", "store retarget", "stream create", "stream list", "stream show", "temp", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -921,49 +921,56 @@ EFFECT["temp --json"] = _temp_json_effect
 
 
 def _statusline_effect(e, key):
-    from peerhub.cli import statusline_cmd, statusline_host, statusline_install
+    from peerhub.cli import statusline_cmd, statusline_install
 
     cfg = e.tmp / "sl-cfg"
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
         patch.setenv("PEERHUB_CONFIG_HOME", str(cfg))
-        patch.setattr(statusline_install.shutil, "which", lambda _: "peerhub")
-        patch.setattr(statusline_host, "spawn_host_refresher", lambda *a, **kw: True)
-        patch.setattr(statusline_host, "refresh_host_cache", lambda *a, **kw: True)
+        patch.setattr(statusline_install, "_installed_launcher", lambda: str(cfg / "peerhub"))
         if key.endswith("--json"):
             argv = key.split()
             code, _, err = e.run(e.tmp / "unused.db", *argv)
             assert code == 2 and "json" in err.lower()
             return
-        if key == "statusline refresh-host":
-            patch.setattr(statusline_cmd, "refresh_host_cache", lambda *a, **kw: True)
-            assert e.run(e.tmp / "unused.db", "statusline", "refresh-host")[0] == 0
-            return
         if key.startswith("statusline status"):
+            patch.chdir(e.tmp)
             assert e.run(e.tmp / "unused.db", "statusline", "status")[0] == 0
             return
         if key.startswith("statusline uninstall"):
             assert e.run(e.tmp / "unused.db", "statusline", "uninstall", "--dry-run")[0] == 0
             return
         if key.startswith("statusline install"):
-            code, out, err = e.run(e.tmp / "unused.db", "statusline", "install", "--format", "bars", "--dry-run")
-            assert code == 0 and not err and "bars" in out
+            flags = ["--max-lines", "3", "--dry-run"]
+            if key.endswith("--force"):
+                cfg.mkdir(exist_ok=True)
+                (cfg / "settings.json").write_text('{"statusLine":{"type":"command","command":"other"}}', encoding="utf-8")
+                assert e.run(e.tmp / "unused.db", "statusline", "install", *flags)[0] == 2
+                flags.append("--force")
+            code, out, err = e.run(e.tmp / "unused.db", "statusline", "install", *flags)
+            assert code == 0 and not err and "--peerhub-entry --glyphs unicode --max-lines 3" in out
+            assert (cfg / "settings.json").exists() == key.endswith("--force")
             return
-        # Group-level statusline flags
-        patch.setattr(statusline_cmd, "_draw_with_status", lambda *a, **kw: ("peerhub", False))
-        assert e.run(e.tmp / "unused.db", "statusline", "--format", "compact", "--color", "never", "--glyphs", "ascii")[0] == 0
+
+        def draw(args, **_):
+            assert (args.max_lines, args.color, args.glyphs, args.peerhub_entry) == (3, "never", "ascii", True)
+            return "peerhub", False
+
+        patch.setattr(statusline_cmd, "_draw_with_status", draw)
+        assert e.run(e.tmp / "unused.db", "statusline", "--peerhub-entry", "--max-lines", "3", "--color", "never",
+                     "--glyphs", "ascii")[0] == 0
 
 
 for _sl_key in (
     "statusline --color",
-    "statusline --format",
+    "statusline --max-lines",
+    "statusline --peerhub-entry",
     "statusline --glyphs",
     "statusline --json",
     "statusline install --dry-run",
     "statusline install --force",
-    "statusline install --format",
+    "statusline install --max-lines",
     "statusline install --json",
-    "statusline refresh-host --json",
     "statusline status --json",
     "statusline uninstall --dry-run",
     "statusline uninstall --json",

@@ -1,18 +1,18 @@
-usage: peerhub statusline [-h] [--format {two-line,bars,compact}] [--color {auto,always,never}]
-                          [--glyphs {auto,unicode,ascii}] [--json]
-                          {install,uninstall,status,refresh-host} ...
+usage: peerhub statusline [-h] [--max-lines MAX_LINES] [--peerhub-entry]
+                          [--color {auto,always,never}] [--glyphs {auto,unicode,ascii}] [--json]
+                          {install,uninstall,status} ...
 
 positional arguments:
-  {install,uninstall,status,refresh-host}
+  {install,uninstall,status}
     install             Add statusLine to the user-level Claude settings.json
     uninstall           Remove peerhub statusLine from user-level Claude settings.json
     status              Show user-level statusLine state and any project overrides
-    refresh-host        Refresh cached host CPU/RAM/GPU metrics
 
 options:
   -h, --help            show this help message and exit
-  --format {two-line,bars,compact}
-                        Status line layout (default: two-line)
+  --max-lines MAX_LINES
+                        Maximum quota lines (default: 2)
+  --peerhub-entry       Marks the command that install writes; changes nothing
   --color {auto,always,never}
                         ANSI colour mode (default: auto)
   --glyphs {auto,unicode,ascii}

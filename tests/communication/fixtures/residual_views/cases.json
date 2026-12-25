@@ -10,7 +10,6 @@
     {"id":"B:usage:statusline install","command":"statusline install","argv":["statusline","install","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:statusline uninstall","command":"statusline uninstall","argv":["statusline","uninstall","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:statusline status","command":"statusline status","argv":["statusline","status","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
-    {"id":"B:usage:statusline refresh-host","command":"statusline refresh-host","argv":["statusline","refresh-host","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:sandbox","command":"sandbox","argv":["sandbox","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:sandbox grant-read","command":"sandbox grant-read","argv":["sandbox","grant-read"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:host-check","command":"host-check","argv":["host-check","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},

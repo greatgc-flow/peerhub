@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -15,10 +16,11 @@ from typing import Any, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 
-VALID_FORMATS = ("two-line", "bars", "compact")
 _OUR_COMMAND_RE = re.compile(
-    r"^peerhub statusline(?: (?:--glyphs unicode|--format (?:two-line|bars|compact)))*$"
+    r"(?:(?P<bare>(?:[A-Za-z]:)?/[A-Za-z0-9_./:~\-]+)|(?:& )?'(?P<quoted>(?:[A-Za-z]:)?/[^']+)')"
+    r" statusline --peerhub-entry --glyphs unicode(?: --max-lines [1-9][0-9]*)?"
 )
+_BARE_PATH_RE = re.compile(r"[A-Za-z0-9_./:~\-]+")
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 
@@ -35,31 +37,70 @@ def user_settings_path(env: Mapping[str, str] | None = None) -> Path:
     return Path.home() / ".claude" / "settings.json"
 
 
+def _git_bash_exists(env: Mapping[str, str], which_fn: Callable[[str], str | None]) -> bool:
+    override = env.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if override and Path(override).is_file():
+        return True
+    git = which_fn("git")
+    roots = list(Path(git).resolve().parents[:3]) if git else []
+    roots.extend(Path(root) / "Git" for name in ("ProgramFiles", "ProgramFiles(x86)") if (root := env.get(name)))
+    if local := env.get("LOCALAPPDATA"):
+        roots.append(Path(local) / "Programs" / "Git")
+    return any((root / "bin" / "bash.exe").is_file() for root in roots)
+
+
+def _installed_launcher() -> str | None:
+    invoked = Path(sys.argv[0])
+    if invoked.name.lower() in {"peerhub", "peerhub.exe"} and invoked.is_file():
+        return str(invoked)
+    return shutil.which("peerhub", path=sysconfig.get_path("scripts"))
+
+
 def build_statusline_entry(
-    fmt: str | None = None,
+    *,
+    launcher: Path,
+    max_lines: int | None = None,
     existing: Mapping[str, Any] | None = None,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    which_fn: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
-    """Build the `statusLine` object, preserving any extra keys from `existing`."""
-    command = "peerhub statusline --glyphs unicode"
-    if fmt:
-        command += f" --format {fmt}"
+    """Record the absolute launcher and preserve any extra keys from the existing entry."""
+    path = launcher.absolute().as_posix()
+    if "'" in path:
+        raise SettingsError("peerhub launcher path contains a single quote")
+    token = path
+    if not _BARE_PATH_RE.fullmatch(path):
+        token = f"'{path}'"
+        if (sys.platform if platform is None else platform) == "win32" and not _git_bash_exists(
+            os.environ if env is None else env, which_fn or shutil.which
+        ):
+            token = f"& {token}"
+    command = f"{token} statusline --peerhub-entry --glyphs unicode"
+    if max_lines is not None:
+        command += f" --max-lines {max_lines}"
     entry = dict(existing) if existing else {}
     entry["type"] = "command"
     entry["command"] = command
     return entry
 
 
-def is_our_entry(entry: object) -> bool:
-    """Return True if `entry` is a `peerhub statusline` command entry with only install flags."""
+def _our_launcher(entry: object) -> str | None:
     if not isinstance(entry, dict):
-        return False
+        return None
     mapping = cast(dict[str, Any], entry)
     if mapping.get("type") != "command":
-        return False
+        return None
     command = mapping.get("command")
     if not isinstance(command, str):
-        return False
-    return _OUR_COMMAND_RE.fullmatch(command) is not None
+        return None
+    match = _OUR_COMMAND_RE.fullmatch(command)
+    return (match["bare"] or match["quoted"]) if match else None
+
+
+def is_our_entry(entry: object) -> bool:
+    """Match the entire installed command, including its ownership marker."""
+    return _our_launcher(entry) is not None
 
 
 def _parse_top_level_object(raw_bytes: bytes) -> tuple[dict[str, Any], bool, str]:
@@ -82,9 +123,12 @@ def _parse_top_level_object(raw_bytes: bytes) -> tuple[dict[str, Any], bool, str
             out[key] = value
         return out
 
+    def invalid_constant(value: str) -> None:
+        raise ValueError(f"invalid JSON constant {value}")
+
     try:
-        loaded = json.loads(text, object_pairs_hook=object_pairs_hook)
-    except (json.JSONDecodeError, ValueError) as exc:
+        loaded = json.loads(text, object_pairs_hook=object_pairs_hook, parse_constant=invalid_constant)
+    except (ValueError, RecursionError) as exc:
         raise SettingsError(f"invalid JSON: {exc}") from exc
     if not isinstance(loaded, dict):
         raise SettingsError("top-level JSON value must be an object")
@@ -108,16 +152,16 @@ def _skip_ws(text: str, pos: int) -> int:
     return pos
 
 
-def _scan_top_level_members(text: str) -> tuple[int, int, list[tuple[str, int, int, int, int]]]:
-    """Return `(open_brace, close_brace, members)` where each member is `(key, key_start, val_end, member_start, member_end)`."""
+def _scan_top_level_members(text: str) -> tuple[int, list[tuple[str, int, int]]]:
+    """Return the opening brace and the key and byte span of each member."""
     decoder = json.JSONDecoder()
     open_brace = _skip_ws(text, 0)
     if open_brace >= len(text) or text[open_brace] != "{":
         raise SettingsError("top-level JSON value must be an object")
     pos = _skip_ws(text, open_brace + 1)
-    members: list[tuple[str, int, int, int, int]] = []
+    members: list[tuple[str, int, int]] = []
     if pos < len(text) and text[pos] == "}":
-        return open_brace, pos, members
+        return open_brace, members
     while pos < len(text):
         key_start = pos
         key, after_key = decoder.raw_decode(text, pos)
@@ -128,7 +172,7 @@ def _scan_top_level_members(text: str) -> tuple[int, int, list[tuple[str, int, i
             raise SettingsError("expected ':' after object key")
         val_start = _skip_ws(text, colon + 1)
         _, val_end = decoder.raw_decode(text, val_start)
-        members.append((key, key_start, val_end, key_start, val_end))
+        members.append((key, key_start, val_end))
         after_val = _skip_ws(text, val_end)
         if after_val >= len(text):
             raise SettingsError("unterminated JSON object")
@@ -136,7 +180,7 @@ def _scan_top_level_members(text: str) -> tuple[int, int, list[tuple[str, int, i
             pos = _skip_ws(text, after_val + 1)
             continue
         if text[after_val] == "}":
-            return open_brace, after_val, members
+            return open_brace, members
         raise SettingsError("expected ',' or '}' in JSON object")
     raise SettingsError("unterminated JSON object")
 
@@ -144,7 +188,7 @@ def _scan_top_level_members(text: str) -> tuple[int, int, list[tuple[str, int, i
 def splice_statusline(raw_bytes: bytes, new_entry: Mapping[str, Any] | None) -> bytes:
     """Edit only the `statusLine` member bytes, preserving all other bytes of `raw_bytes`."""
     old_obj, has_bom, text = _parse_top_level_object(raw_bytes)
-    open_brace, close_brace, members = _scan_top_level_members(text)
+    open_brace, members = _scan_top_level_members(text)
     newline = _detect_newline(text)
     indent = _detect_indent(text)
 
@@ -154,12 +198,9 @@ def splice_statusline(raw_bytes: bytes, new_entry: Mapping[str, Any] | None) -> 
     if new_entry is None:
         if match_index is None:
             return raw_bytes
-        _, key_start, val_end, _, _ = members[match_index]
+        _, key_start, val_end = members[match_index]
         if len(members) == 1:
-            # Remove the sole member while keeping empty braces.
-            inner = text[open_brace + 1:close_brace]
-            replacement = newline if "\n" in inner else ""
-            new_text = text[:open_brace + 1] + replacement + text[close_brace:]
+            new_text = text[:key_start] + text[val_end:]
         elif match_index == len(members) - 1:
             prev_val_end = members[match_index - 1][2]
             comma_pos = text.find(",", prev_val_end, key_start)
@@ -168,7 +209,7 @@ def splice_statusline(raw_bytes: bytes, new_entry: Mapping[str, Any] | None) -> 
             next_key_start = members[match_index + 1][1]
             new_text = text[:key_start] + text[next_key_start:]
     elif match_index is not None:
-        _, key_start, val_end, _, _ = members[match_index]
+        _, key_start, val_end = members[match_index]
         decoder = json.JSONDecoder()
         _, after_key = decoder.raw_decode(text, key_start)
         colon = _skip_ws(text, after_key)
@@ -177,13 +218,9 @@ def splice_statusline(raw_bytes: bytes, new_entry: Mapping[str, Any] | None) -> 
     else:
         member_text = f'"statusLine": {entry_json}'
         if not members:
-            inner = text[open_brace + 1:close_brace]
-            if "\n" in inner:
-                new_text = f"{text[:open_brace + 1]}{newline}{indent}{member_text}{newline}{text[close_brace:]}"
-            else:
-                new_text = f"{text[:open_brace + 1]}{member_text}{text[close_brace:]}"
+            new_text = f"{text[:open_brace + 1]}{member_text}{text[open_brace + 1:]}"
         else:
-            _, _, last_val_end, _, _ = members[-1]
+            _, _, last_val_end = members[-1]
             if "\n" in text:
                 new_text = f"{text[:last_val_end]},{newline}{indent}{member_text}{text[last_val_end:]}"
             else:
@@ -201,17 +238,24 @@ def splice_statusline(raw_bytes: bytes, new_entry: Mapping[str, Any] | None) -> 
     return result_bytes
 
 
+def _read_settings(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def _write_with_backup(
     settings_path: Path,
     old_bytes: bytes | None,
     new_bytes: bytes,
     now_fn: Callable[[], datetime],
 ) -> tuple[bool, str]:
-    target = settings_path.resolve()
     try:
+        target = settings_path.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return False, f"cannot create directory {target.parent}: {exc}"
+        return False, f"cannot prepare settings directory for {settings_path}: {exc}"
 
     orig_mode: int | None = None
     if old_bytes is not None:
@@ -228,6 +272,9 @@ def _write_with_backup(
         backup = target.with_name(f"{target.name}.bak-{stamp}")
         try:
             b_fd = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError as exc:
+            return False, f"cannot create backup {backup}: {exc}"
+        try:
             with os.fdopen(b_fd, "wb") as handle:
                 handle.write(old_bytes)
                 handle.flush()
@@ -272,7 +319,7 @@ def _write_with_backup(
 
     # Final re-read right before publishing so the only unguarded window is the publish itself.
     try:
-        current = target.read_bytes() if target.exists() else None
+        current = _read_settings(target)
     except OSError as exc:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -319,15 +366,15 @@ def _write_with_backup(
 def install_statusline(
     settings_path: Path,
     *,
-    fmt: str | None = None,
+    max_lines: int | None = None,
     force: bool = False,
     dry_run: bool = False,
     now_fn: Callable[[], datetime] = datetime.now,
-    which_fn: Callable[[str], str | None] = shutil.which,
+    which_fn: Callable[[str], str | None] | None = None,
 ) -> tuple[int, str]:
     """Install or update `statusLine` in the user-level Claude `settings.json`."""
     try:
-        old_bytes = settings_path.read_bytes() if settings_path.exists() else None
+        old_bytes = _read_settings(settings_path)
         old_obj = _parse_top_level_object(old_bytes)[0] if old_bytes is not None else {}
     except (OSError, SettingsError) as exc:
         return INVALID_ARGUMENTS_EXIT, f"refused: {settings_path}: {exc}"
@@ -337,7 +384,14 @@ def install_statusline(
         return INVALID_ARGUMENTS_EXIT, f"refused: foreign statusLine entry in {settings_path} (use --force to replace)"
 
     existing_map = cast(Mapping[str, Any], existing) if is_our_entry(existing) else None
-    new_entry = build_statusline_entry(fmt, existing=existing_map)
+    try:
+        launcher = _installed_launcher() if which_fn is None else which_fn("peerhub")
+        if launcher is None:
+            raise SettingsError("cannot find this installation's peerhub launcher")
+        new_entry = build_statusline_entry(launcher=Path(launcher), max_lines=max_lines, existing=existing_map,
+                                           which_fn=which_fn)
+    except (OSError, SettingsError) as exc:
+        return INVALID_ARGUMENTS_EXIT, f"refused: {exc}"
     if existing == new_entry:
         return 0, f"already installed in {settings_path}"
 
@@ -357,8 +411,7 @@ def install_statusline(
     ok, detail = _write_with_backup(settings_path, old_bytes, new_bytes, now_fn)
     if not ok:
         return INVALID_ARGUMENTS_EXIT, f"refused: {detail}"
-    warning = "" if which_fn("peerhub") else "\nwarning: peerhub is not on PATH"
-    return 0, f"installed statusLine in {settings_path}{detail}{warning}"
+    return 0, f"installed statusLine in {settings_path}{detail}"
 
 
 def uninstall_statusline(
@@ -368,10 +421,10 @@ def uninstall_statusline(
     now_fn: Callable[[], datetime] = datetime.now,
 ) -> tuple[int, str]:
     """Remove our `statusLine` entry from the user-level Claude `settings.json`."""
-    if not settings_path.exists():
-        return 0, f"not installed in {settings_path}"
     try:
-        old_bytes = settings_path.read_bytes()
+        old_bytes = _read_settings(settings_path)
+        if old_bytes is None:
+            return 0, f"not installed in {settings_path}"
         old_obj = _parse_top_level_object(old_bytes)[0]
     except (OSError, SettingsError) as exc:
         return INVALID_ARGUMENTS_EXIT, f"refused: {settings_path}: {exc}"
@@ -402,31 +455,36 @@ def uninstall_statusline(
 
 def statusline_status(settings_path: Path, *, cwd: Path | None = None) -> tuple[int, str]:
     """Report the user-level statusLine state and note any overriding project files."""
-    if not settings_path.exists():
-        state = "not installed"
+    rc = 0
+    detail: list[str] = []
+    try:
+        raw = _read_settings(settings_path)
+        obj = _parse_top_level_object(raw)[0] if raw is not None else {}
+    except (OSError, SettingsError):
+        state = "unreadable"
+        rc = INVALID_ARGUMENTS_EXIT
     else:
-        try:
-            obj = _parse_top_level_object(settings_path.read_bytes())[0]
-        except (OSError, SettingsError):
-            state = "unreadable"
-        else:
-            if "statusLine" not in obj:
-                state = "not installed"
-            elif is_our_entry(obj["statusLine"]):
-                state = "installed"
+        if "statusLine" not in obj:
+            state = "not installed"
+        elif launcher := _our_launcher(obj["statusLine"]):
+            state = "installed"
+            detail.append(obj["statusLine"]["command"])
+            if Path(launcher).exists():
+                detail.append("launcher exists")
             else:
-                state = "foreign entry"
+                detail.append("launcher missing. Run peerhub statusline install again.")
+        else:
+            state = "foreign entry"
 
-    lines = [f"{settings_path}: {state}"]
+    lines = [f"{settings_path}: {state}", *detail]
     base = cwd or Path.cwd()
-    for rel in (Path(".claude") / "settings.json", Path(".claude") / "settings.local.json"):
-        candidate = base / rel
-        if not candidate.is_file():
-            continue
+    for name in ("settings.local.json", "settings.json"):
+        candidate = base / ".claude" / name
         try:
             obj = _parse_top_level_object(candidate.read_bytes())[0]
         except (OSError, SettingsError):
             continue
         if "statusLine" in obj:
             lines.append(f"override: {candidate} sets statusLine")
-    return 0, "\n".join(lines)
+            break
+    return rc, "\n".join(lines)

@@ -10,10 +10,17 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO, cast
 
-VALID_FORMATS = ("two-line", "bars", "compact")
-DRAW_DEADLINE_SECONDS = 1.5
+DRAW_DEADLINE_SECONDS = 2.5
 OUTPUT_RESERVE_SECONDS = 0.15
-refresh_host_cache: Callable[..., bool] | None = None
+GPU_PROBE_SECONDS = 0.5
+GPU_WAIT_SECONDS = 0.6
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
 def register_statusline_parser(subparsers: Any) -> argparse.ArgumentParser:
@@ -21,13 +28,9 @@ def register_statusline_parser(subparsers: Any) -> argparse.ArgumentParser:
         "statusline",
         help="Print a compact status line for Claude Code or manage its install",
     )
-    parser.add_argument(
-        "--format",
-        dest="statusline_format",
-        choices=VALID_FORMATS,
-        default="two-line",
-        help="Status line layout (default: two-line)",
-    )
+    parser.add_argument("--max-lines", type=_positive_int, default=2, help="Maximum quota lines (default: 2)")
+    parser.add_argument("--peerhub-entry", action="store_true",
+                        help="Marks the command that install writes; changes nothing")
     parser.add_argument(
         "--color",
         choices=("auto", "always", "never"),
@@ -40,9 +43,10 @@ def register_statusline_parser(subparsers: Any) -> argparse.ArgumentParser:
         default="auto",
         help="Glyph mode (default: auto)",
     )
-    actions = parser.add_subparsers(dest="statusline_action", required=False, metavar="{install,uninstall,status,refresh-host}")
+    actions = parser.add_subparsers(dest="statusline_action", required=False, metavar="{install,uninstall,status}")
     install = actions.add_parser("install", help="Add statusLine to the user-level Claude settings.json")
-    install.add_argument("--format", dest="install_format", choices=VALID_FORMATS, default=None, help="Layout flag to record in the installed command (omitted when unset)")
+    install.add_argument("--max-lines", dest="install_max_lines", type=_positive_int,
+                         help="Maximum quota lines to record in the installed command")
     install.add_argument("--force", action="store_true", help="Replace a foreign statusLine entry")
     install.add_argument("--dry-run", action="store_true", help="Print changes without writing or backing up")
 
@@ -50,25 +54,34 @@ def register_statusline_parser(subparsers: Any) -> argparse.ArgumentParser:
     uninstall.add_argument("--dry-run", action="store_true", help="Print changes without writing or backing up")
 
     actions.add_parser("status", help="Show user-level statusLine state and any project overrides")
-    actions.add_parser("refresh-host", help="Refresh cached host CPU/RAM/GPU metrics")
     return parser
 
 
-def _default_store_selector(cwd: str | None) -> Path | None:
+def run_statusline_draw(argv: list[str]) -> int:
+    """Parse a draw with the same options as the full CLI without loading other commands."""
+    from peerhub.cli.arguments import command_parser, configure_command_options
+
+    parser, subparsers = command_parser("peerhub")
+    register_statusline_parser(subparsers)
+    configure_command_options(parser, parser.prog)
+    args = parser.parse_args(argv)
+    if any(arg == "--db" or arg.startswith("--db=") for arg in argv):
+        args._explicit_db = args.db
+    return run_statusline(args)
+
+
+def _default_store_selector(cwd: str | None, explicit_db: str | None,
+                            env: Mapping[str, str]) -> Path:
     from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
 
-    try:
-        base = Path(cwd) if cwd else None
-        selection = select_store(DEFAULT_DB_PATH, cwd=base, allow_process=False)
-        path = Path(selection.path)
-        return path if path.is_file() else None
-    except Exception:
-        return None
+    selection = select_store(explicit_db if explicit_db is not None else DEFAULT_DB_PATH,
+                             cwd=Path(cwd) if cwd else None, env=env,
+                             discover=explicit_db is None, allow_process=False)
+    return Path(selection.path)
 
 
 def _default_frame_reader(db_path: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     from peerhub.cli.monitor import store_profiles
-    from peerhub.cli.monitor_format import ordered_pools
     from peerhub.cli.monitor_layout import as_dict
     from peerhub.cli.monitor_view import frame_facts, prepare_payload
     from peerhub.extensions.monitor_read_model import render_monitor_frame
@@ -78,184 +91,117 @@ def _default_frame_reader(db_path: str) -> tuple[dict[str, Any], list[dict[str, 
         profiles, _, _ = store_profiles(db_path)
     except Exception:
         profiles = []
-    payload = {
-        **payload,
-        "store_selection": {"path": db_path, "source": "statusline"},
-        "configured_profiles": profiles,
-    }
+    payload["configured_profiles"] = profiles
     prepared = prepare_payload(payload, view="plain", links=False)
     facts = frame_facts(prepared)
-    activity = as_dict(as_dict(as_dict(prepared.get("groups")).get("activity")).get("data"))
-    pools = [row for row, _ in ordered_pools(facts.pools, pending=True)]
-    return activity, pools
+    activity = as_dict(as_dict(facts.groups.get("activity")).get("data"))
+    return activity, facts.pools
+
+
+def _collect(
+    args: argparse.Namespace,
+    *,
+    stdin: BinaryIO | TextIO | None,
+    stdout_encoding: str | None,
+    env: Mapping[str, str],
+    store_selector: Callable[[str | None], Path | None] | None,
+    frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None,
+) -> str:
+    from peerhub.extensions.monitor_system import host_readings, probe_gpus
+
+    host: dict[str, Any] = {}
+    gpus: list[dict[str, Any]] = []
+    gpu_limit = time.monotonic() + GPU_WAIT_SECONDS
+
+    def sample_host() -> None:
+        try:
+            host.update(host_readings())
+        except Exception:
+            pass
+
+    def sample_gpu() -> None:
+        try:
+            result = probe_gpus(timeout=GPU_PROBE_SECONDS)
+            if time.monotonic() <= gpu_limit:
+                gpus.append(result)
+        except Exception:
+            pass
+
+    cpu_worker = threading.Thread(target=sample_host, daemon=True)
+    gpu_worker = threading.Thread(target=sample_gpu, daemon=True)
+    cpu_worker.start()
+    gpu_worker.start()
+
+    from peerhub.cli.statusline_input import read_session_input, resolve_budget
+    from peerhub.cli.statusline_view import StatuslineData, render_statusline, use_color, use_unicode
+
+    raw_stdin = sys.stdin if stdin is None else stdin
+    stream = cast(BinaryIO | TextIO | None, getattr(raw_stdin, "buffer", raw_stdin))
+    try:
+        stdin_tty = raw_stdin is None or raw_stdin.isatty()
+    except (OSError, ValueError):
+        stdin_tty = True
+    session = read_session_input(stream, is_tty=stdin_tty)
+    try:
+        db = (store_selector(session.current_dir) if store_selector is not None else
+              _default_store_selector(session.current_dir, getattr(args, "_explicit_db", None), env))
+        activity, pools = (frame_reader or _default_frame_reader)(str(db)) if db is not None and db.is_file() else ({}, [])
+    except Exception:
+        activity, pools = {}, []
+
+    cpu_worker.join()
+    gpu_worker.join(timeout=max(0.0, gpu_limit - time.monotonic()))
+    if gpus:
+        host.update(gpus[0])
+    color = use_color(args.color, stdout_is_tty=sys.stdout.isatty(), stdin_is_tty=stdin_tty, env=env)
+    encoding = sys.stdout.encoding if stdout_encoding is None else stdout_encoding
+    unicode = use_unicode(args.glyphs, stdout_encoding=encoding)
+    return render_statusline(StatuslineData(session, activity, host, pools), budget=resolve_budget(env),
+                             max_lines=args.max_lines, color=color, unicode=unicode)
 
 
 def _draw_with_status(
     args: argparse.Namespace,
     *,
+    deadline_at: float,
     stdin: BinaryIO | TextIO | None = None,
-    stdin_is_tty: bool | None = None,
-    stdout_is_tty: bool | None = None,
     stdout_encoding: str | None = None,
     env: Mapping[str, str] | None = None,
-    deadline: float = DRAW_DEADLINE_SECONDS,
-    now_fn: Callable[[], float] = time.time,
     store_selector: Callable[[str | None], Path | None] | None = None,
     frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
-    refresher_spawner: Callable[[Path], bool] | None = None,
 ) -> tuple[str, bool]:
-    from peerhub.cli.statusline_host import (
-        host_cache_path,
-        host_due,
-        project_host_for_draw,
-        read_host_cache,
-        spawn_host_refresher,
-    )
-    from peerhub.cli.statusline_input import (
-        SessionInput,
-        read_session_input,
-        resolve_budget,
-    )
-    from peerhub.cli.statusline_view import (
-        StatuslineData,
-        render_statusline,
-        use_color,
-        use_unicode,
-    )
+    result: list[str] = []
 
-    spawner = spawn_host_refresher if refresher_spawner is None else refresher_spawner
-    explicit_db = getattr(args, "_explicit_db", None)
-    selector: Callable[[str | None], Path | None]
-    if explicit_db:
-        explicit_path = Path(str(explicit_db))
-
-        def _explicit_selector(_cwd: str | None) -> Path | None:
-            return explicit_path if explicit_path.is_file() else None
-
-        selector = _explicit_selector
-    else:
-        selector = _default_store_selector if store_selector is None else store_selector
-    reader = _default_frame_reader if frame_reader is None else frame_reader
-    source_env = os.environ if env is None else env
-    raw_stdin = sys.stdin if stdin is None else stdin
-    in_stream: BinaryIO | TextIO | None = (
-        cast(BinaryIO, getattr(raw_stdin, "buffer", raw_stdin)) if stdin is None else stdin
-    )
-    in_tty = stdin_is_tty if stdin_is_tty is not None else bool(getattr(raw_stdin, "isatty", lambda: True)())
-    out_tty = stdout_is_tty if stdout_is_tty is not None else bool(getattr(sys.stdout, "isatty", lambda: False)())
-    out_enc = stdout_encoding if stdout_encoding is not None else getattr(sys.stdout, "encoding", None)
-
-    fmt = str(getattr(args, "statusline_format", "two-line") or "two-line")
-    color_mode = str(getattr(args, "color", "auto") or "auto")
-    glyph_mode = str(getattr(args, "glyphs", "auto") or "auto")
-    color = use_color(color_mode, stdout_is_tty=out_tty, stdin_is_tty=in_tty, env=source_env)
-    unicode_ok = use_unicode(glyph_mode, stdout_encoding=out_enc)
-    budget = resolve_budget(source_env)
-
-    deadline_at = time.monotonic() + max(0.0, deadline)
-    lock = threading.Lock()
-    session_done = threading.Event()
-    parts: dict[str, Any] = {
-        "session": SessionInput(),
-        "activity": {},
-        "pools": [],
-        "host": {},
-    }
-
-    def publish(key: str, value: Any) -> None:
-        with lock:
-            parts[key] = value
-
-    def session_worker() -> None:
+    def collect() -> None:
         try:
-            session = read_session_input(in_stream, is_tty=in_tty)
-            publish("session", session)
+            rendered = _collect(args, stdin=stdin, stdout_encoding=stdout_encoding,
+                                env=os.environ if env is None else env,
+                                store_selector=store_selector, frame_reader=frame_reader)
         except Exception:
-            pass
-        finally:
-            session_done.set()
+            rendered = "peerhub"
+        if time.monotonic() <= deadline_at:
+            result.append(rendered)
 
-    def host_worker() -> None:
-        try:
-            cache_path = host_cache_path(env=source_env)
-            cache = read_host_cache(cache_path)
-            now = now_fn()
-            publish("host", project_host_for_draw(cache, now))
-            cpu_due, gpu_due = host_due(cache, now)
-            if cpu_due or gpu_due:
-                spawner(cache_path)
-        except Exception:
-            pass
-
-    def store_worker() -> None:
-        try:
-            session_done.wait(timeout=max(0.0, deadline_at - time.monotonic()))
-            with lock:
-                current_dir = cast(SessionInput, parts["session"]).current_dir
-            db_path = selector(current_dir)
-            if db_path is not None and db_path.is_file():
-                activity, pools = reader(str(db_path))
-                publish("activity", activity)
-                publish("pools", pools)
-        except Exception:
-            pass
-
-    threads = [
-        threading.Thread(target=session_worker, daemon=True),
-        threading.Thread(target=host_worker, daemon=True),
-        threading.Thread(target=store_worker, daemon=True),
-    ]
-    for thread in threads:
-        thread.start()
-    stalled = False
-    for thread in threads:
-        remaining = max(0.0, deadline_at - time.monotonic())
-        thread.join(timeout=remaining)
-        if thread.is_alive():
-            stalled = True
-
-    with lock:
-        data = StatuslineData(
-            session=cast(SessionInput, parts["session"]),
-            activity=cast(dict[str, Any], parts["activity"]),
-            host=cast(dict[str, Any], parts["host"]),
-            pools=cast(list[dict[str, Any]], parts["pools"]),
-        )
-    try:
-        rendered = render_statusline(data, fmt=fmt, budget=budget, color=color, unicode=unicode_ok)
-    except Exception:
-        rendered = "peerhub"
-    return rendered, stalled
+    worker = threading.Thread(target=collect, daemon=True)
+    worker.start()
+    worker.join(timeout=max(0.0, deadline_at - time.monotonic()))
+    return (result[0], False) if result else ("peerhub", True)
 
 
 def draw_statusline(
     args: argparse.Namespace,
     *,
     stdin: BinaryIO | TextIO | None = None,
-    stdin_is_tty: bool | None = None,
-    stdout_is_tty: bool | None = None,
     stdout_encoding: str | None = None,
     env: Mapping[str, str] | None = None,
-    deadline: float = DRAW_DEADLINE_SECONDS,
-    now_fn: Callable[[], float] = time.time,
-    store_selector: Callable[[str | None], Path | None] = _default_store_selector,
-    frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] = _default_frame_reader,
-    refresher_spawner: Callable[[Path], bool] | None = None,
+    deadline: float = DRAW_DEADLINE_SECONDS - OUTPUT_RESERVE_SECONDS,
+    store_selector: Callable[[str | None], Path | None] | None = None,
+    frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
 ) -> str:
-    """Draw the statusline once within `deadline` seconds; never raises."""
-    rendered, _ = _draw_with_status(
-        args,
-        stdin=stdin,
-        stdin_is_tty=stdin_is_tty,
-        stdout_is_tty=stdout_is_tty,
-        stdout_encoding=stdout_encoding,
-        env=env,
-        deadline=deadline,
-        now_fn=now_fn,
-        store_selector=store_selector,
-        frame_reader=frame_reader,
-        refresher_spawner=refresher_spawner,
-    )
+    """Draw once, using a fallback if collection or rendering fails or exceeds the deadline."""
+    rendered, _ = _draw_with_status(args, deadline_at=time.monotonic() + deadline, stdin=stdin,
+                                   stdout_encoding=stdout_encoding, env=env,
+                                   store_selector=store_selector, frame_reader=frame_reader)
     return rendered
 
 
@@ -276,7 +222,7 @@ def run_statusline(args: argparse.Namespace) -> int:
         if action == "install":
             rc, msg = install_statusline(
                 user_settings_path(),
-                fmt=getattr(args, "install_format", None),
+                max_lines=args.install_max_lines,
                 force=bool(getattr(args, "force", False)),
                 dry_run=bool(getattr(args, "dry_run", False)),
             )
@@ -292,46 +238,30 @@ def run_statusline(args: argparse.Namespace) -> int:
         rc, msg = statusline_status(user_settings_path())
         print(msg)
         return rc
-    if action == "refresh-host":
-        from peerhub.cli.statusline_host import (
-            host_cache_path,
-            refresh_host_cache as default_refresh,
-        )
-
-        fn = default_refresh if refresh_host_cache is None else refresh_host_cache
-        fn(host_cache_path())
-        return 0
 
     deadline_at = time.monotonic() + DRAW_DEADLINE_SECONDS
-    if getattr(args, "glyphs", "auto") == "unicode":
-        reconfigure = getattr(sys.stdout, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8")
-            except (OSError, ValueError):
-                pass
-    collect_budget = max(0.0, deadline_at - time.monotonic() - OUTPUT_RESERVE_SECONDS)
     try:
-        rendered, stalled = _draw_with_status(args, deadline=collect_budget)
+        rendered, stalled = _draw_with_status(args, deadline_at=deadline_at - OUTPUT_RESERVE_SECONDS)
+        written = threading.Event()
+
+        def write_output() -> None:
+            try:
+                stream = sys.stdout
+                if args.glyphs == "unicode" and callable(reconfigure := getattr(stream, "reconfigure", None)):
+                    reconfigure(encoding="utf-8")
+                if time.monotonic() >= deadline_at:
+                    return
+                stream.write(rendered + "\n")
+                stream.flush()
+            except Exception:
+                return
+            written.set()
+
+        writer = threading.Thread(target=write_output, daemon=True)
+        writer.start()
+        writer.join(timeout=max(0.0, deadline_at - time.monotonic()))
+        if not stalled and written.is_set():
+            return 0
     except Exception:
-        rendered, stalled = "peerhub", False
-
-    out_stream = sys.stdout
-    pipe_failed = False
-
-    def write_output() -> None:
-        nonlocal pipe_failed
-        try:
-            out_stream.write(rendered + "\n")
-            out_stream.flush()
-        except OSError:
-            pipe_failed = True
-
-    writer = threading.Thread(target=write_output, daemon=True)
-    writer.start()
-    writer.join(timeout=max(0.0, deadline_at - time.monotonic()))
-    if writer.is_alive() or pipe_failed:
-        stalled = True
-    if stalled:
-        os._exit(0)
-    return 0
+        pass
+    os._exit(0)

@@ -121,7 +121,7 @@ def parse_nvidia_smi_csv(text: str) -> tuple[list[dict[str, Any]], str, str | No
     return gpus, ("partial" if had_partial else "ok"), ("partial_fields" if had_partial else None)
 
 
-def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
+def _run_nvidia_smi(exe: str, timeout: float) -> tuple[str | None, str | None]:
     creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         proc = subprocess.Popen(
@@ -135,7 +135,7 @@ def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
     except OSError:
         return None, "utility_unavailable"
     try:
-        raw_out, raw_err = proc.communicate(timeout=GPU_PROBE_TIMEOUT_SECONDS)
+        raw_out, raw_err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         try:
@@ -153,12 +153,13 @@ def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
     return raw_out.decode("utf-8", errors="replace"), None
 
 
-def probe_gpus(*, wall_fn: Callable[[], float] | None = None) -> dict[str, Any]:
+def probe_gpus(*, wall_fn: Callable[[], float] | None = None,
+               timeout: float = GPU_PROBE_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Probe local NVIDIA GPUs once via nvidia-smi."""
     exe = resolve_nvidia_smi()
     if exe is None:
         return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": []}
-    text, err = _run_nvidia_smi(exe)
+    text, err = _run_nvidia_smi(exe, timeout)
     if err is not None or text is None:
         return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": err or "probe_failed", "gpus": []}
     gpus, status, reason = parse_nvidia_smi_csv(text)

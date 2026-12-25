@@ -89,26 +89,24 @@ the budget, and among the sections that have data a section is dropped only afte
 Sample with invented values, `COLUMNS=80`:
 
 ```text
-Fable 5.2/high  ctx 40%  RUN 3  CPU 10%  RAM 8.0G free  GPU0 20% 2.0/16.0G
-! A-7D ███░│░░░ 10%! +40.00  A-5H 70% -5.00  B-7D 50% -5.00  C-7D 90% -20.00
-D-7D 60% +2.00
+Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G
+E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
+! A-7D ███▍░░|░ 42% +40.00
 ```
 
-(The build replaces this with the renderer's own output.) Flags: `--color auto|always|never` (`NO_COLOR` wins),
-`--glyphs auto|unicode|ascii`, `--max-lines N`, and the hidden `--peerhub-entry`, which does nothing but mark the
+Flags: `--color auto|always|never` (`NO_COLOR` wins),
+`--glyphs auto|unicode|ascii`, `--max-lines N`, and `--peerhub-entry`, which does nothing but mark the
 installed command.
 
 ## Time
 
-Measured on the first code with host probes stubbed, cold processes, on a large store: **about 1.1 s** to the
-rendered line, more than the half second hoped for. About 0.04 s is the interpreter, about 0.5 s imports and about
-0.6 s the monitor's store read, which grows with the store; rendering is under 0.01 s. The real CPU sample (0.25 s)
-and GPU probe run beside the read. The build measures the final code and replaces these numbers.
+On the same empty migrated scratch store, with host probes stubbed, the median cold draw
+went from **0.661 s to 0.379 s** across seven runs per version. The first implementation previously took about
+1.1 s on a large store, including about 0.6 s in the monitor read. Real CPU and GPU sampling runs beside the read.
 
-The build trims what is avoidable, without any cache, and reports the time before and after: `jsonschema` is loaded
-when a validator is first built instead of at import; the status line draw imports no other command's module that
-its read does not need; the store is read by one call for both groups (if the monitor's functions allow fewer
-queries without copying them, those are used; a copied query is not).
+`jsonschema` is imported on first validator construction. A draw loads only its parser and read dependencies.
+The monitor's read functions expose the required activity and capacity facts together in one
+`render_monitor_frame` call. Reading fewer queries would require duplicating or changing that read.
 
 ## Install, uninstall, status
 

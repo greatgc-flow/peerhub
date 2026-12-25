@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import json
-import re
+import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -196,9 +196,23 @@ def test_read_session_input_tty_and_oversize() -> None:
     ("", 76),
     (None, 76),
 ])
-def test_resolve_budget(columns: str | None, expected: int) -> None:
+def test_resolve_budget(columns: str | None, expected: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    def no_terminal() -> os.terminal_size:
+        raise OSError("no terminal")
+
+    monkeypatch.setattr(os, "get_terminal_size", no_terminal)
     env = {} if columns is None else {"COLUMNS": columns}
     assert resolve_budget(env) == expected
+
+
+def test_tiny_or_unknown_columns_use_terminal_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setattr(os, "get_terminal_size", lambda: os.terminal_size((90, 25)))
+    assert resolve_budget({"COLUMNS": "4"}) == 86
+    assert resolve_budget({}) == 86
 
 
 # ---------------------------------------------------------------------------
@@ -206,11 +220,12 @@ def test_resolve_budget(columns: str | None, expected: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_shared_public_helpers_exist_and_match(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_shared_public_helpers_exist_and_match(monkeypatch: pytest.MonkeyPatch) -> None:
     # store_workspace and store_profiles
-    db = tmp_path / "repo" / ".peerhub" / "state.db"
-    assert monitor.store_workspace(db) == (tmp_path / "repo").resolve()
-    assert monitor.store_workspace(tmp_path / "custom.db") == tmp_path.resolve()
+    root = Path(__file__).resolve().parent
+    db = root / "repo" / ".peerhub" / "state.db"
+    assert monitor.store_workspace(db) == root / "repo"
+    assert monitor.store_workspace(root / "custom.db") == root
     assert callable(monitor.store_profiles)
 
     # frame_facts
@@ -287,69 +302,28 @@ def test_pool_needs_attention(reserve: str, pace_band: str, stale: bool, expecte
 def test_context_mark_boundary() -> None:
     below = StatuslineData(session=SessionInput(model="M", used_pct=float(LEAD_CONTEXT_MARK_PCT - 1)))
     at = StatuslineData(session=SessionInput(model="M", used_pct=float(LEAD_CONTEXT_MARK_PCT)))
-    assert "!" not in render_statusline(below, fmt="compact", budget=120, color=False, unicode=True)
-    assert f"{LEAD_CONTEXT_MARK_PCT}%!" in render_statusline(at, fmt="compact", budget=120, color=False, unicode=True)
+    assert "!" not in render_statusline(below, budget=120, color=False, unicode=True)
+    assert f"{LEAD_CONTEXT_MARK_PCT}%!" in render_statusline(at, budget=120, color=False, unicode=True)
 
 
 # ---------------------------------------------------------------------------
-# 4. Formats and width
+# 4. Layout and width
 # ---------------------------------------------------------------------------
-
-
-def test_formats_goldens_wide() -> None:
-    data = _sample_data()
-    two_line = render_statusline(data, fmt="two-line", budget=160, color=False, unicode=True).splitlines()
-    assert len(two_line) == 2
-    assert two_line[0] == (
-        "Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G"
-    )
-    assert two_line[1] == (
-        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00"
-    )
-
-    bars = render_statusline(data, fmt="bars", budget=160, color=False, unicode=True).splitlines()
-    assert len(bars) == 2
-    # Every pool has a bar in `bars` format (5 pools -> 5 bars with tick `|`)
-    assert bars[1].count("|") == 5
-
-    compact = render_statusline(data, fmt="compact", budget=240, color=False, unicode=True).splitlines()
-    assert len(compact) == 1
-    assert compact[0].startswith("Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G  E-7D 85% -20.00")
-    # Marked pools have 5-cell bars in compact
-    bar_match = re.search(r"! A-7D (\S+) 42% \+40\.00", compact[0])
-    assert bar_match is not None and cell_width(bar_match.group(1)) == 5
-
-
-def test_two_line_at_80_columns_budget_76() -> None:
-    data = _sample_data()
-    lines = render_statusline(data, fmt="two-line", budget=76, color=False, unicode=True).splitlines()
-    assert lines[0] == "Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G"
-    assert cell_width(lines[0]) <= 76
-    assert cell_width(lines[1]) <= 76
-
-
-@pytest.mark.parametrize("fmt", ["two-line", "bars", "compact"])
-def test_widths_1_to_200_always_within_budget(fmt: str) -> None:
-    data = _sample_data()
-    for budget in range(1, 201):
-        out = render_statusline(data, fmt=fmt, budget=budget, color=False, unicode=True)
-        for line in out.splitlines():
-            assert cell_width(line) <= budget, (fmt, budget, line)
 
 
 def test_stale_pool_shows_age_and_never_marked() -> None:
     stale = _pool("x", "K-30D", remaining=0.35, left_pct=35.0, pace_pt=None, reserve="ok", pace_band="rest", stale=True, age_seconds=3 * 86400)
     data = StatuslineData(pools=[stale])
-    plain = render_statusline(data, fmt="two-line", budget=120, color=False, unicode=True)
-    assert plain == "K-30D 35% — ~3d00h"
+    plain = render_statusline(data, budget=120, color=False, unicode=True)
+    assert plain == "peerhub\nK-30D 35% — ~3d00h"
     assert "!" not in plain
-    colored = render_statusline(data, fmt="two-line", budget=120, color=True, unicode=True)
+    colored = render_statusline(data, budget=120, color=True, unicode=True)
     assert "\x1b[" in colored and _strip(colored) == plain
 
 
 def test_empty_data_returns_peerhub() -> None:
-    assert render_statusline(StatuslineData(), fmt="two-line", budget=76, color=False, unicode=True) == "peerhub"
-    assert render_statusline(StatuslineData(), fmt="two-line", budget=3, color=False, unicode=True) == "pe…"
+    assert render_statusline(StatuslineData(), budget=76, color=False, unicode=True) == "peerhub"
+    assert render_statusline(StatuslineData(), budget=3, color=False, unicode=True) == "pe…"
 
 
 # ---------------------------------------------------------------------------
@@ -377,24 +351,123 @@ def test_ascii_mode_emits_only_ascii_bytes() -> None:
         activity={"counts": {"running": 1, "by_peer": {"피어": 1}}},
         pools=[_pool("피어", "풀-7D", remaining=0.5, left_pct=50.0, pace_pt=None, stale=True, age_seconds=120)],
     )
-    out = render_statusline(data, fmt="two-line", budget=120, color=False, unicode=False)
+    out = render_statusline(data, budget=120, color=False, unicode=False)
     out.encode("ascii")  # must not raise
 
 
-def test_marked_pools_keep_bars_before_unmarked_are_dropped_at_116() -> None:
-    pools = [
-        _pool("u1", "U1-7D", remaining=0.70, left_pct=70.0, pace_pt=-15.0, even_left_pct=55.0, reserve="ok", pace_band="spend", state="ok"),
-        _pool("u2", "U2-7D", remaining=0.65, left_pct=65.0, pace_pt=-10.0, even_left_pct=55.0, reserve="ok", pace_band="ok", state="ok"),
-        _pool("u3", "U3-7D", remaining=0.60, left_pct=60.0, pace_pt=-5.0, even_left_pct=55.0, reserve="ok", pace_band="ok", state="ok"),
-        _pool("u4", "U4-7D", remaining=0.55, left_pct=55.0, pace_pt=0.0, even_left_pct=55.0, reserve="ok", pace_band="ok", state="ok"),
-        _pool("u5", "U5-7D", remaining=0.50, left_pct=50.0, pace_pt=5.0, even_left_pct=55.0, reserve="ok", pace_band="ok", state="ok"),
-        _pool("m1", "M1-7D", remaining=0.45, left_pct=45.0, pace_pt=21.0, even_left_pct=66.0, reserve="ok", pace_band="rest", state="fast"),
-        _pool("m2", "M2-7D", remaining=0.40, left_pct=40.0, pace_pt=24.0, even_left_pct=64.0, reserve="ok", pace_band="rest", state="fast"),
-        _pool("m3", "M3-7D", remaining=0.35, left_pct=35.0, pace_pt=27.0, even_left_pct=62.0, reserve="ok", pace_band="rest", state="fast"),
-    ]
-    line = render_statusline(StatuslineData(pools=pools), fmt="two-line", budget=116, color=False, unicode=True)
-    assert cell_width(line) <= 116
-    assert line.count("|") == 3
-    assert line == (
-        "U1-7D 70%  U2-7D 65%  U3-7D 60%  ! M1-7D ██▎|░ 45% +21.00  ! M2-7D ██░|░ 40% +24.00  ! M3-7D █▊░|░ 35% +27.00  +2"
+@pytest.mark.parametrize(("columns", "expected"), [
+    (80, (
+        "Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00\n"
+        "! A-7D ███▍░░|░ 42% +40.00"
+    )),
+    (120, (
+        "Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00"
+    )),
+])
+def test_statusline_goldens(columns: int, expected: str) -> None:
+    assert render_statusline(_sample_data(), budget=resolve_budget({"COLUMNS": str(columns)})) == expected
+
+
+def test_wraps_whole_groups_before_dropping_pools() -> None:
+    for max_lines in (1, 2, 3):
+        lines = render_statusline(_sample_data(), budget=48, max_lines=max_lines).splitlines()[1:]
+        assert len(lines) == max_lines
+        assert all(("E-5H" in line) == ("E-7D" in line) for line in lines)
+        if max_lines == 1:
+            assert lines[-1].endswith("+3")
+        else:
+            assert all(name in " ".join(lines) for name in ("A-7D", "B-7D", "D-7D", "E-7D", "E-5H"))
+
+
+def test_pool_rows_fit_every_width() -> None:
+    for width in range(1, 201):
+        for line in render_statusline(_sample_data(), budget=width, color=True, max_lines=3).splitlines():
+            assert cell_width(_strip(line)) <= width
+
+
+def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
+                ram: float, vram: float, *, zero_peer: bool = False, gpus: int = 1) -> StatuslineData:
+    return StatuslineData(
+        session=SessionInput(model, effort, pct, tokens, tokens),
+        activity={"counts": {"running": running, "by_peer": {"cx": running, "ag": running,
+                                                           "cc": 0 if zero_peer else running}}},
+        host={"cpu_busy_pct": pct, "ram_free_gb": ram, "gpus": [
+            {"index": i, "utilization_pct": pct, "vram_used_mib": vram * 1024, "vram_total_mib": vram * 1024}
+            for i in range(gpus)
+        ]},
     )
+
+
+def test_line1_maxima_fit_80_columns() -> None:
+    data = _line1_data("M" * 32, "effort-extra", 100, 1_000_000, 999, 999.9, 999.9)
+    assert render_statusline(data, budget=200, unicode=False).startswith("M" * 23 + "~/effor~  ")
+    assert render_statusline(data, budget=76, unicode=False) == (
+        "MMMMMMMMMMMMMMM~  ctx 100%!  RUN 999  CPU 100%  RAM 999G  GPU0 100% 999/999G"
+    )
+
+
+def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
+    data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 999.9, 999.9, zero_peer=True, gpus=2)
+    expected = render_statusline(data, budget=200)
+    assert "cc 0" in expected and "GPU1" in expected
+    steps = [
+        (monitor_leads_view.context_cell(100, None, True, meter=True), "ctx 100%!"),
+        (" cc 0", ""), (" 1000k/1000k", ""), (" cx 999 ag 999", ""),
+        ("  GPU1 100% 999.9/999.9G", ""),
+        ("RAM 999.9G free  GPU0 100% 999.9/999.9G", "RAM 999G  GPU0 100% 999/999G"),
+        ("/effort", ""), ("M" * 24, "M" * 15 + "…"),
+    ]
+    for old, new in steps:
+        assert old in expected
+        width = cell_width(expected)
+        assert render_statusline(data, budget=width) == expected
+        expected = expected.replace(old, new)
+        assert render_statusline(data, budget=width - 1) == expected
+
+
+def test_line1_keeps_gpu_at_80_when_huge_host_values_force_drops() -> None:
+    data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 1e40, 999.9)
+    line = render_statusline(data, budget=76)
+    assert "GPU0 100% 999/999G" in line and "RUN 999" in line
+    assert "CPU" not in line and "RAM" not in line
+
+
+def test_line1_width_and_section_drop_order() -> None:
+    rng = random.Random(1925)
+    section_order = ("CPU ", "RAM ", "RUN ", "GPU0 ", "ctx ")
+    for index in range(32):
+        scale = 1 if index < 24 else 10**(index - 22)
+        data = _line1_data("界" * rng.randint(1, 28), "effort-long", rng.randint(0, 100) * scale,
+                           rng.randint(1, 1_000_000) * scale, rng.randint(0, 999) * scale,
+                           rng.uniform(0, 999.9) * scale, rng.uniform(0, 999.9) * scale,
+                           zero_peer=bool(index % 2), gpus=1 + index % 3)
+        full = render_statusline(data, budget=1000)
+        for width in range(1, max(200, cell_width(full) + 1) + 1):
+            line = _strip(render_statusline(data, budget=width, color=True))
+            assert cell_width(line) <= width
+            present = [section in line for section in section_order]
+            assert present == sorted(present), (width, line)
+            if scale == 1 and width >= 76:
+                assert all(present), (width, line)
+
+
+def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() -> None:
+    data = StatuslineData(pools=[
+        _pool("a", "Longer-than-the-allowed-line-7D", reserve="low"),
+        _pool("b", "Q-7D"),
+    ])
+    assert render_statusline(data, budget=20, max_lines=2).splitlines() == ["peerhub", "+2"]
+    assert len(render_statusline(data, budget=1, max_lines=2).splitlines()) == 1
+
+
+def test_remaining_children_stay_together_after_the_root_is_dropped() -> None:
+    data = StatuslineData(pools=[
+        _pool("a", "An-example-weekly-window-with-a-long-label-7D"),
+        _pool("a", "A-1H", reserve="low"),
+        _pool("a", "A-2H", reserve="low"),
+    ])
+    lines = render_statusline(data, budget=37, max_lines=2).splitlines()
+    assert "A-1H" in lines[1] and "A-2H" in lines[1]
+    assert lines[-1].endswith("+1")

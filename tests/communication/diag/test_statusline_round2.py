@@ -1,46 +1,18 @@
-"""Regression tests for round-2 review fixes on `peerhub statusline`."""
+"""Statusline publishing and CLI failure handling."""
 from __future__ import annotations
 
-import io
 import json
 import os
 import stat
 import sys
-import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from peerhub.cli import app, statusline_cmd, statusline_host
-from peerhub.cli.statusline_cmd import DRAW_DEADLINE_SECONDS, run_statusline
+from peerhub.cli import app, main
 from peerhub.cli.statusline_install import _write_with_backup, install_statusline  # pyright: ignore[reportPrivateUsage]
-
-
-@pytest.fixture(autouse=True)
-def _no_real_host_or_refresher(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(statusline_host, "spawn_host_refresher", lambda *a, **kw: True)
-    monkeypatch.setattr(statusline_host, "refresh_host_cache", lambda *a, **kw: True)
-    monkeypatch.setattr("peerhub.extensions.monitor_system.host_readings", lambda *a, **kw: {})
-    monkeypatch.setattr("peerhub.extensions.monitor_system.probe_gpus", lambda *a, **kw: {"gpu_status": "unavailable", "gpus": []})
-
-
-def test_utf8_stdin_ensure_ascii_false_under_cp1252(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    raw = json.dumps(
-        {"model": {"display_name": "모델-5"}, "workspace": {"current_dir": "/tmp/폴더"}},
-        ensure_ascii=False,
-    ).encode("utf-8")
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
-    out = io.StringIO()
-    monkeypatch.setattr("sys.stdout", out)
-    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "cfg"))
-    monkeypatch.setenv("COLUMNS", "120")
-    monkeypatch.delenv("PEERHUB_DB", raising=False)
-    args = app.build_parser().parse_args(["statusline", "--color", "never", "--glyphs", "unicode"])
-    assert run_statusline(args) == 0
-    assert "모델-5" in out.getvalue()
 
 
 def test_backup_uses_exclusive_0o600_open_and_preserves_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,32 +73,8 @@ def test_staging_mkdir_error_returns_exit_2(tmp_path: Path, monkeypatch: pytest.
         raise PermissionError("denied")
 
     monkeypatch.setattr(Path, "mkdir", deny_mkdir)
-    rc, msg = install_statusline(settings, which_fn=lambda _: "peerhub")
+    rc, msg = install_statusline(settings, which_fn=lambda _: str(tmp_path / "peerhub"))
     assert rc == 2 and "refused" in msg.lower()
-
-
-def test_closed_stdout_pipe_calls_os_exit_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    exited: list[int] = []
-
-    class BrokenStdout:
-        encoding = "utf-8"
-
-        def isatty(self) -> bool:
-            return False
-
-        def write(self, _s: str) -> int:
-            raise BrokenPipeError("pipe closed")
-
-        def flush(self) -> None:
-            pass
-
-    monkeypatch.setattr("sys.stdout", BrokenStdout())
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b'{"model":{"display_name":"Hi"}}'), encoding="utf-8"))
-    monkeypatch.setattr("os._exit", lambda code: exited.append(code))
-    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "cfg"))
-    args = app.build_parser().parse_args(["statusline", "--color", "never", "--glyphs", "ascii"])
-    run_statusline(args)
-    assert exited == [0]
 
 
 def test_statusline_json_refused_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
@@ -135,7 +83,6 @@ def test_statusline_json_refused_exit_2(capsys: pytest.CaptureFixture[str]) -> N
         ["statusline", "status", "--json"],
         ["statusline", "install", "--json"],
         ["statusline", "uninstall", "--json"],
-        ["statusline", "refresh-host", "--json"],
     ):
         rc = app.main(argv)
         assert rc == 2, argv
@@ -143,13 +90,9 @@ def test_statusline_json_refused_exit_2(capsys: pytest.CaptureFixture[str]) -> N
         assert "json" in err.lower()
 
 
-def test_statusline_explicit_db_passed_to_store_selector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    explicit_db = tmp_path / "explicit.db"
-    seen: list[Path | None] = []
-    monkeypatch.setattr(statusline_cmd, "_default_frame_reader", lambda p: (seen.append(Path(p)) or {}, []))
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b'{"model":{"display_name":"DB"}}'), encoding="utf-8"))
-    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "cfg"))
-    explicit_db.write_bytes(b"")
-    rc = app.main(["--db", str(explicit_db), "statusline", "--color", "never", "--glyphs", "ascii"])
-    assert rc == 0
-    assert seen == [explicit_db]
+@pytest.mark.parametrize("action", [[], ["install"]])
+def test_statusline_max_lines_must_be_positive(action: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["statusline", *action, "--max-lines", "0"])
+    assert exc.value.code == 2
+    assert "at least 1" in capsys.readouterr().err
