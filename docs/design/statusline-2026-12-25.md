@@ -1,172 +1,127 @@
-# `peerhub statusline`: the monitor's facts as a Claude Code status line (2026-12-25, revised 12-26)
+# `peerhub statusline`: the monitor's facts as a Claude Code status line (2026-12-25, rewritten 12-26)
 
-## Purpose
+This note replaces the earlier designs, including every snapshot and refresher variant.
 
-A user who installed PeerHub gets, with one command, a correct status line in Claude Code that looks like
-`peerhub monitor` and never slows the terminal. It shows this terminal (model, effort, context) and the shared
-resources (quota pools with percent left and pace, running asks per peer, host CPU, RAM, GPU and VRAM).
+## What it does
 
-## Root decision: the draw reads a snapshot
+One command, `peerhub statusline`, reads Claude Code's JSON on stdin and prints what `peerhub monitor` knows:
+this terminal (model, effort, context), running asks, host load, and the quota pools. `install`, `uninstall` and
+`status` manage the `statusLine` entry. No pool or peer name appears in the code.
 
-Reading the store and probing the host are too slow and too variable for a line that is redrawn after every
-answer: the store read grows with the store and can wait on a lock, and the monitor's modules alone cost
-several times the Python start. So the two halves are separate processes.
+## Decisions and the conflicts they settle
 
-| | Draw (`peerhub statusline`) | Refresher (detached, `statusline refresh`) |
-|---|---|---|
-| Does | reads stdin and one snapshot file, fits the width, prints, starts a refresher when due | selects the store, reads it with the monitor's functions, samples the host, writes the snapshot |
-| May import | standard library, `monitor_layout`, the small statusline modules | anything |
-| Never | SQLite, `pydantic`, `psutil`, the monitor's read model, a host probe, a wait on the refresher | print; write to a store |
-
-`peerhub.cli` imports the command tree only when it is needed. `main()` sends a plain draw (first argument
-`statusline`, then only draw flags) to the statusline module without building that tree; every other command line
-takes today's path, so help, errors and exit codes do not change.
-
-Budget: median wall time of a draw at most 0.3 s on a desktop computer, cold processes, warm file cache. Python's
-own start is the floor. A test holds the cause, not the clock: after a draw the modules `sqlite3`, `pydantic`,
-`psutil`, `peerhub.cli.app`, `peerhub.core.store` and `peerhub.extensions` are not loaded.
-
-## Snapshot
-
-`<config home>/cache/statusline/<key>.json`, key = hash of the session's folder, `PEERHUB_DB` and `--db`, because
-those three choose the store. It holds the time it was written and, already formatted by the shared functions in
-both glyph sets with their colours: each pool (name, bar in two widths, LEFT, PACE, age, needs-attention mark),
-the running asks as a total and ordered per-peer fields, and the host fields. The draw only chooses fields, strips
-colour when it is off, and fits. The session's own values are never stored.
-
-- Due: no snapshot, or one older than `GPU_WATCH_CACHE_SECONDS` (5 s). The draw starts the refresher and does
-  not wait; it shows what the file has. A snapshot older than 30 s carries `(age 2m)` at the end of line 1, one
-  older than 1 h is not shown. So the first draw in a folder shows only the session fields.
-- One launch: before starting a refresher the draw takes the key's gate (a non-blocking OS file lock), and only if
-  the key's `claim` file is missing or older than 10 s does it rewrite the claim and start the process; then it
-  releases the gate. A gate that is busy means another draw is doing it. So draws during a slow read start nothing,
-  and a crashed refresher is retried after 10 s. A finished refresher removes the claim.
-- One refresher at work per key: a second non-blocking OS file lock, released by the system when the process ends;
-  the holder checks again that the snapshot is still due. The file is
-  written to a temporary file and replaced, so a reader sees the old or the new snapshot.
-- Each part (store, CPU and RAM, GPU) is computed on its own. A failed part is left out, the others are written.
-  After a failed GPU probe the next one waits `GPU_WATCH_RETRY_SECONDS` (30 s).
-- A broken, oversized (over 1 MiB) or wrong-shaped snapshot counts as none. Snapshots untouched for a day are
-  deleted by the refresher.
-- The refresher is started through `core/helper_python.py` (no `PYTHONPATH`, start-up hooks or current-folder
-  code), with null handles and no console window.
-
-## Shared with the monitor, not copied
-
-| Fact | Source |
+| Conflict | Decision |
 |---|---|
-| Store choice | `select_store(..., cwd=current_dir, allow_process=False)`; a missing store is never created |
-| Read | `render_monitor_frame(db, ["capacity","activity"], human=True, sample_system=False)`, profiles by the monitor's rule, then `prepare_payload(..., links=False)` |
-| Pools, order, names | `frame_facts`, `ordered_pools(pending=True)`, `account_qualifiers` |
-| Bar, LEFT, PACE, colour | `pool_bar`, `format_pool_left`, `format_pool_pace`, `paint_pool_cell`; no pace is computed here |
-| Running asks | `running_counts`, `run_line` |
-| Host | `host_readings`, `probe_gpus`, `gpu_readings` (MiB to GiB), `cpu_ram_fields`, `gpu_fields` |
-| Context, widths | `context_cell`, `paint_context_cell`, `cell_width`, `fit_text` (the context functions and their meter move to a light module that the monitor imports from; the mark threshold comes from `core.monitor_groups`) |
+| Speed or one source | One source. The draw reads the store and builds its rows with the monitor's own functions. No snapshot file, no background refresher, no second entry script, no cached pool data |
+| Fresh pool values or a cheap draw | The draw cannot make a reading newer and probes no provider |
+| Complete host fields or a bounded draw | CPU and RAM are read directly. GPU has a short limit of its own and is left out when late or absent |
+| Show everything or fit the terminal | Pools wrap onto more lines before anything is cut |
+| Safe settings edit or no lock that Claude Code honors | Compare immediately before an atomic replace. **The instant between that compare and the replace cannot be closed.** |
 
-Monitor and `diag` output stays byte-identical. **Needs attention** is the monitor's own thresholds: a reading that
-is not stale and has `reserve` `low` or `out`, or `pace_band` `rest`. No pool or peer name appears in the code.
+## Read path
 
-## Input
+- Store: the CLI's `select_store` with files only (`allow_process=False`), from the session's folder; `--db` wins.
+  A missing store is never created.
+- Rows: `render_monitor_frame(capacity, activity, human=True, sample_system=False)`, `prepare_payload`,
+  `frame_facts`, `store_profiles`, `ordered_pools(pending=True)`, `pool_display_names`, `pool_bar`,
+  `format_pool_left`, `format_pool_pace`, `paint_pool_cell`, `running_counts`, the monitor's context cell. So
+  order, names, the monitor's pace sign, colors and thresholds are the monitor's. The monitor's `POOLS` rows show
+  no `paced from` mark (only `diag --plan` does), so neither does this line; the pace is the one derived at read time.
+- **Attention** (`!` and a bar with the even-burn tick): not stale, and `reserve` is `low` or `out` or `pace_band`
+  is `rest`. Other pools are numbers only.
+- **Freshness** is the monitor's rule: a stale reading shows its age, dimmed, with no bar and no `!`; past the
+  window reset there is no LEFT and no pace.
+- **Host:** `host_readings()` (psutil, its 0.25 s CPU sample) and `probe_gpus(timeout=0.5)` each run in a thread
+  beside the store read. `probe_gpus` kills its own child at that limit; the draw waits at most 0.6 s for it. The
+  monitor keeps its own GPU limit.
+- **One limit:** 2.5 s from the start of the command (after imports), 0.15 s of it kept for writing. On expiry the
+  draw prints `peerhub` and ends with `os._exit(0)`, which also covers a stalled pipe. It always exits 0 and prints
+  no traceback.
 
-One JSON object on stdin (Claude Code `statusline` page): `model.display_name` (else `model.id`), `effort.level`,
-`context_window.used_percentage`, `.total_input_tokens` (the page defines it as the tokens now in the context
-window: "`total_input_tokens` is the sum of `input_tokens`, `cache_creation_input_tokens`, and
-`cache_read_input_tokens`" under "tokens currently in the context window"; read 12-26. It is not a session total),
-`.context_window_size`, `workspace.current_dir` (else `cwd`). Each field is optional on its own. At most
-1 MiB, read with a 0.5 s limit; a terminal on stdin is not read. `rate_limits` is not used: quota has one source,
-the store. The draw always exits 0 and prints no traceback; with nothing to show it prints `peerhub`.
+## Width and lines
 
-## Output: one format
+How the width is known, from the Claude Code `statusline` page (read 12-26): stdout is captured, so the script cannot
+ask the terminal; "Claude Code puts the width in the `COLUMNS` environment variable and the height in `LINES`" on
+each run; lines too long are cut with `…`, so use `COLUMNS - 4`; each printed line is its own row. The page states
+no limit on the number of rows. The JSON on stdin carries no width.
 
-Values invented. Line 1 is this terminal and the host, line 2 the pools, in the monitor's order.
+So: budget = `COLUMNS - 4`. Without a usable `COLUMNS` (a run by hand) it is the terminal's size minus 4, else 76,
+and then nothing claims to fit. The setting `padding` is not visible to the command: a user who sets it gets lines
+that many columns wider than the space (follow-up).
+
+One format: line 1 is terminal and host, then the pools on up to `--max-lines` lines (default 2, at least 1).
+
+- A **group** is a top-level pool and the pools listed under it (a 5-hour window with its weekly pool). A line
+  breaks only between groups. Lines are filled in the monitor's order.
+- Wrapping comes first. Only when the groups do not fit the allowed lines: bars 8 to 5 cells; pace of unmarked
+  pools; unmarked pools from the end; bars of marked pools; their pace; marked pools from the start. Each step
+  repacks. Dropped pools are counted as `+N` at the end of the last line. A group wider than a line cannot be
+  placed, so these steps apply to it too.
+- Line 1 removes, in order: context meter; peers with 0 running; token counts; per-peer counts; GPUs after the
+  first; GiB decimals (`RAM 128G`, `GPU0 100% 24/24G`); effort; GPU; CPU and RAM; `RUN`; context percent; then cuts
+  the model name. Effort goes before the GPU because Claude Code shows it itself.
+
+Sample with invented values, `COLUMNS=80`:
 
 ```text
-Fable 5.2/high  ctx [meter] 40% 80k/200k  RUN 3 cx 1 ag 1 cc 1  CPU 10%  RAM 8.0G free  GPU0 20% 2.0/16.0G
-! A-7D █████░|░ 10% +40.00  B-7D 50% -5.00  C-5H 70% +1.00
+Fable 5.2/high  ctx 40% 80k/200k  RUN 3 cx 1 ag 1 cc 1  CPU 10%  RAM 8.0G free
+! A-7D ███░│░░░ 10%! +40.00  A-5H 70% -5.00  B-7D 50% -5.00  C-7D 90% -20.00
+D-7D 60% +2.00
 ```
 
-A pool entry is `[! ]NAME [BAR ]LEFT PACE[ ~AGE]`; a bar (with the even-burn tick) only where attention is needed.
-A section with no data is absent; no pool means no line 2.
+(The build replaces this with the renderer's own output.) Flags: `--color auto|always|never` (`NO_COLOR` wins),
+`--glyphs auto|unicode|ascii`, `--max-lines N`.
 
-**Width.** Available = `COLUMNS` (else the terminal size, else 80) minus 4. Fields are removed whole, in this order.
-Line 1: age mark last to go; context meter; peers with 0 running; token counts; per-peer counts; GPU; CPU and RAM;
-`RUN`; context percent; effort; only then a model name wider than the line is cut by `fit_text`. Line 2: bars to
-5 cells; pace of unmarked pools; unmarked pools from the end; bars of marked pools; pace of marked pools; marked
-pools from the start. Dropped pools are counted (`+2`); a count wider than the line leaves line 2 out, and `peerhub`
-itself is cut by `fit_text`. Very large values can push the GPU field out at 80 columns:
-that is this order, not a fault.
+## Time
 
-**Flags.** `--color auto|always|never` (`NO_COLOR` wins; `auto` is on under a terminal or a host that feeds stdin),
-`--glyphs auto|unicode|ascii` (`install` writes `unicode`, which also sets stdout to UTF-8; `ascii` is ASCII only).
+Measured on the first code with host probes stubbed, cold processes, on a large store: **about 1.1 s** to the
+rendered line, more than the half second hoped for. About 0.04 s is the interpreter, about 0.5 s imports and about
+0.6 s the monitor's store read, which grows with the store; rendering is under 0.01 s. The real CPU sample (0.25 s)
+and GPU probe run beside the read. The build measures the final code and replaces these numbers.
+
+Imports: leaving out the command tree was tried and saves nothing measurable, because the monitor's read path needs
+almost all of it. Making `jsonschema` load lazily in the core modules would save a few hundredths of a second for
+every command; it is a follow-up, not part of this change.
 
 ## Install, uninstall, status
 
-`peerhub statusline install [--force] [--dry-run]`, `uninstall [--dry-run]`, `status`. User level only:
-`$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. Entry:
-`"statusLine": {"type": "command", "command": "peerhub statusline --glyphs unicode"}`.
+- `install [--force] [--dry-run] [--max-lines N]` writes
+  `<launcher> statusline --peerhub-entry --glyphs unicode [--max-lines N]`. The launcher is the absolute path of this
+  installation's `peerhub` script, with forward slashes; if none exists, refuse. A path of only
+  `A-Z a-z 0-9 _ . / : ~ -` is bare; otherwise single-quoted, with `& ` before it on Windows without Git Bash
+  (Claude Code then uses PowerShell); a path with a single quote is refused.
+- **Ours** = type `command` and a command ending in the marker form above, whatever the path. `uninstall` removes
+  only ours. A foreign entry is refused without `--force`.
+- `status`: `installed`, `not installed`, `foreign entry` or `unreadable`; for ours the command, and whether the
+  recorded path still exists (else: run `install` again). It names a project settings file that takes precedence.
+- **Write:** read; change only the `statusLine` member and check that the parsed result differs in that key only;
+  backup with the file's own mode; temporary file in the same folder; compare the bytes with what was read
+  immediately before the atomic replace and refuse if they changed; a new file is created without clobbering. An
+  object holding only blank space keeps it: install then uninstall gives the same bytes. Invalid JSON, a non-object,
+  a duplicate `statusLine` or an unreadable file: exit 2, untouched.
 
-**Write rule: read, compare, write a temporary file, compare again, replace.** `install` and `uninstall` hold one
-OS file lock (in the config home) from step 1 to step 4, so two PeerHub commands never interleave. Against other
-writers (Claude Code, an editor) the guarantee is **best effort**: a change made before step 3 is detected and kept.
+## What changes from the branch's first code, and what stays
 
-1. Read the bytes. Build the new bytes by changing only the `statusLine` member; parse them and require the old
-   object plus or minus that one key.
-2. Back up (`settings.json.bak-<time>`), write the new bytes to a temporary file beside the target.
-3. Read the target again. If it differs from step 1 (or appeared or disappeared), delete the temporary file,
-   write nothing, say to run the command again, exit 2.
-4. `os.replace` on the resolved path (a link stays a link). A file that did not exist is created without
-   clobbering (a create that fails if the name exists), so a file that appears meanwhile is never overwritten.
-
-A program that writes between step 3 and step 4 is not excluded: no lock is shared with other writers. The backup
-holds the bytes of step 1.
-
-Refused with the file untouched, exit 2: invalid JSON, a top level that is not an object, a duplicated
-`statusLine`, an unreadable or unwritable file, a foreign entry (`--force` replaces it). "Ours" = type `command`
-and exactly `peerhub statusline` with flags `install` writes. `uninstall` removes only ours. `status` prints
-`installed`, `not installed`, `foreign entry` or `unreadable`, and names a project settings file that takes
-precedence. It writes nothing.
+Removed: the host cache, the detached refresher, `refresh-host`, `--format` and the three layouts. Changed: direct
+host read, wrapping, the line 1 order, the recorded launcher and marker, blank-object splicing. **Monitor and `diag`
+output stays byte-identical**; their goldens pass untouched.
 
 ## Tests first
 
-Temporary folders; a fixture blocks the real spawner and every real probe, and **a test fails if `psutil`
-sampling, `nvidia-smi` or the real spawner is reached**.
+An autouse fixture makes every real host probe (`psutil` sampling, running `nvidia-smi`) raise and record; a guard
+test shows that a test reaching one fails.
 
-1. Draw imports: the module list above stays unloaded, in a real subprocess.
-2. Input: full, each field missing, invalid, huge, a terminal, an open pipe; exit 0.
-3. Shared source: on one seeded store the refresher and `monitor` agree on order, names, LEFT, PACE, colour and
-   RUN; a reset placeholder, a stale reading, two peers with one pool name; a new pool appears without a code change.
-4. Snapshot: fresh, 31 s, over 1 h, missing, broken; due rule; one lock holder; a failed part; GPU retry.
-5. Several due draws start one refresher; a stale claim starts one again. Seeded parity stubs the activity
-   liveness and process probes too.
-6. Width 1 to 200 with invented values: within budget, no field cut, marked pools outlast unmarked, `+N` adds up;
-   exact goldens at 120 and 80; `NO_COLOR`, `--color`, ASCII bytes.
-7. Install: create (a file appearing at the last moment survives), add, bytes kept, idempotent, foreign,
-   uninstall only ours, changed-before-replace keeps the other writer's bytes and leaves no temporary file, a held
-   lock refuses, dry run writes nothing.
-8. Monitor tests and goldens pass untouched.
+1. Host: values appear without any cache file; a late or failing GPU probe leaves only that section out and the
+   probe got the 0.5 s limit; a stalled store read and a stalled output end at the limit with exit 0.
+2. Width: known `COLUMNS` and unknown; groups never split across lines; one, two and three allowed lines; `+N` only
+   after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget; `--ascii`.
+3. Line 1 at 80 columns with very large values keeps the GPU.
+4. Install: recorded absolute launcher, quoting cases, `--max-lines`, ours at another path, foreign, blank object
+   round trip, changed-before-replace; status for a path that no longer exists.
+5. Shared source and freshness on a seeded store: order, names, LEFT, PACE as the monitor's; stale shows age
+   without bar or `!`; past the reset no pace.
 
-## Follow-ups (cut)
+## Follow-ups (not here)
 
-Named `bars` and `compact` formats and `--format`; `install --project`; keeping the inner space of a settings
-object that holds only space; reading `rate_limits`; reset times; links; a resident refresher.
-
-## Review
-
-Rounds 1 and 2 of the first design scored 54 and 74: the draw did the store read, host cache, a deadline with
-worker threads and three formats in one process. This revision removes that: snapshot draw, one format.
-Round 3 (cx, on the revision): 80. Taken: the launch claim, the write lock, no-clobber create and "best effort",
-the parity and RUN details. Refused with evidence: "`total_input_tokens` is cumulative" (the page says the
-opposite, quoted under Input).
-
-Round 4 (cx, on this text): 82, not passed, so building stopped. **This text is not implemented**: the code beside it
-is the first design's (draw reads the store, three formats). Open, to be decided before any build:
-
-1. Settings write: is best effort against other writers accepted as the criterion (there is no shared lock and no
-   conditional replace)? If so, state it as the criterion and test an edit made just before the replace.
-2. The installed command relies on Claude Code's `PATH`; a PeerHub in a virtual environment that Claude Code does
-   not see gives no status line. Candidate: `install` records the launcher's absolute path, quoted per platform.
-3. A refresh slower than the 10 s claim can start repeated launches. Candidate: under the gate, check freshness and
-   the work lock, and let a launch clear only its own claim.
-
-Minor: take the leading `--db PATH statusline` spelling on the light path; pass `view` to `prepare_payload`; use
-`pool_display_names`; show from a real payload what `total_input_tokens` holds after compaction.
+Other layouts (`--format`), `install --project`, `padding` in the width, lazy `jsonschema`, `rate_limits`, reset
+times, links.
