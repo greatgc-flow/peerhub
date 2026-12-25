@@ -58,7 +58,9 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
   pools; unmarked pools from the end; bars of marked pools; their pace; marked pools from the start. Each step
   repacks. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
   when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
-  steps apply to it too (one very wide marked group therefore makes unmarked pools go before its bars do).
+  steps apply to it too (one very wide marked group therefore makes unmarked pools go before its bars do). When a
+  step drops a group's top pool, the pools still shown under it remain the group. A `COLUMNS` below 5 counts as
+  unusable.
 - Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
   name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
   widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!`), token counts
@@ -69,8 +71,8 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 |---|---|---|
 | full form | | 141 |
 | 1 context meter off (`ctx 100%!`) | 6 | 135 |
-| 2 peers with 0 running off | 0 (up to 21 when two or three are 0) | 135 |
-| 3 token counts off | 12 | 123 |
+| 2 peers with 0 running off | 0 (up to 15 when all three are 0) | 135 |
+| 3 token counts off (they follow the percent after one space) | 12 | 123 |
 | 4 per-peer counts off (`RUN 999`) | 21 | 102 |
 | 5 GPUs after the first off | 24 for each further GPU | 102 |
 | 6 whole GiB: `RAM 999G`, `GPU0 100% 999/999G` | 7 + 4 | 91 |
@@ -82,7 +84,7 @@ with values beyond them, sections go, one at a time and in this order: CPU, RAM,
 last, the model name is cut to the budget. GPU and VRAM go last of the host values because they are what the owner
 asked this line to show; CPU goes first because its value changes fastest and says least a moment later. A property
 test draws generated values up to the maxima (and some beyond) at every budget from 1 cell up: no line is wider than
-the budget, and a section is absent only if every section before it in this order is absent too.
+the budget, and among the sections that have data a section is dropped only after every section before it in this order.
 
 Sample with invented values, `COLUMNS=80`:
 
