@@ -162,6 +162,13 @@ filesystem check, records them with the ask and keeps the Codex sandbox in
 read-only mode. Reads use the access already available to the sandbox, including
 the Windows ACLs on those paths.
 
+A read-only baseline refusal names the cause and the affected file or scanned
+folder when available. For hash, pack or entry limits, copy the files needed
+for review to a folder outside any Git repository and pass it with `-w`.
+If PeerHub withholds a reply after detecting a workspace change, it lists
+changed paths when available. Keep logs and reply files outside `-w` and every
+`--add-dir`. See [read-only reviews of a checkout](../permissions.md#read-only-reviews-of-a-checkout).
+
 In a linked Git worktree, run `git rev-parse --path-format=absolute --git-path index.lock`
 to locate the lock. It normally lives in the main repository at
 `.git/worktrees/<name>/index.lock`. When that path is outside the writable
@@ -308,7 +315,8 @@ The rules, each refused or skipped with a reason that `peerhub explain host_chec
   programs are refused. The allowlist and approval files are refused when they or a folder above them is a link, lies
   under a writable root, or can be written by anyone but the user, SYSTEM, Administrators and TrustedInstaller
   (Windows itself). They are also refused while another program holds them open for writing. The config home must be
-  an absolute path on a local drive, not a network one. A refusal for access rights names the path and the account.
+  an absolute path on a local drive, not a network one. A refusal for access rights lists up to three paths and
+  three accounts per path, with separate counts for omitted accounts and paths.
 - The workspace must be a linked worktree registered in the entry's `root` Git folder, and that Git folder must lie
   outside every writable root (`git_dir_writable`): a main checkout's `.git` is writable by the peer, so it could
   move the `HEAD` that becomes the trusted base. The workspace's own `.git` file is never trusted. Git runs by its

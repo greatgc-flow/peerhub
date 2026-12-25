@@ -139,7 +139,9 @@ working); the host check skips system config.
 
 Point `-w` of a read-only ask at a Git-free export, not at a linked worktree or a live checkout. Examples: create a fresh scratch folder, then `git archive --format=tar -o <scratch>.tar <commit> -- path/a path/b` and `tar -xf <scratch>.tar -C <scratch>` (this exports committed content only and omits `export-ignore` paths; write to a file rather than piping, because Windows PowerShell before 7.4 corrupts a binary pipe), or a plain copy of only the files under review. Use one scratch folder per ask, outside every PeerHub checkout and outside the active store. Put the diff or commit SHA in the brief when the reviewer needs it.
 
-Why: another lane's `git fetch`, commit or `gc` changes the shared `.git` state during the ask, so the reply is withheld (`workspace_changed`). The check covers every `--add-dir` root too: do not add a folder that other sessions write to. Large checkouts can also fail before launch with `read_only_baseline_partial`. The refusal names the cause (for example `time_limit` or `hash_budget`), its limit and one next step, and lists any other causes after `Also:`. A snapshot has 30 s, or 60 s when CPU load is at or above 80%. The first snapshot of a tree that has not been read for a while can be much slower than later ones. For `time_limit`, retry when load drops first, and export only if it repeats.
+Another lane's `git fetch`, commit or `gc` can change the shared `.git` state during the ask. PeerHub withholds the reply with `workspace_changed` and lists changed paths when it can identify them. The check covers every `--add-dir` root. Keep logs and reply files outside those roots and the workspace. The provider ran and used quota.
+
+Large checkouts can fail before launch with `read_only_baseline_partial`. The first sentence of the refusal names the cause, its limit and the affected file or scanned folder when available. The `prespawn_failure` evidence stores that path as `at`. For the total hash budget, the path identifies the file where the budget was reached. For hash, pack or entry limits, review a copy of the needed files in a folder outside any Git repository (`-w`) and add more folders with `--add-dir`. Additional causes appear after `Also:`. A snapshot has 30 s, or 60 s when CPU load is at or above 80%. The first snapshot of a tree that has not been read for a while can be much slower than later ones. For `time_limit`, retry when load drops first, and export only if it repeats.
 
 Linked-worktree support is not planned ([#1131](https://github.com/greatgc-flow/peerhub/issues/1131)). Writable asks on a lane's own worktree are unchanged.
 
@@ -185,8 +187,8 @@ No peer saves files from the web. A peer lists them, and `peerhub download` save
    By design, `PEERHUB_CONFIG_HOME` moves this file with the other settings. Nothing is saved without it.
    Only the user, SYSTEM, Administrators and TrustedInstaller (Windows itself) may write the file or its
    folder. The check also covers every folder above it up to the drive root, for rights that can delete, rename or
-   re-own entries. A config home moved to a data drive can fail this check. The refusal names the writable path
-   and the account. Remove that right, or set `PEERHUB_CONFIG_HOME` to a folder that no other account can change.
+   re-own entries. A config home moved to a data drive can fail this check. The refusal lists up to three
+   writable paths and three accounts per path, and counts the others. Remove that right, or set `PEERHUB_CONFIG_HOME` to a folder that no other account can change.
    The default home on the system drive had no other writer on the one Windows 11 host where it was read.
 
    ```toml

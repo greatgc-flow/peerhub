@@ -26,7 +26,7 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 from tools import ci_check_tracked_text, command_inventory
 
 
-_INVENTORY_SHA256 = "94aa37f668964a28673d7006c1df9b81a06693255c68ed288039ec8acfbf3c2f"
+_INVENTORY_SHA256 = "4581a3a53293f8731d1df6e3b31ec0bdde9a1fad3910156a6cc545ef4a0c2848"
 _HELP_SHA256 = {
     "peerhub": "da54c8374752e0a3389824b20d825b94702f8149e4ac409f2138d9fb1398e126",
     "monitor": "eb0f28144e046a94f5c8ec62964f29facd6f568aa64fb755f7e12b36c0165bcf",
@@ -355,7 +355,11 @@ def test_receipt_keeps_quota_action(monkeypatch, capsysbinary):
     monkeypatch.setattr(ask, "ask", blocked)
     assert app.main(["--db", str(Path(__file__)), "ask", "worker", "fixture", "--receipt-only"]) == 2
     out, err = capsysbinary.readouterr()
-    assert out == FAILURE
+    expected, = json.loads(FAILURE)["rows"]
+    assert out == json.dumps({"batch_id": None, "rows": [{
+        **expected, "message": "ERROR: Cached plan blocks this ask",
+        "next": "peerhub explain quota_blocked",
+    }]}, separators=(",", ":")).encode() + b"\n"
     assert b"quota_blocked" in err and b"STOP:" not in err
 
 

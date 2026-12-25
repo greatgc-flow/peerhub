@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import textwrap
+from datetime import datetime, timedelta, timezone
 from tomllib import TOMLDecodeError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -21,6 +23,22 @@ if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
 
 
+BENCH_PERIOD_LEGEND = "BENCH and STALE also read the latest benchmark, which --since does not filter."
+
+
+def _parse_stats_since(value: str) -> tuple[str, str]:
+    if not re.fullmatch(r"[0-9]+[mhd]", value) or not (digits := value[:-1].lstrip("0")):
+        raise argparse.ArgumentTypeError("expected a positive whole number followed by m, h or d (for example, 90m)")
+    unit = value[-1]
+    now = datetime.now(timezone.utc)
+    reach = (now - datetime.min.replace(tzinfo=timezone.utc)).total_seconds()  # no cutoff lies before year 1
+    seconds = int(digits) * {"m": 60, "h": 3600, "d": 86400}[unit] if len(digits) <= 12 else None
+    if seconds is None or seconds > reach:
+        raise argparse.ArgumentTypeError("duration is too large")
+    cutoff = now - timedelta(seconds=seconds)
+    return digits + unit, cutoff.isoformat()  # Match records.created_at (utc_now_iso).
+
+
 def register_profile_parser(subparsers: Subparsers) -> None:
     profile_parser = subparsers.add_parser("profile", help="Inspect effective local model profiles (read-only)")
     profile_sub = profile_parser.add_subparsers(dest="action", required=True, metavar="{list,show,stats,check}")
@@ -30,9 +48,14 @@ def register_profile_parser(subparsers: Subparsers) -> None:
     profile_show.add_argument("profile", help="Profile ID to inspect (for example, cx.standard)")
     profile_show.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     profile_stats = profile_sub.add_parser("stats", help="Aggregate stored ask measurements by profile")
-    profile_stats.description = "OK% denominator is usable + failed + unverified finished asks; refused and open asks are excluded."
+    profile_stats.description = (
+        "OK% denominator is usable + failed + unverified finished asks; refused and open asks are excluded. "
+        "Otherwise usable replies from asks older than reply proof show as UNV."
+    )
     profile_stats.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                                help="Count only asks recorded with this task class (ask --class)")
+    profile_stats.add_argument("--since", metavar="DURATION", type=_parse_stats_since,
+                               help="Count asks recorded within this period (e.g. 90m, 24h, 7d)")
     profile_check = profile_sub.add_parser(
         "check",
         help="Check profile bindings, CLI versions and measurement age",
@@ -83,26 +106,33 @@ def run_profile(args: argparse.Namespace) -> int:
         else:
             from peerhub.cli.profile_stats import render_profile_stats
             from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
+            task_class = getattr(args, "task_class", None)
+            period, cutoff = getattr(args, "since", None) or (None, None)
             profiles = list_profiles(workspace, include_meta=True, include_pool_source=args.action == "check",
                                      include_cost=args.action in ("list", "check"))
             try:
-                stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None),
+                stats = read_profile_stats(args.db, workspace, profiles, task_class=task_class, since=cutoff,
                                            include_launch_options=args.action == "stats" and use_json)
             except (sqlite3.Error, SchemaVersionError, OSError, ValueError):
                 if args.action != "list":
                     raise
                 stats = [{"n": None, "stale": None} for _ in profiles]
             if args.action == "stats":
-                task_class = getattr(args, "task_class", None)
                 payload = {"schema_version": "1.0", "workspace": str(workspace), "profiles": stats}
                 if task_class is not None:
                     payload["class"] = task_class
+                if period is not None:
+                    payload["since"] = period
                 if use_json:
                     emit(payload, True)
                 else:
                     if task_class:
                         print(f"class: {task_class}")
+                    if period is not None:
+                        print(f"since: {period}")
                     print(render_profile_stats(stats))
+                    if period is not None and any(row["last_benchmark_run"] for row in stats):
+                        print(BENCH_PERIOD_LEGEND)
                 return 0
             if args.action == "check":
                 findings = check_profiles(profiles, stats, workspace, offline=args.offline)

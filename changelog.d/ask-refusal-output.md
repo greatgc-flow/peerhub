@@ -1,0 +1,1 @@
+- Ask failures with an existing error, confirmed pre-start refusals, and CLI exceptions include a recovery hint in structured output. A refused read-only baseline names the file or scanned folder that broke the limit. A reply withheld after a workspace change has dedicated guidance (#1366, #1381).

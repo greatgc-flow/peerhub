@@ -1,0 +1,1 @@
+- Unsafe config file refusals group writable accounts by path and show separate counts for omitted accounts and paths (#1373).
