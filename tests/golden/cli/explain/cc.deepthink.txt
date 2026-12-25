@@ -2,7 +2,7 @@ Profile: cc.deepthink (claude-sonnet-5-6 / high)
 use_for:         design review, hard debugging  [packaged]
 avoid_for:       routine edits (use effort)  [packaged]
 traits:          review defect 4 of 4; medium 2 of 4; review cost: 60% under Opus 5.5 medium; code 115/115 x3, hard 100/100 x2  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: measured <DATE>: high found a real defect in 4 of 4 runs, medium in 2 of 4  [packaged]
 context_window:  unknown  [packaged]
