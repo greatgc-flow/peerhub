@@ -162,23 +162,24 @@ the same worktree in the lead's shell.
 
 In the unelevated Windows sandbox, PowerShell pipelines that collect native-command output (`python ... | ForEach-Object`, `whoami | Select-String`) and CIM queries fail with access denied on a `\\.\pipe\LOCAL\dotnet_*` named pipe (#913). Run the native command on its own in a separate shell call, for example `python -m pytest -q --tb=line <files>`. For capture and filtering, see the [restricted Windows shell guidance](../../CONTRIBUTING.md#restricted-windows-shell-guidance).
 
-Before launching writable Windows cx asks, set `PEERHUB_TEST_SCRATCH_PARENT` in
-the lead's environment to an approved existing absolute directory outside the
-source checkout and its worktrees. Use a directory with inheritable permissions
-and no symlinks or junctions in its path. PeerHub creates a unique child, checks
-read/write access through the Codex Windows sandbox, and passes the child as
+A writable Windows cx ask gets a per-ask scratch directory without any setup:
+PeerHub creates a unique child of the system temp directory, checks read/write
+access through the Codex Windows sandbox, and passes the child as
 `PEERHUB_TEST_SCRATCH` and as a workspace-write root on both fresh and resumed
 asks. After the probe passes, PeerHub sets `TMPDIR`, `TEMP`, and `TMP` to that
 directory. The Codex process itself and the sandboxed commands it launches use
 this temp directory. If the probe fails, the child inherits its original temp
-settings. With no approved parent configured, PeerHub tries the system temp
-directory and applies the same checkout and access checks. Leave `cx.add_dir`
-enabled. Read-only asks receive no scratch grant.
-For existing Windows setups, move the lead's scratch setting to
-`PEERHUB_TEST_SCRATCH_PARENT`.
+settings. Leave `cx.add_dir` enabled. Read-only asks receive no scratch grant.
+
+To place scratch elsewhere (optional), set `PEERHUB_TEST_SCRATCH_PARENT` in the
+lead's environment to an approved existing absolute directory outside the source
+checkout and its worktrees. Use a directory with inheritable permissions and no
+symlinks or junctions in its path. The same checkout and access checks apply to
+it and to the system temp directory. A lead who set `PEERHUB_TEST_SCRATCH` by
+hand moves that setting to `PEERHUB_TEST_SCRATCH_PARENT`.
 
 The pytest fixtures use the child's ACL for test directories. The invocation
-records the allocation name under the approved parent. PeerHub removes the child
+records the allocation name under the parent. PeerHub removes the child
 after the Windows Job Object confirms that the worker and its descendants have
 exited. The lead can inventory retained `peerhub-ask-*` children under the
 parent after an uncertain exit or cleanup failure.
@@ -205,8 +206,8 @@ Python 3.13 and later may create tempfile directories whose ACL grants access
 only to their owner. A sandboxed child running as a different principal can
 then fail to enter pytest's `tmp_path`, even when the parent can create and
 write the scratch child. This is an ACL boundary, not evidence that the test
-passed or that `--basetemp` repaired it. If the approved inherited-ACL scratch
-parent is unavailable, report each affected node ID as NOT RUN and hand it to
+passed or that `--basetemp` repaired it. If the receipt reports scratch
+unavailable, report each affected node ID as NOT RUN and hand it to
 the lead or CI on a qualified host. Do not change ACLs on an arbitrary temp
 directory or place scratch inside the repository.
 
