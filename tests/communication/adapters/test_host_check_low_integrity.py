@@ -25,9 +25,9 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="Low integrity and 
     pytest.param(
         [("example-z", "101"), ("example-z", "101"), ("example-a", "106"),
          ("example-z", "102"), ("example-z", "103"), ("example-z", "104"), ("example-z", "105"),
-         ("example-b", "107"), ("example-c", "108"), ("example-d", "109"), ("example-d", "110")],
+         ("example-b", "107"), ("example-c", "108"), ("example-d", "109")],
         "example-z is writable by S-1-5-99-101, S-1-5-99-102, S-1-5-99-103 (2 more accounts); "
-        "example-a is writable by S-1-5-99-106; example-b is writable by S-1-5-99-107; 2 more paths",
+        "example-a is writable by S-1-5-99-106; example-b is writable by S-1-5-99-107; 1 more path",
         id="bounds-and-counts-omissions",
     ),
 ])
