@@ -1,0 +1,6 @@
+- Fixed: the pace, margin and exhaustion of `diag` and `monitor` are right after a quota pool is refilled inside its window, and `diag --plan` says where the line starts (`paced from ...`).
+- Fixed: a refused or withheld ask says why and what to do next; a refused read-only baseline names the file or folder that broke the limit.
+- New: `peerhub profile stats --since 24h` reports recent asks only.
+- Fixed: a failed `ag.read_only_tools` check now reports command output it saw, and the saved result records the model and launch options it ran with.
+- Known limit: reviewing a big folder with a read-only `cx` ask is still refused (#1366), and a later passing `ag.read_only_tools` run still replaces an earlier failed result, so read a FAIL before you run the check again (#1369).
+- Not in this release: the shared status line.
