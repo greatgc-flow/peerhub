@@ -108,6 +108,10 @@ went from **0.661 s to 0.379 s** across seven runs per version. The first implem
 The monitor's read functions expose the required activity and capacity facts together in one
 `render_monitor_frame` call. Reading fewer queries would require duplicating or changing that read.
 
+Result of that trimming, same store and method, whole command, host probes stubbed: about 1.3 s before and 1.2 s
+after, now with CPU, RAM and GPU read in the draw. One `render_monitor_frame` call serves both groups; no query was
+copied. The store read is the largest part.
+
 ## Install, uninstall, status
 
 - `install [--force] [--dry-run] [--max-lines N]` writes
@@ -158,3 +162,10 @@ test shows that a test reaching one fails.
 
 Other layouts (`--format`), `install --project`, `padding` in the width, `rate_limits`, reset
 times, links.
+
+## Review
+
+Design: 78 and 86 (one major each round left to fix), then 92 with no major (reviewer: another model than the
+author). Code: 92 with no major; its minor points on `monitor.py` and nested duplicate keys are fixed. Left as is: the
+early dispatch does not set up tolerant output streams (doing so before the time limit starts could stall the draw); a GPU probe that is slow to start can outlive a very fast draw for a moment, and `--force`
+replaces a foreign entry with its extra keys (the backup keeps them).

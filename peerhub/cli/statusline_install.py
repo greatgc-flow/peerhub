@@ -118,9 +118,9 @@ def _parse_top_level_object(raw_bytes: bytes) -> tuple[dict[str, Any], bool, str
         nonlocal duplicate_key
         out: dict[str, Any] = {}
         for key, value in pairs:
-            if key == "statusLine" and key in out:
-                duplicate_key = True
             out[key] = value
+        # The outermost object is decoded last, so this holds its answer: a nested duplicate is not ours to judge.
+        duplicate_key = sum(key == "statusLine" for key, _ in pairs) > 1
         return out
 
     def invalid_constant(value: str) -> None:

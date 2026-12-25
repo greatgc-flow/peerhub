@@ -229,8 +229,9 @@ def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     from peerhub.cli.monitor_view import decision_payload
 
     path = Path(payload["store_selection"]["path"]).resolve()
+    workspace = store_workspace(path)
     try:
-        profiles, _, cost_error = store_profiles(path)
+        profiles, cost_error = _monitor_profiles(workspace, _profile_fingerprints(workspace))
     except (OSError, ValueError):
         profiles, cost_error = [], None
     if cost_error is not None:
@@ -307,7 +308,8 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[s
     profile_urls: dict[str, str] = {}
     fingerprints = ()
     try:
-        profiles, fingerprints, cost_error = store_profiles(store_path)
+        fingerprints = _profile_fingerprints(workspace)
+        profiles, cost_error = _monitor_profiles(workspace, fingerprints)
         if view == "rich" and links and monitor_links_enabled(os.environ):
             urls = {layer: file_link_url(path) for layer, path, _, _ in fingerprints}
             profile_urls = {profile["profile"]: url for profile in profiles

@@ -310,3 +310,12 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     reset = next(cell for cell in after.split("  ") if "F-5H" in cell)
     assert reset == "F-5H ?"
     assert reads == [["capacity", "activity"]] * 2
+
+
+def test_duplicate_status_line_is_judged_at_the_top_level_only() -> None:
+    from peerhub.cli.statusline_install import SettingsError, splice_statusline
+
+    nested = b'{"other": {"statusLine": 1, "statusLine": 2}}'
+    assert splice_statusline(nested, {"type": "command", "command": "x"}).startswith(b'{"other": {"statusLine": 1')
+    with pytest.raises(SettingsError, match="duplicate statusLine"):
+        splice_statusline(b'{"statusLine": 1, "statusLine": 2, "other": {}}', None)
