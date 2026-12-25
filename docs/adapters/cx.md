@@ -132,6 +132,14 @@ In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
 
+Observed on Windows 11 with codex-cli 0.180.0, read-only and writable alike:
+with Codex `sandbox = "unelevated"`, cmd, Windows PowerShell and pwsh start, but
+Git Bash fails with Win32 error 5; with `"elevated"`, all four start. The
+`--exclusive-writable-root` mode always uses `unelevated`. If Git Bash fails
+inside an ask, use PowerShell there. For steps that need Bash, run them in the
+caller's shell, or the user may choose a Codex home with `sandbox = "elevated"`
+(#1367).
+
 For a project `.venv`, `peerhub diag --workspace PATH` checks the `home =` base
 interpreter directory, and `peerhub ask cx --class implement|review` warns when
 it is missing or unreadable. On Windows, grant read and execute access on that

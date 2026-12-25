@@ -37,6 +37,7 @@ CX_TOOLS = (
     "Use git status and the named python -m pytest node within the workspace. "
     "Run python -m pyright only when granted. "
     "On Windows, pipe no native-command output in PowerShell; run the command alone, via cmd /c, or redirect it to a file. "
+    "On Windows, Git Bash may fail to start inside this ask (Win32 error 5); then use PowerShell. "
     "Use web tools when the ask grants them. Report any unavailable operation. "
     "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
 )
@@ -94,6 +95,16 @@ def test_ag_card_has_no_toolless_override():
 def test_cx_brief_literal(writable: bool) -> None:
     tools = CxSpec().brief_tools_for(writable=writable)
     assert assemble_brief(ROLE, TASK, tools).split("\n\n")[1] == CX_TOOLS
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cx_git_bash_guidance_is_cx_only(writable: bool) -> None:
+    sentence = "On Windows, Git Bash may fail to start inside this ask (Win32 error 5); then use PowerShell."
+    cx_line = assemble_brief(ROLE, TASK, CxSpec().brief_tools_for(writable=writable)).split("\n\n")[1]
+    assert sentence in cx_line
+    for spec in (CcSpec(), AgSpec()):
+        other_line = assemble_brief(ROLE, TASK, spec.brief_tools_for(writable=writable)).split("\n\n")[1]
+        assert sentence not in other_line
 
 
 def test_cx_card_has_no_toolless_override():

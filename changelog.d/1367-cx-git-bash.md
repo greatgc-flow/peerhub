@@ -1,0 +1,1 @@
+- The cx prompt now says that on Windows Git Bash may fail to start inside an ask (Win32 error 5) and that PowerShell is the way then (#1367).
