@@ -32,11 +32,12 @@ this terminal (model, effort, context), running asks, host load, and the quota p
 - **Freshness** is the monitor's rule: a stale reading shows its age, dimmed, with no bar and no `!`; past the
   window reset there is no LEFT and no pace.
 - **Host:** `host_readings()` (psutil, its 0.25 s CPU sample) and `probe_gpus(timeout=0.5)` each run in a thread
-  beside the store read. `probe_gpus` kills its own child at that limit; the draw waits at most 0.6 s for it. The
-  monitor keeps its own GPU limit.
-- **One limit:** 2.5 s from the start of the command (after imports), 0.15 s of it kept for writing. On expiry the
-  draw prints `peerhub` and ends with `os._exit(0)`, which also covers a stalled pipe. It always exits 0 and prints
-  no traceback.
+  beside the store read. `probe_gpus` gets a new optional `timeout` (default: today's 2.0 s, so the monitor is
+  unchanged) and kills its own child when it passes. The draw waits at most 0.6 s for it; a probe still draining
+  then only loses the GPU section.
+- **One limit:** 2.5 s from the start of the command (after imports), 0.15 s of it kept for writing. If the rows
+  are not ready by 2.35 s the draw writes `peerhub` in the time kept. If writing itself stalls or fails, nothing
+  more is written to that pipe. Both end with `os._exit(0)`. It always exits 0 and prints no traceback.
 
 ## Width and lines
 
@@ -55,10 +56,11 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
   breaks only between groups. Lines are filled in the monitor's order.
 - Wrapping comes first. Only when the groups do not fit the allowed lines: bars 8 to 5 cells; pace of unmarked
   pools; unmarked pools from the end; bars of marked pools; their pace; marked pools from the start. Each step
-  repacks. Dropped pools are counted as `+N` at the end of the last line. A group wider than a line cannot be
-  placed, so these steps apply to it too.
+  repacks. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
+  when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
+  steps apply to it too (one very wide marked group therefore makes unmarked pools go before its bars do).
 - Line 1 removes, in order: context meter; peers with 0 running; token counts; per-peer counts; GPUs after the
-  first; GiB decimals (`RAM 128G`, `GPU0 100% 24/24G`); effort; GPU; CPU and RAM; `RUN`; context percent; then cuts
+  first; GiB decimals (`RAM 128G free`, `GPU0 100% 24/24G`); effort; GPU; CPU and RAM; `RUN`; context percent; then cuts
   the model name. Effort goes before the GPU because Claude Code shows it itself.
 
 Sample with invented values, `COLUMNS=80`:
@@ -70,7 +72,8 @@ D-7D 60% +2.00
 ```
 
 (The build replaces this with the renderer's own output.) Flags: `--color auto|always|never` (`NO_COLOR` wins),
-`--glyphs auto|unicode|ascii`, `--max-lines N`.
+`--glyphs auto|unicode|ascii`, `--max-lines N`, and the hidden `--peerhub-entry`, which does nothing but mark the
+installed command.
 
 ## Time
 
@@ -86,14 +89,20 @@ every command; it is a follow-up, not part of this change.
 ## Install, uninstall, status
 
 - `install [--force] [--dry-run] [--max-lines N]` writes
-  `<launcher> statusline --peerhub-entry --glyphs unicode [--max-lines N]`. The launcher is the absolute path of this
-  installation's `peerhub` script, with forward slashes; if none exists, refuse. A path of only
-  `A-Z a-z 0-9 _ . / : ~ -` is bare; otherwise single-quoted, with `& ` before it on Windows without Git Bash
-  (Claude Code then uses PowerShell); a path with a single quote is refused.
-- **Ours** = type `command` and a command ending in the marker form above, whatever the path. `uninstall` removes
-  only ours. A foreign entry is refused without `--force`.
+  `<launcher> statusline --peerhub-entry --glyphs unicode[ --max-lines N]`. `<launcher>` is the absolute path of
+  this installation's `peerhub` script, with forward slashes (none found: refuse), in one of three forms: bare when
+  the path has only `A-Z a-z 0-9 _ . / : ~ -`; `'path'`; or `& 'path'`. A path with a single quote is refused.
+- **Which quoted form:** the Claude Code page says the command runs "through Git Bash when Git Bash is installed,
+  or through PowerShell when Git Bash is absent". Only on Windows and only for a path that needs quotes, `& 'path'`
+  is written when no Git Bash is found; Git Bash is found when `CLAUDE_CODE_GIT_BASH_PATH` names an existing file,
+  or `bin/bash.exe` exists in the Git folder of the `git` on `PATH`, or under `Git/` in `ProgramFiles`,
+  `ProgramFiles(x86)` or `LOCALAPPDATA/Programs`. A `bash.exe` found on `PATH` itself does not count (it may be
+  WSL's). Elsewhere it is `'path'`. Each branch is tested with injected values.
+- **Ours** = type `command` and the **whole** command is exactly the form above, with one of the three launcher
+  forms, whatever the path. A command that adds anything before or after it (an environment assignment, another
+  program) is foreign: `install` needs `--force` and `uninstall` refuses. `uninstall` removes only ours.
 - `status`: `installed`, `not installed`, `foreign entry` or `unreadable`; for ours the command, and whether the
-  recorded path still exists (else: run `install` again). It names a project settings file that takes precedence.
+  path taken from the launcher token still exists (else: run `install` again). It names a project settings file that takes precedence.
 - **Write:** read; change only the `statusLine` member and check that the parsed result differs in that key only;
   backup with the file's own mode; temporary file in the same folder; compare the bytes with what was read
   immediately before the atomic replace and refuse if they changed; a new file is created without clobbering. An
@@ -103,7 +112,7 @@ every command; it is a follow-up, not part of this change.
 ## What changes from the branch's first code, and what stays
 
 Removed: the host cache, the detached refresher, `refresh-host`, `--format` and the three layouts. Changed: direct
-host read, wrapping, the line 1 order, the recorded launcher and marker, blank-object splicing. **Monitor and `diag`
+host read, the `timeout` argument of `probe_gpus`, wrapping, the line 1 order, the recorded launcher and marker, blank-object splicing. **Monitor and `diag`
 output stays byte-identical**; their goldens pass untouched.
 
 ## Tests first
@@ -113,10 +122,12 @@ test shows that a test reaching one fails.
 
 1. Host: values appear without any cache file; a late or failing GPU probe leaves only that section out and the
    probe got the 0.5 s limit; a stalled store read and a stalled output end at the limit with exit 0.
-2. Width: known `COLUMNS` and unknown; groups never split across lines; one, two and three allowed lines; `+N` only
-   after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget; `--ascii`.
-3. Line 1 at 80 columns with very large values keeps the GPU.
-4. Install: recorded absolute launcher, quoting cases, `--max-lines`, ours at another path, foreign, blank object
+2. Width: known `COLUMNS` and unknown; `--glyphs ascii`; groups never split across lines; one, two and three allowed lines; `+N` only
+   after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget.
+3. Line 1 at 80 columns keeps the GPU for `Claude Sonnet 4.5/high`, context 95%, `RUN 12`, CPU 100%, RAM 128.0 GiB
+   free and one GPU at 100%, 23.9/24.0 GiB.
+4. Install: recorded absolute launcher, each quoting branch, `--max-lines`, ours at another path, a wrapped command
+   treated as foreign, foreign, blank object
    round trip, changed-before-replace; status for a path that no longer exists.
 5. Shared source and freshness on a seeded store: order, names, LEFT, PACE as the monitor's; stale shows age
    without bar or `!`; past the reset no pace.
