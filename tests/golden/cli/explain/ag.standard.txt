@@ -2,7 +2,7 @@ Profile: ag.standard (gemini-helium-low / provider default)
 use_for:         short read-only reviews, votes and lookups  [packaged]
 avoid_for:       exact computed output, writes in plan mode, ops outside the qualified grant  [packaged]
 traits:          top regex 111, 115, 115; mean 26 s; hard 98/100 (2 rounds); bills to G (pool data <DATE>)  [packaged]
-evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe  [packaged]
+evidence:        docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; docs/benchmarks/profile-matrix-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe  [packaged]
 card_checked:    <DATE>  [packaged]
 effort_evidence: measured <DATE>: exception, low passes and medium is ag.effort  [packaged]
 context_window:  unknown  [packaged]

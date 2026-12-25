@@ -8,6 +8,32 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.18] - 2026-12-25
+
+- New: `peerhub download ID` saves the files that a verified reply lists (saving on Windows), `peerhub temp` lists PeerHub's leftover temporary folders, and a writable `cc` ask on Windows takes read-only input folders with `--read-dir` (Claude Code 2.1.357+).
+- Fixed: the `ag.read_only_tools` check now repeats a step, instead of failing at once, when agy records a refused command without its error text (#1365); a writable `cc` ask no longer allows `git mv` out of the workspace through a link.
+- Not in this release: the delete half of #987, and the marking or removal of temporary folders (#1375); `peerhub temp` only lists.
+- Known limit: after a quota pool is refilled inside its window, the pace, margin and exhaustion of `diag --plan` can be wrong until the window resets (#1368). Judge by `left` and recent use.
+- Known limit: a later passing `ag.read_only_tools` run still replaces an earlier failed result, so read a FAIL before you run the check again (#1369). A check that is killed or cannot save no longer leaves an old PASS. The repeated step was not exercised in a live run.
+- Provider versions measured for this release: Claude Code 2.1.358, codex 0.180.0 (unchanged since 2026-12-23) and agy 1.6.4. Not run again on agy 1.6.4: a bypass on a resumed or writable turn, a `BypassSandbox` run inside a subagent, a `swarm` turn, and the comparison of stream and database command counts over several asks.
+- Add `peerhub temp [--json]` (#1285, #1376) to list matching temporary names, sizes and ages without selecting a store.
+- Expanded the collaboration, batch, workspace pact and upgrade guidance with lessons from shared-host work (#1334, #1335, #1339).
+- An invalid subcommand suggests the full help command when its name matches exactly one listed command elsewhere. Profile resolution and `explain` identify names retired by a release (#1335).
+- When more than five resume hints are available, `update --plan` shows their total and lists the five most recent, newest first. Use `--json` for the full list (#1349).
+- Store-wide `diag health` (without `--stream`) shows when the last record was appended and, when `PEERHUB_DB` selects the store, may hint at another store that it hides (#1341).
+- Documented how to move from a shared store to one store per project, without moving anything, with a launcher check and the way back (#1341).
+- New command `peerhub download ID` (#987, #1363): it shows the files that a verified reply lists and, on Windows with `--to DIR --host HOST`, saves them over HTTPS in a new folder with a receipt that holds each SHA-256. Nothing is saved until the owner lists folders in `<config home>/download-roots.toml`. The text for the brief, the limits and the reasons: `peerhub explain download_refused`.
+- `host-checks.toml` and its approval record are now read by the same stricter reader as `download-roots.toml` (#987). A config home at a relative path or on a network drive, and a file that another program holds open for writing, are refused as `allowlist_unsafe`; before, they were read. A refusal for access rights names the writable path and the account, and says what to change.
+- On a writable `cc` ask on Windows with `launch_options.cc.add_dir` on, the `ask` warning about paths outside the workspace now recommends `--read-dir DIR` for folders that are only read, before `--add-dir DIR` for folders that may also be changed, and counts the `--read-dir` folders of that ask as granted, naming them in its scope text. Every other ask gets the warning as before (#997).
+- `peerhub ask cc --writable --read-dir DIR` (Windows, Claude Code 2.1.357+) adds Claude Code file-tool rules for an input folder outside the workspace, subject to managed policy: its file tools may read there and are refused edits, by the folder's full path. It is not a sandbox: scripts are not limited (#997).
+- The `ag.read_only_tools` check no longer fails when agy records a refused command without its error text (#1365, #1374). It repeats that step, at most three times in a run; only a turn with the full refusal proof passes.
+- The `ag.read_only_tools` check compares its workspace and outside folder after every agy launch, saves FAIL before the first launch and replaces it only by a complete PASS, and runs once at a time per config folder. Its FAIL text gives the reason and the next step.
+- `ag --web` is set up to search only: PeerHub no longer configures `read_url_content`, and the documents and the peer's `WEB:` line say that there is no page reader. Observed with agy 1.6.1 and 1.6.3 on one Windows PC: agy logged that the tool is deprecated and has no effect. For work that needs a page, use `cx` or `cc` with `--web`, or put the page text in the prompt (#1347).
+- A writable `cc` ask no longer allows `git mv` through a symlink or junction. Before, the gate checked only the text of the command, so with a junction `j` in the working directory that led outside it, `git mv b.txt j/b.txt` was allowed and moved the file outside the workspace. Each operand written in the command is now checked on disk under the ask's directory, as `rg` paths are, and any link on the way is refused, also one that stays inside the workspace. A granted Git command now also refuses a word that begins with a dash after `--`, which Git reads as a path. Read-only asks never had `git mv`. This limits the granted command only: scripts that the peer runs can still write outside the workspace.
+- `docs/commands.md` has a "For scripts" section: read `diag --plan --json --brief` by the names in `pool_cols`, not the columns of the text table.
+- Packaged observed versions are now Claude Code 2.1.358 and agy 1.6.4 (defaults `2026-12-25.1`). The `ag` bypass check reads agy 1.6.4 records. No model, effort or pool changed.
+- `ask --response-out`: when the reply file cannot be written, the result now carries the error's code (`response_output_code`, for example `winerror_32`). On Windows, a replace that fails with error 5 or 32, as when another program holds the file, is tried again for up to two seconds before the ask fails.
+
 ## [0.47.17] - 2026-12-23
 
 - Maintainer tools (#1333): the pre-release report, the CLI surface scan, the event-shape version check and the model ping give a provider version or help command 60 seconds and one retry after a timeout. The first two show the limit when both attempts time out.

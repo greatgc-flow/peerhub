@@ -1,1 +1,0 @@
-- `peerhub ask cc --writable --read-dir DIR` (Windows, Claude Code 2.1.357+) adds Claude Code file-tool rules for an input folder outside the workspace, subject to managed policy: its file tools may read there and are refused edits, by the folder's full path. It is not a sandbox: scripts are not limited (#997).

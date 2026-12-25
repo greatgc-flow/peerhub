@@ -1,1 +1,0 @@
-- `ag --web` is set up to search only: PeerHub no longer configures `read_url_content`, and the documents and the peer's `WEB:` line say that there is no page reader. Observed with agy 1.6.1 and 1.6.3 on one Windows PC: agy logged that the tool is deprecated and has no effect. For work that needs a page, use `cx` or `cc` with `--web`, or put the page text in the prompt (#1347).

@@ -1,1 +1,0 @@
-- Add `peerhub temp [--json]` (#1285, #1376) to list matching temporary names, sizes and ages without selecting a store.

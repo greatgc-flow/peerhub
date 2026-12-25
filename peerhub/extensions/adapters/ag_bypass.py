@@ -23,10 +23,10 @@ from typing import Any, NamedTuple, cast
 
 # The agy versions whose conversation database layout was measured (steps.metadata protobuf with run_command calls:
 # 1.5.32 on 2026-12-16; 1.6.0 on 2026-12-18, which adds the step_payload and step_format columns, #1199; 1.6.1 on
-# 2026-12-19 and 1.6.3 on 2026-12-23, the same columns). Any other version reports `unverified`: an agy update must be measured before
+# 2026-12-19, 1.6.3 on 2026-12-23 and 1.6.4 on 2026-12-25, the same columns). Any other version reports `unverified`: an agy update must be measured before
 # detection is trusted. On each, a subagent's calls are recorded only in the subagent's own conversation, so a turn
 # that delegates is never `verified` (#1206).
-MEASURED_AGY_VERSIONS = frozenset({"1.5.32", "1.6.0", "1.6.1", "1.6.3"})
+MEASURED_AGY_VERSIONS = frozenset({"1.5.32", "1.6.0", "1.6.1", "1.6.3", "1.6.4"})
 SANDBOX_OPTIONS = frozenset({"sandbox_read_only", "sandbox_writable"})
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _UUID_BYTES = re.compile(rb"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -45,7 +45,7 @@ _DEADLINE_S = 2.0  # the whole read
 _PARTLY = "conversation database partly unreadable"
 _MISSING = "conversation database missing"
 _SUBAGENT = "subagent commands not read"
-# Tools that run another agent in its own conversation (the agy 1.5.32, 1.6.0, 1.6.1 and 1.6.3 tool lists). A subagent's run_command
+# Tools that run another agent in its own conversation (the agy 1.5.32, 1.6.0, 1.6.1, 1.6.3 and 1.6.4 tool lists). A subagent's run_command
 # calls are recorded only in its own conversation database, not in this one and not in this ask's stream (agy 1.6.0,
 # live 2026-12-18, #1206), so a turn that delegates is never `verified`. `swarm` (`action: "add"` spawns workers in
 # their own conversations) is offered to the model but missing from the stream's `init` tool list (agy 1.6.1, live
@@ -222,7 +222,7 @@ def _calls(blob: bytes, budget: list[int]) -> tuple[list[tuple[str, dict[str, An
     return calls, delegations, failures[0] if failures else None
 
 
-_DONE = 3  # the step status of a finished run_command, measured on agy 1.5.32, 1.6.0, 1.6.1 and 1.6.3
+_DONE = 3  # the step status of a finished run_command, measured on agy 1.5.32, 1.6.0, 1.6.1, 1.6.3 and 1.6.4
 
 
 def args_digest(args: Mapping[str, Any]) -> str:

@@ -125,7 +125,7 @@ fix = """For cc, check denied_actions for the exact command form the peer attemp
 - Writable cx resume on Windows: An ambiguous Codex home or dangling user config link leaves only the ask's `--add-dir` entries in the resume override (`config_roots_unread`). A dangling project config link gives the same fallback with `project_roots_skipped`. See docs/adapters/cx.md.
 - Long asks: Use checkpoint receipts and a silence timeout. A runtime_error can leave partial edits. Size memory-heavy lanes from the load line in peerhub diag --plan --all. Supervise long jobs with as few checks as the tool's time limits allow. Unelevated Windows process and task enumeration can report UNKNOWN. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work."""
 issue = "#285, #286, #288, #303, #352, #391, #547, #1131, #1259; downstream lessons 2026-11-30"
-updated = "unreleased"
+updated = "0.47.18"
 
 [[lessons]]
 id = "caller-timeout-claim-held"
@@ -223,7 +223,7 @@ symptom = "Which database an ask uses, what to do before a PeerHub upgrade or re
 fix = """Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See docs/windows.md#upgrade and docs/config-hierarchy.md#store.
 - The release flow counts and skips lease-active asks verified to belong to another installation. It defers on host asks, unknown ownership, unreadable processes, incomplete lease reports or failed process scans. Use the flow's blocker report as the upgrade gate. See docs/release-workflow.md."""
 issue = "0.25.0 plan D5; #123; #518; #520; #1272; downstream lessons 2026-11-30"
-updated = "unreleased"
+updated = "0.47.18"
 
 [[lessons]]
 id = "discovery-commands"
@@ -258,7 +258,7 @@ updated = "0.30.0"
 
 [[lessons]]
 id = "parallel-quota"
-updated = "unreleased"
+updated = "0.47.18"
 guide_order = 6
 title = "Route eligible parallel work by lowest PACE"
 aliases = ["quota-aware-peer-runs", "multi-peer-quota-shaping", "batch-and-load", "stream-reuse-cost", "lane-briefs", "handoff", "lane-rules"]
