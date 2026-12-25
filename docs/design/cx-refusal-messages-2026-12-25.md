@@ -37,3 +37,7 @@ Two design reviews (72, then 77) left a major finding in each of these, so neith
   guidance branch; the byte operands are the remaining hash allowance.
 - #1381 (watched-folder change shown with its folder): the folder must be captured from the raw snapshot label and
   persisted with ag probe rows, not derived from the redacted, capped display paths.
+
+## Review
+
+2026-12-25, this cut-down design: ag.effort (gemini-helium-medium), read-only: AGREE 95/100, no major.
