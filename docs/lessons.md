@@ -82,7 +82,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## cc and cx permissions, sandbox limits and long asks (`cc-allow-rules`)
 
 - Aliases: `cx-sandbox-and-prompt-hygiene`, `concurrent-cc-lanes`
-- Updated: unreleased
+- Updated: 0.47.18
 - Keywords: cc, claude, allow, rules, rule, allowlist, bash, permission, permissions, denied, denied_actions, model, fable, haiku, headless, prefix, exact, settings, cx, codex, windows, sandbox, unelevated, process, enumeration, AGENTS.md, file, query, forward, implementer, pytest, tmp_path, acl, basetemp, store, reader, orchestrator, checkpoint, receipts, runtime_error, silence, partial, concurrent, lanes, memory, reaper, supervisor, parent, shell
 - Symptom: Headless cc denies a command or loses its parent shell, or a cx lane cannot read the store, run tmp_path tests or finish a long ask.
 - Fix: For cc, check denied_actions for the exact command form the peer attempted. Models can wrap a command differently from the granted form. Editing Claude Code settings does not widen the grant: the PeerHub per-ask grant is the only Bash allow path, and read-only asks do not load user settings. Rephrase the ask to one plain granted command per call, or use a writable ask. See [docs/adapters/cc.md#headless-cc-peers-readtest-allow-rules](adapters/cc.md#headless-cc-peers-readtest-allow-rules).
@@ -206,7 +206,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: unreleased
+- Updated: 0.47.18
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, suite, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
 - Fix: Read peerhub diag --plan once per turn, and again after a refresh. Among profiles that qualify for the task and workspace policy, use the lowest 7D PACE within the same freshness tier, with no fixed peer order. A child uses its weekly parent's PACE and waits if the parent is unknown. PACE is even-burn remaining minus actual remaining, in percentage points. Negative PACE means slower use than even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from HOST and RUN, including active asks from other sessions, and run one heavy local job (full test suite, build) at a time per host. For per-pool in-flight counts and thresholds, use the load line in peerhub diag --plan --all. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
@@ -244,7 +244,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: unreleased
+- Updated: 0.47.18
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
 - Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
