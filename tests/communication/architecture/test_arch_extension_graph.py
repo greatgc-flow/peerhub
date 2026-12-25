@@ -50,8 +50,8 @@ ALLOWED: dict[str, set[str]] = {
                          "monitor_values"},
     "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_spike", "monitor_values"},
     "monitor_spike": {"monitor_queries"},
-    "monitor_queries": {"delivery_reads", "observation_model", "quota_restarts"},
-    "monitor_quota": {"diag_quota", "monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
+    "monitor_queries": {"delivery_reads", "observation_model", "quota_refill", "quota_restarts"},
+    "monitor_quota": {"diag_quota", "monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_refill", "quota_restarts", "quota_windows"},
     "monitor_sessions": {"adapters", "lead_sessions", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
     "monitor_values": {"adapters"},
     "caller": {"process_tree"},
@@ -67,7 +67,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_probes": {"adapters", "quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},  # adapters: launch switches (R-cli-no-self-update)
     "quota_types": {"observation_model"},
     # M1 Diag
-    "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
+    "diag": {"billing_port", "delivery_reads", "observation_model", "quota_refill", "quota_restarts"},
     "diag_instructions": {"accounts", "adapters", "instruction_evidence", "quota_probes"},
     "diag_readiness": {"adapters", "diag", "diag_quota", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "delivery_reads", "diag", "diag_reapers", "liveness", "workspace_changes"},
@@ -181,7 +181,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
 
     m1 = {"ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger", "bridge_recovery",
           "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes", "win_job",
-          "quota_types", "diag", "diag_quota", "diag_readiness", "diag_running", "schema_guard", "adapters", "quota_projection", "bridge_registry", "session_receipts",
+          "quota_types", "diag", "diag_quota", "diag_readiness", "diag_running", "schema_guard", "adapters", "quota_projection", "quota_refill", "bridge_registry", "session_receipts",
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "lead_registry", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "run_launcher", "followup_delivery", "binary_resolution", "process_tree", "venv_base",

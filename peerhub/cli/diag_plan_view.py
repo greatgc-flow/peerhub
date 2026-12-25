@@ -444,6 +444,7 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     own_action, _ = plan_action(plan["left_pct"], plan.get("pace_pt"), forecast if isinstance(forecast, str) else "")
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": row["pace_pt"],
+            **({"pace_since": plan["pace_since"]} if "pace_since" in plan else {}),
             "resets_at": None if reset is None else _utc(read_at + reset),
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
             # Shown only: `next` and the refresh choice read the window's own `left_pct` and `resets_*` above.
@@ -741,6 +742,10 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
                      f"{_pool_evidence_text(pool)}{refresh}")
         if note := _parent_note(pool, by_ref):
             lines.append("  " * (pool["depth"] + 1) + note)
+        if baseline := pool.get("pace_since"):
+            at = datetime.fromtimestamp(baseline["at"], timezone.utc).strftime("%m-%d %H:%MZ")
+            left_at_refill = format_left_percent(baseline["remaining_fraction"])
+            lines.append("  " * (pool["depth"] + 2) + f"paced from {at} refill ({left_at_refill} left)")
     if any(pool["action"] in ("rest", "wait") for pool in pools):
         lines.append(PLAN_DO_LEGEND)
     return lines

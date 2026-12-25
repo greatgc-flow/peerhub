@@ -281,7 +281,8 @@ def test_the_source_walk_and_predecessor_lookup_use_the_quota_source_index(store
         conn.set_trace_callback(None)
     statement, = statements
     used = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + statement) if "idx_obs_quota_source" in row["detail"]]
-    assert len(used) == 3, used  # the walk's first source, its next source, and the predecessor
+    # The walk's first source, next source and predecessor, plus the capacity refill lookup.
+    assert len(used) == (4 if caller == "capacity_rows" else 3), used
     assert any("source>?" in detail for detail in used), used
     assert any("source=?" in detail for detail in used), used
 
