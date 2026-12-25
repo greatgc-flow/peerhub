@@ -6,10 +6,10 @@ directory, the implicit working-directory fallback, ag's config-home fallback, e
 roots and custom scratch parents are outside the search. On POSIX, network mounts and linked
 parent directories are not detected. On any platform a listing can block on an unresponsive mount.
 The 30-second limit is checked between records. Ctrl+C is safe. Skipped roots are reported with
-reasons. Entries there, if any, are not listed or counted. A skipped or unfinished root makes
-every total a lower bound. Exit 4 means candidates were found but none opened for enumeration.
-Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was
-removed.
+reasons. Entries there, if any, are not listed or counted. Totals cover the searched roots; a
+limit that leaves a root unfinished makes every total a lower bound. Exit 4 means candidates were
+found but none opened for enumeration. Listed by name only: a name does not prove PeerHub made it
+or that it is unused. Nothing was removed.
 
 options:
   -h, --help  show this help message and exit

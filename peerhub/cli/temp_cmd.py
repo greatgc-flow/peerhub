@@ -35,7 +35,7 @@ def register_temp_parser(subparsers: Subparsers) -> None:
             "On POSIX, network mounts and linked parent directories are not detected. On any platform a listing "
             "can block on an unresponsive mount. The 30-second limit is checked between records. Ctrl+C is safe. "
             "Skipped roots are reported with reasons. Entries there, if any, are not listed or counted. "
-            "A skipped or unfinished root makes every total a lower bound. "
+            "Totals cover the searched roots; a limit that leaves a root unfinished makes every total a lower bound. "
             "Exit 4 means candidates were found but none opened for enumeration. " + OWNERSHIP
         ),
     )
@@ -80,7 +80,7 @@ def _render(report: TempReport) -> str:
         for row in skipped:
             prefix = f"  {_SKIP_REASONS[row['reason']]}  "
             lines.append(prefix + _name(row["path"], 80 - len(prefix)))
-        lines.append("Entries there, if any, are not listed or counted.")
+        lines.extend(textwrap.wrap("Entries there, if any, are not listed or counted; totals cover the searched roots.", 80))
     lines.append("Totals by label")
     totals = cast(dict[str, Total], report["totals"])
     if any(not total["complete"] for total in totals.values()):

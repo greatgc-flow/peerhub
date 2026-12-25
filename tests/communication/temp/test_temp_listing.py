@@ -276,7 +276,7 @@ def test_links_at_root_entry_and_inside(root: Path, tmp_path: Path, monkeypatch:
     assert report["roots"] == [{"path": path, "state": state} for path, state in zip(roots, expected, strict=True)]
     assert report["roots_skipped"] == [{"path": path, "reason": state}
                                        for path, state in zip(roots, expected, strict=True) if state != "ok"]
-    assert all(not total["complete"] for total in report["totals"].values())
+    assert all(total["complete"] for total in report["totals"].values())
     rows = _entries(report)
     assert set(rows) == {entry.name, folder.name}
     assert (rows[entry.name]["kind"], rows[entry.name]["bytes"]) == ("link", entry.lstat().st_size)
@@ -327,7 +327,7 @@ def test_denied_and_vanished_records_keep_the_rest(
     output = capsys.readouterr().out
     assert all(re.search(rf">=\s*{size}\b", output) for size in (3, 7))
     assert "Not searched: 1 root(s)\n  cannot be read" in output
-    assert "Entries there, if any, are not listed or counted." in output
+    assert "are not listed or counted; totals cover the searched roots." in " ".join(output.split())
     assert "lower bounds" in output
     _narrow(monkeypatch, denied_root)
     assert main(["temp", "--json"]) == 4
@@ -708,7 +708,7 @@ def test_windows_uninspected_root(root: Path, monkeypatch: pytest.MonkeyPatch, r
             patch.setattr(os, method, Mock(side_effect=AssertionError("skipped root touched")))
         report = temp_listing.list_temp([str(root)])
     assert report["roots_skipped"] == [{"path": str(root), "reason": reason}]
-    assert all(not total["complete"] for total in report["totals"].values())
+    assert all(total["complete"] for total in report["totals"].values())
     assert probe.call_count == (0 if reason == "network" else 1)
     assert ask_scratch._local_windows_drive(root.anchor) is (reason != "network")
     monkeypatch.setattr(temp_names, "windows_drive_state", lambda _: "absent")
@@ -770,7 +770,29 @@ def test_unreadable_root_discards_partial_entries(root: Path, monkeypatch: pytes
     report = temp_listing.list_temp()
     assert report["roots_skipped"] == [{"path": str(root), "reason": "unreadable"}]
     assert report.opened and report["entries"] == []
-    assert report["totals"]["job"] == {"count": 0, "bytes": 0, "complete": False}
+    assert report["totals"]["job"] == {"count": 0, "bytes": 0, "complete": True}
+
+
+def test_skipped_root_keeps_searched_totals_exact(root: Path, tmp_path: Path) -> None:
+    """A root that was not searched is named; only a partly counted entry makes its own label a lower bound."""
+    (root / f"{temp_names.JOB}full").write_bytes(b"abc")
+    partial = root / f"{temp_names.ASK}partial"
+    (partial / "inner").mkdir(parents=True)
+    not_a_folder = tmp_path / "plain-file"
+    not_a_folder.write_bytes(b"")
+    scandir = os.scandir
+
+    def scan(path: Any = ".") -> Any:
+        if str(path) == str(partial / "inner"):
+            raise PermissionError
+        return scandir(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", scan)
+        report = temp_listing.list_temp([str(not_a_folder), str(root)])
+    assert report["roots_skipped"] == [{"path": str(not_a_folder), "reason": "unreadable"}]
+    assert report["totals"]["job"] == {"count": 1, "bytes": 3, "complete": True}
+    assert report["totals"]["ask"]["complete"] is False
 
 
 def test_root_order_grouping_and_readable_units(

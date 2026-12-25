@@ -255,7 +255,7 @@ def list_temp(candidates: Iterable[str] | None = None, *, max_records: int = 200
         size, newest, state = _size_folder(entry["path"], modified, budget)
         entry.update(bytes=size, age_seconds=max(0, int(now - newest)), state=state)
 
-    roots_complete = all(root["state"] == "ok" for root in roots)
+    roots_complete = not any(root["state"] in ("cut", "not_read") for root in roots)
     totals = {label: Total(count=0, bytes=0, complete=roots_complete) for label in temp_names.LABELS.values()}
     for entry in entries:
         total = totals[entry["label"]]
