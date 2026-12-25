@@ -512,7 +512,8 @@ counts for the turn (it may be an earlier turn's). This detects after the fact; 
   (`invoke_subagent`, `browser_subagent`, `manage_subagents`, `run_workflow`, `send_message`, `swarm`) run another
   agent in its own conversation. Its `run_command` calls, a `BypassSandbox` run included, are recorded only in that
   conversation's database, not in the asking conversation or its stream (measured live on agy 1.5.32 and 1.6.0,
-  2026-12-18, 1.6.1, 2026-12-19, 1.6.3, 2026-12-23, and 1.6.4, 2026-12-25). `swarm` is offered to the model but is missing from the stream's `init` tool
+  2026-12-18, 1.6.1, 2026-12-19, and 1.6.3, 2026-12-23; on 1.6.4, 2026-12-25, only a refused
+  `run_command` of a subagent was seen recorded that way, and no `BypassSandbox` run was tried there). `swarm` is offered to the model but is missing from the stream's `init` tool
   list (agy 1.6.1). Without this rule the parent's counts would both be 0 and read `verified`. A turn whose stream shows,
   in the payload of a `step_update` event, a `subagent` step, a `subagent_info` field or a delegating tool name in
   either name field (each read on its own, also under a repeated JSON key or beside a malformed field), or whose
