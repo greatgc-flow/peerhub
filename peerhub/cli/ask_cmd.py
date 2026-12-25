@@ -1182,14 +1182,11 @@ def run_ask(args: argparse.Namespace) -> int:
             else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
             else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
     error_code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
-    if rc:
-        output_error = facts["class"] == "response_output_failed"
-        message = (result.get("reply_omission") or result.get("response_output_error") if output_error
-                   else detail_error or result.get("message") or result.get("reason"))
+    # Batch classifies worker JSON using error. Preserve its absence for replies that may have run.
+    if rc and (result.get("error") is not None or result.get("certainty") == "NOT_STARTED"):
         _set_output_error(
             result, hint or f"peerhub explain {error_code}",
-            code=facts["cause"] if output_error else "delivery_failed",
-            message=message)
+            message=detail_error or result.get("message") or result.get("reason"))
 
     def deliver_queued() -> None:
         if deliver_followups:
@@ -1290,9 +1287,10 @@ def run_ask(args: argparse.Namespace) -> int:
     if advice and not summary:
         for line in _bypass_notices(result):
             print(line, file=sys.stderr)
-    if rc:
-        carrier = result["error"]
-        detail = carrier["message"]
+    if not is_success:
+        error_obj = result.get("error")
+        message = cast("dict[str, object]", error_obj).get("message") if isinstance(error_obj, dict) else error_obj
+        detail = message or detail_error or result.get("reason") or result.get("status")
         if error_code == "ask_prompt_too_large" and detail_error:
             detail = detail_error
         if result.get("status") == "not_executed":
@@ -1308,7 +1306,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if pl:
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
-        error_line(facts["cause"] if is_success else error_code, str(detail), carrier["next"])
+        error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)

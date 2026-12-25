@@ -97,11 +97,14 @@ def test_incomplete_reply_keeps_its_hint(monkeypatch, capsys, mode):
     assert f"next: {hint}" in captured.err
     if mode == "--receipt-only":
         row, = payload["rows"]
-        assert (row["reason"], row["message"], row["next"], row["next_action"]) == (
-            "reply_incomplete", message, hint, "resume_report_only")
+        assert row["reason"] == "uncertain" and row["next_action"] == "resume_report_only"
+        assert "message" not in row and "next" not in row
+    elif mode == "--final-only":
+        assert payload == {"response": None, "status": "uncertain", "requested_record_id": None, "session": None}
     else:
         assert payload["reason"] == "reply_incomplete"
-        assert payload["error"] == {"code": "delivery_failed", "message": message, "next": hint}
+        assert payload["detail"] == {"error": message}
+        assert "error" not in payload
 
 
 @pytest.mark.parametrize(("path_part", "model_length", "keeps_hint"), [

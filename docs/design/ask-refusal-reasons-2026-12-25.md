@@ -22,8 +22,10 @@ the classifier has no entry for these two outcomes (a queued withheld reply read
 
 ## The carrier
 
-One object on every ask that does not succeed, filled in one place in `ask_cmd` before any renderer:
-`error = {code, message, next}`, beside the existing top-level `reason`.
+`ask_cmd` fills in `error = {code, message, next}` beside the existing top-level `reason` before rendering.
+For an unsuccessful result, it does this when the result already carries an error or its certainty is
+`NOT_STARTED`. CLI exceptions and dispatch configuration errors also carry the object. The batch worker
+classifier reads `--json` `error`, so adding an error to an incomplete or uncertain reply could change its outcome.
 
 - `code` and `message`: the values the result already has; without one, the stored `detail.error` with
   `code` = `delivery_failed` (the replay path already does this).
@@ -70,7 +72,8 @@ A withheld reply keeps its message (`... Changed paths include A, B.`), which na
 
 - Retry, replay, resume: the message and `at` are stored with the record, so a replay says the same.
 - A queued refusal takes the same code through `processed_status`.
-- A reply omitted as `reply_incomplete` gets the same carrier (its existing text and hint), with no new cause.
+- A reply omitted as `reply_incomplete` keeps its existing fields and report-only hint when it has no delivery
+  error. Batch still classifies an incomplete delivered reply as `UNVERIFIED`.
 - Users who do nothing see longer refusal text and the new fields; `guidance.code` changes for these two outcomes.
 
 ## Tests first (each fails today unless marked control)
