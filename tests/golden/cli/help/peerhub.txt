@@ -19,6 +19,7 @@ positional arguments:
     diag             Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)
     store            Maintain a settled store
     sandbox          Manage Codex sandbox access on Windows
+    temp             List names used by PeerHub in system temp folders
     host-check       Inspect and approve host checks for writable cx asks (Windows)
     update           Check versions or print an upgrade plan (read-only)
     explain          Explain outcome codes or look up operational lessons

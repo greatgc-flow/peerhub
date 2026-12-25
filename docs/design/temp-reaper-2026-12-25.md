@@ -1,6 +1,6 @@
 # Temp listing: show what PeerHub left in the temp folders (#1285)
 
-Status: Accepted 12-25 (read-only listing; see the review record). Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
+Status: Implemented 12-25 (read-only listing; see the review record). Goal: a user can see the entries in the temp roots that carry a name PeerHub's creators use, with size and age. The command writes nothing, removes nothing, and no creation behaviour changes. A name is not proof of ownership, and the command says so.
 
 ## Today
 
@@ -23,7 +23,7 @@ Not listed: `cc_instructions.py:140` uses Python's default `tmp*` name, which ot
 New module `core/temp_names.py`:
 
 - The name prefixes of the table, each with a short label. Every creator takes its prefix from here instead of a literal. The names stay byte for byte the same, including the ones built by formatting (`cli_runtime.py:636`) and the proof name (`extensions/adapters/cx.py:401`). Tests take the emitted names from the creator paths, not only from a literal scan.
-- `temp_candidates()`: every folder a creator can choose without a probe file, in order: `TMPDIR`, `TEMP`, `TMP`; on Windows `GetTempPathW` and the fallbacks of `tempfile` (`~\AppData\Local\Temp`, `%SYSTEMROOT%\Temp`, `c:\temp`, `c:\tmp`, `\temp`, `\tmp`); on POSIX `/tmp`, `/var/tmp`, `/usr/tmp`. Each value is made absolute with `os.path.abspath`, as `temp_parent_without_probe` (`ask_scratch.py:143`) and `tempfile` do, so a relative `TMPDIR` or `TEMP` names the folder a creator in the same current folder uses. `temp_parent_without_probe` (`ask_scratch.py:138`) picks from the same parts in the same order as now; its behaviour is pinned by a test.
+- `temp_candidates()`: every folder a creator can choose without a probe file, in order: `TMPDIR`, `TEMP`, `TMP`; on Windows `GetTempPathW` and the fallbacks of `tempfile` (`~\AppData\Local\Temp`, `%SYSTEMROOT%\Temp`, `c:\temp`, `c:\tmp`, `\temp`, `\tmp`); on POSIX `/tmp`, `/var/tmp`, `/usr/tmp`. Each value is made absolute with `os.path.abspath`, as `temp_parent_without_probe` (`ask_scratch.py:143`) and `tempfile` do (`tempfile` keeps a literal `.`, the same folder), so a relative `TMPDIR` or `TEMP` names the folder a creator in the same current folder uses. `temp_parent_without_probe` (`ask_scratch.py:138`) picks from the same parts in the same order as now; its behaviour is pinned by a test.
 
 The listing reads all of them, so it does not matter which one a creator took. Not found, said in the help: folders made under an earlier temp setting or, for a relative value, from another current folder; the fallback to the current folder itself (no temp folder usable); the `ag` fallback in the config home (`ag.py:745`), ask scratch below an exclusive writable root, a custom scratch parent.
 
@@ -85,7 +85,7 @@ Windows attributes are read with `GetFileAttributesW` or the directory record (`
 
 ## Documents
 
-`docs/requirements.md` (requirement naming the tests), guide and CLI help, `changelog.d/`, the issue.
+`docs/requirements.md` (requirement naming the tests), CLI help, command reference, `changelog.d/`, the issue. Not the guide: it holds decisions only and has no room without rewording other rules.
 
 ## Not in this PR
 

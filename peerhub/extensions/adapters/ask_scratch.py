@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from peerhub._model_config import NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS
 from peerhub.core.git_program import git_program, run_trusted_git
+from peerhub.core.temp_names import ASK, temp_candidates, windows_temp_parent as _windows_temp_parent
 from peerhub.extensions.win_job import Job, open_ask_job
 
 
@@ -122,26 +123,12 @@ def _local_windows_drive(anchor: str) -> bool:
     return drive_type(anchor) in (2, 3, 5, 6)  # Removable, fixed, optical, RAM disk.
 
 
-def _windows_temp_parent() -> Path:
-    # tempfile.gettempdir() tests candidate paths by writing a file. Check the
-    # drive first so an environment-supplied network path receives no probe.
-    kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
-    get_temp_path = kernel.GetTempPathW
-    get_temp_path.argtypes = (wintypes.DWORD, wintypes.LPWSTR)
-    get_temp_path.restype = wintypes.DWORD
-    buffer = ctypes.create_unicode_buffer(32768)
-    if not 0 < get_temp_path(len(buffer), buffer) < len(buffer):
-        raise OSError("cannot read the Windows scratch parent")
-    return Path(buffer.value)
-
-
 def temp_parent_without_probe() -> Path:
     """Select a temp parent without writing a probe file. On POSIX: the `tempfile.gettempdir()` candidates, in its
     order, skipping one that this user cannot write and search (also a read-only mount)."""
     if sys.platform == "win32":
         return _windows_temp_parent()
-    candidates = [os.path.abspath(value) for name in ("TMPDIR", "TEMP", "TMP") if (value := os.environ.get(name))]
-    candidates += ["/tmp", "/var/tmp", "/usr/tmp"]
+    candidates = temp_candidates()
     with suppress(OSError):  # the current folder may be gone
         candidates.append(os.getcwd())
     for candidate in candidates:
@@ -225,14 +212,14 @@ def allocate_ask_scratch(
             if ancestors.intersection(_excluded_identities(checkouts, added, windows=True)):
                 raise ValueError("scratch parent aliases a checkout or an added root")
             _outside_workspaces(parent, excluded)
-            child = parent / f"peerhub-ask-{uuid4().hex}"
+            child = parent / f"{ASK}{uuid4().hex}"
             child.mkdir()  # Inherit the parent's ACL.
             identity = _identity(_directory_info(child, child_pin.enter_context(_pin_entry(child))))
         else:
             parent = parent.resolve(strict=True)
             _outside_workspaces(parent, excluded)
             parent_fd = _pin_posix_parent(pins, parent, _excluded_identities(checkouts, added))
-            child = parent / f"peerhub-ask-{uuid4().hex}"
+            child = parent / f"{ASK}{uuid4().hex}"
             os.mkdir(child.name, 0o700, dir_fd=parent_fd)
             fd = os.open(child.name, _posix_directory_flags(), dir_fd=parent_fd)
             pins.callback(os.close, fd)
@@ -250,7 +237,7 @@ def allocate_ask_scratch(
 def allocate_root_scratch(stack: ExitStack, root: Path, note: Callable[..., None]) -> AskScratch:
     """#1301: an exclusive ask's temp folder, directly below its folder (Windows). A plain mkdir inherits the folder's
     ACL; an owner-only `tempfile` folder would be closed to the sandbox."""
-    child = root / f"peerhub-ask-{uuid4().hex}"
+    child = root / f"{ASK}{uuid4().hex}"
     child.mkdir()
     with ExitStack() as child_pin:
         identity = _identity(_directory_info(child, child_pin.enter_context(_pin_entry(child))))

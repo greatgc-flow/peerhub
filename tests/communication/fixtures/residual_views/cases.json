@@ -5,6 +5,7 @@
   "not_applicable": {},
   "additional_boundaries": {"account bind":"Account binding requires installed provider state outside this fixture.","batch run":"Execution requires separately qualified fake provider coverage.","run work":"Detached worker execution requires a separately scoped fake provider fixture.","observation refresh":"Refresh can contact providers and is outside offline capture.","update":"Success requires trusted release and install evidence.","monitor abandon":"Apply mode requires a stranded ask fixture and is outside the seeded baseline.","monitor orphan-override":"Apply mode requires a qualified orphan invocation fixture."},
   "cases": [
+    {"id":"B:usage:temp","command":"temp","argv":["temp","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:sandbox","command":"sandbox","argv":["sandbox","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:sandbox grant-read","command":"sandbox grant-read","argv":["sandbox","grant-read"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},
     {"id":"B:usage:host-check","command":"host-check","argv":["host-check","--audit-invalid-option"],"expected_rc":2,"stdout_kind":"empty","stderr_kind":"text"},

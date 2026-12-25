@@ -13,6 +13,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from peerhub.core.temp_names import GATE
+
 GATE_MODULES = ("python_grant", "grant_classifier", "cc_bash_gate")  # stdlib-only modules, in import order
 _PACKAGE = ("peerhub", "extensions", "adapters")
 _SOURCES = {name: Path(__file__).with_name(f"{name}.py").read_bytes() for name in GATE_MODULES}
@@ -33,7 +35,7 @@ def gate_script() -> Path:
     """The snapshot's `cc_bash_gate.py`, written once per PeerHub process and removed when it exits."""
     global _directory
     if _directory is None or not _directory.is_dir():
-        root = Path(tempfile.mkdtemp(prefix="peerhub-gate-")).resolve()
+        root = Path(tempfile.mkdtemp(prefix=GATE)).resolve()
         _write(root)
         atexit.register(shutil.rmtree, root, True)
         _directory = root

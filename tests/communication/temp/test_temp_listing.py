@@ -421,7 +421,8 @@ def test_candidates_include_creator_paths(
         candidates = temp_names.temp_candidates()
     assert candidates[0] == str(expected)
     assert all(os.path.isabs(path) for path in candidates)
-    assert tempfile.gettempdir() == str(expected)
+    # tempfile keeps the literal "." for the current folder; it is the same folder.
+    assert os.path.abspath(tempfile.gettempdir()) == str(expected)
     creator = ask_scratch.temp_parent_without_probe()
     assert creator == (windows_fallback if "TEMP" in values and variable == "TMPDIR" else expected)
     assert str(creator) in candidates

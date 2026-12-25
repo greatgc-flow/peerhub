@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.core.load_limits import probe_timeout_factor
+from peerhub.core.temp_names import PROOF
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
@@ -397,8 +398,8 @@ class CxSpec(ProviderSpec):
         """One run under the turn's own values writes a marker in `root` and tries one in a folder under the original
         temp folder. Only the first may exist (R-cx-exclusive-root)."""
         nonce = uuid4().hex
-        inside = Path(root) / f"peerhub-proof-{nonce}"
-        outside = temp_parent_without_probe() / f"peerhub-proof-{nonce}" / "outside"
+        inside = Path(root) / f"{PROOF}{nonce}"
+        outside = temp_parent_without_probe() / inside.name / "outside"
         # The run starts in `root`, so that marker goes by name, whatever characters its path has.
         args = [*_EXCLUSIVE_CONFIG, "sandbox", "--", isolated_base_interpreter(), "-B", "-I", "-S", "-c", _ROOT_PROOF,
                 inside.name, str(outside), nonce]

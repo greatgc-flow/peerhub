@@ -13,7 +13,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
 from peerhub.cli import (
     account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd,
-    run_cmd, session_cmd, sandbox_cmd, store_cmd,
+    run_cmd, session_cmd, sandbox_cmd, store_cmd, temp_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
@@ -64,6 +64,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     diag_cmd.register_diag_parser(subparsers)
     store_cmd.register_store_parser(subparsers)
     sandbox_cmd.register_sandbox_parser(subparsers)
+    temp_cmd.register_temp_parser(subparsers)
     host_check_cmd.register_host_check_parser(subparsers)
     register_update_parser(subparsers)
     register_explain_parser(subparsers)
@@ -125,6 +126,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return store_cmd.run_store(args)
         case "sandbox":
             return sandbox_cmd.run_sandbox(args)
+        case "temp":
+            return temp_cmd.run_temp(args)
         case "host-check":
             return host_check_cmd.run_host_check(args)
         case "update":
@@ -253,7 +256,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             download_cmd.validate_download_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
-        if args.subcommand not in {"review", "sandbox", "host-check"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
+        if args.subcommand not in {"review", "sandbox", "host-check", "temp"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
             _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"
