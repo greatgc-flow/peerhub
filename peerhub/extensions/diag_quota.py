@@ -383,7 +383,7 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
         items.append({
             "subject_ref": it["subject_ref"], "resource_pool_ref": it["resource_pool_ref"], "kind": it["kind"], "state": evidence_state,
             "age_seconds": it["age_seconds"], "source": it["source"], "measurements": meas, "derived": der,
-            "window": {k: it["payload"][k] for k in ("window_started_at", "resets_at") if k in it["payload"]},
+            "window": {k: it["payload"][k] for k in ("window_started_at", "resets_at", "pace_since") if k in it["payload"]},
             "projection": projection({**it, "state": evidence_state}, now),
             **provenance,
             **({"historical_only": True} if provenance.get("quota_reason") == "legacy_scope"

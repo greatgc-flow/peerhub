@@ -1,0 +1,50 @@
+"""Derive the latest refill from the stored readings of a quota window."""
+
+import json
+import sqlite3
+from typing import Any
+
+
+def quota_refill_sql(alias: str) -> str:
+    """A scalar yielding [effective_at_us, remaining_fraction] or NULL."""
+    current = f"{alias}.payload_json"
+    return f"""(CASE WHEN {alias}.kind='quota' AND {alias}.state='MEASURED' AND json_valid({current}) THEN
+        CASE WHEN json_type({current}, '$.window_started_at') IN ('integer','real')
+               AND json_type({current}, '$.resets_at') IN ('integer','real') THEN (
+            WITH candidates AS (
+                SELECT s.effective_at_us, CASE WHEN json_valid(s.payload_json) THEN s.payload_json ELSE '{{}}' END AS p
+                FROM observations s
+                WHERE s.kind='quota' AND s.subject_ref={alias}.subject_ref AND s.resource_pool_ref IS {alias}.resource_pool_ref
+                  AND s.source={alias}.source AND s.state='MEASURED'
+                  AND s.effective_at_us BETWEEN json_extract({current}, '$.window_started_at') * 1000000 AND {alias}.effective_at_us
+            ), steps AS (
+                SELECT effective_at_us, min(json_extract(p, '$.remaining_fraction')) AS remaining FROM candidates
+                WHERE coalesce(json_extract(p, '$.account_scope'), '')=coalesce(json_extract({current}, '$.account_scope'), '')
+                  AND json_type(p, '$.resets_at') IN ('integer','real')
+                  AND abs(json_extract(p, '$.resets_at') - json_extract({current}, '$.resets_at')) <= 60
+                  AND json_type(p, '$.remaining_fraction') IN ('integer','real')
+                  AND json_extract(p, '$.remaining_fraction') BETWEEN 0 AND 1
+                GROUP BY effective_at_us
+            ), changes AS (
+                SELECT *, remaining - lag(remaining) OVER (ORDER BY effective_at_us) AS rise FROM steps
+            )
+            SELECT json_array(effective_at_us, remaining) FROM changes
+            WHERE round(rise, 9) > 0.03 ORDER BY effective_at_us DESC LIMIT 1
+        ) END END)"""
+
+
+def quota_refill_payload(payload: dict[str, Any], column: str | None) -> dict[str, Any]:
+    """Replace any stored baseline with the read-time result."""
+    result = dict(payload)
+    result.pop("pace_since", None)
+    if column is not None:
+        at_us, remaining = json.loads(column)
+        result["pace_since"] = {"at": at_us / 1_000_000, "remaining_fraction": remaining}
+    return result
+
+
+def quota_payload_at_capture(conn: sqlite3.Connection, capture_seq: int, payload: dict[str, Any]) -> dict[str, Any]:
+    """Load a stored quota reading's refill on the caller's read connection."""
+    row = conn.execute(f"SELECT {quota_refill_sql('o')} FROM observations o WHERE capture_seq=?",
+                       (capture_seq,)).fetchone()
+    return quota_refill_payload(payload, row[0])

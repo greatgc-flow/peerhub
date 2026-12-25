@@ -17,7 +17,7 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.observation_model import (
     BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us, is_peer_quota_load_delay,
 )
-from peerhub.extensions.quota_projection import ProjectionState, observation_projection
+from peerhub.extensions.quota_projection import ProjectionState, observation_projection, parse_pace_since
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
 from peerhub.extensions.quota_windows import (
@@ -271,9 +271,12 @@ def _scrub_payload(kind: object, payload: object) -> dict[str, object]:
     if kind == "activity":
         return _payload_fields(p, ("operation_elapsed_seconds", "status", "certainty", "record_id", "reason", "condition"))
     if kind in ("quota", "rate_limit"):
-        return _payload_fields(p, ("remaining_fraction", "remaining_step", "window_started_at", "resets_at", "reset_in_seconds",
+        out = _payload_fields(p, ("remaining_fraction", "remaining_step", "window_started_at", "resets_at", "reset_in_seconds",
                                    "evidence_ref", "condition", "reason", "consumed_tokens", "num_turns", "error_type",
                                    "requests_per_minute", "tokens_per_minute", "window_seconds"))
+        if kind == "quota" and (baseline := parse_pace_since(p.get("pace_since"))) is not None:
+            out["pace_since"] = baseline
+        return out
     if kind in ("reachability", "cli_version", "runtime_capability", "session", "execution_failure"):
         return _payload_fields(p, ("condition", "reason", "evidence_ref", "ok", "version", "status", "error_type"))
     return {}
@@ -788,6 +791,8 @@ def plan_pools(report: DiagnosticReport, *,
         )
         if routing_parent is not None:
             row["_routing_pool_ref"] = routing_parent.ref
+        if "pace_since" in routing_health:
+            row["pace_since"] = routing_health["pace_since"]
         own_inputs = _pace_inputs(r, own_health, read_at)
         effective_inputs = (_pace_inputs(parent, healths[parent.ref], read_at)
                             if parent is not None and facts["remaining_fraction"] != own_health["remaining_fraction"]
@@ -905,14 +910,19 @@ def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
     if (window := _fresh_window(item, read_at)) is None:
         return item
     remaining, start, reset = window
+    payload = dict(as_object(item.get("payload")))
+    baseline = parse_pace_since(payload.get("pace_since"))
     if reset <= at:
         remaining, start, reset = 1, read_at, read_at + (reset - start)
-    elif _has_elapsed_share(item, remaining, start):
+        payload.pop("pace_since", None)
+    elif baseline is not None or _has_elapsed_share(item, remaining, start):
         shift = at - instant_us(str(item["observed_at"])) / 1_000_000
         start, reset = start - shift, reset - shift
+        if baseline is not None:
+            payload["pace_since"] = {**baseline, "at": baseline["at"] - shift}
     else:
         return item
-    moved = {**as_object(item.get("payload")), "remaining_fraction": remaining, "window_started_at": start,
+    moved = {**payload, "remaining_fraction": remaining, "window_started_at": start,
              "resets_at": reset}
     return {**{key: value for key, value in item.items() if key != "resets_at"}, "payload": moved}
 

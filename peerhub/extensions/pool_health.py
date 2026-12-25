@@ -5,12 +5,12 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
 from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
 from peerhub.extensions.quota_projection import (
-    PaceValue, ProjectionState, exact_difference, limit_by_parent, observation_projection,
+    PaceSince, PaceValue, ProjectionState, exact_difference, limit_by_parent, observation_projection, projection_baseline,
 )
 from peerhub.extensions.quota_windows import quota_reset_at
 
@@ -41,6 +41,7 @@ class PoolHealth(TypedDict):
     remaining_fraction: float | None  # the stored reserve; pools are compared by it, never by the scaled left_pct
     remaining_step: float | None
     pace_pt: float | None
+    pace_since: NotRequired[PaceSince]
     reset_in_seconds: float | None
     measured: bool
 
@@ -129,7 +130,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
     exhaust_at = proj["exhaustion_at"] if proj["state"] in ("threat", "on_pace") else None
     exhaust = None if exhaust_at is None else exhaust_at - frame_time
     margin = _exhaust_margin(exhaust, reset)
-    return PoolHealth(
+    health = PoolHealth(
         state=state, pace_band=pace_band(pace), reserve=reserve,
         even_left_pct=None if left is None or pace is None else left + pace,
         exhaust_in_seconds=exhaust, exhaust_margin_seconds=margin,
@@ -140,6 +141,10 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         remaining_step=step if step is not None and 0 < step <= 1 else None,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
+    if pace is not None and (baseline := projection_baseline(payload.get("pace_since"), payload.get("window_started_at"),
+                                                             proj["measured_at"], resets_at)) is not None:
+        health["pace_since"] = baseline
+    return health
 
 
 def can_limit(health: PoolHealth) -> bool:

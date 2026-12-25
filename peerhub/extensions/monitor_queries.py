@@ -15,6 +15,7 @@ from peerhub._reply_completeness import (BRIDGE_RESPONSE_KEY_PREFIX, MAX_UNKNOWN
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
+from peerhub.extensions.quota_refill import quota_refill_sql
 from peerhub.extensions.quota_restarts import early_restart_params, early_restart_sql
 
 
@@ -67,10 +68,11 @@ _RESTARTS_COLUMN = (",CASE WHEN :include_restarts AND o.kind='quota' AND o.resou
                     "AND o.effective_at_us > :restart_after_us THEN (" + early_restart_sql("o.subject_ref", "o.resource_pool_ref")
                     + ") END AS early_restarts ")
 # Quota rows keep their 100-row cap; account rows ride in the same statement with a cap of their own, so neither starves the other.
-_CAPACITY_SQL = ("SELECT * FROM (SELECT " + _ROW_COLUMNS + _SAMPLES_COLUMN + _RESTARTS_COLUMN + _ROW_JOINS +
+_CAPACITY_SQL = ("SELECT * FROM (SELECT " + _ROW_COLUMNS + _SAMPLES_COLUMN + _RESTARTS_COLUMN +
+                 f", {quota_refill_sql('o')} AS pace_since " + _ROW_JOINS +
                  "WHERE r.kind IN ('quota','rate_limit','reset_credit') "
                  "ORDER BY o.subject_ref,r.pool_key LIMIT 101) UNION ALL SELECT * FROM (SELECT " + _ROW_COLUMNS +
-                 ",NULL AS projection_samples, NULL AS early_restarts " + _ROW_JOINS +
+                 ",NULL AS projection_samples, NULL AS early_restarts, NULL AS pace_since " + _ROW_JOINS +
                  "WHERE r.kind='account' ORDER BY o.subject_ref LIMIT 51)")  # 51 = one past ACCOUNT_ROW_CAP, to detect truncation
 ACCOUNT_ROW_CAP = 50
 
@@ -575,7 +577,8 @@ def activity_rows(conn: sqlite3.Connection, now: float, generation: str | None, 
 def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, m.state AS prior_state, "
-        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples "
+        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples, "
+        f"{quota_refill_sql('o')} AS pace_since, {quota_refill_sql('m')} AS prior_pace_since "
         "FROM observations o LEFT JOIN observations m ON m.capture_seq=(SELECT s.capture_seq FROM observations s "
         "WHERE o.state IN ('ERROR','UNKNOWN') AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
         "AND s.subject_ref=o.subject_ref AND s.resource_pool_ref=o.resource_pool_ref AND s.kind='quota' "
