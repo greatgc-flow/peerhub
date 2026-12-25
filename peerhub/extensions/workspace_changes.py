@@ -49,11 +49,12 @@ _LIMIT_CAUSES = {
 }
 # Partial cause -> (limit, advice), in naming order: a retry cannot clear the export causes, and the stop causes
 # that baseline_snapshot adds to whatever persisted come last.
+_COPY_ADVICE = "Review a copy of the needed files in a folder outside any Git repository (-w); add more folders with --add-dir."
 _REFUSALS = {
     "hash_budget": (f"{MAX_HASH_BYTES / 2**20:g} MiB a file, {MAX_TOTAL_HASH_BYTES / 2**20:g} MiB total",
-                    "Export only the files to review."),
-    "pack_hash_budget": (f"{MAX_TOTAL_PACK_HASH_BYTES / 2**30:g} GiB of packs", "Export only the files to review."),
-    "entry_limit": (f"{MAX_READ_ONLY_ENTRIES} entries", "Export only the files to review."),
+                    _COPY_ADVICE),
+    "pack_hash_budget": (f"{MAX_TOTAL_PACK_HASH_BYTES / 2**30:g} GiB of packs", _COPY_ADVICE),
+    "entry_limit": (f"{MAX_READ_ONLY_ENTRIES} entries", _COPY_ADVICE),
     "venv_entry_limit": (f"{MAX_READ_ONLY_VENV_ENTRIES} virtualenv entries", "Export without the virtualenv."),
     "alias_path": ("no links or junctions", "Remove them or export the files."),
     "special_file": ("regular files only", "Remove them or export the files."),
@@ -82,12 +83,22 @@ Entry = tuple[str, str | None, bool] | tuple[str, str | None, bool, str]
 Snapshot = dict[str, Any]
 
 
-def baseline_refusal(causes: Sequence[str]) -> str:
+def _named_refusals(causes: Sequence[str]) -> list[str]:
+    return [cause for cause in _REFUSALS if cause in causes]
+
+
+def baseline_refusal_path(causes: Sequence[str], paths: Mapping[str, str]) -> str | None:
+    named = _named_refusals(causes)
+    return paths.get(named[0]) if named else None
+
+
+def baseline_refusal(causes: Sequence[str], *, at: str | None = None) -> str:
     """The read-only baseline refusal: the first cause in `_REFUSALS` order, its limit and one next step."""
-    named = [cause for cause in _REFUSALS if cause in causes]
+    named = _named_refusals(causes)
     limit, advice = _REFUSALS[named[0] if named else "unreadable"]
     also = f" Also: {', '.join(named[1:])}." if named[1:] else ""
-    return (f"Read-only baseline refused: {named[0] if named else 'unknown'} ({limit}). {advice}"
+    location = f" at {clean_text(at)}" if at else ""
+    return (f"Read-only baseline refused: {named[0] if named else 'unknown'} ({limit}){location}. {advice}"
             f" See docs/permissions.md#read-only-reviews-of-a-checkout.{also}")
 
 
@@ -630,10 +641,11 @@ class ReadOnlyWorkspace:
         pack_budget = 0
         object_dirs = {d / "objects" for d in self.git_dirs}
         commit_graph_paths = {d / "info" / name for d in object_dirs for name in ("commit-graph", "commit-graphs")}
-        causes: set[str] = set()
-        if any((d / "info" / "alternates").is_file() for d in object_dirs):
-            causes.add("alternates")
-        partial = bool(causes)
+        cause_paths: dict[str, str] = {}
+        alternates = next((p for d in object_dirs if (p := d / "info" / "alternates").is_file()), None)
+        if alternates is not None:
+            cause_paths["alternates"] = str(alternates)
+        partial = bool(cause_paths)
         paths_complete = True
 
         def count_entry(*, venv: bool, record: bool = True) -> None:
@@ -691,11 +703,11 @@ class ReadOnlyWorkspace:
             if stat.S_ISLNK(mode):
                 entries[entry_path] = ("?", "link:" + os.readlink(path), False)
                 partial = True  # a write through an alias can escape the inventory
-                causes.add("alias_path")
+                cause_paths.setdefault("alias_path", str(path))
                 paths_complete = False
             elif is_reparse:
                 partial = True
-                causes.add("alias_path")
+                cause_paths.setdefault("alias_path", str(path))
                 paths_complete = False
             elif stat.S_ISREG(mode):
                 if path.parent in self.pack_dirs:
@@ -706,8 +718,11 @@ class ReadOnlyWorkspace:
                         pack_budget += size
                     if digest is None:
                         partial = True
-                        causes.add("pack_hash_budget" if not 0 <= info.st_size <= allowance
-                                   else "time_limit" if time.monotonic() >= deadline else "unreadable")
+                        if not 0 <= info.st_size <= allowance:
+                            cause_paths.setdefault("pack_hash_budget", str(path))
+                        else:
+                            cause_paths.setdefault("time_limit" if time.monotonic() >= deadline else "unreadable",
+                                                   str(scanned_root))
                     entries[entry_path] = (
                         "?",
                         digest,
@@ -733,8 +748,11 @@ class ReadOnlyWorkspace:
                         budget += size
                     if digest is None:
                         partial = True
-                        causes.add("hash_budget" if not 0 <= info.st_size <= allowance
-                                   else "time_limit" if time.monotonic() >= deadline else "unreadable")
+                        if not 0 <= info.st_size <= allowance:
+                            cause_paths.setdefault("hash_budget", str(path))
+                        else:
+                            cause_paths.setdefault("time_limit" if time.monotonic() >= deadline else "unreadable",
+                                                   str(scanned_root))
                     entries[entry_path] = (
                         _LOOSE_OBJECT if loose_object else "?",
                         # A loose object also records its size, which a skipped hash compares.
@@ -744,23 +762,25 @@ class ReadOnlyWorkspace:
                     )
             else:
                 partial = True
-                causes.add("special_file")
+                cause_paths.setdefault("special_file", str(path))
                 paths_complete = False
 
-        try:
-            for label, path in self.paths:
-                if path.resolve(strict=True) != path:
+        for label, scanned_root in self.paths:
+            try:
+                if scanned_root.resolve(strict=True) != scanned_root:
                     partial = True
-                    causes.add("alias_path")
+                    cause_paths.setdefault("alias_path", str(scanned_root))
                     paths_complete = False
                     continue
-                visit(path, label, own_git_dir=label == ".git/" and len(self.git_dirs) > 1, tree_root=True)
-        except (OSError, RuntimeError) as error:  # TimeoutError is an OSError
-            partial = True
-            causes.add(_LIMIT_CAUSES.get(str(error), "unreadable") if isinstance(error, TimeoutError) else "unreadable")
-            paths_complete = False
+                visit(scanned_root, label, own_git_dir=label == ".git/" and len(self.git_dirs) > 1, tree_root=True)
+            except (OSError, RuntimeError) as error:  # TimeoutError is an OSError
+                partial = True
+                cause = _LIMIT_CAUSES.get(str(error), "unreadable") if isinstance(error, TimeoutError) else "unreadable"
+                cause_paths.setdefault(cause, str(scanned_root))
+                paths_complete = False
+                break
         return {"head": None, "entries": entries, "partial": partial, "paths_complete": paths_complete,
-                "partial_causes": sorted(causes)}
+                "partial_causes": sorted(cause_paths), "partial_cause_paths": cause_paths}
 
 
 def _change(before: Entry | None, after: Entry | None) -> str:

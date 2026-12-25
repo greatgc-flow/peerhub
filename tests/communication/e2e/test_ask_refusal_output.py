@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 
@@ -161,22 +163,31 @@ def test_withheld_guidance_fresh_replayed_and_queued(tmp_path, monkeypatch, caps
 def test_fresh_baseline_refusal_uses_stored_reason(tmp_path, monkeypatch, capsys):
     workspace = tmp_path / "work"
     workspace.mkdir()
-    (workspace / "large.txt").write_bytes(b"two bytes over limit")
+    large_file = workspace / "large.txt"
+    large_file.write_bytes(b"two bytes over limit")
     monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 2)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, root, **options:
                         CliRuntimeTarget(kind, root, command=["must-not-launch"]))
-    argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "brief", "-w", str(workspace), "--json",
+    db = tmp_path / "core.db"
+    argv = ["--db", str(db), "ask", "cx", "brief", "-w", str(workspace), "--json",
             "--request-id"]
     assert main([*argv, "r1"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload.get("reason") == "read_only_baseline_partial"
     assert payload["error"]["message"].startswith("Read-only baseline refused: hash_budget ")
+    assert f") at {large_file}. " in payload["error"]["message"]
+    with closing(sqlite3.connect(db)) as conn:
+        detail, = conn.execute(
+            "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure'",
+            (payload["delivery_id"],),
+        ).fetchone()
+    assert json.loads(detail)["at"] == str(large_file)
     assert payload["guidance"]["code"] == "ask_read_only_refused"
 
     # A later ask settles the earlier refusal, so the old request can replay it without scanning again.
     assert main([*argv, "r2"]) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "read_only_baseline_partial"
-    (workspace / "large.txt").unlink()
+    large_file.unlink()
     assert main([*argv, "r1"]) == 1
     replay = json.loads(capsys.readouterr().out)
     assert (replay["delivery_id"], replay["reason"], replay["error"]) == (

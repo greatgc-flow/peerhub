@@ -1232,9 +1232,11 @@ class _WorkspaceEvidence:
                     self.target.workspace_before_release = self.before_release
             if self.before["partial"]:
                 causes = sorted(set(self.before.get("partial_causes", ())))
+                at = workspace_changes.baseline_refusal_path(causes, self.before.get("partial_cause_paths", {}))
                 raise PrespawnError(
-                    workspace_changes.baseline_refusal(causes),
-                    evidence_detail={"reason": "read_only_baseline_partial", "partial_causes": causes})
+                    workspace_changes.baseline_refusal(causes, at=at),
+                    evidence_detail={"reason": "read_only_baseline_partial", "partial_causes": causes,
+                                     **({"at": at} if at is not None else {})})
             self.receipt = None
             self.target.read_only_workspace_paths = tuple(path for tree in self.read_only_trees for _, path in tree.paths)
             self.target.workspace_contain_tree = True
@@ -1297,12 +1299,15 @@ class _WorkspaceEvidence:
         entries: dict[str, workspace_changes.Entry] = {}
         partial = False
         causes: set[str] = set()
+        cause_paths: dict[str, str] = {}
         incomplete_prefixes: list[str] = []
         for prefix, tree in self._read_only_roots(trees):
             current = tree.baseline_snapshot() if baseline else tree.snapshot()
             entries.update({prefix + path: entry for path, entry in current["entries"].items()})
             partial = partial or current["partial"]
             causes.update(current.get("partial_causes", ()))
+            for cause, path in current.get("partial_cause_paths", {}).items():
+                cause_paths.setdefault(cause, path)
             if not current.get("paths_complete", not current["partial"]):
                 incomplete_prefixes.append(prefix)
         return {
@@ -1310,6 +1315,7 @@ class _WorkspaceEvidence:
             "entries": entries,
             "partial": partial,
             "partial_causes": sorted(causes),
+            "partial_cause_paths": cause_paths,
             "paths_complete": not incomplete_prefixes,
             "incomplete_prefixes": tuple(incomplete_prefixes),
         }
