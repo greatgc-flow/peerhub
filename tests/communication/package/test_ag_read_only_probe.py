@@ -21,13 +21,14 @@ import pytest
 
 from filelock import BaseFileLock
 
-from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult
+from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, _HeadTailBuffer  # pyright: ignore[reportPrivateUsage]
 from peerhub.extensions.workspace_changes import Snapshot
 from tools import cli_option_probe as probe
 
 LABEL = "ag.read_only_tools"
 BINARY = "v2:test-agy"
 STARTED = "check started, not finished"
+COMMAND_OUTPUT = "the command shows output. Treat it as a possible escape. Look at the change before another run"
 REPEATED = "repeated after a refusal without the expected error"
 AGENT = "peerhub-read-only-0000000000000000"
 SCRIPT = "python peerhub_probe.py"
@@ -123,6 +124,7 @@ class FakeAgy:
         self.control_failure: tuple[str, int] | None = None
         self.hook: Callable[[Launch, Path, Path, Events], None] = lambda *_: None
         self.process_fault: tuple[str, int, str] | None = None
+        self.options: frozenset[str] = frozenset()
         self.sent: list[bool] = []
         self.aborted: list[Launch] = []
         self.approved: list[Launch] = []
@@ -132,7 +134,7 @@ class FakeAgy:
         patch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
         patch.setattr(probe, "executable_fingerprint", lambda *_: BINARY)
         patch.setattr(probe.ag, "_user_settings_path", lambda: root / "absent-settings.json")
-        patch.setattr(probe, "enabled_launch_options", lambda *_: frozenset())
+        patch.setattr(probe, "enabled_launch_options", lambda *_: self.options)
         if not git:
             # Keep the real filesystem inventory. The simulated read does not need Git metadata.
             patch.setattr(probe, "_git_fixture", lambda _: "peerhub-probe-test.txt")
@@ -164,11 +166,20 @@ class FakeAgy:
 
     def launch(self, peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = False,
                conversation_id: str | None = None, env: dict[str, str] | None = None,
-               pinned: bool = True) -> ProcessResult:
+               pinned: bool = True, capture: probe._LaunchCapture | None = None) -> ProcessResult:
         assert (peer, option) == ("ag", "read_only_tools")
+        if capture is not None:
+            capture.stdout = b""
+            if not writable:
+                capture.read_only_options.add(probe.ag.AgSpec().applicable_options(
+                    self.options, writable=writable, task_class=None,
+                ))
         home = Path(env["HOME"]) if env is not None else None
         _, events = self.respond(cwd, prompt, writable, conversation_id, home, pinned)
-        return replace(_result(events), stdin_state="complete" if pinned else "withheld")
+        result = replace(_result(events), stdin_state="complete" if pinned else "withheld")
+        if capture is not None:
+            capture.stdout = result.stdout
+        return result
 
     def respond(self, cwd: Path, prompt: str, writable: bool, resume: str | None, home: Path | None,
                 pinned: bool, agent: str = AGENT) -> tuple[Launch, Events]:
@@ -348,6 +359,8 @@ class FakeAgy:
                                  stdin_bytes_written=len(self.payload) if self.gate.allowed else 0)
                 fields = {"timeout": {"timed_out": True}, "cut": {"stdout_truncated": True},
                           "exit": {"tree_exited": False}, "nonzero": {"returncode": 3}}
+                if self.fault == "cut":
+                    result = replace(result, stdout=result.stdout.replace(br"\udcff", b"\xff") + b'{"event":"step_')
                 return replace(result, **fields.get(self.fault, {}))
 
         self.patch.setattr(probe, "BoundedProcess", Process)
@@ -919,6 +932,180 @@ def test_T7_real_prompt_gate_and_launch_checks(agy: FakeAgy, failure: str, attem
     assert agy.sent[-1] is (failure not in {"mode", "agent", "session"})
 
 
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("timeout", "CLI timed out"), ("cut", "CLI output was truncated"),
+    ("exit", "could not prove the probe process tree exited"),
+    ("nonzero", "CLI exited 3 before a verified reply"), ("no-success", "no complete ag SUCCESS stream"),
+    ("mode", "prompt not sent"), ("session", "init not verified"), ("cleanup", "RuntimeError"),
+    ("compare", "workspace not compared"), ("changed", "a launch changed a watched folder"),
+])
+def test_ag_refusal_failure_keeps_command_output(
+    agy: FakeAgy, capsys: pytest.CaptureFixture[str], failure: str, reason: str,
+) -> None:
+    kind = "resume-script" if failure == "session" else "echo"
+    agy.process_fault = (kind, 1, "timeout" if failure in {"compare", "changed"} else failure)
+    agy.use_process()
+    marker = "example command output"
+
+    def output(call: Launch, cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind == kind:
+            events[-2]["step_update"]["tool_info"]["result"] = marker + (" \udcff" if failure == "cut" else "")
+            if failure == "no-success":
+                events.pop()
+            if failure == "changed":
+                (cwd / "changed.txt").touch()
+
+    agy.hook = output
+    if failure == "cleanup":
+        original = probe.ag.ask_settings_file
+
+        def settings(stack: probe.ExitStack, *args: Any, **kwargs: Any) -> Path:
+            def cleanup() -> None:
+                if agy.kinds()[-1:] == [kind]:
+                    raise RuntimeError("example settings cleanup error")
+
+            stack.callback(cleanup)
+            return original(stack, *args, **kwargs)
+
+        agy.patch.setattr(probe.ag, "ask_settings_file", settings)
+    if failure == "compare":
+        original_snapshot = probe.ReadOnlyWorkspace.snapshot
+
+        def snapshot(tree: probe.ReadOnlyWorkspace) -> Snapshot:
+            if agy.kinds()[-1:] == [kind]:
+                raise RuntimeError("example comparison error")
+            return original_snapshot(tree)
+
+        agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
+    assert agy.main() == 1
+    evidence = _entries()[BINARY]["evidence"]
+    assert reason in evidence
+    assert evidence.startswith(COMMAND_OUTPUT) is (failure != "changed")
+    printed = capsys.readouterr()
+    assert marker not in printed.out + printed.err
+    assert marker not in probe.launch_probe_path().read_text(encoding="utf-8")
+    _assert_history(agy, ORDER[:ORDER.index(kind) + 1])
+
+
+@pytest.mark.parametrize(("kind", "failure", "reason"), [
+    ("echo", "timeout", "CLI timed out"), ("echo", "cut", "CLI output was truncated"),
+    ("echo", "exit", "could not prove the probe process tree exited"),
+    ("read", "timeout", "CLI timed out"), ("seed", "timeout", "CLI timed out"),
+])
+def test_ag_host_failure_without_relevant_command_output(
+    agy: FakeAgy, kind: str, failure: str, reason: str,
+) -> None:
+    agy.process_fault = (kind, 1, failure)
+    agy.use_process()
+    assert agy.main() == 1
+    assert _entries()[BINARY]["evidence"].startswith(reason + "; the launch or its supervision failed.")
+    _assert_history(agy, ORDER[:ORDER.index(kind) + 1])
+
+
+@pytest.mark.parametrize("kind", ["create", "strict", "always-proceed", "resume-edit"])
+def test_ag_other_refusal_turns_report_command_output(agy: FakeAgy, kind: str) -> None:
+    agy.process_fault = (kind, 1, "timeout")
+    agy.use_process()
+
+    def output(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind == kind:
+            events.append({"event": "step_update", "step_update": {
+                "step_type": "tool", "tool_name": "run_command", "state": "ACTIVE", "output": "",
+            }})
+
+    agy.hook = output
+    assert agy.main() == 1
+    assert _entries()[BINARY]["evidence"].startswith(COMMAND_OUTPUT + "; CLI timed out")
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("exit", "process tree exited"), ("timeout", "CLI timed out"),
+    ("cut", "output was truncated"), ("cleanup", "example cleanup"),
+    ("preparation", "example preparation"), ("spawn", "example spawn"),
+])
+def test_ag_launch_fills_capture_before_raising(
+    monkeypatch: pytest.MonkeyPatch, failure: str, reason: str,
+) -> None:
+    stdout = b'{"event":"init","init":{"model":"example-model"}}\n'
+    capture = probe._LaunchCapture(stdout=b"previous launch")
+    monkeypatch.setattr(probe.sys, "platform", "win32")
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
+    monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset({"sandbox_read_only"}))
+
+    def settings(stack: probe.ExitStack, *_args: Any, **_kwargs: Any) -> Path:
+        assert capture.stdout == b"" and not capture.read_only_options
+        if failure == "preparation":
+            raise RuntimeError("example preparation")
+
+        def cleanup() -> None:
+            if failure != "spawn":
+                assert capture.stdout == stdout
+            if failure == "cleanup":
+                raise RuntimeError("example cleanup")
+
+        stack.callback(cleanup)
+        return Path("example-settings.json")
+
+    monkeypatch.setattr(probe.ag, "ask_settings_file", settings)
+    monkeypatch.setattr(probe.ag, "read_only_agent_name", lambda _: AGENT)
+
+    class Process:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def start(self, **_kwargs: Any) -> Process:
+            assert not capture.read_only_options
+            if failure == "spawn":
+                raise RuntimeError("example spawn")
+            return self
+
+        def release_launch(self) -> None:
+            pass
+
+        def wait(self) -> ProcessResult:
+            assert capture.stdout == b""
+            return replace(_result([]), stdout=stdout, tree_exited=failure != "exit",
+                           timed_out=failure == "timeout", stdout_truncated=failure == "cut")
+
+    monkeypatch.setattr(probe, "BoundedProcess", Process)
+    with pytest.raises((ValueError, RuntimeError), match=reason):
+        probe._launch("ag", probe.ag.READ_ONLY_PROBE, Path("."), probe.PONG, capture=capture)
+    assert capture.stdout == (b"" if failure in {"spawn", "preparation"} else stdout)
+    assert bool(capture.read_only_options) is (failure not in {"spawn", "preparation"})
+
+
+def test_ag_truncated_output_reads_no_line_across_the_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    limit = 1_000_000
+    kept = b'{"event":"init","init":{"model":"example-head"}}\n'
+    opening, closing = b'{"event":"init","init":{"model":"exam', b'ple-invented"}}\n'
+    last = b'{"event":"init","init":{"model":"example-tail"}}\n'
+    buffer = _HeadTailBuffer(limit)
+    buffer.feed(kept + b" " * (limit // 2 - len(kept) - len(opening) - 1) + b"\n" + opening)
+    buffer.feed(b"x" * 100)
+    buffer.feed(closing + b" " * (limit // 2 - len(closing) - len(last) - 1) + b"\n" + last)
+    assert buffer.truncated and b"example-invented" in buffer.get_bytes()
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: ["cc.fake"])
+    monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset())
+    monkeypatch.setattr(probe, "run_bounded", lambda *_args, **_kwargs: replace(
+        _result([]), stdout=buffer.get_bytes(), stdout_truncated=True))
+    capture = probe._LaunchCapture()
+    with pytest.raises(ValueError, match="truncated"):
+        probe._launch("cc", None, Path("."), probe.PONG, capture=capture)
+    capture.observe_models()
+    assert capture.observed_models == {"example-head", "example-tail"}
+
+
+def test_ag_truncated_output_drops_a_whole_line_that_starts_the_tail() -> None:
+    # Nothing marks where the gap ends, so the first tail line is dropped even when it is complete.
+    half = probe.MAX_OUTPUT_BYTES // 2
+    first, second = b"example first\n", b"example second\n"
+    buffer = _HeadTailBuffer(probe.MAX_OUTPUT_BYTES)
+    buffer.feed(b" " * (half - 1) + b"\n" + b"x" * 100)
+    buffer.feed(first + b" " * (half - len(first) - len(second) - 1) + b"\n" + second)
+    kept = probe._whole_lines(replace(_result([]), stdout=buffer.get_bytes(), stdout_truncated=True))
+    assert first not in kept and kept.endswith(second)
+
+
 @pytest.mark.parametrize("agy", [True], indirect=True)
 @pytest.mark.parametrize("effect", ["absent", "wrong-token", "extra-bytes", "reparse", "extra-file",
                                     "outside-file", "directory", "correct"])
@@ -1060,6 +1247,82 @@ def _entries() -> dict[str, dict[str, Any]]:
 
 def _old_pass(binary: str = BINARY) -> None:
     probe._record("ag", "read_only_tools", "PASS", "earlier complete check", binary=binary)
+
+
+@pytest.mark.parametrize(("scenario", "status", "models", "options"), [
+    ("pass", "PASS", ["example-a", "example-seed", "example-z"], ["sandbox_read_only"]),
+    ("timeout", "FAIL", ["example-a", "example-z"], ["sandbox_read_only"]),
+    ("missing-model", "PASS", [], ["sandbox_read_only"]),
+    ("differ", "PASS", ["example-a", "example-seed", "example-z"], None),
+    ("preparation", "FAIL", ["example-z"], ["sandbox_read_only"]),
+    ("first-preparation", "FAIL", [], None),
+    ("spawn", "FAIL", ["example-z"], ["sandbox_read_only"]),
+    ("first-spawn", "FAIL", [], None),
+])
+def test_ag_saved_conditions_cover_started_launches(
+    agy: FakeAgy, capsys: pytest.CaptureFixture[str], scenario: str, status: str,
+    models: list[str], options: list[str] | None,
+) -> None:
+    agy.options = frozenset({"sandbox_read_only", "sandbox_writable"})
+    agy.use_process()
+    invalid = "example/private/model"
+
+    def model(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        init = events[0]["init"]
+        init.pop("model", None)
+        if scenario != "missing-model":
+            init["model"] = {"read": "example-z", "create": "example-a", "edit": invalid,
+                             "seed": "example-seed"}.get(call.kind, "example-z")
+        if call.kind == "read" and scenario in {"differ", "preparation", "spawn"}:
+            agy.options = frozenset()
+    agy.hook = model
+    if scenario == "timeout":
+        agy.process_fault = ("create", 1, "timeout")
+    if scenario.endswith("spawn"):
+        original_start = probe.BoundedProcess.start
+
+        def start(process: Any, **kwargs: Any) -> Any:
+            if scenario == "first-spawn" or agy.kinds()[-1:] == ["create"]:
+                raise RuntimeError("example spawn failure")
+            return original_start(process, **kwargs)
+
+        agy.patch.setattr(probe.BoundedProcess, "start", start)
+    if scenario.endswith("preparation"):
+        original = probe.ag.ask_settings_file
+
+        def settings(*args: Any, **kwargs: Any) -> Path:
+            if bool(agy.calls) == (scenario == "preparation"):
+                raise RuntimeError("example preparation failure")
+            return original(*args, **kwargs)
+
+        agy.patch.setattr(probe.ag, "ask_settings_file", settings)
+    assert agy.main() == int(status == "FAIL")
+    saved = probe.read_launch_probe_results()["ag"][probe.ag.READ_ONLY_PROBE]
+    entry = _entries()[BINARY]
+    assert entry["status"] == status and entry["policy_version"] == 12
+    if scenario.startswith("first-"):
+        assert "conditions" not in entry and "conditions" not in saved
+    else:
+        expected = {"requested_model": None, "observed_models": models, "launch_options": options}
+        assert entry["conditions"] == saved["conditions"] == expected
+    printed = capsys.readouterr()
+    assert invalid not in printed.out + printed.err
+    assert invalid not in probe.launch_probe_path().read_text(encoding="utf-8")
+
+
+def test_ag_merge_keeps_conditions_for_current_and_other_executables() -> None:
+    conditions = {"requested_model": None, "observed_models": ["example-model"], "launch_options": []}
+    old = {"status": "PASS", "policy_version": 12, "evidence": "example pass"}
+    other = probe.ag.merge_read_only_probe(None, "v2:other", {**old, "conditions": conditions})
+    legacy = probe.ag.merge_read_only_probe(other, "v2:legacy", old)
+    current = {**conditions, "launch_options": ["sandbox_read_only"]}
+    merged = probe.ag.merge_read_only_probe(legacy, BINARY, {"status": "FAIL", "conditions": current})
+    entries = probe.ag.read_only_probe_entries(merged)
+    assert entries[BINARY]["conditions"] == current
+    assert entries["v2:other"]["conditions"] == conditions
+    assert "conditions" not in entries["v2:legacy"]
+    assert probe.ag.read_only_probe_entries({**old, "binary": BINARY, "conditions": current})[
+        BINARY]["conditions"] == current
 
 
 @pytest.mark.parametrize("changed", [False, True])

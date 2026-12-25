@@ -1,0 +1,1 @@
+- The ag read-only check reports command output seen on failed refusal turns and saves observed model names and the read-only launch options for each executable (#1370, #1372).

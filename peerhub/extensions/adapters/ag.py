@@ -538,7 +538,7 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expe
 READ_ONLY_PROBE_BINARIES = "binaries"
 # Saved executables at most. Past it, results that are not a current-policy PASS go first, then the oldest PASS.
 READ_ONLY_PROBE_KEEP = 32
-_PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version")
+_PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions")
 
 
 def _check_probe_keep(keep: int) -> int:
