@@ -1,2 +1,0 @@
-- The `ag.read_only_tools` check no longer fails when agy records a refused command without its error text (#1365, #1374). It repeats that step, at most three times in a run; only a turn with the full refusal proof passes.
-- The `ag.read_only_tools` check compares its workspace and outside folder after every agy launch, saves FAIL before the first launch and replaces it only by a complete PASS, and runs once at a time per config folder. Its FAIL text gives the reason and the next step.

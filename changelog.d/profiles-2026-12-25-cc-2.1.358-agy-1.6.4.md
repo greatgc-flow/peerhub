@@ -1,1 +1,0 @@
-- Packaged observed versions are now Claude Code 2.1.358 and agy 1.6.4 (defaults `2026-12-25.1`). The `ag` bypass check reads agy 1.6.4 records. No model, effort or pool changed.
