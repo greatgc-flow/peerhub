@@ -1,1 +1,0 @@
-- Read-only baseline refusals name the affected file or scanned folder and record the path in the evidence. Withheld replies list changed paths when available (#1366, #1381).

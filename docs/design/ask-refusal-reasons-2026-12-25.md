@@ -98,3 +98,7 @@ A withheld reply keeps its message (`... Changed paths include A, B.`), which na
 the withheld check comes before the delivered check and inside the queued branch; the evidence-detail comment that
 says it is never the result reason is brought up to date; the scanner keeps the current root in scope for
 `time_limit` added inside the walk.
+
+Code review, 2026-12-26, a fresh read-only ag.effort ask: AGREE 94/100, no major. Its three minors need no change: the
+queued form restores the reason from the cycle status read before it is marked queued; every `ask_cmd` path sets
+`next` with `message`; `unreadable` names the scanned root as this design says.

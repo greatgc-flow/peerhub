@@ -1,1 +1,1 @@
-- Failed asks include their message and recovery hint in JSON output. Read-only baseline refusals and withheld replies have dedicated recovery guidance.
+- A refused or withheld ask now says what happened in every output: `--final-only` and `--receipt-only` carry the reason, message and next step, and `--json` adds the next step. A refused read-only baseline names the file or scanned folder that broke the limit; a reply withheld because a watched folder changed is no longer filed as an unexpected failure (#1366, #1381).
