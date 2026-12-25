@@ -7,6 +7,7 @@ import sys
 from contextlib import suppress
 from ctypes import wintypes
 from pathlib import Path
+from typing import Literal
 
 ASK = "peerhub-ask-"
 PYTEST = "peerhub-pytest-"
@@ -22,6 +23,17 @@ LABELS: dict[str, str] = {
     ASK: "ask", PYTEST: "pytest", TMP: "tmp", PYCACHE: "pycache", SCHEMA: "schema",
     AG: "ag", GATE: "gate", PROOF: "proof", JOB: "job",
 }
+
+
+def windows_drive_state(anchor: str) -> Literal["local", "network", "absent"]:
+    kernel = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    drive = kernel.GetDriveTypeW
+    drive.argtypes = (wintypes.LPCWSTR,)
+    drive.restype = wintypes.UINT
+    drive_type = drive(anchor)
+    if drive_type == 1:  # DRIVE_NO_ROOT_DIR
+        return "absent"
+    return "local" if drive_type in (2, 3, 5, 6) else "network"
 
 
 def windows_temp_parent() -> Path:

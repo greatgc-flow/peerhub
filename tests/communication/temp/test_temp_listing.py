@@ -4,7 +4,7 @@
 PROOF and JOB (each `peerhub-<lowercase name>-`), LABELS (prefix to lowercase
 label), and temp_candidates() -> list[str] (absolute, ordered, existence unfiltered).
 `peerhub.core.temp_listing.list_temp(candidates=None, *, max_records=200_000,
-max_seconds=30.0, clock=time.monotonic) -> dict` returns roots (path, state),
+max_seconds=30.0, clock=time.monotonic) -> dict` returns roots (path, state), roots_skipped (path, reason),
 entries (path, label, kind, bytes, age_seconds, state), totals (by label, with
 count, bytes, complete), incomplete and ownership_proven. CLI JSON uses that shape.
 """
@@ -70,6 +70,12 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _entries(report: dict[str, Any]) -> dict[str, Any]:
     return {Path(row["path"]).name: row for row in report["entries"]}
+
+
+def _with_inode(info: os.stat_result, inode: int) -> os.stat_result:
+    attributes = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+    attributes["st_ino"] = inode
+    return cast(os.stat_result, SimpleNamespace(**attributes))
 
 
 class _Scan:
@@ -142,7 +148,8 @@ def test_all_shared_prefixes_and_only_those_prefixes(root: Path, monkeypatch: py
     _stat_faults(monkeypatch, {unrelated: unexpected_stat})
     report = temp_listing.list_temp([str(root), str(root / "missing"), str(root / ".")])
     rows = _entries(report)
-    assert set(report) == {"roots", "entries", "totals", "incomplete", "ownership_proven"}
+    assert set(report) == {"roots", "roots_skipped", "entries", "totals", "incomplete", "ownership_proven"}
+    assert report["roots_skipped"] == []
     assert report["roots"] == [{"path": str(root), "state": "ok"}]
     assert report["incomplete"] is False and report["ownership_proven"] is False
     assert set(rows) == {f"{prefix}sample" for prefix in prefixes}
@@ -175,14 +182,12 @@ def test_lookalike_and_text_escaping(root: Path, capsys: pytest.CaptureFixture[s
 
 
 def test_nonsymlink_reparse_record_is_a_leaf(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    if os.name != "nt":
-        return  # Windows directory records carry reparse attributes.
     path = root / "peerhub-ask-reparse"
     path.mkdir()
     (path / "hidden-data").write_bytes(b"x" * 8192)
     info = path.lstat()
     attributes = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
-    attributes.update(st_file_attributes=info.st_file_attributes | stat.FILE_ATTRIBUTE_REPARSE_POINT,
+    attributes.update(st_file_attributes=getattr(info, "st_file_attributes", 0) | stat.FILE_ATTRIBUTE_REPARSE_POINT,
                       st_reparse_tag=0x8000001B)  # IO_REPARSE_TAG_APPEXECLINK, neither symlink nor junction.
     reparse = cast(os.stat_result, SimpleNamespace(**attributes))
     _stat_faults(monkeypatch, {path: lambda: reparse})
@@ -234,13 +239,30 @@ def test_links_at_root_entry_and_inside(root: Path, tmp_path: Path, monkeypatch:
     def guarded_scan(path: Any = ".") -> Any:
         assert path not in {p for target in (outside, linked_root, linked_root / "subdir", entry, inner)
                             for p in (target, str(target))}
-        return no_unc(path, scandir)
+        records = no_unc(path, scandir)
+        if path not in (folder, str(folder)):
+            return records
+
+        def guard(record: os.DirEntry[str]) -> os.DirEntry[str]:
+            if record.name != inner.name:
+                return record
+
+            def metadata(*, follow_symlinks: bool = True) -> os.stat_result:
+                assert not follow_symlinks, "inner link metadata must not follow its target"
+                return inner.lstat()
+
+            guarded = Mock(wraps=record, path=record.path, stat=metadata)
+            guarded.name = record.name
+            return guarded
+
+        return _Scan((guard(record) for record in records), records.close)
 
     if os.name == "nt":
         load = getattr(ctypes, "WinDLL")
 
         def kernel(*args: Any, **kwargs: Any) -> Any:
             dll = load(*args, **kwargs)
+            dll.GetFileAttributesW.restype = ctypes.c_uint32
             for name in ("GetDriveTypeW", "GetFileAttributesW"):
                 call = getattr(dll, name, None)
                 if call is not None:
@@ -252,6 +274,9 @@ def test_links_at_root_entry_and_inside(root: Path, tmp_path: Path, monkeypatch:
     monkeypatch.setattr(os, "lstat", lambda path, *args, **kwargs: no_unc(path, lstat, *args, **kwargs))
     report = temp_listing.list_temp(roots)
     assert report["roots"] == [{"path": path, "state": state} for path, state in zip(roots, expected, strict=True)]
+    assert report["roots_skipped"] == [{"path": path, "reason": state}
+                                       for path, state in zip(roots, expected, strict=True) if state != "ok"]
+    assert all(not total["complete"] for total in report["totals"].values())
     rows = _entries(report)
     assert set(rows) == {entry.name, folder.name}
     assert (rows[entry.name]["kind"], rows[entry.name]["bytes"]) == ("link", entry.lstat().st_size)
@@ -301,6 +326,9 @@ def test_denied_and_vanished_records_keep_the_rest(
     assert main(["temp"]) == 0
     output = capsys.readouterr().out
     assert all(re.search(rf">=\s*{size}\b", output) for size in (3, 7))
+    assert "Not searched: 1 root(s)\n  cannot be read" in output
+    assert "Entries there, if any, are not listed or counted." in output
+    assert "lower bounds" in output
     _narrow(monkeypatch, denied_root)
     assert main(["temp", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["roots"] == [{"path": str(denied_root), "state": "unreadable"}]
@@ -337,6 +365,7 @@ def test_root_budget_counts_unrelated_and_stops_before_next_record(
         assert report["incomplete"] is True
         assert report["roots"] == ([{"path": str(root), "state": "cut"}]
                                    + ([{"path": str(later), "state": "not_read"}] if later_root else []))
+        assert report["roots_skipped"] == ([{"path": str(later), "reason": "not_read"}] if later_root else [])
         assert [(Path(row["path"]).name, row["state"], row["bytes"]) for row in report["entries"]] == [
             ("peerhub-job-kept", "ok", 5),
         ]
@@ -577,3 +606,201 @@ def test_temp_prefix_literals_have_one_source() -> None:
                     and node.values[0].value == "peerhub-" and relative == "extensions/adapters/cli_runtime.py"):
                 literals.append((relative, node.lineno))
     assert not literals
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_root_alias_identity(root: Path, monkeypatch: pytest.MonkeyPatch, known: bool) -> None:
+    alias = root.with_name("alias")
+    alias.mkdir()
+    for directory in (root, alias):
+        (directory / f"{temp_names.JOB}sample").write_bytes(b"abc")
+    info = root.lstat()
+    shared = _with_inode(info, (info.st_ino or 1) if known else 0)
+    _stat_faults(monkeypatch, {path: lambda: shared for path in (root, alias)})
+    report = temp_listing.list_temp([str(root), str(alias)])
+    paths = [root] if known else [root, alias]
+    assert [row["path"] for row in report["roots"]] == list(map(str, paths))
+    assert [Path(row["path"]).parent for row in report["entries"]] == paths
+    assert report["totals"]["job"] == {"count": len(paths), "bytes": 3 * len(paths), "complete": True}
+
+
+def test_windows_short_root_alias(root: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows-only short paths (#1285)")
+    long = root / "long temporary directory"
+    long.mkdir()
+    (long / f"{temp_names.JOB}sample").touch()
+    api = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).GetShortPathNameW
+    api.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    api.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not 0 < api(str(long), buffer, len(buffer)) < len(buffer) or Path(buffer.value) == long:
+        pytest.skip("#1285: this volume has no short alias for the fixture")
+    report = temp_listing.list_temp([buffer.value, str(long)])
+    assert report["roots"] == [{"path": buffer.value, "state": "ok"}]
+    assert report["totals"]["job"]["count"] == 1
+
+
+@pytest.mark.parametrize("check", ["after-scan", "after-descendants"])
+def test_folder_identity_rechecked(root: Path, monkeypatch: pytest.MonkeyPatch, check: str) -> None:
+    folder = root / f"{temp_names.ASK}changing"
+    inner = folder / "inner"
+    inner.mkdir(parents=True)
+    (inner / "data").write_bytes(b"abc")
+    lstat, scandir = os.lstat, os.scandir
+    scanned: set[str] = set()
+
+    def scan(path: Any = ".") -> Any:
+        scanned.add(os.fspath(path))
+        return scandir(path)
+
+    def changed(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = lstat(path, *args, **kwargs)
+        if path in (folder, str(folder)) and str(folder) in scanned:
+            if (str(inner) in scanned) == (check == "after-descendants"):
+                return _with_inode(info, info.st_ino + 1)
+        return info
+
+    monkeypatch.setattr(os, "lstat", changed)
+    monkeypatch.setattr(os, "scandir", scan)
+    report = temp_listing.list_temp()
+    assert _entries(report)[folder.name]["state"] == "unreadable"
+    assert report["totals"]["ask"] == {"count": 1, "bytes": 0, "complete": False}
+
+
+@pytest.mark.parametrize("fault", ["denied", "vanished"])
+def test_inner_folder_fault(root: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    folder = root / f"{temp_names.ASK}partial"
+    inner = folder / "inner"
+    inner.mkdir(parents=True)
+    (folder / "retained").write_bytes(b"abc")
+    (inner / "unavailable").write_bytes(b"missing data")
+    lstat, scandir = os.lstat, os.scandir
+
+    def fake_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if fault == "vanished" and path in (inner, str(inner)):
+            raise FileNotFoundError
+        return lstat(path, *args, **kwargs)
+
+    def fake_scandir(path: Any = ".") -> Any:
+        if fault == "denied" and path in (inner, str(inner)):
+            raise PermissionError
+        return scandir(path)
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    report = temp_listing.list_temp()
+    row = _entries(report)[folder.name]
+    assert (row["state"], row["bytes"]) == ("unreadable", 3)
+    assert report["totals"]["ask"] == {"count": 1, "bytes": 3, "complete": False}
+
+
+@pytest.mark.parametrize("reason", ["network", "unreadable"])
+def test_windows_uninspected_root(root: Path, monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    probe = Mock(return_value=0xFFFFFFFF)
+    kernel = SimpleNamespace(GetDriveTypeW=Mock(return_value=4 if reason == "network" else 3),
+                             GetFileAttributesW=probe)
+    monkeypatch.setattr(temp_listing, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    with monkeypatch.context() as patch:
+        for method in ("lstat", "scandir"):
+            patch.setattr(os, method, Mock(side_effect=AssertionError("skipped root touched")))
+        report = temp_listing.list_temp([str(root)])
+    assert report["roots_skipped"] == [{"path": str(root), "reason": reason}]
+    assert all(not total["complete"] for total in report["totals"].values())
+    assert probe.call_count == (0 if reason == "network" else 1)
+    assert ask_scratch._local_windows_drive(root.anchor) is (reason != "network")
+    monkeypatch.setattr(temp_names, "windows_drive_state", lambda _: "absent")
+    assert not ask_scratch._local_windows_drive(root.anchor)
+    assert temp_listing.list_temp([str(root)])["roots"] == []
+
+
+def test_windows_fallback_candidates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows-only fallback paths (#1285)")
+    root = tmp_path.resolve()
+    env = {name: str(root / name) for name in TEMP_VARS}
+    _temp_env(monkeypatch, **env)
+    monkeypatch.setenv("SYSTEMROOT", str(root / "system"))
+    monkeypatch.setenv("USERPROFILE", str(root / "profile"))
+    monkeypatch.setattr(temp_names, "windows_temp_parent", lambda: root / "winapi")
+    assert temp_names.temp_candidates() == [
+        *env.values(), str(root / "winapi"), str(root / "profile" / "AppData" / "Local" / "Temp"),
+        str(root / "system" / "Temp"), r"c:\temp", r"c:\tmp", os.path.abspath(r"\temp"), os.path.abspath(r"\tmp"),
+    ]
+
+
+@pytest.mark.parametrize("failure_call", [1, 2])
+def test_root_identity_access_denied(root: Path, monkeypatch: pytest.MonkeyPatch, failure_call: int) -> None:
+    original = os.lstat
+    calls = 0
+    monkeypatch.setattr(temp_listing, "sys", SimpleNamespace(platform="linux"))
+
+    def unreadable(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        nonlocal calls
+        if path in (root, str(root)):
+            calls += 1
+            if calls == failure_call:
+                raise PermissionError
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", unreadable)
+    report = temp_listing.list_temp()
+    assert report["roots_skipped"] == [{"path": str(root), "reason": "unreadable"}]
+    assert report["entries"] == [] and not report.opened
+
+
+def test_unreadable_root_discards_partial_entries(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / f"{temp_names.JOB}found-before-error").write_bytes(b"abc")
+    scandir = os.scandir
+
+    def scan(path: Any = ".") -> Any:
+        records = scandir(path)
+        if path not in (root, str(root)):
+            return records
+
+        def records_then_denial() -> Iterator[os.DirEntry[str]]:
+            yield from records
+            raise PermissionError
+
+        return _Scan(records_then_denial(), records.close)
+
+    monkeypatch.setattr(os, "scandir", scan)
+    report = temp_listing.list_temp()
+    assert report["roots_skipped"] == [{"path": str(root), "reason": "unreadable"}]
+    assert report.opened and report["entries"] == []
+    assert report["totals"]["job"] == {"count": 0, "bytes": 0, "complete": False}
+
+
+def test_root_order_grouping_and_readable_units(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    other = root.with_name("second-root")
+    other.mkdir()
+    names = [f"{temp_names.JOB}{suffix}" for suffix in ("a-first", "z-last", "b-second")]
+    for directory, name in zip((root, root, other), names, strict=True):
+        file = directory / name
+        file.write_bytes(b"x" * 13_866)
+        modified = time.time() - 135
+        os.utime(file, (modified, modified))
+    scandir = os.scandir
+
+    def reverse_scan(path: Any = ".") -> Any:
+        if path not in (root, str(root), other, str(other)):
+            return scandir(path)
+        with scandir(path) as records:
+            reverse = sorted(records, key=lambda row: row.name, reverse=True)
+        return _Scan(iter(reverse), lambda: None)
+
+    monkeypatch.setattr(os, "scandir", reverse_scan)
+    _narrow(monkeypatch, root, other)
+    assert main(["temp", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["entries"]
+    assert [Path(row["path"]).name for row in rows] == names
+    assert all(row["bytes"] == 13_866 and 134 <= row["age_seconds"] < 150 for row in rows)
+    assert main(["temp"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[2:4]] == names[:2]
+    assert lines[4].endswith("second-root") and lines[5].split()[0] == names[2]
+    assert all("13.9 KB" in lines[i] and "2m" in lines[i] for i in (2, 3, 5))

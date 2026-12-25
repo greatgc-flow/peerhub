@@ -16,6 +16,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from peerhub._model_config import NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS
+from peerhub.core import temp_names
 from peerhub.core.git_program import git_program, run_trusted_git
 from peerhub.core.temp_names import ASK, temp_candidates, windows_temp_parent as _windows_temp_parent
 from peerhub.extensions.win_job import Job, open_ask_job
@@ -116,11 +117,7 @@ def _outside_workspaces(parent: Path, roots: tuple[Path, ...]) -> None:
 
 
 def _local_windows_drive(anchor: str) -> bool:
-    kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
-    drive_type = kernel.GetDriveTypeW
-    drive_type.argtypes = (wintypes.LPCWSTR,)
-    drive_type.restype = wintypes.UINT
-    return drive_type(anchor) in (2, 3, 5, 6)  # Removable, fixed, optical, RAM disk.
+    return temp_names.windows_drive_state(anchor) == "local"
 
 
 def temp_parent_without_probe() -> Path:

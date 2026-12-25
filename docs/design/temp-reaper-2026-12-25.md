@@ -35,11 +35,11 @@ A new command: `diag` and `store` are about a store (`cli/store_cmd.py:20`), and
 
 No store record is consulted. A store's pointer to a folder is the allocation name in an ask's scratch evidence (`scratch_allocated`, `scratch_retained`, `scratch_removed`; `ask_scratch.py:355-366`), in whichever store served that ask; one temp folder serves all stores, so "no record found" would read as "unused".
 
-**Roots.** Candidates that do not exist are left out (one that cannot be inspected is not absent: `unreadable`); the rest are deduplicated and each is printed with a state. A root is walked only when it is `ok`.
+**Roots.** Candidates that do not exist are omitted. An inspection error is `unreadable`. Roots are deduplicated by path spelling first. An `ok` root is then checked with `lstat` and deduplicated by device and file ID, keeping the first spelling. A zero file ID cannot establish identity. Only `ok` roots are opened for enumeration.
 
 | State | When |
 |---|---|
-| `network` | Windows: a UNC or device path (decided from the text, before any access) or a drive that is not local (`GetDriveTypeW`, `ask_scratch.py:116`) |
+| `network` | Windows: a UNC or device path (decided from the text, before any access) or a drive that is not local (`GetDriveTypeW` in `temp_names.py`) |
 | `linked` | Windows: any component, from the drive down, is a reparse point (checked one by one without following); POSIX: the root itself is a symlink |
 | `unreadable` | cannot be inspected or listed |
 | `ok` | otherwise |
@@ -54,9 +54,9 @@ Windows attributes are read with `GetFileAttributesW` or the directory record (`
 
 **Bounds.** One run reads at most 200,000 directory records, whether their names match or not, at the root level and inside folders together, and takes at most 30 s. At either limit it stops reading: no further record is read and no further folder or root is opened. Names already read are listed; a folder not fully counted has `state` `cut`. The text then says `May be incomplete: the limit was reached; entries and bytes may be missing.`, the JSON has `"incomplete": true`, and a root not fully enumerated has state `cut`. The time limit is cooperative: it is checked between records, so one stuck system call can exceed it.
 
-**Output.** Per entry: label, name, kind (`folder`, `file`, `link`, `unknown` when it vanished or was denied before it could be read), size, age, state (`ok`, `cut`, `unreadable`). Access denied marks the entry or root and the walk goes on. Totals per label. A size that is not complete (cut, unreadable or vanished parts) is shown `>=`, and so is every total that includes one. When any `ok` candidate was not fully enumerated, every label total is a lower bound (`>=`, `complete` false), because unread records may hold more of that label. Names and roots have control characters escaped; long names are cut in the middle to fit 80 columns. The text ends with: `Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.` The help says the same.
+**Output.** Each entry shows label, name, kind (`folder`, `file`, `link`, `unknown` when it vanished or was denied before it could be read), size, age, and state (`ok`, `cut`, `unreadable`). Entries are ordered by root and then by name, and text groups them beneath their roots with readable sizes and ages. `Not searched: N root(s)` identifies skipped roots with their reasons. Entries there, if any, are not listed or counted. Totals describe what was searched. A skipped root (`linked`, `network`, `unreadable`, `not_read`) or an unfinished root (`cut`) makes every total incomplete. An entry whose state differs from `ok` makes its label's total incomplete. The text explains that totals marked `>=` are lower bounds. Names and roots have control characters escaped and long names are cut in the middle to fit 80 columns. The text ends with: `Listed by name only: a name does not prove PeerHub made it or that it is unused. Nothing was removed.` The help says the same.
 
-`--json` prints one document: `{"roots": [{"path", "state"}], "entries": [{"path", "label", "kind", "bytes", "age_seconds", "state"}], "totals": {label: {"count", "bytes", "complete"}}, "incomplete": bool, "ownership_proven": false}`. `bytes` is the counted sum (`null` if nothing could be counted), `age_seconds` `null` when unknown.
+`--json` prints one document with `roots` (`path`, `state`), `roots_skipped` (`path`, `reason` using the root state code), `entries` (`path`, `label`, `kind`, `bytes`, `age_seconds`, `state`), `totals` by label (`count`, `bytes`, `complete`), `incomplete`, and `ownership_proven: false`. `bytes` is the counted sum (`null` for an entry if nothing could be counted). `age_seconds` is `null` when unknown.
 
 **Exit:** 0 listing printed (skipped or cut items included); 2 usage; 4 candidates exist but none could be opened for enumeration (a root that was opened and then `cut` counts as opened). A candidate not reached before a limit has state `not_read`.
 
@@ -66,7 +66,7 @@ Windows attributes are read with `GetFileAttributesW` or the directory record (`
 
 ## Tests first
 
-`tests/communication/temp/`, temp variables pointing at test folders and `temp_candidates` narrowed to them. All fail today.
+`tests/communication/temp/` uses isolated temp roots and injected filesystem faults where needed.
 
 | Case | Expected |
 |---|---|

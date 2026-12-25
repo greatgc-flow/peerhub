@@ -19,6 +19,11 @@ class Root(TypedDict):
     state: str
 
 
+class SkippedRoot(TypedDict):
+    path: str
+    reason: str
+
+
 class Entry(TypedDict):
     path: str
     label: str
@@ -39,7 +44,10 @@ class TempReport(dict[str, Any]):
 
     def __init__(self, roots: list[Root], entries: list[Entry], totals: dict[str, Total],
                  *, incomplete: bool, opened: bool) -> None:
-        super().__init__(roots=roots, entries=entries, totals=totals, incomplete=incomplete, ownership_proven=False)
+        skipped = [SkippedRoot(path=root["path"], reason=root["state"]) for root in roots
+                   if root["state"] not in ("ok", "cut")]
+        super().__init__(roots=roots, roots_skipped=skipped, entries=entries, totals=totals,
+                         incomplete=incomplete, ownership_proven=False)
         self.opened = opened
 
 
@@ -63,20 +71,18 @@ def _root_state(path: Path) -> str | None:
     if sys.platform == "win32":
         if str(path).startswith("\\\\"):
             return "network"
-        kernel = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
-        drive = kernel.GetDriveTypeW
-        drive.argtypes = (ctypes.c_wchar_p,)
-        drive_type = drive(path.anchor)
-        if drive_type == 1:  # DRIVE_NO_ROOT_DIR
+        drive_state = temp_names.windows_drive_state(path.anchor)
+        if drive_state == "absent":
             return None
-        if drive_type not in (2, 3, 5, 6):
+        if drive_state == "network":
             return "network"
+        kernel = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         attributes = kernel.GetFileAttributesW
         attributes.argtypes = (ctypes.c_wchar_p,)
         attributes.restype = ctypes.c_uint32
         for component in (*reversed(path.parents), path):
             flags = attributes(str(component))
-            if flags in (-1, 0xFFFFFFFF):
+            if flags == 0xFFFFFFFF:
                 return None if getattr(ctypes, "get_last_error")() in (2, 3, 15, 267) else "unreadable"
             if flags & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 return "linked"
@@ -112,8 +118,14 @@ def _scan(path: str, budget: _Budget, visit: Callable[[os.DirEntry[str]], None])
     return "cut", opened
 
 
-def _identity(info: os.stat_result) -> tuple[int, int]:
-    return info.st_dev, info.st_ino
+def _identity(info: os.stat_result) -> tuple[int, int] | None:
+    return (info.st_dev, info.st_ino) if info.st_ino else None
+
+
+def _replaced(before: os.stat_result, after: os.stat_result) -> bool:
+    previous, current = _identity(before), _identity(after)
+    return (_link(after) or not stat.S_ISDIR(after.st_mode)
+            or (previous is not None and current is not None and previous != current))
 
 
 def _size_folder(path: str, modified: float, budget: _Budget) -> tuple[int | None, float, str]:
@@ -141,7 +153,7 @@ def _size_folder(path: str, modified: float, budget: _Budget) -> tuple[int | Non
                 current = os.lstat(folder)
             except OSError:
                 return None, modified, "unreadable"
-            if _link(current) or _identity(current) != _identity(previous):
+            if _replaced(previous, current):
                 return None, modified, "unreadable"
             modified = max(modified, current.st_mtime)
             continue
@@ -161,7 +173,7 @@ def _size_folder(path: str, modified: float, budget: _Budget) -> tuple[int | Non
             after = os.lstat(folder)
         except OSError:
             return None, modified, "unreadable"
-        if _link(after) or _identity(after) != _identity(before):
+        if _replaced(before, after):
             return None, modified, "unreadable"
         modified = max(modified, before.st_mtime, after.st_mtime)
         if scanned == "cut":
@@ -181,7 +193,8 @@ def list_temp(candidates: Iterable[str] | None = None, *, max_records: int = 200
     entries: list[Entry] = []
     folders: list[tuple[Entry, float]] = []
     seen: set[str] = set()
-    opened = root_partial = False
+    identities: set[tuple[int, int]] = set()
+    opened = False
 
     def visit(record: os.DirEntry[str]) -> None:
         label = next((label for prefix, label in temp_names.LABELS.items() if record.name.startswith(prefix)), None)
@@ -208,22 +221,42 @@ def list_temp(candidates: Iterable[str] | None = None, *, max_records: int = 200
         seen.add(key)
         if not budget.ready():
             roots.append(Root(path=path, state="not_read"))
-            root_partial = True
             continue
         state = _root_state(Path(path))
         if state is None:
             continue
         if state == "ok":
+            try:
+                info = os.lstat(path)
+            except OSError:
+                roots.append(Root(path=path, state="unreadable"))
+                continue
+            if _link(info):
+                roots.append(Root(path=path, state="linked"))
+                continue
+            identity = _identity(info)
+            if identity is not None:
+                if identity in identities:
+                    continue
+                identities.add(identity)
+            first = len(entries)
+            first_folder = len(folders)
             state, did_open = _scan(path, budget, visit)
             opened |= did_open
-            root_partial |= state != "ok"
+            if state == "unreadable":
+                del entries[first:]
+                del folders[first_folder:]
+            else:
+                entries[first:] = sorted(entries[first:], key=lambda entry: os.path.basename(entry["path"]))
+                folders[first_folder:] = sorted(folders[first_folder:], key=lambda folder: os.path.basename(folder[0]["path"]))
         roots.append(Root(path=path, state=state))
 
     for entry, modified in folders:
         size, newest, state = _size_folder(entry["path"], modified, budget)
         entry.update(bytes=size, age_seconds=max(0, int(now - newest)), state=state)
 
-    totals = {label: Total(count=0, bytes=0, complete=not root_partial) for label in temp_names.LABELS.values()}
+    roots_complete = all(root["state"] == "ok" for root in roots)
+    totals = {label: Total(count=0, bytes=0, complete=roots_complete) for label in temp_names.LABELS.values()}
     for entry in entries:
         total = totals[entry["label"]]
         total["count"] += 1
