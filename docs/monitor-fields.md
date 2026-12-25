@@ -84,7 +84,8 @@ Monitor JSON has no decision board. `diag --plan --json` has it under `decision.
 | Parent pool | - | `decision.pools[].parent` | Ref of the parent; the terminal indents the child. |
 | State | `STATE` | `decision.pools[].state` | See [state words](monitor.md#state-words). |
 | Left | `LEFT` | `decision.pools[].left_pct` | Percent, limited by the parent. Terminal shows up to two decimals, `<0.01%` below that. |
-| Pace | `PACE(pp)` | `decision.pools[].pace_pp` | Percentage points ahead (+) or behind (-) even burn. Terminal shows two decimals; `!` marks the rest band. |
+| Pace | `PACE(pp)` | `decision.pools[].pace_pp` | Percentage points ahead (+) or behind (-) even burn. Terminal shows two decimals; `!` marks the rest band. After a refill inside the window the even line starts at the refill, not at the window start. |
+| Refill baseline | `paced from` (when present: a refill inside the window) | `decision.pools[].pace_since` (when present: a refill inside the window) | Present only after a refill: `at` (epoch seconds) and `remaining_fraction` of the reading the even line of the shown pace starts at. `diag --plan` prints `paced from MM-DD HH:MMZ refill (N% left)` under the row. |
 | Own left | `limited by`, `own` | `decision.pools[].own_left_pct` | Percent before the parent limit. |
 | Own pace | `own` | `decision.pools[].own_pace_pp` | Pace before the parent limit. |
 | Margin | `MARGIN` | - | Forecast exhaustion minus reset; negative means exhaustion first. |

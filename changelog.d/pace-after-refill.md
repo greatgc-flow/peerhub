@@ -1,0 +1,1 @@
+- PACE, margin and exhaustion in `diag` and `monitor` are now right for a pool that was refilled inside its window: the even line starts at the refill, and `diag --plan` says so (`paced from ...`; `pace_since` in JSON). (#1368)
