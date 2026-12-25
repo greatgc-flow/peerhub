@@ -164,7 +164,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-23.1`.
+Defaults revision `2026-12-25.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -202,19 +202,19 @@ details recorded at the time. A dash means the source has no value for that fiel
 
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | 2026-12-23 | 1.6.3 | gemini-4-neon-medium | PONG | - | 735478dfd9b5 |
-| ag.effort | 2026-12-23 | 1.6.3 | gemini-helium-medium | PONG | - | ca25f2b80df8 |
-| ag.neon | 2026-12-23 | 1.6.3 | gemini-4-neon-high | PONG | - | fa2fe1e2ac92 |
-| ag.opus | 2026-12-23 | 1.6.3 | claude-opus-5-5-medium | PONG | - | b7fbc98c983c |
-| ag.sonnet | 2026-12-23 | 1.6.3 | claude-sonnet-5-5-medium | PONG | - | 0b6ee5af3c84 |
-| ag.standard | 2026-12-23 | 1.6.3 | gemini-helium-low | PONG | - | 67cf10dfc65d |
+| ag.deepthink | 2026-12-25 | 1.6.4 | gemini-4-neon-medium | PONG | - | 8f908c09f2f8 |
+| ag.effort | 2026-12-25 | 1.6.4 | gemini-helium-medium | PONG | - | b3be20296526 |
+| ag.neon | 2026-12-25 | 1.6.4 | gemini-4-neon-high | PONG | - | 7fcc405c8f2b |
+| ag.opus | 2026-12-25 | 1.6.4 | claude-opus-5-5-medium | PONG | - | 462740de1906 |
+| ag.sonnet | 2026-12-25 | 1.6.4 | claude-sonnet-5-5-medium | PONG | - | 0f12fd922432 |
+| ag.standard | 2026-12-25 | 1.6.4 | gemini-helium-low | PONG | - | 6854ff9100bc |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-23 | 2.1.357 | claude-sonnet-5-6 | PONG | - | a2c45747930d |
-| cc.effort | 2026-12-23 | 2.1.357 | claude-sonnet-5-6 | PONG | - | 8571376b4959 |
-| cc.fable | 2026-12-23 | 2.1.357 | claude-fable-5-2 | PONG | - | 701bda3c3f68 |
-| cc.standard | 2026-12-23 | 2.1.357 | claude-haiku-5-5 | PONG | - | da535e294e15 |
+| cc.deepthink | 2026-12-25 | 2.1.358 | claude-sonnet-5-6 | PONG | - | 473581a07a29 |
+| cc.effort | 2026-12-25 | 2.1.358 | claude-sonnet-5-6 | PONG | - | 6923a48e704e |
+| cc.fable | 2026-12-25 | 2.1.358 | claude-fable-5-2 | PONG | - | 0d5d4e35a9dd |
+| cc.standard | 2026-12-25 | 2.1.358 | claude-haiku-5-5 | PONG | - | cbde80184f5a |
 | cx.astra | 2026-12-23 | 0.180.0 | gpt-6.3-astra/medium | PONG | - | 02b42b767cd3 |
 | cx.deepthink | 2026-12-23 | 0.180.0 | gpt-6.2-sol/high | PONG | - | 29eb871f9278 |
 | cx.effort | 2026-12-23 | 0.180.0 | gpt-6.2-sol/medium | PONG | - | df6c34a749f4 |
