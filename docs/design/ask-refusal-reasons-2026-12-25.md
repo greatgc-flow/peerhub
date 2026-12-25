@@ -18,7 +18,7 @@ diagnosis) keeps `error` in `--json`, is filed as `ask_unexpected_failure` and i
 ## Root cause
 
 PeerHub knows the reason, but it reaches the caller only through whichever field a renderer happens to read:
-the classifier has no entry for these two outcomes, and `--final-only` and `--receipt-only` drop `error`.
+the classifier has no entry for these two outcomes (a queued withheld reply reads as `ask_blocked_uncertain`), and `--final-only` and `--receipt-only` drop `error`.
 
 ## The carrier
 
@@ -29,7 +29,7 @@ One object on every ask that does not succeed, filled in one place in `ask_cmd` 
   `code` = `delivery_failed` (the replay path already does this).
 - `next`: the same text the stderr line shows after `next:`.
 - `reason`: unchanged, except that a baseline refusal now carries its stored evidence reason
-  `read_only_baseline_partial` on the fresh result too.
+  `read_only_baseline_partial` on the fresh result too (read from the stored evidence, so fresh and replay agree).
 
 Renderers, additive only: `--json` gains `error.next` (and `error` where it had none). `--final-only` gains `reason`
 (when set) and `error`. `--receipt-only` rows gain `message` (cut at 400 characters) and `next` (cut at 200); they are
@@ -89,3 +89,10 @@ A withheld reply keeps its message (`... Changed paths include A, B.`), which na
   error with `--receipt-only` prints nothing on stdout; that is a separate change.
 - Naming which `-w` or `--add-dir` root changed beyond the listed paths; excluding paths from the baseline.
 - #1367 is a different cause (a Codex sandbox limit told to the peer) and stays in its own pull request.
+
+## Review
+
+2026-12-25, ag.effort (gemini-helium-medium), read-only: AGREE 94/100, no major. Three minors, taken into the build:
+the withheld check comes before the delivered check and inside the queued branch; the evidence-detail comment that
+says it is never the result reason is brought up to date; the scanner keeps the current root in scope for
+`time_limit` added inside the walk.
