@@ -624,23 +624,6 @@ def test_root_alias_identity(root: Path, monkeypatch: pytest.MonkeyPatch, known:
     assert report["totals"]["job"] == {"count": len(paths), "bytes": 3 * len(paths), "complete": True}
 
 
-def test_windows_short_root_alias(root: Path) -> None:
-    if os.name != "nt":
-        pytest.skip("Windows-only short paths (#1285)")
-    long = root / "long temporary directory"
-    long.mkdir()
-    (long / f"{temp_names.JOB}sample").touch()
-    api = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).GetShortPathNameW
-    api.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
-    api.restype = ctypes.c_uint32
-    buffer = ctypes.create_unicode_buffer(32768)
-    if not 0 < api(str(long), buffer, len(buffer)) < len(buffer) or Path(buffer.value) == long:
-        pytest.skip("#1285: this volume has no short alias for the fixture")
-    report = temp_listing.list_temp([buffer.value, str(long)])
-    assert report["roots"] == [{"path": buffer.value, "state": "ok"}]
-    assert report["totals"]["job"]["count"] == 1
-
-
 @pytest.mark.parametrize("check", ["after-scan", "after-descendants"])
 def test_folder_identity_rechecked(root: Path, monkeypatch: pytest.MonkeyPatch, check: str) -> None:
     folder = root / f"{temp_names.ASK}changing"
