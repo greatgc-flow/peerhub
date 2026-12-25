@@ -8,6 +8,22 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.19] - 2026-12-25
+
+- Fixed: the pace, margin and exhaustion of `diag` and `monitor` are right after a quota pool is refilled inside its window, and `diag --plan` says where the line starts (`paced from ...`).
+- Fixed: a refused or withheld ask says why and what to do next; a refused read-only baseline names the file or folder that broke the limit.
+- New: `peerhub profile stats --since 24h` reports recent asks only.
+- Fixed: a failed `ag.read_only_tools` check now reports command output it saw, and the saved result records the model and launch options it ran with.
+- Known limit: reviewing a big folder with a read-only `cx` ask is still refused (#1366), and a later passing `ag.read_only_tools` run still replaces an earlier failed result, so read a FAIL before you run the check again (#1369).
+- Not in this release: the shared status line.
+- The cx prompt now says that on Windows Git Bash may fail to start inside an ask (Win32 error 5) and that PowerShell is the way then (#1367).
+- Unsafe config file refusals group writable accounts by path and show separate counts for omitted accounts and paths (#1373).
+- The ag read-only check reports command output seen on failed refusal turns and saves observed model names and the read-only launch options for each executable (#1370, #1372).
+- The collaboration guide shows how a caller that detaches `peerhub ask` learns that it ended: the wrapper records the exit code in a log per launch.
+- Ask failures with an existing error, confirmed pre-start refusals, and CLI exceptions include a recovery hint in structured output. A refused read-only baseline names the file or scanned folder that broke the limit. A reply withheld after a workspace change has dedicated guidance (#1366, #1381).
+- PACE, margin and exhaustion in `diag` and `monitor` are now right for a pool that was refilled inside its window: the even line starts at the refill, and `diag --plan` says so (`paced from ...`; `pace_since` in JSON). (#1368)
+- Added `peerhub profile stats --since DURATION` to report recent ask measurements, with periods such as `90m`, `24h` or `7d` and optional `--class` filtering.
+
 ## [0.47.18] - 2026-12-25
 
 - New: `peerhub download ID` saves the files that a verified reply lists (saving on Windows), `peerhub temp` lists PeerHub's leftover temporary folders, and a writable `cc` ask on Windows takes read-only input folders with `--read-dir` (Claude Code 2.1.357+).

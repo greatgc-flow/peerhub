@@ -1,1 +1,0 @@
-- Added `peerhub profile stats --since DURATION` to report recent ask measurements, with periods such as `90m`, `24h` or `7d` and optional `--class` filtering.
