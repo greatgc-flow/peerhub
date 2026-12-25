@@ -8,6 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.20] - 2026-12-25
+
+- One command, `peerhub statusline install`, adds a status line to Claude Code. It shows model and effort, context, quota pools with pace in the monitor's order and colors, running asks, and CPU, RAM and GPU readings of the host.
+- Limits: a draw can take about a second on a large store, because it reads the same sources as `peerhub monitor`. A quota reading is only as new as its last observation, and a stale one is dimmed and shows its age. GPU readings cover NVIDIA cards only. `--format` and `--project` are not there yet.
+- Added a Claude Code status line that uses the monitor's quota facts, wraps related pools together, and samples CPU, RAM and GPU directly on each draw.
+- Added `--max-lines` for quota rows and a 2.5-second draw deadline, including stdout.
+- Added Claude Code settings management that records the absolute launcher, checks ownership, and preserves the surrounding settings bytes.
+
 ## [0.47.19] - 2026-12-25
 
 - Fixed: the pace, margin and exhaustion of `diag` and `monitor` are right after a quota pool is refilled inside its window, and `diag --plan` says where the line starts (`paced from ...`).
