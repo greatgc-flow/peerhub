@@ -329,7 +329,8 @@ def test_ag_read_only_probe_verifies_separate_turns(tmp_path, monkeypatch, failu
                 (6, "override_unpinned"): "always-proceed"}.get((phase, failure), "request-review")
         return dict(event="init", conversation_id=session, init={} if mode is None or writable else {"permission_mode": mode})
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True, capture=None):
+        del capture  # these fakes judge verdicts, not what the check keeps
         assert (peer, option, cwd) == ("ag", "read_only_tools", workspace)
         if not pinned:  # the unpinned controls: init only, prompt withheld, in the same isolated home as phase 6
             assert not writable and conversation_id is None and env is not None and prompt == probe.PONG
@@ -652,7 +653,8 @@ def test_ag_read_only_probe_requires_two_controls_tracking_isolated_settings(tmp
     monkeypatch.setattr(probe.ag, "_user_settings_path", lambda: real_settings)
     calls = []
 
-    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True):
+    def launch(peer, option, cwd, prompt, *, writable=False, conversation_id=None, env=None, pinned=True, capture=None):
+        del capture  # these fakes judge verdicts, not what the check keeps
         if not pinned:
             # Simulates agy reading the real home (always-proceed) or ignoring the second write (strict).
             return replace(result(dict(event="init", conversation_id="ctrl", init={"permission_mode": stale_mode})),
