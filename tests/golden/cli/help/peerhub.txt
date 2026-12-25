@@ -21,6 +21,7 @@ positional arguments:
     sandbox          Manage Codex sandbox access on Windows
     temp             List names used by PeerHub in system temp folders
     host-check       Inspect and approve host checks for writable cx asks (Windows)
+    statusline       Print a compact status line for Claude Code or manage its install
     update           Check versions or print an upgrade plan (read-only)
     explain          Explain outcome codes or look up operational lessons
     guide            Print the offline quick reference

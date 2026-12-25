@@ -1,0 +1,3 @@
+- Added a Claude Code status line that uses the monitor's quota facts, wraps related pools together, and samples CPU, RAM and GPU directly on each draw.
+- Added `--max-lines` for quota rows and a 2.5-second draw deadline, including stdout.
+- Added Claude Code settings management that records the absolute launcher, checks ownership, and preserves the surrounding settings bytes.

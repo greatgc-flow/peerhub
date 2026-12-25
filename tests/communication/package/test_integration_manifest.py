@@ -26,15 +26,19 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 from tools import ci_check_tracked_text, command_inventory
 
 
-_INVENTORY_SHA256 = "4d5e3bbddcd9fa0e6ece149dbdd54da67552c243f6b8faf9e5e54805d1bd2eb3"
+_INVENTORY_SHA256 = "61f3ecb2a257861b9aa539a3a7dcc5db54afc2a1a6768bff73d62b824e269dc8"
 _HELP_SHA256 = {
-    "peerhub": "0123def5a6b35e8b5b01656eddae9463306e08b91a695c82a7ef6e4036372a5b",
+    "peerhub": "da54c8374752e0a3389824b20d825b94702f8149e4ac409f2138d9fb1398e126",
     "monitor": "eb0f28144e046a94f5c8ec62964f29facd6f568aa64fb755f7e12b36c0165bcf",
     "monitor-orphan-override": "f55650392bc066688ff5f657275987270b8c5aba5e9b0742ba22823233dab313",
     "review": "eb2e3e2a8654ee3441a3609a18ee8219a95de199f4b36c0013daddb44c630913",
     "review-summary": "28a2d5fd4e5884976c510fa4f69a27515d8cc8f213002d50d53a16f0df5fcd60",
     "show": "a2df292a345108da60bcd9c3c08038ada4e30508d83390122bdd898b6d696bcb",
     "show-ask": "8078d94541031fc11f26564bf9ef2b11021c5c8cd90c49c7d637d81651f94f18",
+    "statusline": "0d0a537227017e75d9bb235501094fb1ccf4c687d0501fd7377791d364970121",
+    "statusline-install": "f48ffb680be3b9f0e729237dfd746569377e12850dd9c49a3e47a1534a8e29b7",
+    "statusline-status": "d5047332cbe995182fbe60f118d025bea5e49504c167ad26f8cd2c7df0593cad",
+    "statusline-uninstall": "f4890d7e15bc30c34d2da0d00ad1ddfe759e7bc8335f18636e64e721006ccf13",
     "store": "9c4607a398c0ec90fb2a76778c5ef6ef7934b9cf4bc509f5c006684569d2a9fd",
     "store-retarget": "a06466a7711643cb57cf4c5d232c13b0020e41aac170ba27e0a709ef0449ba88",
 }

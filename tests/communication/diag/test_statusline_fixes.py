@@ -1,0 +1,321 @@
+"""Statusline draws share monitor data and have a hard deadline."""
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from peerhub.cli import build_parser, statusline_cmd
+from peerhub.cli.statusline_install import _write_with_backup, install_statusline  # pyright: ignore[reportPrivateUsage]
+from peerhub.extensions import monitor_system
+
+
+def test_install_detects_save_during_staging_and_does_not_clobber_new_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = tmp_path / "settings.json"
+    original = b'{"a": 1}\n'
+    settings.write_bytes(original)
+    concurrent = b'{"a": 2}\n'
+
+    import os as _os
+    real_fdopen = _os.fdopen
+
+    mutated = False
+
+    def race_fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated
+        handle = real_fdopen(fd, *args, **kwargs)
+        if not mutated:
+            mutated = True
+            # Simulate another writer saving settings.json while temp file is being staged
+            settings.write_bytes(concurrent)
+        return handle
+
+    monkeypatch.setattr("peerhub.cli.statusline_install.os.fdopen", race_fdopen)
+    rc, msg = install_statusline(settings, which_fn=lambda _: str(tmp_path / "peerhub"))
+    assert rc == 2 and "changed" in msg.lower()
+    assert settings.read_bytes() == concurrent
+
+    # Missing file created concurrently before publish must not be clobbered
+    new_settings = tmp_path / "new-settings.json"
+    ok, detail = _write_with_backup(new_settings, None, b'{"statusLine": {}}\n', lambda: __import__("datetime").datetime(2026, 12, 25, 1, 0, 0, 0))
+    # Above used our race_fdopen on new_settings (already mutated=True so no race). Now trigger race:
+    assert ok or "changed" in detail
+    target2 = tmp_path / "new-settings-2.json"
+    mutated = False
+
+    def race_create(fd: int, *args: Any, **kwargs: Any) -> Any:
+        nonlocal mutated
+        handle = real_fdopen(fd, *args, **kwargs)
+        if not mutated:
+            mutated = True
+            target2.write_bytes(b'{"other": true}\n')
+        return handle
+
+    monkeypatch.setattr("peerhub.cli.statusline_install.os.fdopen", race_create)
+    ok2, detail2 = _write_with_backup(target2, None, b'{"statusLine": {}}\n', lambda: __import__("datetime").datetime(2026, 12, 25, 1, 0, 0, 0))
+    assert not ok2 and "changed" in detail2.lower()
+    assert target2.read_bytes() == b'{"other": true}\n'
+
+
+def test_guard_fails_when_draw_swallows_real_probe_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.communication.diag.conftest import forbid_host_probes
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: "nvidia-smi")
+    with pytest.MonkeyPatch.context() as patch:
+        calls = forbid_host_probes(patch)
+        for probe in (monitor_system.psutil.cpu_percent, monitor_system.psutil.virtual_memory, monitor_system.probe_gpus):
+            with pytest.raises(AssertionError, match="real host probe:"):
+                probe()
+        assert calls == ["cpu_percent", "virtual_memory", "nvidia-smi"]
+
+
+@pytest.mark.parametrize("gpu_state", ["ready", "late", "failed"])
+def test_draw_samples_host_beside_store(gpu_state: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    drained = threading.Event()
+    reading_store = threading.Event()
+    timeout_values: list[float] = []
+
+    def sample_host() -> dict[str, Any]:
+        if not reading_store.wait(1):
+            raise AssertionError("store read never overlapped the CPU sample")
+        return {"cpu_busy_pct": 17, "ram_free_gb": 2.5}
+
+    def probe(*, timeout: float) -> dict[str, Any]:
+        timeout_values.append(timeout)
+        try:
+            if not reading_store.wait(1):
+                raise AssertionError("store read never overlapped the GPU probe")
+            if gpu_state == "late":
+                release.wait(5)
+            if gpu_state == "failed":
+                raise OSError("fixture probe failure")
+            return {"gpus": [{"index": 0, "utilization_pct": 23, "vram_used_mib": 1024, "vram_total_mib": 4096}]}
+        finally:
+            drained.set()
+
+    def read_frame(db: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        reading_store.set()
+        return {"counts": {"running": 2}}, []
+
+    monkeypatch.setattr(monitor_system, "host_readings", sample_host)
+    monkeypatch.setattr(monitor_system, "probe_gpus", probe)
+    args = build_parser().parse_args(["statusline", "--glyphs", "ascii"])
+    try:
+        out = statusline_cmd.draw_statusline(
+            args, stdin=io.BytesIO(b'{"model":{"id":"Example"}}'),
+            env={"COLUMNS": "120", "NO_COLOR": ""}, store_selector=lambda _: Path(__file__),
+            frame_reader=read_frame,
+        )
+    finally:
+        release.set()
+    assert drained.wait(1) and timeout_values == [0.5]
+    assert all(field in out for field in ("Example", "RUN 2", "CPU 17%", "RAM 2.5G free"))
+    assert ("GPU0 23% 1.0/4.0G" in out) == (gpu_state == "ready")
+    assert out.isascii()
+
+
+def test_draw_reads_utf8_stdin_under_a_non_utf8_text_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    args = build_parser().parse_args(["statusline", "--color", "never", "--glyphs", "unicode"])
+    raw = io.BytesIO('{"model":{"id":"Example 界"}}'.encode())
+    with io.TextIOWrapper(raw, encoding="cp1252") as stream:
+        assert statusline_cmd.draw_statusline(args, stdin=stream, env={"COLUMNS": "80"},
+                                             store_selector=lambda _: None) == "Example 界"
+
+
+def test_draw_discovers_from_session_without_process_and_explicit_db_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from peerhub.cli import store_select
+
+    monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def select(db: str, **options: Any) -> Any:
+        calls.append((db, options))
+        return store_select.StoreSelection("missing-statusline-fixture.db", "explicit")
+
+    monkeypatch.setattr(store_select, "select_store", select)
+    for extra in ([], ["--db", "selected-fixture.db"]):
+        args = build_parser().parse_args([*extra, "statusline"])
+        if extra:
+            args._explicit_db = args.db
+        out = statusline_cmd.draw_statusline(args, env={"COLUMNS": "80"}, stdin=io.BytesIO(json.dumps({
+            "workspace": {"current_dir": str(Path(__file__).parent)}, "model": {"id": "Fixture"},
+        }).encode()), frame_reader=lambda _: pytest.fail("missing store was read"))
+        assert out == "Fixture"
+        assert not Path("missing-statusline-fixture.db").exists()
+    assert [db for db, _ in calls] == [store_select.DEFAULT_DB_PATH, "selected-fixture.db"]
+    assert all(options["allow_process"] is False and options["cwd"] == Path(__file__).parent for _, options in calls)
+    assert calls[1][1]["discover"] is False
+
+
+_SUBPROCESS_PREAMBLE = """
+import os, subprocess, sys, time
+
+def forbid(*args, **kwargs):
+    os._exit(91)
+
+subprocess.Popen = forbid
+
+from peerhub.cli import main
+from peerhub.cli import statusline_cmd
+from peerhub.extensions import monitor_system
+
+monitor_system.psutil.cpu_percent = forbid
+monitor_system.psutil.virtual_memory = forbid
+monitor_system.psutil.Process = forbid
+monitor_system.psutil.process_iter = forbid
+monitor_system.host_readings = lambda: {}
+monitor_system.probe_gpus = lambda **kw: {}
+"""
+
+
+def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str | float] = []
+
+    class Child:
+        def communicate(self, *, timeout: float) -> tuple[bytes, bytes]:
+            calls.append(timeout)
+            if timeout == 0.5:
+                raise subprocess.TimeoutExpired("nvidia-smi", timeout)
+            return b"", b""
+
+        def kill(self) -> None:
+            calls.append("kill")
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: "nvidia-smi")
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Child())
+    assert monitor_system.probe_gpus(timeout=0.5)["gpu_reason"] == "timeout"
+    assert calls == [0.5, "kill", 1.0]
+
+
+@pytest.mark.parametrize("state", ["closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render"])
+def test_draw_deadline_and_stdout_failures_exit_zero(state: str) -> None:
+    code = _SUBPROCESS_PREAMBLE + """
+from peerhub.cli import statusline_view
+statusline_cmd.DRAW_DEADLINE_SECONDS = 0.6
+state = sys.argv[1]
+def stall(*args, **kwargs):
+    time.sleep(30)
+if state == "closed":
+    sys.stdout.close()
+elif state in ("stalled", "stalled-reconfigure"):
+    class Output:
+        encoding = "utf-8"
+        isatty = lambda self: False
+        flush = lambda self: None
+        write = stall if state == "stalled" else staticmethod(sys.stdout.write)
+        reconfigure = stall if state == "stalled-reconfigure" else lambda *a, **kw: None
+    sys.stdout = Output()
+elif state == "stalled-render":
+    statusline_view.render_statusline = stall
+else:
+    statusline_cmd._default_frame_reader = stall
+raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unicode"]))
+"""
+    started = time.monotonic()
+    proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b'{"model":{"id":"Example"}}',
+                          capture_output=True, timeout=8)
+    assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
+    assert proc.stdout.strip() == (b"peerhub" if state in ("stalled-store", "stalled-render") else b"")
+    assert time.monotonic() - started < 5
+
+
+def test_draw_does_not_load_validators_or_unrelated_commands() -> None:
+    code = _SUBPROCESS_PREAMBLE + """
+from contextlib import redirect_stdout
+from io import StringIO
+import sqlite3
+from peerhub.core.migrations import get_migration_registry
+# Exercise the real read model using an in-memory store owned by this subprocess.
+conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+for migration in get_migration_registry():
+    migration.apply(conn)
+sqlite3.connect = lambda *args, **kwargs: conn
+with redirect_stdout(StringIO()) as out:
+    assert main(["--db", "pyproject.toml", "statusline", "--peerhub-entry", "--glyphs", "ascii"]) == 0
+assert "RUN 0" in out.getvalue(), out.getvalue()
+bad = {"jsonschema", "peerhub.cli.ask_cmd", "peerhub.cli.batch_cmd", "peerhub.cli.diag_cmd",
+       "peerhub.cli.observation_cmd", "peerhub.cli.run_cmd", "peerhub.cli.statusline_install",
+       "peerhub.cli.update"} & sys.modules.keys()
+assert not bad, bad
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code], input=b"{}", capture_output=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr.decode()
+
+
+def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.cli import monitor, monitor_format, monitor_view
+    from peerhub.cli.monitor_layout import paint_role
+    from peerhub.cli.quota_format import format_pool_left, format_pool_pace
+    from peerhub.extensions import monitor_read_model
+    from tests.communication.diag.test_monitor_328 import Store
+
+    store = Store(tmp_path)
+    for name, remaining, age in (("F-5H", .9, 2), ("F-7D", .17, 2), ("Q-7D", .86, 2), ("T-7D", .08, 500)):
+        store.add("cc", name, "MEASURED", age=age, remaining_fraction=remaining, evidence_ref="probe:cc:fixture",
+                  resets_at=store.now + (30 if name.endswith("5H") else 7200),
+                  window_started_at=store.now - (18000 if name.endswith("5H") else 3600), ttl_seconds=300)
+    read = monitor_read_model.render_monitor_frame
+    now = store.now
+    reads: list[list[str]] = []
+
+    def read_at(db: str, groups: list[str], *, human: bool, sample_system: bool) -> dict[str, Any]:
+        reads.append(groups)
+        assert human and not sample_system
+        return read(db, groups, read_at=now, human=human, sample_system=sample_system)
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read_at)
+    monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    args = build_parser().parse_args(["statusline", "--color", "always", "--glyphs", "ascii"])
+
+    def draw() -> str:
+        return statusline_cmd.draw_statusline(args, env={"COLUMNS": "240"}, stdin=io.BytesIO(b"{}"),
+                                             stdout_encoding="ascii", store_selector=lambda _: Path(store.db))
+
+    from peerhub._console import ANSI_ESCAPE
+
+    output = draw()
+    frame = read(str(store.db), ["capacity", "activity"], read_at=now, human=True, sample_system=False)
+    frame["configured_profiles"] = monitor.store_profiles(store.db)[0]
+    facts = monitor_view.frame_facts(monitor_view.prepare_payload(frame, view="plain", links=False))
+    ordered = [row for row, _ in monitor_format.ordered_pools(facts.pools, pending=True)]
+    names = monitor_format.pool_display_names(ordered)
+    line = ANSI_ESCAPE.sub("", output).splitlines()[1]
+    assert set(names) == {"F-5H", "F-7D", "Q-7D", "T-7D"}
+    assert [line.index(name) for name in names] == sorted(line.index(name) for name in names)
+    for name, row in zip(names, ordered, strict=True):
+        entry = next(cell for cell in line.split("  ") if name in cell)
+        health = row["health"]
+        assert format_pool_left(health, None, unicode=False).removesuffix("!") in entry
+        if name == "T-7D":
+            assert health["stale"] and "~" in entry and "!" not in entry and "|" not in entry
+            assert paint_role(entry, "dim") in output
+        else:
+            assert format_pool_pace(health["pace_pt"], unicode=False) in entry
+            assert "paced from" not in entry
+    now += 31
+    after = ANSI_ESCAPE.sub("", draw()).splitlines()[1]
+    reset = next(cell for cell in after.split("  ") if "F-5H" in cell)
+    assert reset == "F-5H ?"
+    assert reads == [["capacity", "activity"]] * 2
+
+
+def test_duplicate_status_line_is_judged_at_the_top_level_only() -> None:
+    from peerhub.cli.statusline_install import SettingsError, splice_statusline
+
+    nested = b'{"other": {"statusLine": 1, "statusLine": 2}}'
+    assert splice_statusline(nested, {"type": "command", "command": "x"}).startswith(b'{"other": {"statusLine": 1')
+    with pytest.raises(SettingsError, match="duplicate statusLine"):
+        splice_statusline(b'{"statusLine": 1, "statusLine": 2, "other": {}}', None)

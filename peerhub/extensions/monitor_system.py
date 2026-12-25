@@ -121,7 +121,7 @@ def parse_nvidia_smi_csv(text: str) -> tuple[list[dict[str, Any]], str, str | No
     return gpus, ("partial" if had_partial else "ok"), ("partial_fields" if had_partial else None)
 
 
-def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
+def _run_nvidia_smi(exe: str, timeout: float) -> tuple[str | None, str | None]:
     creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         proc = subprocess.Popen(
@@ -135,7 +135,7 @@ def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
     except OSError:
         return None, "utility_unavailable"
     try:
-        raw_out, raw_err = proc.communicate(timeout=GPU_PROBE_TIMEOUT_SECONDS)
+        raw_out, raw_err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         try:
@@ -153,12 +153,13 @@ def _run_nvidia_smi(exe: str) -> tuple[str | None, str | None]:
     return raw_out.decode("utf-8", errors="replace"), None
 
 
-def probe_gpus(*, wall_fn: Callable[[], float] | None = None) -> dict[str, Any]:
+def probe_gpus(*, wall_fn: Callable[[], float] | None = None,
+               timeout: float = GPU_PROBE_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Probe local NVIDIA GPUs once via nvidia-smi."""
     exe = resolve_nvidia_smi()
     if exe is None:
         return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": []}
-    text, err = _run_nvidia_smi(exe)
+    text, err = _run_nvidia_smi(exe, timeout)
     if err is not None or text is None:
         return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": err or "probe_failed", "gpus": []}
     gpus, status, reason = parse_nvidia_smi_csv(text)
@@ -259,27 +260,45 @@ class GpuWatchSampler:
             return out
 
 
+def host_readings(*, cpu_interval: float | None = CPU_SAMPLE_SECONDS,
+                  cpu_primed: bool = True) -> dict[str, Any]:
+    """Sample host CPU busy percentage and RAM free/total GiB."""
+    ram_free: object = None
+    ram_total: object = None
+    cpu_busy: object = None
+    try:
+        ram = psutil.virtual_memory()
+        ram_free, ram_total = ram.available / _GB, ram.total / _GB
+    except (OSError, psutil.Error):
+        pass
+    try:
+        sample = psutil.cpu_percent(interval=cpu_interval)
+        if cpu_primed:
+            cpu_busy = sample
+    except (OSError, psutil.Error):
+        pass
+    return {"cpu_busy_pct": cpu_busy, "ram_free_gb": ram_free, "ram_total_gb": ram_total}
+
+
 def system_group(db_path: str, *, cpu_interval: float | None = CPU_SAMPLE_SECONDS,
                  cpu_primed: bool = True, gpu_sampler: GpuWatchSampler | None = None,
                  load: Mapping[str, object] | None = None) -> dict[str, Any]:
     ram_free: object = None
     cpu_busy: object = None
     ram_total = disk_free = disk_total = None
-    try:
-        ram = psutil.virtual_memory()
-        ram_free, ram_total = ram.available / _GB, ram.total / _GB
-    except (OSError, psutil.Error):
-        pass
     if load is not None:
+        try:
+            ram = psutil.virtual_memory()
+            ram_total = ram.total / _GB
+        except (OSError, psutil.Error):
+            pass
         ram_free = load.get("ram_free_gb")
         cpu_busy = load.get("cpu_busy_pct")
     else:
-        try:
-            sample = psutil.cpu_percent(interval=cpu_interval)
-            if cpu_primed:
-                cpu_busy = sample
-        except (OSError, psutil.Error):
-            pass
+        readings = host_readings(cpu_interval=cpu_interval, cpu_primed=cpu_primed)
+        ram_free = readings["ram_free_gb"]
+        ram_total = readings["ram_total_gb"]
+        cpu_busy = readings["cpu_busy_pct"]
     try:
         disk = shutil.disk_usage(Path(db_path).resolve().parent)
         disk_free, disk_total = disk.free / _GB, disk.total / _GB

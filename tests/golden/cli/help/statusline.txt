@@ -1,0 +1,20 @@
+usage: peerhub statusline [-h] [--max-lines MAX_LINES] [--peerhub-entry]
+                          [--color {auto,always,never}] [--glyphs {auto,unicode,ascii}] [--json]
+                          {install,uninstall,status} ...
+
+positional arguments:
+  {install,uninstall,status}
+    install             Add statusLine to the user-level Claude settings.json
+    uninstall           Remove peerhub statusLine from user-level Claude settings.json
+    status              Show user-level statusLine state and any project overrides
+
+options:
+  -h, --help            show this help message and exit
+  --max-lines MAX_LINES
+                        Maximum quota lines (default: 2)
+  --peerhub-entry       Marks the command that install writes; changes nothing
+  --color {auto,always,never}
+                        ANSI colour mode (default: auto)
+  --glyphs {auto,unicode,ascii}
+                        Glyph mode (default: auto)
+  --json                Machine-readable JSON output

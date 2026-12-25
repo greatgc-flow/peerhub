@@ -211,11 +211,25 @@ def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> 
     return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
 
 
+def store_workspace(store_path: Path | str) -> Path:
+    """Return the workspace folder that owns `store_path`."""
+    resolved = Path(store_path).resolve()
+    return resolved.parent.parent if resolved.parent.name == ".peerhub" else resolved.parent
+
+
+def store_profiles(store_path: Path | str) -> tuple[list[dict[str, Any]], tuple[tuple[str, str, int, int], ...], str | None]:
+    """Load configured profiles, file fingerprints, and any cost error for `store_path`'s workspace."""
+    workspace = store_workspace(store_path)
+    fingerprints = _profile_fingerprints(workspace)
+    profiles, cost_error = _monitor_profiles(workspace, fingerprints)
+    return profiles, fingerprints, cost_error
+
+
 def monitor_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
     from peerhub.cli.monitor_view import decision_payload
 
     path = Path(payload["store_selection"]["path"]).resolve()
-    workspace = path.parent.parent if path.parent.name == ".peerhub" else path.parent
+    workspace = store_workspace(path)
     try:
         profiles, cost_error = _monitor_profiles(workspace, _profile_fingerprints(workspace))
     except (OSError, ValueError):
@@ -289,7 +303,7 @@ def _human_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[s
     from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note
     selection = payload.get("store_selection", {})
     store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
-    workspace = store_path.parent.parent if store_path.parent.name == ".peerhub" else store_path.parent
+    workspace = store_workspace(store_path)
     caller_workspace = Path.cwd()
     profile_urls: dict[str, str] = {}
     fingerprints = ()

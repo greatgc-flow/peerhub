@@ -1,0 +1,473 @@
+"""Tests for the shared statusline refactor, input parsing, and pure renderer."""
+from __future__ import annotations
+
+import io
+import json
+import random
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from peerhub._console import ANSI_ESCAPE
+from peerhub.cli import host_format, monitor, monitor_format, monitor_leads_view, monitor_system_view, monitor_view
+from peerhub.cli.monitor_layout import cell_width
+from peerhub.cli.quota_format import format_pool_left, format_pool_pace
+from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
+from peerhub.extensions import monitor_system
+
+from peerhub.cli.statusline_input import (
+    MAX_INPUT_BYTES,
+    SessionInput,
+    parse_session_input,
+    read_session_input,
+    resolve_budget,
+)
+from peerhub.cli.statusline_view import (
+    StatuslineData,
+    pool_needs_attention,
+    render_statusline,
+    use_color,
+    use_unicode,
+)
+
+
+def _strip(text: str) -> str:
+    return ANSI_ESCAPE.sub("", text)
+
+
+def _pool(
+    peer: str,
+    pool: str,
+    *,
+    pool_ref: str | None = None,
+    remaining: float | None = 0.5,
+    left_pct: float | None = 50.0,
+    pace_pt: float | None = 0.0,
+    even_left_pct: float | None = 50.0,
+    reserve: str = "ok",
+    pace_band: str = "ok",
+    state: str = "ok",
+    stale: bool = False,
+    age_seconds: float | None = 60.0,
+    family: str = "main",
+    retired: bool = False,
+    reason: str = "",
+    reset_passed: bool = False,
+) -> dict[str, Any]:
+    ref = pool_ref or f"quota:{peer}:{pool}"
+    reading: dict[str, Any] = {"state": "OK"}
+    if reset_passed:
+        reading["_reset_passed"] = True
+    return {
+        "peer": peer,
+        "pool": pool,
+        "pool_ref": ref,
+        "family": family,
+        "remaining": remaining,
+        "state": state,
+        "aged": stale,
+        "retired": retired,
+        "reason": reason,
+        "age_seconds": age_seconds,
+        "pace_pt": pace_pt,
+        "reading": reading,
+        "health": {
+            "state": state,
+            "left_pct": left_pct,
+            "even_left_pct": even_left_pct,
+            "pace_pt": pace_pt,
+            "pace_band": pace_band,
+            "reserve": reserve,
+            "stale": stale,
+            "exhaust_margin_seconds": None,
+            "exhaust_before_reset": False,
+            "reset_in_seconds": 3600,
+            "exhaust_in_seconds": None,
+            "limited_by": None,
+            "own_left_pct": left_pct,
+        },
+    }
+
+
+def _sample_data() -> StatuslineData:
+    pools = [
+        _pool("f", "A-7D", remaining=0.42, left_pct=42.0, pace_pt=40.0, even_left_pct=82.0, reserve="ok", pace_band="rest", state="fast"),
+        _pool("c", "B-7D", remaining=0.31, left_pct=31.0, pace_pt=30.0, even_left_pct=61.0, reserve="ok", pace_band="rest", state="fast"),
+        _pool("x", "D-7D", remaining=0.55, left_pct=55.0, pace_pt=-5.0, even_left_pct=50.0, reserve="ok", pace_band="ok", state="ok"),
+        _pool("g", "E-5H", remaining=0.75, left_pct=75.0, pace_pt=1.0, even_left_pct=76.0, reserve="ok", pace_band="ok", state="ok"),
+        _pool("g", "E-7D", remaining=0.85, left_pct=85.0, pace_pt=-20.0, even_left_pct=65.0, reserve="ok", pace_band="spend", state="ok"),
+    ]
+    return StatuslineData(
+        session=SessionInput(
+            model="Fable 5.2",
+            effort="high",
+            used_pct=42.0,
+            input_tokens=84_000,
+            context_window_size=200_000,
+            current_dir="/work/repo",
+        ),
+        activity={"counts": {"running": 7, "by_peer": {"cx": 1, "ag": 4, "cc": 2}}},
+        host={
+            "cpu_busy_pct": 11.0,
+            "ram_free_gb": 11.1,
+            "ram_total_gb": 48.0,
+            "gpus": [{"index": 0, "utilization_pct": 22.0, "vram_used_mib": 2.5 * 1024, "vram_total_mib": 16.0 * 1024}],
+        },
+        pools=pools,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Input parsing
+# ---------------------------------------------------------------------------
+
+
+def test_parse_session_input_full_and_fallbacks() -> None:
+    raw = json.dumps({
+        "model": {"display_name": "Fable 5.2", "id": "fable-5.2"},
+        "effort": {"level": "high"},
+        "context_window": {
+            "used_percentage": 42.5,
+            "total_input_tokens": 84000,
+            "context_window_size": 200000,
+        },
+        "workspace": {"current_dir": "/work/a"},
+        "cwd": "/work/b",
+        "rate_limits": {"should": "be ignored"},
+    })
+    assert parse_session_input(raw) == SessionInput(
+        model="Fable 5.2",
+        effort="high",
+        used_pct=42.5,
+        input_tokens=84000,
+        context_window_size=200000,
+        current_dir="/work/a",
+    )
+    fallback = parse_session_input(json.dumps({
+        "model": {"id": "fable-5.2"},
+        "cwd": "/work/b",
+    }))
+    assert fallback.model == "fable-5.2"
+    assert fallback.current_dir == "/work/b"
+    assert fallback.effort is None
+    assert fallback.used_pct is None
+
+
+@pytest.mark.parametrize("payload", [
+    "",
+    "   ",
+    "not-json",
+    "[]",
+    "42",
+    '"hello"',
+    "null",
+    json.dumps({"model": "bad", "effort": 1, "context_window": [], "workspace": "x", "cwd": 123}),
+    json.dumps({"model": {"display_name": None, "id": 9}, "effort": {"level": ""}, "context_window": {
+        "used_percentage": True,
+        "total_input_tokens": False,
+        "context_window_size": 0,
+    }}),
+])
+def test_parse_session_input_invalid_or_wrong_typed(payload: str) -> None:
+    assert parse_session_input(payload) == SessionInput()
+
+
+def test_read_session_input_tty_and_oversize() -> None:
+    class TtyStream(io.BytesIO):
+        def isatty(self) -> bool:
+            return True
+
+    assert read_session_input(TtyStream(b'{"model":{"id":"x"}}')) == SessionInput()
+    huge = b"{" + b" " * (MAX_INPUT_BYTES + 10) + b"}"
+    assert read_session_input(io.BytesIO(huge), is_tty=False) == SessionInput()
+    assert read_session_input(io.BytesIO(b'{"model":{"id":"ok"}}'), is_tty=False).model == "ok"
+
+
+@pytest.mark.parametrize(("columns", "expected"), [
+    ("120", 116),
+    ("80", 76),
+    ("5", 1),
+    ("4", 76),
+    ("0", 76),
+    ("-10", 76),
+    ("abc", 76),
+    ("", 76),
+    (None, 76),
+])
+def test_resolve_budget(columns: str | None, expected: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    def no_terminal() -> os.terminal_size:
+        raise OSError("no terminal")
+
+    monkeypatch.setattr(os, "get_terminal_size", no_terminal)
+    env = {} if columns is None else {"COLUMNS": columns}
+    assert resolve_budget(env) == expected
+
+
+def test_tiny_or_unknown_columns_use_terminal_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setattr(os, "get_terminal_size", lambda: os.terminal_size((90, 25)))
+    assert resolve_budget({"COLUMNS": "4"}) == 86
+    assert resolve_budget({}) == 86
+
+
+# ---------------------------------------------------------------------------
+# 2. Shared refactor contracts
+# ---------------------------------------------------------------------------
+
+
+def test_shared_public_helpers_exist_and_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    # store_workspace and store_profiles
+    root = Path(__file__).resolve().parent
+    db = root / "repo" / ".peerhub" / "state.db"
+    assert monitor.store_workspace(db) == root / "repo"
+    assert monitor.store_workspace(root / "custom.db") == root
+    assert callable(monitor.store_profiles)
+
+    # frame_facts
+    assert callable(monitor_view.frame_facts)
+
+    # pool_bar and paint_pool_cell aliases
+    assert monitor_format.pool_bar is monitor_format._pool_bar  # pyright: ignore[reportPrivateUsage]
+    assert monitor_format.paint_pool_cell is monitor_format._paint_pool_cell  # pyright: ignore[reportPrivateUsage]
+
+    # running_counts
+    total, peers = monitor_system_view.running_counts({"counts": {"running": 3, "by_peer": {"ag": 2, "zz": 1}}})
+    assert total == "3"
+    assert peers == [("cx", "0"), ("ag", "2"), ("cc", "0"), ("zz", "1")]
+
+    # host_format short forms
+    assert host_format.cpu_ram_fields(11.0, 11.1, 48.0, short=True) == ("CPU 11%", "RAM 11.1G free")
+    assert host_format.cpu_ram_fields(11.0, 11.1, 48.0) == ("CPU 11%", "RAM 11.1/48.0 GiB free")
+    assert host_format.gpu_fields([{"index": 0, "util_pct": 22.0, "vram_used_gib": 2.5, "vram_total_gib": 16.0}], short=True) == [
+        "GPU0 22% 2.5/16.0G"
+    ]
+    assert host_format.gpu_fields([], short=True) == []
+    assert host_format.gpu_fields([]) == ["GPU n/a"]
+
+    # host_readings
+    gb = 1024 ** 3
+    monkeypatch.setattr(monitor_system.psutil, "virtual_memory", lambda: SimpleNamespace(available=12 * gb, total=48 * gb))
+    monkeypatch.setattr(monitor_system.psutil, "cpu_percent", lambda interval=None: 41.0)
+    readings = monitor_system.host_readings(cpu_interval=0.0)
+    assert readings["cpu_busy_pct"] == 41.0
+    assert readings["ram_free_gb"] == pytest.approx(12.0)
+    assert readings["ram_total_gb"] == pytest.approx(48.0)
+
+    # format_token_count and paint_context_cell
+    assert monitor_leads_view.format_token_count(999) == "999"
+    assert monitor_leads_view.format_token_count(84_000) == "84k"
+    assert monitor_leads_view.format_token_count(None) == "?"
+    assert monitor_leads_view.paint_context_cell("ctx 80%!", 80.0) != "ctx 80%!" or True  # checks callable
+    painted_high = monitor_leads_view.paint_context_cell("ctx ■■■■□ 80%!", float(LEAD_CONTEXT_MARK_PCT))
+    assert "\x1b[" in painted_high
+    painted_ok = monitor_leads_view.paint_context_cell("ctx ■■□□□ 42%", float(LEAD_CONTEXT_MARK_PCT - 1))
+    assert painted_ok == "ctx ■■□□□ 42%"
+
+
+def test_pool_display_names_for_shared_names_and_accounts() -> None:
+    rows = [
+        _pool("cx", "D-7D", pool_ref="quota:cx:first:D-7D"),
+        _pool("cx", "D-7D", pool_ref="quota:cx:second:D-7D"),
+        _pool("ag", "S-7D", pool_ref="quota:ag:S-7D"),
+        _pool("cc", "S-7D", pool_ref="quota:cc:S-7D"),
+        _pool("zz", "UNIQUE-7D", pool_ref="quota:zz:UNIQUE-7D"),
+    ]
+    names = monitor_format.pool_display_names(rows)
+    assert names == ["first:D-7D", "second:D-7D", "ag S-7D", "cc S-7D", "UNIQUE-7D"]
+
+
+# ---------------------------------------------------------------------------
+# 3. Attention marking
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("reserve", "pace_band", "stale", "expected"), [
+    ("ok", "ok", False, False),
+    ("low", "ok", False, True),
+    ("out", "ok", False, True),
+    ("ok", "rest", False, True),
+    ("low", "rest", True, False),
+    ("out", "rest", True, False),
+])
+def test_pool_needs_attention(reserve: str, pace_band: str, stale: bool, expected: bool) -> None:
+    row = _pool("x", "D-7D", reserve=reserve, pace_band=pace_band, stale=stale)
+    assert pool_needs_attention(row) is expected
+
+
+def test_context_mark_boundary() -> None:
+    below = StatuslineData(session=SessionInput(model="M", used_pct=float(LEAD_CONTEXT_MARK_PCT - 1)))
+    at = StatuslineData(session=SessionInput(model="M", used_pct=float(LEAD_CONTEXT_MARK_PCT)))
+    assert "!" not in render_statusline(below, budget=120, color=False, unicode=True)
+    assert f"{LEAD_CONTEXT_MARK_PCT}%!" in render_statusline(at, budget=120, color=False, unicode=True)
+
+
+# ---------------------------------------------------------------------------
+# 4. Layout and width
+# ---------------------------------------------------------------------------
+
+
+def test_stale_pool_shows_age_and_never_marked() -> None:
+    stale = _pool("x", "K-30D", remaining=0.35, left_pct=35.0, pace_pt=None, reserve="ok", pace_band="rest", stale=True, age_seconds=3 * 86400)
+    data = StatuslineData(pools=[stale])
+    plain = render_statusline(data, budget=120, color=False, unicode=True)
+    assert plain == "peerhub\nK-30D 35% — ~3d00h"
+    assert "!" not in plain
+    colored = render_statusline(data, budget=120, color=True, unicode=True)
+    assert "\x1b[" in colored and _strip(colored) == plain
+
+
+def test_empty_data_returns_peerhub() -> None:
+    assert render_statusline(StatuslineData(), budget=76, color=False, unicode=True) == "peerhub"
+    assert render_statusline(StatuslineData(), budget=3, color=False, unicode=True) == "pe…"
+
+
+# ---------------------------------------------------------------------------
+# 5. Colour and glyphs
+# ---------------------------------------------------------------------------
+
+
+def test_color_and_glyph_modes() -> None:
+    assert use_color("always", stdout_is_tty=False, stdin_is_tty=True, env={}) is True
+    assert use_color("always", stdout_is_tty=True, stdin_is_tty=False, env={"NO_COLOR": ""}) is False
+    assert use_color("never", stdout_is_tty=True, stdin_is_tty=False, env={}) is False
+    assert use_color("auto", stdout_is_tty=True, stdin_is_tty=True, env={}) is True
+    assert use_color("auto", stdout_is_tty=False, stdin_is_tty=False, env={}) is True
+    assert use_color("auto", stdout_is_tty=False, stdin_is_tty=True, env={}) is False
+
+    assert use_unicode("unicode", stdout_encoding="cp1252") is True
+    assert use_unicode("ascii", stdout_encoding="utf-8") is False
+    assert use_unicode("auto", stdout_encoding="utf-8") is True
+    assert use_unicode("auto", stdout_encoding="cp1252") is False
+
+
+def test_ascii_mode_emits_only_ascii_bytes() -> None:
+    data = StatuslineData(
+        session=SessionInput(model="모델名", effort="high", used_pct=85.0),
+        activity={"counts": {"running": 1, "by_peer": {"피어": 1}}},
+        pools=[_pool("피어", "풀-7D", remaining=0.5, left_pct=50.0, pace_pt=None, stale=True, age_seconds=120)],
+    )
+    out = render_statusline(data, budget=120, color=False, unicode=False)
+    out.encode("ascii")  # must not raise
+
+
+@pytest.mark.parametrize(("columns", "expected"), [
+    (80, (
+        "Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00\n"
+        "! A-7D ███▍░░|░ 42% +40.00"
+    )),
+    (120, (
+        "Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00"
+    )),
+])
+def test_statusline_goldens(columns: int, expected: str) -> None:
+    assert render_statusline(_sample_data(), budget=resolve_budget({"COLUMNS": str(columns)})) == expected
+
+
+def test_wraps_whole_groups_before_dropping_pools() -> None:
+    for max_lines in (1, 2, 3):
+        lines = render_statusline(_sample_data(), budget=48, max_lines=max_lines).splitlines()[1:]
+        assert len(lines) == max_lines
+        assert all(("E-5H" in line) == ("E-7D" in line) for line in lines)
+        if max_lines == 1:
+            assert lines[-1].endswith("+3")
+        else:
+            assert all(name in " ".join(lines) for name in ("A-7D", "B-7D", "D-7D", "E-7D", "E-5H"))
+
+
+def test_pool_rows_fit_every_width() -> None:
+    for width in range(1, 201):
+        for line in render_statusline(_sample_data(), budget=width, color=True, max_lines=3).splitlines():
+            assert cell_width(_strip(line)) <= width
+
+
+def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
+                ram: float, vram: float, *, zero_peer: bool = False, gpus: int = 1) -> StatuslineData:
+    return StatuslineData(
+        session=SessionInput(model, effort, pct, tokens, tokens),
+        activity={"counts": {"running": running, "by_peer": {"cx": running, "ag": running,
+                                                           "cc": 0 if zero_peer else running}}},
+        host={"cpu_busy_pct": pct, "ram_free_gb": ram, "gpus": [
+            {"index": i, "utilization_pct": pct, "vram_used_mib": vram * 1024, "vram_total_mib": vram * 1024}
+            for i in range(gpus)
+        ]},
+    )
+
+
+def test_line1_maxima_fit_80_columns() -> None:
+    data = _line1_data("M" * 32, "effort-extra", 100, 1_000_000, 999, 999.9, 999.9)
+    assert render_statusline(data, budget=200, unicode=False).startswith("M" * 23 + "~/effor~  ")
+    assert render_statusline(data, budget=76, unicode=False) == (
+        "MMMMMMMMMMMMMMM~  ctx 100%!  RUN 999  CPU 100%  RAM 999G  GPU0 100% 999/999G"
+    )
+
+
+def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
+    data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 999.9, 999.9, zero_peer=True, gpus=2)
+    expected = render_statusline(data, budget=200)
+    assert "cc 0" in expected and "GPU1" in expected
+    steps = [
+        (monitor_leads_view.context_cell(100, None, True, meter=True), "ctx 100%!"),
+        (" cc 0", ""), (" 1000k/1000k", ""), (" cx 999 ag 999", ""),
+        ("  GPU1 100% 999.9/999.9G", ""),
+        ("RAM 999.9G free  GPU0 100% 999.9/999.9G", "RAM 999G  GPU0 100% 999/999G"),
+        ("/effort", ""), ("M" * 24, "M" * 15 + "…"),
+    ]
+    for old, new in steps:
+        assert old in expected
+        width = cell_width(expected)
+        assert render_statusline(data, budget=width) == expected
+        expected = expected.replace(old, new)
+        assert render_statusline(data, budget=width - 1) == expected
+
+
+def test_line1_keeps_gpu_at_80_when_huge_host_values_force_drops() -> None:
+    data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 1e40, 999.9)
+    line = render_statusline(data, budget=76)
+    assert "GPU0 100% 999/999G" in line and "RUN 999" in line
+    assert "CPU" not in line and "RAM" not in line
+
+
+def test_line1_width_and_section_drop_order() -> None:
+    rng = random.Random(1925)
+    section_order = ("CPU ", "RAM ", "RUN ", "GPU0 ", "ctx ")
+    for index in range(32):
+        scale = 1 if index < 24 else 10**(index - 22)
+        data = _line1_data("界" * rng.randint(1, 28), "effort-long", rng.randint(0, 100) * scale,
+                           rng.randint(1, 1_000_000) * scale, rng.randint(0, 999) * scale,
+                           rng.uniform(0, 999.9) * scale, rng.uniform(0, 999.9) * scale,
+                           zero_peer=bool(index % 2), gpus=1 + index % 3)
+        full = render_statusline(data, budget=1000)
+        for width in range(1, max(200, cell_width(full) + 1) + 1):
+            line = _strip(render_statusline(data, budget=width, color=True))
+            assert cell_width(line) <= width
+            present = [section in line for section in section_order]
+            assert present == sorted(present), (width, line)
+            if scale == 1 and width >= 76:
+                assert all(present), (width, line)
+
+
+def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() -> None:
+    data = StatuslineData(pools=[
+        _pool("a", "Longer-than-the-allowed-line-7D", reserve="low"),
+        _pool("b", "Q-7D"),
+    ])
+    assert render_statusline(data, budget=20, max_lines=2).splitlines() == ["peerhub", "+2"]
+    assert len(render_statusline(data, budget=1, max_lines=2).splitlines()) == 1
+
+
+def test_remaining_children_stay_together_after_the_root_is_dropped() -> None:
+    data = StatuslineData(pools=[
+        _pool("a", "An-example-weekly-window-with-a-long-label-7D"),
+        _pool("a", "A-1H", reserve="low"),
+        _pool("a", "A-2H", reserve="low"),
+    ])
+    lines = render_statusline(data, budget=37, max_lines=2).splitlines()
+    assert "A-1H" in lines[1] and "A-2H" in lines[1]
+    assert lines[-1].endswith("+1")
