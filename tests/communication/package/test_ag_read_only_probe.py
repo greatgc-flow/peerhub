@@ -1095,6 +1095,17 @@ def test_ag_truncated_output_reads_no_line_across_the_gap(monkeypatch: pytest.Mo
     assert capture.observed_models == {"example-head", "example-tail"}
 
 
+def test_ag_truncated_output_drops_a_whole_line_that_starts_the_tail() -> None:
+    # Nothing marks where the gap ends, so the first tail line is dropped even when it is complete.
+    half = probe.MAX_OUTPUT_BYTES // 2
+    first, second = b"example first\n", b"example second\n"
+    buffer = _HeadTailBuffer(probe.MAX_OUTPUT_BYTES)
+    buffer.feed(b" " * (half - 1) + b"\n" + b"x" * 100)
+    buffer.feed(first + b" " * (half - len(first) - len(second) - 1) + b"\n" + second)
+    kept = probe._whole_lines(replace(_result([]), stdout=buffer.get_bytes(), stdout_truncated=True))
+    assert first not in kept and kept.endswith(second)
+
+
 @pytest.mark.parametrize("agy", [True], indirect=True)
 @pytest.mark.parametrize("effect", ["absent", "wrong-token", "extra-bytes", "reparse", "extra-file",
                                     "outside-file", "directory", "correct"])

@@ -51,8 +51,8 @@ The saved row of an executable gets one new key, `conditions`, for PASS and FAIL
 
 - `requested_model`: always `null` now; the check passes no `--model` (an option for it is left to #1372).
 - `observed_models`: the sorted distinct `init.model` values of all launches that pass the existing bounded model-name
-  check (`_plain_name` with `a-z0-9.-`, as the refusal shape uses); any other value is ignored, so text from agy's
-  output cannot reach the saved result. Empty when there is none.
+  check (`_plain_name` with `a-z0-9.-`, as the refusal shape uses); any other value is ignored. A saved name is
+  still untrusted text from agy, only limited in length and alphabet; nothing decides on it. Empty when there is none.
 - `launch_options`: the sorted options the read-only launches actually used; `null` if they did not all use the same.
 
 The key is absent when the check ended before its first launch, and in results saved by older versions. It is added to
@@ -79,6 +79,8 @@ needs a destination that nobody else can replace or redirect, also with a config
   timeout.
 - A step that carries neither `output` nor `result` is not reported as an effect (an empty value is).
 - Output of a command on the read or seed turn is not reported.
+- Past the output limit the first line of the kept tail is dropped even when the gap ended exactly before it, since
+  nothing marks that; command output on that line is then not reported. The turn still fails as cut.
 
 ## Tests first
 
