@@ -1,0 +1,1 @@
+- The collaboration guide shows how a caller that detaches `peerhub ask` learns that it ended: the wrapper records the exit code in a log per launch.

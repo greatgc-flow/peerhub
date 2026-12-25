@@ -252,6 +252,41 @@ Reviews follow [reviews and votes](#reviews-and-votes).
 proposed patch, and reports executable verification as NOT RUN. The lead can use the read-only result, route the
 edit to an authorized writer or follow the [permission rules](permissions.md#what-peerhub-passes) for a new grant.
 
+### A detached ask: learn that it ended
+
+`peerhub ask` returns when the ask ends. A caller that detaches it on purpose, with no completion report from its own
+tool, sees neither the return nor the exit code. Let the wrapper that detaches it record both, in a new log for every
+launch. In POSIX `sh` (Git Bash on Windows):
+
+```sh
+log=$(mktemp "$HOME/task-1.log.XXXXXX") || exit 1
+echo "$log"  # keep this path: another shell has no $log
+PEERHUB_TERMINAL_MARKER=1 nohup sh -c '
+  peerhub ask cx --query-file brief.md --stream task-1 --request-id task-1
+  echo "END rc=$?"
+' > "$log" 2>&1 &
+```
+
+- **End.** `END rc=0` means the ask succeeded; any other number means it did not, including a `peerhub` that could not
+  be launched. The lines before it are diagnostic evidence when present: an `ASK-RESULT` line, errors, and `DONE` or
+  `STOP: <reason>` from `PEERHUB_TERMINAL_MARKER=1` (no marker with `--json`, `--final-only`, `--receipt-only` or
+  `--dry-run`, and none when the command line itself is rejected early).
+- **Early check.** A minute after the launch, read the log and run `peerhub diag running` against the same store (the
+  same `--db`, when you pass one). A non-zero `END` is a failure to look at now; it does not say that a retry is safe.
+  With no `END` line and no row for the lane, look before waiting longer: the list is a limited sample of leases, not
+  proof either way.
+- **Waiting.** Read the log of this launch, with a limit (here one hour):
+
+  ```sh
+  n=0
+  until grep -q '^END rc=' "$log" || [ "$n" -ge 360 ]; do sleep 10; n=$((n+1)); done
+  grep '^END rc=' "$log" || echo "no END line"
+  ```
+
+  A wrapper killed, or a host restarted, before the `END` line is written leaves none. At the limit, follow the
+  [interrupted ask procedure](monitor.md#recover-an-interrupted-ask).
+- Keep the log outside the folders the ask reads or writes. PeerHub runs no command of yours when an ask ends.
+
 ### A new request while a lane is working
 
 Headless adapters cannot steer or interrupt a running turn (only terminate), so an addition reaches a busy lane only
