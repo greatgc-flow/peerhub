@@ -5,9 +5,12 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from peerhub.cli import ask_cmd
 from peerhub.cli.app import main
 from peerhub.core.store import CoreStore
 from peerhub.extensions import ask as ask_module
@@ -26,6 +29,325 @@ WITHHELD_NEXT = (
     "then ask again (peerhub ask PEER -w COPY --query-file BRIEF.md)"
 )
 ARGV = ["--db", "unused.db", "ask", "cx", "brief"]
+
+INSPECT_WORKSPACE = ". The ask gave no reply: inspect before new work."
+
+
+def _failed_writable_result(**overrides):
+    changes = workspace_changes.change_evidence({"partial.txt": "added"})
+    changes["comparison_complete"] = True
+    return dict({
+        "status": "incomplete", "certainty": "STARTED", "record_id": "rec-123456789abc",
+        "requested_record_id": "rec-123456789abc", "workspace_changes": changes,
+    }, **overrides)
+
+
+@pytest.mark.parametrize(("peer", "status", "reason", "flags"), [
+    ("ag", "incomplete", "usage_limit", []),
+    ("cx", "uncertain", "timeout", []),
+    ("cc", "uncertain", "worker_exit_error", []),
+    ("ag", "denied_empty", "denied_empty", []),
+    ("ag", "incomplete", None, ["--verbose"]),
+    ("ag", "incomplete", None, ["--final-only"]),
+    ("ag", "incomplete", None, ["--receipt-only"]),
+    ("ag", "incomplete", None, ["--json"]),
+])
+def test_failed_writable_ask_shows_changes(monkeypatch, capsys, peer, status, reason, flags):
+    result = _failed_writable_result(status=status, reason=reason)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV[:3], peer, "brief", "--writable", *flags]) == 1
+    output = capsys.readouterr()
+    line = "changed: 1 file (partial.txt)" + INSPECT_WORKSPACE
+    if flags == ["--json"]:
+        payload = json.loads(output.out)
+        assert payload["stderr"].splitlines().count(line) == 1
+        assert payload["workspace_changes"] == result["workspace_changes"]
+        assert line not in output.err
+    else:
+        assert output.err.splitlines().count(line) == 1
+        if not flags:
+            assert output.err.index(line) < output.err.index("next:")
+        elif flags == ["--final-only"]:
+            assert "workspace_changes" not in json.loads(output.out)
+        elif flags == ["--receipt-only"]:
+            assert json.loads(output.out)["rows"][0]["workspace"] == "changed"
+
+
+@pytest.mark.parametrize(("overrides", "flags"), [
+    pytest.param({"status": "blocked_uncertain"}, ["--writable"], id="own-blocked-control"),
+    pytest.param({}, [], id="read-only-control"),
+    pytest.param({"requested_record_id": "rec-aaaaaaaaaaaa"}, ["--writable"], id="earlier-record-control"),
+    pytest.param({"status": "not_executed"}, ["--writable"], id="no-tool-control"),
+    pytest.param({"certainty": "NOT_STARTED"}, ["--writable"], id="unstarted-control"),
+    pytest.param({"requested_record_id": "", "record_id": ""}, ["--writable"], id="missing-id-control"),
+])
+def test_failed_writable_ask_advice_controls(monkeypatch, capsys, overrides, flags):
+    result = _failed_writable_result(**overrides)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, *flags, "--receipt-only"]) == 1
+    output = capsys.readouterr()
+    assert INSPECT_WORKSPACE not in output.err
+    assert "workspace" not in json.loads(output.out)["rows"][0]
+
+
+def test_failed_api_ask_workspace_advice_control(monkeypatch, capsys):
+    result = _failed_writable_result()
+    del result["workspace_changes"]
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV[:3], "oa", "brief", "--writable", "--receipt-only"]) == 1
+    output = capsys.readouterr()
+    assert INSPECT_WORKSPACE not in output.err
+    assert "workspace" not in json.loads(output.out)["rows"][0]
+
+
+SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outside the scan)"
+
+
+@pytest.mark.parametrize(("status", "trigger_changes", "retry_changes", "expected", "state"), [
+    pytest.param("uncertain", {"first.txt": "added"}, {}, "1 file ([redacted].txt)", "changed", id="edits-then-timeout"),
+    pytest.param("not_executed", {"first.txt": "added"}, None,
+                 "1 file ([redacted].txt)", "changed", id="edits-then-not-executed"),
+    pytest.param("uncertain", {}, {}, SCOPED_ZERO, "none_seen", id="no-edits-control"),
+    pytest.param("uncertain", None, {}, "unknown (comparison incomplete)", "unknown", id="uncompared-first-turn"),
+    pytest.param("uncertain", {"first.txt": "added", "last.txt": "added"}, {"last.txt": "modified"},
+                 "2 files ([redacted].txt, last.txt) (partial); HEAD moved (not everything was compared)",
+                 "changed", id="union-and-flags"),
+])
+def test_host_check_retry_workspace_evidence(monkeypatch, capsys, status, trigger_changes, retry_changes, expected, state):
+    union = bool(trigger_changes and retry_changes)
+    first = _failed_writable_result(status="delivered", certainty="TERMINAL", response="done", stream_id="stream",
+                                    request_id="first", timeout_policy={"total_seconds": 600},
+                                    host_check={"id": "pytest-node", "status": "fail", "base": "base", "attempts": []})
+    last = _failed_writable_result(status=status, reason="timeout" if status == "uncertain" else None)
+    for result, paths in ((first, trigger_changes), (last, retry_changes)):
+        if paths is None:
+            result.pop("workspace_changes")
+        else:
+            earlier_partial = union and result is first
+            evidence = dict(
+                workspace_changes.change_evidence(paths, partial=earlier_partial, head_changed=earlier_partial),
+                comparison_complete=not earlier_partial,
+            )
+            result["workspace_changes"] = workspace_changes.DisplayChangeEvidence(
+                evidence, {path: "[redacted].txt" if path == "first.txt" else path for path in paths},
+            )
+    if status == "not_executed":
+        last.update(certainty="NOT_STARTED", record_id=None)
+    argv = [*ARGV, "--writable", "--expect-paths", "*.txt", "--host-check", "pytest-node", "--host-check-retries", "1"]
+    line = f"changed: {expected}{INSPECT_WORKSPACE}"
+    for mode in ("--receipt-only", "--json"):
+        ask = Mock(side_effect=[first.copy(), last.copy()])
+        monkeypatch.setattr(ask_module, "ask", ask)
+        assert main([*argv, mode]) == 1
+        assert ask.call_count == 2
+        output = capsys.readouterr()
+        payload = json.loads(output.out)
+        if mode == "--receipt-only":
+            assert line in output.err.splitlines()
+            assert payload["rows"][0]["workspace"] == state
+        else:
+            assert line in payload["stderr"].splitlines()
+            changes = payload["workspace_changes"]
+            assert {item["path"]: item["change"] for item in changes["files"]} == {
+                **(trigger_changes or {}), **(retry_changes or {}),
+            }
+            partial = union or trigger_changes is None
+            assert changes["head_changed"] is union and changes["partial"] is partial
+            assert changes["comparison_complete"] is (not partial)
+            assert set(changes) == {"status", "count", "files", "head_changed", "partial", "comparison_complete", "summary"}
+
+
+@pytest.mark.parametrize("end", ["delivered", "failed"])
+@pytest.mark.parametrize(("first_turn", "retry", "count", "complete"), [
+    pytest.param("edits", "edits", 2, True, id="both-edit-control"),
+    pytest.param("edits", "none", 1, True, id="first-edits-control"),
+    pytest.param("edits", "uncompared", 1, False, id="edits-then-uncompared"),
+    pytest.param("edits", "unstarted", 1, True, id="edits-then-unstarted"),
+    pytest.param("none", "edits", 1, True, id="retry-edits-control"),
+    pytest.param("none", "none", 0, True, id="both-clean-control"),
+    pytest.param("none", "uncompared", None, False, id="clean-then-uncompared"),
+    pytest.param("none", "unstarted", 0, True, id="clean-then-unstarted"),
+    pytest.param("uncompared", "edits", 1, False, id="uncompared-then-edits"),
+    pytest.param("uncompared", "none", None, False, id="uncompared-then-clean"),
+    pytest.param("uncompared", "uncompared", None, False, id="both-uncompared"),
+    pytest.param("uncompared", "unstarted", None, False, id="uncompared-then-unstarted"),
+])
+def test_host_check_retry_comparison_matrix(monkeypatch, capsys, end, first_turn, retry, count, complete):
+    def evidence(turn, path):
+        if turn in ("uncompared", "unstarted"):
+            return {"status": "unavailable"}
+        paths = {path: "added"} if turn == "edits" else {}
+        return workspace_changes.DisplayChangeEvidence(
+            dict(workspace_changes.change_evidence(paths), comparison_complete=True),
+            {name: name for name in paths},
+        )
+
+    delivered = dict(status="delivered", certainty="TERMINAL", response="done", stream_id="stream",
+                     response_record_id="rec-aaaaaaaaaaaa", response_position=2,
+                     **reply_evidence(terminal=True, answer_loss=False))
+    check = dict(id="pytest-node", status="fail", base="base", attempts=[])
+    first = _failed_writable_result(**delivered, request_id="first", timeout_policy={"total_seconds": 600},
+                                    host_check=check, workspace_changes=evidence(first_turn, "first.txt"))
+    last = _failed_writable_result(workspace_changes=evidence(retry, "retry.txt"))
+    if end == "delivered":
+        last.update(delivered, host_check=dict(check, status="pass"))
+    if retry == "unstarted":
+        # The delivered case is synthetic to exercise both renderers with NOT_STARTED evidence.
+        last.update(certainty="NOT_STARTED")
+        if end == "failed":
+            last.update(status="not_executed", record_id=None)
+
+    argv = [*ARGV, "--writable", "--expect-paths", "*.txt", "--host-check", "pytest-node", "--host-check-retries", "1"]
+    monkeypatch.setattr(ask_cmd, "_write_response", Mock())
+    expected_paths = [path for turn, path in ((first_turn, "first.txt"), (retry, "retry.txt")) if turn == "edits"]
+    observed = first_turn != "uncompared" or retry in ("edits", "none")
+    unknown = "comparison incomplete" if observed else "comparison unavailable"
+    for flags in ([], ["--quiet"], ["--response-out", "unused-workspace-reply.txt"], ["--verbose"],
+                  ["--json"], ["--receipt-only"]):
+        ask = Mock(side_effect=[first.copy(), last.copy()])
+        monkeypatch.setattr(ask_module, "ask", ask)
+        rc = main([*argv, *flags])
+        if end == "failed" or retry != "unstarted":
+            assert rc == (0 if end == "delivered" else 1)
+        assert ask.call_count == 2
+        output = capsys.readouterr()
+        if flags[:1] in (["--quiet"], ["--response-out"]):
+            assert f"changed={count if count is not None else '?'}" in output.out.splitlines()[0].split()
+            continue
+
+        stderr = output.err
+        if flags == ["--json"]:
+            payload = json.loads(output.out)
+            changes = payload["workspace_changes"]
+            assert changes.get("count") == count
+            assert [item["path"] for item in changes.get("files", [])] == expected_paths
+            assert changes["partial"] is (not complete)
+            assert changes["comparison_complete"] is complete
+            if count is None:
+                assert "no files" not in (changes.get("summary") or "")
+            stderr = payload["stderr"]
+        if flags == ["--receipt-only"]:
+            row, = json.loads(output.out)["rows"]
+            if end == "failed":
+                assert row["workspace"] == ("changed" if count else "none_seen" if count == 0 else "unknown")
+            else:
+                assert "workspace" not in row
+        if end == "failed":
+            if expected_paths:
+                line, = [line for line in stderr.splitlines() if line.endswith(INSPECT_WORKSPACE)]
+                assert all(path in line for path in expected_paths)
+                assert ("not everything was compared" in line) is (not complete)
+            else:
+                expected = SCOPED_ZERO if complete else f"unknown ({unknown})"
+                assert f"changed: {expected}{INSPECT_WORKSPACE}" in stderr.splitlines()
+        elif flags != ["--json"]:
+            if count is None:
+                assert f"changed: unknown ({unknown})" in stderr.splitlines()
+            elif expected_paths and (flags or not complete):
+                line, = [line for line in stderr.splitlines() if line.startswith("changed:")]
+                assert all(path in line for path in expected_paths)
+                assert ("(partial)" in line) is (not complete)
+
+
+@pytest.mark.parametrize(("paths", "head_moved", "complete", "partial", "extra_root", "expected"), [
+    ({}, False, True, False, None, SCOPED_ZERO),
+    ({}, False, False, False, None, "unknown (comparison incomplete)"),
+    ({}, False, None, True, None, "unknown (comparison incomplete)"),
+    pytest.param({}, False, True, False, "docs/design", SCOPED_ZERO, id="inside-root"),
+    pytest.param({}, False, True, False, "docs/../tests", "unknown (writable added roots outside the scan)",
+                 id="outside-root-control"),
+    ({"partial.txt": "added"}, False, True, False, "tests", "1 file (partial.txt) (not everything was compared)"),
+    ({}, True, False, False, None, "HEAD moved (not everything was compared)"),
+    ({}, True, True, False, None, "HEAD moved"),
+])
+def test_failed_writable_ask_comparison_coverage(monkeypatch, capsys, paths, head_moved, complete, partial,
+                                                 extra_root, expected):
+    changes = workspace_changes.change_evidence(paths, head_changed=head_moved, partial=partial)
+    if complete is not None:
+        changes["comparison_complete"] = complete
+    result = _failed_writable_result(workspace_changes=changes)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    flags = ["--add-dir", extra_root] if extra_root else []
+    assert main([*ARGV, "-w", "docs", "--writable", "--receipt-only", *flags]) == 1
+    output = capsys.readouterr()
+    assert f"changed: {expected}{INSPECT_WORKSPACE}" in output.err.splitlines()
+    state = "unknown" if expected.startswith("unknown") else "none_seen" if expected.startswith("none") else "changed"
+    assert json.loads(output.out)["rows"][0]["workspace"] == state
+
+
+@pytest.mark.parametrize("changes", [
+    None, {"status": "unavailable"}, {"status": "observed", "count": "0", "comparison_complete": True},
+])
+def test_failed_writable_ask_unavailable_comparison(monkeypatch, capsys, changes):
+    result = _failed_writable_result(workspace_changes=changes)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--writable", "--receipt-only"]) == 1
+    output = capsys.readouterr()
+    assert "changed: unknown (comparison unavailable)" + INSPECT_WORKSPACE in output.err.splitlines()
+    assert json.loads(output.out)["rows"][0]["workspace"] == "unknown"
+
+
+def test_workspace_summary_bounds_redacted_names(monkeypatch, capsys):
+    before = {"head": "base", "partial": False}
+    after = before.copy()
+    names = [f"{i}-secret\n" + "x" * workspace_changes.EVIDENCE_PATH_CHARS for i in range(6)]
+    monkeypatch.setattr(workspace_changes, "changed_paths", lambda *_: dict.fromkeys(names, "added"))
+    monkeypatch.setattr(workspace_changes, "snapshot", lambda _: after)
+    collector = ask_module._WorkspaceEvidence.__new__(ask_module._WorkspaceEvidence)
+    collector.writable = True
+    collector.before = before
+    collector.before_at_s = 0
+    collector.delivery = "delivery"
+    collector.primary = SimpleNamespace(alone=lambda *_: True)
+    collector.target = SimpleNamespace(workspace=".", workspace_tree_exited=True)
+    collector.bridge = SimpleNamespace(claims=SimpleNamespace(assert_current=Mock(), now=lambda: 1))
+    collector.token = collector.writer = None
+    collector._note = Mock()
+    collector.redact = lambda name: name.replace("secret", "[redacted]")
+    changes = collector.finish("delivery")
+    assert changes["comparison_complete"] is collector._note.call_args.kwargs["comparison_complete"]
+    result = _failed_writable_result(workspace_changes=changes)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    for flags in ([], ["--verbose"], ["--receipt-only"], ["--final-only"], ["--json"]):
+        assert main([*ARGV, "--writable", *flags]) == 1
+        output = capsys.readouterr()
+        if flags == ["--json"]:
+            payload = json.loads(output.out)
+            assert [item["path"] for item in payload["workspace_changes"]["files"]] == names
+            assert payload["workspace_changes"]["comparison_complete"] is True
+            assert payload["workspace_changes"]["summary"] == changes["summary"]
+            stderr = payload["stderr"]
+        else:
+            stderr = output.err
+        line, = [line for line in stderr.splitlines() if INSPECT_WORKSPACE in line]
+        assert "secret" not in line and "5-[redacted]" not in line
+        assert line.count("[redacted]") == 5
+        assert " +1)" in line
+        assert len(line) <= 5 * (workspace_changes.EVIDENCE_PATH_CHARS + 2) + 100
+
+
+def test_failed_writable_replay_advice(monkeypatch, capsys):
+    result = _failed_writable_result(workspace_changes={"status": "unavailable", "reason": "replay"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--writable", "--receipt-only", "--request-id", "prior"]) == 1
+    output = capsys.readouterr()
+    assert "changed: not compared again (replay)" + INSPECT_WORKSPACE in output.err.splitlines()
+    assert json.loads(output.out)["rows"][0]["workspace"] == "unknown"
+
+
+def test_withheld_receipt_keeps_first_bypassed_command(monkeypatch, capsys):
+    command = "한" * 200
+    result = dict(status="uncertain", certainty="STARTED", reason="reply_incomplete",
+                  reply_issue="non_json_output", ag_sandbox_bypass=[command])
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--receipt-only"]) == 1
+    output = capsys.readouterr()
+    row, = json.loads(output.out)["rows"]
+    prefix, = row["ag_sandbox_bypass"]
+    assert 0 < len(prefix) < len(command) and command.startswith(prefix)
+    assert row["inspect"] is True and row["reply_issue"] == "non_json_output"
+    assert row["receipt_truncated"] is True
+    assert 994 < len(output.out.encode("utf-8")) <= 1000  # Each additional escaped character uses six bytes.
 
 
 @pytest.mark.parametrize("mode", ["--json", "--final-only", "--receipt-only"])

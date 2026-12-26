@@ -836,7 +836,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--profile", "PROFILE"],
             "purpose": "Read the reason, then rephrase or use another profile or peer on a new stream",
-            "prereqs": "A ca, oa or ga stream takes one ask only.",
+            "prereqs": "A ca, oa or ga stream takes one ask only. For a writable ag ask, inspect the workspace before starting a new stream.",
         }],
         avoid="Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream.",
         docs="docs/api-credits.md",

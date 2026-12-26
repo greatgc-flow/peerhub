@@ -126,6 +126,12 @@ def test_ag_writable_still_executes(tmp_path, monkeypatch, capsys):
     (call,) = calls(log)
     assert call["argv"][call["argv"].index("--mode") + 1] == "accept-edits"
 
+def test_incomplete_explain_inspect_first(capsys):
+    assert run_explain_cli("incomplete", json_output=False) == 0
+    assert "For a writable ag ask, inspect the workspace before starting a new stream." in " ".join(
+        capsys.readouterr().out.split())
+
+
 def test_registry_well_formedness():
     """Every registered guidance entry satisfies structural well-formedness contracts."""
     assert len(REGISTRY) >= 9

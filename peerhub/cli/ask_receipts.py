@@ -17,7 +17,7 @@ _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
     "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model", "ag_sandbox_bypass", "ag_bypass_check",
-    "read_only_check", "reply_issue",
+    "read_only_check", "reply_issue", "workspace",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -46,7 +46,7 @@ def _message_prefix_length(message: str, available_bytes: int) -> int:
                         key=lambda length: len(json.dumps(message[:length], ensure_ascii=True)) - 2)
 
 
-def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
+def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: str | None = None) -> bytes:
     requested = result.get("requested_record_id")
     evidence_ref = (requested if isinstance(requested, str) and _PROMPT_ID.fullmatch(requested)
                     and requested == result.get("record_id") and result.get("prompt_stored") is not False else None)
@@ -63,6 +63,8 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         "task_id": None, "reason": reason,
     }]))
     row: dict[str, Any] = receipt["rows"][0]
+    if workspace is not None:
+        row["workspace"] = workspace
     if (error.get("next") and isinstance(explicit_reason := result.get("reason"), str)
             and _CAUSE_CODE.fullmatch(explicit_reason)):
         row["reason"] = explicit_reason
@@ -160,22 +162,28 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         if len(data) <= _MAX_RECEIPT_BYTES:
             return data
 
-    if "reply_issue" in core_row:
+    if "reply_issue" in core_row or "ag_sandbox_bypass" in core_row:
         minimal = {key: core_row[key] for key in ("status", "inspect", "reason", "reply_verification", "evidence_ref",
-                                                 "next_action", "reply_issue", "read_only_check",
-                                                 "ag_sandbox_bypass", "ag_bypass_check") if key in core_row}
-        data = _encode({"batch_id": None, "rows": [minimal]})
+                                                 "next_action", "reply_issue", "read_only_check", "workspace", "scope",
+                                                 "ag_sandbox_bypass", "ag_bypass_check", "ag_command_denial",
+                                                 "worker_exit", "receipt_truncated") if key in core_row}
+        fallback = {"batch_id": None, "rows": [minimal]}
+        data = _encode(fallback)
         if len(data) <= _MAX_RECEIPT_BYTES:
             return data
-        minimal.pop("ag_sandbox_bypass", None)
-        data = _encode({"batch_id": None, "rows": [minimal]})
-        if len(data) <= _MAX_RECEIPT_BYTES:
-            return data
-        minimal.pop("ag_bypass_check", None)
-        return _encode({"batch_id": None, "rows": [minimal]})
+        if commands := minimal.get("ag_sandbox_bypass"):
+            minimal.update(ag_sandbox_bypass=[""], receipt_truncated=True)
+        if len(_encode(fallback)) > _MAX_RECEIPT_BYTES:
+            minimal.pop("ag_bypass_check", None)
+        if len(_encode(fallback)) > _MAX_RECEIPT_BYTES:
+            minimal.pop("ag_command_denial", None)
+        if commands:
+            length = _message_prefix_length(commands[0], _MAX_RECEIPT_BYTES - len(_encode(fallback)))
+            minimal["ag_sandbox_bypass"] = [commands[0][:length]]
+        return _encode(fallback)
 
     if "ag_command_denial" in core_row:
-        minimal = {key: core_row[key] for key in ("status", "inspect", "evidence_ref", "ag_command_denial",
+        minimal = {key: core_row[key] for key in ("status", "inspect", "evidence_ref", "ag_command_denial", "workspace",
                                                  "worker_exit", "receipt_truncated") if key in core_row}
         data = _encode({"batch_id": None, "rows": [minimal]}, ensure_ascii=False)
         if len(data) <= _MAX_RECEIPT_BYTES:
@@ -186,12 +194,15 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
             if len(data) <= _MAX_RECEIPT_BYTES:
                 return data
 
-    return _encode({"batch_id": None, "rows": [{"status": "error", "inspect": True}]})
+    minimal = {"status": "error", "inspect": True}
+    if workspace is not None:
+        minimal["workspace"] = workspace
+    return _encode({"batch_id": None, "rows": [minimal]})
 
 
-def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int) -> int:
+def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int, workspace: str | None = None) -> int:
     """Write one receipt with a literal LF and preserve the ask exit code."""
-    data = _receipt_bytes(args, result)
+    data = _receipt_bytes(args, result, workspace)
     if hasattr(sys.stdout, "buffer"):
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()

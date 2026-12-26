@@ -1,0 +1,3 @@
+- Failed writable native asks now show Git workspace evidence before the recovery hint and include a workspace state in single-ask receipts (#1402).
+- Writable cx asks combine workspace evidence across host-check retries. Writable added directories inside the scanned workspace no longer make that comparison incomplete (#1402).
+- Withheld-reply receipts keep a bounded prefix of the first Antigravity sandbox bypass command when it would exceed the receipt limit.

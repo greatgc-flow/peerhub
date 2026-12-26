@@ -149,6 +149,8 @@ A limit that ends a turn after tool steps settles the ask as `incomplete` (#1226
 and the process tree is proven gone; otherwise the ask stays uncertain. The reply is withheld,
 `refusal_reason` and `reset_time` name the limit. A read-only ask still gets its workspace and sandbox-bypass checks,
 and a failed check (`workspace_changed`, `ag_sandbox_bypass`, ...) replaces `incomplete` as the ask's error.
+For a writable ask, inspect the workspace before starting a new stream. The `changed:` line reports observed
+edits or a moved HEAD, names comparison limits, and says when a replay skipped a new comparison.
 PeerHub also records a `provider_refusal` reading for the profile's pool (`3P-5H` for `ag.opus`), so later asks on
 that pool are refused until the reset. A limit before any tool step stays a `not_executed` refusal.
 
