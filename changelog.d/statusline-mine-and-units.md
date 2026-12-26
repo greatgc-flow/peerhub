@@ -1,2 +1,0 @@
-- Show how many running asks belong to the Claude session in the status line and to the identified caller in the diagnostic plan.
-- Use one compact format for token counts and byte sizes, with uppercase units and counts such as 1M instead of 1000k.
