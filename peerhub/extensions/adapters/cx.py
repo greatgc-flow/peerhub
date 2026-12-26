@@ -312,6 +312,7 @@ def _config_roots(config: dict[str, Any]) -> list[str]:
 
 class CxSpec(ProviderSpec):
     supports_web = True
+    reply_proof_uses_item_lifecycle = True
     brief_tools = (
         "Read workspace files and run the read/test commands authorized for this ask. "
         "Use git status and the named python -m pytest node within the workspace. "

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+from peerhub._reply_completeness import REPLY_TEXT_UNAVAILABLE, stored_reply_diagnosis
 from peerhub._model_config import (ASK_ADMISSION_SECONDS, ASK_USAGE_PHASES, UNSET, WRITABLE_EFFORT_TOTAL_SECONDS, batch_timeout_scope, decode_batch_timeouts,
                                    format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
@@ -394,7 +395,7 @@ def _provider_limit(detail_error: str | None) -> dict[str, Any] | None:
 
 
 def _compact(args: argparse.Namespace) -> bool:
-    """--quiet or --response-out: one result line and only the checkpoint notice, errors included."""
+    """--quiet or --response-out: one result line, with checkpoint and reply diagnostics on stderr."""
     return bool((args.quiet or args.response_out) and not (args.json or args.final_only))
 
 
@@ -582,6 +583,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" ag_bypass_check={value(check)}"
         if read_only_status:
             detail += f" read_only_check={read_only_status}"
+        if issue := result.get("reply_issue"):
+            detail += f" reply_issue={value(issue)}"
         if prespawn_reason is not None:
             detail += f" reason={value(prespawn_reason)}"
         if timing is not None:
@@ -612,6 +615,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "read_only_check": read_only_status,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
               "response_output_code": result.get("response_output_code"),
+              "reply_issue": result.get("reply_issue"),
               "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
@@ -674,7 +678,10 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
     payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause",
-                                                  "response_output_code") if key in result})
+                                                  "response_output_code", "reply_issue", "unknown_event_types",
+                                                  "next_action") if key in result})
+    if result.get("response_output_cause") in ("reply_incomplete", "reply_missing"):
+        payload["response_output_error"] = result["response_output_error"]
     if error := result.get("error"):
         payload["error"] = error
         if reason := result.get("reason"):
@@ -874,9 +881,9 @@ def run_ask(args: argparse.Namespace) -> int:
                              action="peerhub explain caller-ownership", own_code=True)
             return 2
 
-    def notice(message: str, *, checkpoint: bool = False) -> None:
+    def notice(message: str, *, checkpoint: bool = False, output_failure: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not json_output and (checkpoint if compact else not (summary and checkpoint)):
+        if not json_output and (checkpoint or output_failure if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
     closed_unstarted: list[dict[str, str]] = []
@@ -1158,8 +1165,22 @@ def run_ask(args: argparse.Namespace) -> int:
         rc = 1
         cause = "reply_unattributed" if not attributed else "reply_missing" if verification == "complete" else f"reply_{verification}"
         facts = {"class": "response_output_failed", "cause": cause}
-        result.update(response_output_cause=cause, response_output_error="No complete reply is available for the requested record.")
-        notice(result.get("reply_omission", result["response_output_error"]))
+        result["response_output_cause"] = cause
+        if cause == "reply_incomplete":
+            if "reply_issue" not in result:
+                result["reply_issue"], result["response_output_error"] = stored_reply_diagnosis({})
+            if text_output or compact or summary:
+                notice(result["response_output_error"], output_failure=True)
+                if names := result.get("unknown_event_types"):
+                    notice(f"unknown_event_types: {', '.join(names)}", output_failure=True)
+        elif cause == "reply_missing":
+            result["response_output_error"] = f"The requested reply record is missing. {REPLY_TEXT_UNAVAILABLE}"
+            if text_output or compact or summary:
+                notice(result["response_output_error"], output_failure=True)
+        else:
+            result.pop("reply_issue", None)
+            result["response_output_error"] = "No complete reply is available for the requested record."
+            notice(result.get("reply_omission", result["response_output_error"]))
     if output is not None and settled_response is not None:
         try:
             _write_response(output, settled_response.encode("utf-8"))
@@ -1174,11 +1195,17 @@ def run_ask(args: argparse.Namespace) -> int:
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     action_hint = render_hold_receipt(result)
-    if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
-        result["next_action"] = "resume_report_only"
-        stream = result.get("stream_id") or args.stream_id
-        if isinstance(stream, str):
-            action_hint = incomplete_hint(args.peer, stream)
+    incomplete = "reply_incomplete" in (result.get("reason"), facts.get("cause"))
+    if incomplete:
+        explain = "peerhub explain reply_incomplete"
+        if result.get("reply_issue") == "non_json_output":
+            result["next_action"] = "fix_stdout_wrapper"
+            action_hint = f"Fix the stdout wrapper before asking again. Details: {explain}."
+        else:
+            result["next_action"] = "resume_report_only"
+            stream = result.get("stream_id") or args.stream_id
+            action_hint = (f"{incomplete_hint(args.peer, stream)} Details: {explain}."
+                           if isinstance(stream, str) else explain)
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
     hint = action_hint or ("retry with the same request ID and a writable --response-out path"
@@ -1317,6 +1344,8 @@ def run_ask(args: argparse.Namespace) -> int:
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
+    elif advice and incomplete:
+        print(f"next: {action_hint}", file=sys.stderr)
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)

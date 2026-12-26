@@ -1,0 +1,27 @@
+Guidance Code: reply_incomplete
+Meaning:       PeerHub could not verify the completeness of the reply and withheld it.
+Why:           The reply_issue codes identify the proof gap. turn_unattributed. The events could not
+               be assigned to one completed turn. capture_gap. A capture limit prevented PeerHub
+               from verifying the whole reply. unsupported_event. The stream used an unsupported
+               event, item or phase. invalid_record. The stream contained a damaged JSON event.
+               non_json_output. Provider stdout contained a line outside the JSON event stream.
+               invalid_reply_item. A reply item had missing, invalid or conflicting fields.
+               open_reply_item. A reply item started and did not complete. commentary_only. The
+               stream contained commentary or analysis without a final reply. detail_unavailable. No
+               complete reply was verified. The specific cause is unavailable. The stored text
+               finding is one of these sentences. No reply text was found. Reply text was found and
+               withheld. Whether reply text was found is unavailable.
+Exit Code:     1
+Avoid:         Use replay for diagnostics. The withheld reply remains unavailable.
+Recovery Steps:
+  1. Command: peerhub result PROMPT_ID
+     Purpose: Inspect with peerhub result PROMPT_ID or replay the original request with --json in
+              the original scope. Neither returns the withheld text.
+     Prereqs: For non_json_output, fix the stdout wrapper before asking again. For
+              unsupported_event, check the provider CLI version first.
+  2. Command: peerhub monitor open PROMPT_ID
+     Purpose: Use evidence_ref as PROMPT_ID to inspect the retained prompt and recorded unknown
+              names
+     Prereqs: To ask about prior work, send a report-only prompt as a new turn on the retained
+              stream with its own new request ID.
+Documentation: docs/commands.md

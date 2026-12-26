@@ -495,9 +495,21 @@ def test_cx_error_item_before_first_turn_is_notice_not_turn_activity(newline, ch
     parser.close()
     assert parser.parse() == "pong"
     assert not parser.answer_loss and not parser.turn_attribution_lost
+    assert parser.reply_issue is None
     assert parser.parse_session_id() == "thread-1"
     assert parser.parse_usage() == {"output_tokens": 3}
     assert spec.parse(raw) == "pong"
+
+
+def test_cc_stop_for_length_withholds_without_an_item_lifecycle_issue():
+    from peerhub.extensions.adapters.event_parser import parse_provider_events
+    from peerhub.extensions.adapters.registry import CC_SPEC
+
+    parser = parse_provider_events(CC_SPEC, json.dumps(
+        dict(type="result", is_error=False, result="partial", stop_reason="max_tokens"),
+    ))
+    assert parser.parse() == "partial" and parser.answer_loss
+    assert parser.reply_issue is None
 
 
 @pytest.mark.parametrize("item_type", ["agent_message", "reasoning", "command_execution", "future_item"])

@@ -8,6 +8,7 @@ import sys
 from bisect import bisect_right
 from typing import Any, cast
 
+from peerhub._reply_completeness import REPLY_ISSUE_MESSAGES
 from peerhub.extensions.batch import format_receipt, receipt_scope
 from peerhub.extensions.runtime_contract import reply_verification
 
@@ -16,11 +17,12 @@ _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
     "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model", "ag_sandbox_bypass", "ag_bypass_check",
-    "read_only_check",
+    "read_only_check", "reply_issue",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_ACTIONS = ("check_quota", "resume_report_only", "fresh_stream_for_independent_work", "fetch", "inspect_output")
+_ACTIONS = ("check_quota", "resume_report_only", "fix_stdout_wrapper", "fresh_stream_for_independent_work",
+            "fetch", "inspect_output")
 _ACTION_FOR_REASON = {
     "quota_blocked": "check_quota",
     "quota_exhausted": "check_quota",
@@ -51,6 +53,8 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     raw_error = result.get("error")
     error = cast(dict[str, Any], raw_error) if isinstance(raw_error, dict) else {}
     cause = result.get("cause") or error.get("code")
+    if result.get("response_output_cause") == "reply_incomplete":
+        cause = "reply_incomplete"
     reason = result.get("reason") or cause
     reason_action = _ACTION_FOR_REASON.get(reason) if isinstance(reason, str) else None
     cause_code = cause if isinstance(cause, str) and _CAUSE_CODE.fullmatch(cause) else "details_available"
@@ -65,6 +69,9 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     elif reason and "reason" not in row:
         row["reason"] = cause_code
     row["evidence_ref"] = evidence_ref
+    if ("reply_incomplete" in (cause, reason) and isinstance(issue := result.get("reply_issue"), str)
+            and issue in REPLY_ISSUE_MESSAGES):
+        row["reply_issue"] = issue
     if evidence_ref and isinstance(model := result.get("answering_model"), str):
         row["answering_model"] = model
     if isinstance(raw_exit := result.get("worker_exit"), dict):
@@ -152,6 +159,20 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
         data = _encode({"batch_id": None, "rows": [core_row]})
         if len(data) <= _MAX_RECEIPT_BYTES:
             return data
+
+    if "reply_issue" in core_row:
+        minimal = {key: core_row[key] for key in ("status", "inspect", "reason", "reply_verification", "evidence_ref",
+                                                 "next_action", "reply_issue", "read_only_check",
+                                                 "ag_sandbox_bypass", "ag_bypass_check") if key in core_row}
+        data = _encode({"batch_id": None, "rows": [minimal]})
+        if len(data) <= _MAX_RECEIPT_BYTES:
+            return data
+        minimal.pop("ag_sandbox_bypass", None)
+        data = _encode({"batch_id": None, "rows": [minimal]})
+        if len(data) <= _MAX_RECEIPT_BYTES:
+            return data
+        minimal.pop("ag_bypass_check", None)
+        return _encode({"batch_id": None, "rows": [minimal]})
 
     if "ag_command_denial" in core_row:
         minimal = {key: core_row[key] for key in ("status", "inspect", "evidence_ref", "ag_command_denial",

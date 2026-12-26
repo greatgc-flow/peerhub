@@ -181,7 +181,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a4 Reserved.
   - a5 Account is logged out or its token has expired or is expiring.
   - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version. For facts drift, refresh packaged facts or upgrade PeerHub. See [docs/model-profiles/README.md#refresh-from-installed-clis](model-profiles/README.md#refresh-from-installed-clis).
-  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
+  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). Inspect with `peerhub result PROMPT_ID` or replay with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` in the original scope. The replay shows only diagnostics and does not re-execute. Withheld text stays hidden. If the family also shows version_drift, the CLI's event shape may have changed.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422, #1278
 
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
@@ -262,9 +262,9 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
 
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
-- Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type) in the ask result JSON or `peerhub monitor open ID --json`.
-- Fix: The reply was withheld because the provider CLI emitted event or item types PeerHub does not know (usually a provider CLI update), so it cannot prove the reply is complete.
-  Check `peerhub profile check` for version drift, run `python -m tools.event_shape_probe --yes --peer PEER` to capture the new event shape, and only if an unverified reply is acceptable read the kept reply with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` (a replay without re-execution that labels it unverified).
+- Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`.
+- Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
+  When the original ask used --fresh, `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` is a replay without re-execution in the original scope. Match the original execution options. The replay shows only diagnostics for an incomplete reply, and withheld text stays hidden.
 - Issue: #1154
 
 ## Writes, uncertain results and secrets (`writes-and-uncertain`)

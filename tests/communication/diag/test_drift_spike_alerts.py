@@ -330,8 +330,10 @@ def test_cli_diag_plan_json_raises_a8_without_launching_a_provider(tmp_path, mon
 
 def test_explain_a8_names_the_recovery_recipe():
     (lesson,) = lesson_by_id("a8")
-    text = render_lesson(lesson)
+    text = " ".join(render_lesson(lesson).split())
     assert lesson["id"] == "monitor-states"
-    assert "peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json" in " ".join(text.split())
-    assert monitor_spike.SPIKE_RULE_TEXT in " ".join(text.split())
+    assert "peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json" in text
+    assert "peerhub result PROMPT_ID" in text
+    assert "shows only diagnostics and does not re-execute. Withheld text stays hidden." in text
+    assert monitor_spike.SPIKE_RULE_TEXT in text
     assert any(item["id"] == "monitor-states" for item in load_lessons())

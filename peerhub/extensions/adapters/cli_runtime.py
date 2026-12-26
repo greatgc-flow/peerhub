@@ -1243,6 +1243,8 @@ class CliRuntimeTarget:
             "worker_exit": worker_exit,
             **reply_evidence(terminal=True, answer_loss=not stream and answer_parser.answer_loss),
         }
+        if payload["reply_complete"] is False and (issue := answer_parser.reply_issue) is not None:
+            payload["reply_issue"] = issue
         if not stream and answer_parser.unknown_event_types:
             payload["unknown_event_types"] = answer_parser.unknown_event_types  # why the reply was withheld (#1154)
         if scratch_evidence:

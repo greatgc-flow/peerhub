@@ -36,7 +36,8 @@ from peerhub.extensions.bridge_ledger import (BridgeLedger, CycleResult, Invocat
                                               reap_dead_asks, record_turn_lineage, turn_lineage)
 from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub._reply_completeness import (
-    linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+    linked_reply_proof_sql, reply_link_sql, safe_unknown_event_types, stored_reply_diagnosis,
+    unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
 )
 from peerhub.extensions.runtime_contract import (REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError,
                                                  ReadOnlyWorkspaceStoreError, RuntimeTarget, RuntimeTargetError, reply_verification)
@@ -190,6 +191,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         _set_ask_error(result)
         return result
     stored = json.loads(delivery["result_json"])
+    incomplete_diagnosis = stored_reply_diagnosis(stored) if stored.get("reply_complete") is False else None
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
     status = ("failed_not_started" if delivery["certainty"] == "NOT_STARTED" else "not_executed" if refused
@@ -209,8 +211,10 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
                   "env_scrubbed", "partial_response", "usage",
-                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types",
+                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model",
                   "denied_outside_roots", "test_scratch") if key in stored})
+    if names := safe_unknown_event_types(stored.get("unknown_event_types")):
+        result["unknown_event_types"] = names
     if status == "failed_not_started":
         _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
     started = False
@@ -264,6 +268,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
             and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (delivery["delivery_id"],)).fetchone()[0]):
         result["reason"] = "uncertain"
     _mark_reply_verification(result)
+    if result["status"] == "recovered_terminal" and result.get("reply_verification") == "incomplete" and result.get("error") is None:
+        result["reply_issue"], result["response_output_error"] = incomplete_diagnosis or stored_reply_diagnosis({})
     return result
 
 
