@@ -15,6 +15,7 @@ ALLOWED: dict[str, set[str]] = {
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job",
                  "instruction_evidence"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
+    "launch_probe": {"adapters", "runtime_contract", "workspace_changes"},
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
     "bridge": {"bridge_claims", "bridge_delivery", "bridge_schema", "bridge_sessions", "catchup"},
@@ -186,7 +187,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "caller", "liveness", "lead_sessions", "lead_registry", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "run_launcher", "followup_delivery", "binary_resolution", "process_tree", "venv_base",
           "monitor_activity", "monitor_alerts", "monitor_spike", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values", "monitor_view_model",
-          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal", "diag_reapers", "cache_estimate", "download"}
+          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal", "diag_reapers", "cache_estimate", "download", "launch_probe"}
     assert m1 == CONTINUITY_M1_MODULES
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (

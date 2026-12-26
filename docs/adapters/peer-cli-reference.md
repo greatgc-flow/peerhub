@@ -85,7 +85,7 @@ Manual upgrade procedure:
    `-p` launches, so the built-in auto-updater still runs there ([self-update](ag.md#self-update), #1201). Update by hand
    with `agy update`; when the per-user updater block is in place, delete the `updater` file first and create it again
    after the update ([self-update](ag.md#self-update)). After the update, run
-   `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
+   `peerhub probe --live --only ag.read_only_tools` first, then
    `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. Reported
    breaches block the checked bytes. Restore a known passing copy if needed and verify the path with
    `peerhub diag permissions`. A saved PASS covers all byte-identical copies. After an update, asks may run

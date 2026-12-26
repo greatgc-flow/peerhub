@@ -83,6 +83,27 @@ def test_rel_002_fresh_environment_install_and_import_cli_smoke(installed, outsi
     assert bad.returncode != 0 and "ModuleNotFoundError" in bad.stderr
 
 
+@pytest.mark.parametrize(("args", "code", "messages"), [
+    (["--live", "--only", "ag.read_only_tools"], 1, ("cannot fingerprint agy (not saved)",)),
+    (["--only", "ag.read_only_tools"], 2, ("the following arguments are required: --live",)),
+    (["--live"], 2, ("the following arguments are required: --only",)),
+    (["--live", "--only", "unknown.option"], 2, ("invalid choice", "ag.read_only_tools", "cc.restricted", "cx.ephemeral")),
+], ids=["no-agy", "missing-live", "missing-only", "unknown-name"])
+def test_installed_probe_command(installed, outside, args, code, messages):
+    env = pkg_env.clean_env({"PATH": str(outside), "PEERHUB_CONFIG_HOME": str(outside / "config")})
+    env.pop("PEERHUB_DB", None)
+    if code == 1:
+        isolated = installed.run(["-I", "-c", "import importlib.util; assert importlib.util.find_spec('filelock') is None"],
+                                 cwd=outside, env=env)
+        assert isolated.returncode == 0, isolated.stderr
+    cmd = [installed.script("peerhub"), "--db", str(outside / "unused.db"), "probe", *args]
+    result = pkg_env.run(cmd, cwd=outside, env=env)
+    assert result.returncode == code, (result.stdout, result.stderr)
+    output = result.stdout if code == 1 else result.stderr
+    assert all(message in output for message in messages), output
+    assert not list(outside.glob("unused.db*"))
+
+
 def test_installed_monitor_guide_matches_wheel_repository_metadata(dist, installed, outside):
     repository = pkg_env.pyproject()["project"]["urls"]["Repository"]
     wmeta = pkg_env.wheel_text(dist.wheel, ".dist-info/METADATA")

@@ -11,7 +11,7 @@ from typing import Any
 from peerhub._console import tolerant_streams
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli import (
-    account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, profile_cmd,
+    account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, download_cmd, followup_cmd, host_check_cmd, observation_cmd, probe_cmd, profile_cmd,
     run_cmd, session_cmd, sandbox_cmd, statusline_cmd, store_cmd, temp_cmd,
 )
 from peerhub.cli.arguments import ArgumentParser, command_parser, configure_command_options
@@ -58,6 +58,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     host_check_cmd.register_host_check_parser(subparsers)
     statusline_cmd.register_statusline_parser(subparsers)
     register_update_parser(subparsers)
+    probe_cmd.register_probe_parser(subparsers)
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
     register_show_parser(subparsers)
@@ -111,6 +112,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return statusline_cmd.run_statusline(args)
         case "update":
             return run_update(args)
+        case "probe":
+            return probe_cmd.run_probe(args)
         case "explain":
             return run_explain(args)
         case "show":
@@ -239,7 +242,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             download_cmd.validate_download_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
-        if args.subcommand not in {"review", "sandbox", "host-check", "temp"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
+        if args.subcommand not in {"review", "sandbox", "host-check", "temp", "probe"} and (explicit_db or args.db) and not getattr(args, "update_check", False):
             _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"

@@ -53,7 +53,7 @@ See [tool permissions and web access](../permissions.md#web-access).
 
 ### Execpolicy rules
 
-Asks (`exec` and `exec resume`), `tools/model_ping.py` and `tools/cli_option_probe.py` pass `--ignore-rules`, so
+Asks (`exec` and `exec resume`), `tools/model_ping.py` and `peerhub probe` pass `--ignore-rules`, so
 user and project execpolicy `.rules` files never load: a Codex `allow` rule would
 run its command outside the sandbox without asking (#978). The fixed operations
 (quota, account, model catalog, update checks and the Windows scratch probe) do

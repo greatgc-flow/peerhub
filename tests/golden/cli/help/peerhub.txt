@@ -23,6 +23,7 @@ positional arguments:
     host-check       Inspect and approve host checks for writable cx asks (Windows)
     statusline       Print a compact status line for Claude Code or manage its install
     update           Check versions or print an upgrade plan (read-only)
+    probe            Verify selected provider CLI launch options
     explain          Explain outcome codes or look up operational lessons
     guide            Print the offline quick reference
     show             Show retained job evidence

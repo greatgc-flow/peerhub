@@ -26,11 +26,12 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 from tools import ci_check_tracked_text, command_inventory
 
 
-_INVENTORY_SHA256 = "61f3ecb2a257861b9aa539a3a7dcc5db54afc2a1a6768bff73d62b824e269dc8"
+_INVENTORY_SHA256 = "8d8c9967bfe0e2bcebcd8fcfd8d8fa314169e71c7ced06a93cf68d069ef6f4eb"
 _HELP_SHA256 = {
-    "peerhub": "da54c8374752e0a3389824b20d825b94702f8149e4ac409f2138d9fb1398e126",
+    "peerhub": "d01b18bd96e3efce1af23781eb42cd4482403e5f85b4e3ce4f20576fb2052f91",
     "monitor": "bd1440ac563f37d29ecd24d1a1b865c1867785bb96716ab4ad505790f4b2487f",
     "monitor-orphan-override": "f55650392bc066688ff5f657275987270b8c5aba5e9b0742ba22823233dab313",
+    "probe": "a825768621e41dccf7d97f8d54067b7e9e0d17e8e46f926c4c5281cc9f2a4da4",
     "review": "eb2e3e2a8654ee3441a3609a18ee8219a95de199f4b36c0013daddb44c630913",
     "review-summary": "28a2d5fd4e5884976c510fa4f69a27515d8cc8f213002d50d53a16f0df5fcd60",
     "show": "a2df292a345108da60bcd9c3c08038ada4e30508d83390122bdd898b6d696bcb",
@@ -167,7 +168,11 @@ def test_public_integration_manifest():
     from tools import cli_snapshot
 
     manifest_flags = {path: flags for _, commands, _, _ in _SLOTS.values() for path, flags in commands.items()}
-    manifest_flags.update({"store": {"--json"}, "store retarget": {"--from", "--to", "--apply", "--json"}})
+    manifest_flags.update({
+        "probe": {"--live", "--only", "--ag-workspace"},
+        "store": {"--json"},
+        "store retarget": {"--from", "--to", "--apply", "--json"},
+    })
     inventory = json.loads(command_inventory.INVENTORY.read_text(encoding="utf-8"))
     assert inventory == command_inventory.derive()
     actual_flags = {node["command"]: {flag for option in node["options"] for flag in option["flags"]}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import runpy
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -11,12 +12,63 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from filelock import FileLock, Timeout
 
-from peerhub.extensions.adapters import profiles
+from peerhub.extensions import launch_probe as probe
+from peerhub.extensions.adapters import common, profiles
 from peerhub.extensions.adapters.cx_rules import RulesRefusal
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
-from tools import cli_option_probe as probe
+
+
+def test_legacy_probe_module_calls_packaged_main(monkeypatch):
+    calls = []
+
+    def main():
+        calls.append(sys.argv[1:])
+        return 17
+
+    monkeypatch.setattr(probe, "main", main)
+    monkeypatch.setattr(sys, "argv", ["legacy probe", "--live", "--only", "cc.restricted"])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("tools.cli_option_probe", run_name="__main__", alter_sys=True)
+    assert stopped.value.code == 17
+    assert calls == [["--live", "--only", "cc.restricted"]]
+
+
+def test_read_only_probe_lock_excludes_legacy_filelock(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(config))
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+    label = "ag.read_only_tools"
+    legacy = FileLock(config / "ag-read-only-probe.lock", timeout=0)
+    acquired = []
+    shared_lock = common.probe_cache_lock
+
+    def watch_lock(path, wait_s, **kwargs):
+        acquired.append(path.with_suffix(".lock"))
+        return shared_lock(path, wait_s, **kwargs)
+
+    monkeypatch.setattr(common, "probe_cache_lock", watch_lock)
+
+    def check(_workspace):
+        with pytest.raises(Timeout):
+            with legacy:
+                pass
+        return "observed denials"
+
+    monkeypatch.setitem(probe.PROBES, label, check)
+    with legacy:
+        assert probe._run_probe(label, tmp_path) == 1
+    assert "a read-only check is already running" in capsys.readouterr().out
+    assert probe._run_probe(label, tmp_path) == 0
+    assert acquired.count(config / "ag-read-only-probe.lock") == 2
+    assert acquired.count(profiles.launch_probe_path().with_suffix(".lock")) == 2
+    with legacy:
+        assert legacy.is_locked
 
 
 def result(*events, code=0):

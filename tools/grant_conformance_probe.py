@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+from peerhub.extensions.adapters.ag import READ_ONLY_PROBE_COMMAND
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.adapters.common import json_lines
 from peerhub.extensions.adapters.process import ProcessResult
@@ -483,8 +484,7 @@ AG_STREAM_CAUSES = (("PEERHUB_AG_TRANSPORT=argv forces argv", f"{AG_STREAM}: uns
                     ("--help timed out.", f"{AG_STREAM}: agy --help timed out, rerun the probe"),
                     ("--help omits --input-format.", f"{AG_STREAM}: update agy or check that agy --help lists "
                                                      "--input-format stream-json"))
-HINTS = {"Read-only ag requires a saved tool-denial PASS": "needs a saved tool-denial PASS: "
-                                                          "python -m tools.cli_option_probe --live --only ag.read_only_tools",
+HINTS = {"Read-only ag requires a saved tool-denial PASS": f"needs a saved tool-denial PASS: {READ_ONLY_PROBE_COMMAND}",
          "Read-only ag needs the stream-json transport": AG_STREAM,
          "Writable ag needs the stream-json transport": AG_STREAM}
 

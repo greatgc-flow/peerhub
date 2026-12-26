@@ -666,7 +666,7 @@ def _file_stat_key(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
 
-def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
+def launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
     with launcher.open("rb") as script:
         content = script.read(8193)
     if len(content) > 8192:
@@ -688,7 +688,7 @@ def _command_paths(base: list[str], env: Mapping[str, str], *, require_launcher_
         return ()  # PATH, cwd or non-file arguments can change the command's meaning.
     launcher = paths[0]
     if launcher.suffix.lower() in (".cmd", ".bat"):
-        target = _launcher_target(launcher, env)
+        target = launcher_target(launcher, env)
         if target is not None:
             paths.append(target)
         elif require_launcher_target:
@@ -802,13 +802,18 @@ def _try_cache_lock(file: BinaryIO) -> bool:
 
 @contextmanager
 def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | None = None,
-                     cancelled: Callable[[], bool] | None = None
+                     cancelled: Callable[[], bool] | None = None, raise_unavailable: bool = False,
                      ) -> Generator[Literal["acquired", "busy", "unavailable"], None, None]:
-    """Pin one lock file per identity. Closing it releases the lock, including on process exit."""
+    """Pin one lock file per identity. Closing it releases the lock, including on process exit.
+
+    Callers that report acquisition errors can request the original OSError.
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = path.with_suffix(".lock").open("a+b")
     except OSError:
+        if raise_unavailable:
+            raise
         yield "unavailable"
         return
     with lock:
@@ -818,6 +823,8 @@ def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | N
             try:
                 acquired = _try_cache_lock(lock)
             except OSError:
+                if raise_unavailable:
+                    raise
                 yield "unavailable"
                 return
             if acquired:
