@@ -1,147 +1,129 @@
-# Workspace evidence when a writable ask hits a quota limit (#1402)
+# Workspace evidence for failed writable asks (#1402)
 
 ## Decision
 
-Show the workspace evidence on the failed ask, before the caller decides what to do next.
-Use the same rule for every native peer that can write to the workspace. Keep the existing turn status,
-exit code, retry rules, and quota gate. Defer prediction to **Low-quota advisory before dispatch**.
+After a writable native ask may have run and ends without a delivered reply, show what the comparison
+knows. Quota stays in the existing reason and recovery lines. Use one rule for all native peers.
 
-## What happens today
+## Evidence at current HEAD
 
-Local fakes ran through the native target, bridge and CLI with a private scratch store and empty config home.
-Each output mode used a fresh fake turn. The fake wrote `partial.txt` and then returned a quota error
-with an active tool step. Results below refer to that fixture.
+A fake ag turn wrote a file and ended on quota. An active tool step stayed `uncertain`. A completed
+step settled as `incomplete`. A no-tool control settled as `not_executed` without a write
+(`peerhub/extensions/adapters/ag.py:1620,1626`, `peerhub/extensions/bridge_delivery.py:802,835`).
 
-| Surface | Observed behavior |
+| Surface | Today |
 | --- | --- |
-| Default ask | Exit 1. `ASK-RESULT` says `status=uncertain class=quota reset_in=2m`. Stderr says to check for partial edits. It gives neither the observed count nor a path. |
-| `ask --verbose` | Exit 1. Stderr also shows `changed: 1 file (partial.txt)`. |
-| `ask --json` | Exit 1. `provider_limit.reason` is `quota_exhausted`. `workspace_changes` is observed with count 1 and the added path. |
-| `ask --receipt-only` | Exit 1. JSON says `reason=uncertain`, `inspect=true` and has the prompt in `evidence_ref`. It can carry the provider's error and the recovery hint. No workspace field. Stderr happens to print the change summary. |
-| `result PROMPT_ID` | Exit 3. `held unverified` and a changed path count. With `--json`, `workspace_comparison.paths` contains `partial.txt`. This is saved evidence. |
-| `show ask PROMPT_ID --full` | Exit 1. JSON says `unknown_id` and `records_returned=0`. This command requires a verified reply. |
+| Default, ag `incomplete` | Exit 1. No edit advice or paths. The hint suggests a new stream. |
+| Default, ag `uncertain` on quota | Exit 1. Generic partial-edit advice, with no count or paths. |
+| Default, timeout or worker error | Exit 1. No change count or paths even when the result holds both. |
+| `--verbose` and `--receipt-only` stderr | Existing `changed:` summary when observed. The receipt JSON has no workspace field. |
+| `--json` and `--final-only` | Full JSON has `workspace_changes`. Final-only JSON omits it. Neither prints the summary. |
+| `--quiet` and `--response-out` | Compact stdout already has `changed=N` or `changed=?`. Stderr stays empty in the stub. |
+| `result ID` / `result ID --json` | Held, exit 3. Text has a count, JSON has the retained paths if available. |
+| `show ask ID --full` | Exit 1 with `unknown_id` for these failures. Show requires a verified reply. |
 
-The terminal receipt printed on an interactive stderr is a different surface. Its renderer reports
-the ask ID, profile and measurements, with no workspace evidence (read, `peerhub/cli/profile_stats.py:87`).
+The collector runs after the cycle regardless of status and saves fenced evidence after exit
+(`peerhub/extensions/ask.py:1265,1330,2179`). The default formatter skips the count and the later
+summary gate excludes default mode (`peerhub/cli/ask_cmd.py:550,587,600,1248`). The documented
+`changed:` line already applies to writable native asks (`docs/commands.md:107`). The quota branch
+runs only for uncertain results (`ask_cmd.py:1110,1305`). A text excerpt can misclassify a quoted
+limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagnosis.
 
-## Cause and controls
+## Rule and output
 
-- The provider can stop after the edit. A completed ag tool step settled as `incomplete` with
-  `refusal_reason=quota_exhausted`. An active tool step stayed `uncertain`. Before any tool step
-  the no-write control settled as `not_executed`. See `peerhub/extensions/adapters/ag.py:1620,1626`
-  and `peerhub/extensions/bridge_delivery.py:802,835`. A non-quota failure with the same edit had class
-  `failed`. A quota failure without the edit gave the same generic default warning.
-- The collector snapshots before launch and compares after the process tree exits. It stores a fenced
-  comparison and returns the immediate result independently of turn status
-  (`peerhub/extensions/ask.py:1265,1330,2179`). In a non-Git control the file still existed but ask JSON
-  said `unavailable` and result JSON had no comparison. The existing overlapping-collectors test passed.
-- Default mode returns from its result-line formatter before it reaches the change count. The later
-  summary print also excludes default mode. The generic quota warning is built from the error text
-  without using the comparison (`peerhub/cli/ask_cmd.py:550,587,600,1248,1305`).
-  The compact receipt selects its own fields and excludes changes (`peerhub/cli/ask_receipts.py:46`).
-- Fake writable cx and cc turns also wrote the file and returned structured limit errors after a tool.
-  Both returned `uncertain`, class `failed`, with the path in ask and result JSON. The parser reads typed
-  error events. The runtime raises a worker error containing a bounded excerpt. The CLI scans lines
-  of that excerpt as plain text. A limit inside JSON can be lost even when the excerpt contains it
-  (`peerhub/extensions/adapters/event_parser.py:453,515`, `peerhub/extensions/adapters/cli_runtime.py:1177`,
-  `peerhub/extensions/bridge_delivery.py:750`, `peerhub/cli/ask_cmd.py:382`).
-- Repeating the uncertain request did not launch a second fake. Replaying the settled incomplete turn
-  returned `workspace_changes={status: unavailable, reason: replay}`. Its original comparison was still
-  readable by prompt ID. Replay and result deliberately answer different questions
-  (`peerhub/extensions/ask.py:1764`, `peerhub/cli/job_views.py:141,229,273`). Show only reads verified replies
-  (`peerhub/cli/job_views.py:123,248`).
+1. In `run_ask`, before output branches, use the validated writable flag and the ask result.
+   Require a nonempty processed prompt ID equal to the requested prompt ID, a started or
+   may-have-started turn, and failure without a delivered reply. Exclude proved `not_executed`,
+   prespawn refusals, and blocks that refer to earlier work. Native workspace evidence is present
+   as a `workspace_changes` key even if unavailable. Use that contract to exclude API turns.
+   In `ask.replay_receipt`, also require native observation before adding the synthetic replay marker
+   (`ask.py:1755-1773`). Missing evidence on a half-finished native turn means unavailable.
+2. Classify the existing evidence once for advice and receipt. Use `changed` for observed paths or
+   HEAD movement. Use `none_seen` only for a complete zero with stable HEAD and no writable added roots.
+   For missing or malformed comparison data, partial zero, no HEAD, or writable added roots use
+   `unknown`. Mention any observed paths even if coverage is unknown. In `_WorkspaceEvidence.finish`,
+   propagate an incomplete saved comparison to the immediate evidence's partial flag. The Git scan
+   covers `-w` and misses ignored files and siblings (`workspace_changes.py:380-391`, `ask.py:1244-1255`).
+3. In `finish`, build the display summary with `self.redact`, `clean_text`, and `EVIDENCE_PATH_CHARS`
+   per name. Reuse the existing formatter and its five-name cap. Names are relative to the Git root.
+   Keep the original `files` for scope matching and full JSON. Saved paths already use the sanitizer
+   (`ask.py:1034,1351-1356`, `workspace_changes.py:847-896`).
+4. Use the existing notice path once before the error hint. Default, verbose, final-only and
+   receipt-only send the line to stderr. Suppress the later duplicate summary for those results.
+   Full JSON keeps `workspace_changes` and captures the line in its existing `stderr` field only
+   (`ask_cmd.py:873,1213`). Final-only JSON stays the same. Compact modes keep their current single
+   line and stderr contract. Their `changed=0` still counts file entries when HEAD alone moved.
+5. Pass the computed state to `_receipt_bytes` as optional row field `workspace`. Keep inspection and
+   evidence references as today. Add the field to `_CORE_ROW_FIELDS` and reuse the 1,000-byte fallback
+   (`ask_receipts.py:15,46,103-167`, `batch.py:882`). Delivered, read-only, API and unstarted rows omit it.
+   Add no smaller emergency row unless the cap regression shows it is needed.
 
-## Requirements and design
+### Exact advice
 
-1. Preserve the provider's limit diagnosis at the boundary where it is still structured. In
-   `IncrementalEventParser`, use the existing error candidates and classifier. Keep the limit from the
-   latest actual failure, separately from the candidate used to prove a pre-work refusal. A success,
-   a newer unrelated failure, or a retry notice alone supplies no such diagnosis. Ignore quoted
-   limits in tool output, answers and arbitrary log records. In `CliRuntimeTarget._deliver_turn` attach
-   the classified reason and bounded, sanitized reset to `RuntimeTargetError` on nonzero exit or failed
-   reply parsing. Carry that optional `provider_limit` through the bridge's error detail. Keep the original worker reason, message,
-   and disposition. This metadata is informational and does not become a quota-gate observation.
-2. In `ask_cmd.run_ask`, compute one workspace assessment after the turn is classified and before any
-   output mode branches. Use the existing structured quota reasons `quota_exhausted` and `usage_limit`
-   from `reason`, `refusal_reason` or `provider_limit`, including the bridge detail. Feed the same
-   diagnosis into the existing quota class and reset rendering. Retain the existing
-   provider-diagnostic fallback for uncertain legacy results. Require a failed or incomplete own
-   delivery that may have run, with effective native workspace write permission. Resolve the peer kind
-   even for the default CLI path, and require a spec with workspace access `write` and a validated write
-   grant. Require matching processed and requested prompt IDs. Skip prespawn or
-   cached blocks, `not_executed`, read-only and API turns. An earlier prompt's evidence belongs to that
-   prompt. Keep the existing queued and held guidance.
-3. Project the assessment to stderr and to an optional `quota_workspace` string in full ask JSON and
-   the single-ask receipt row. Use `changes_observed` for a positive count or moved HEAD, including
-   partial comparisons. Use `no_changes_observed` only for a valid complete zero with unchanged HEAD.
-   Use `unknown` for missing, invalid, skipped, replayed or partial-zero evidence. Keep the existing
-   `workspace_changes` object. Paths used in the warning must be workspace-relative, redacted with the
-   existing collector sanitizer, control-free and bounded. Reuse the summary formatter with at most
-   five names, each at most `EVIDENCE_PATH_CHARS`, and the existing omitted-count and partial markers.
-   Apply redaction to the display summary only. The scope checker still needs the original path data.
-4. Keep the default stdout at one line. Emit the warning once on stderr in all ask modes for a
-   matching result, including compact modes before their early return. Replace the existing verbose
-   summary and generic partial-edits clause for that result. Preserve existing diagnostics and hint.
-   Keep `--final-only` JSON as is. In `_receipt_bytes`, set `inspect=true` and preserve the existing
-   `evidence_ref` and action. No paths in receipt JSON. Under the 1,000-byte cap, drop optional prose
-   and large diagnostics before the assessment and reference. If necessary keep just status, inspect,
-   assessment and reference in a minimal row. Use the same store with `peerhub result PROMPT_ID --json`
-   to read saved paths. When there is no valid reference or saved comparison, inspect the workspace
-   directly. `result` and `show` keep their current reply-verification rules and output.
+- `changed: 1 file (partial.txt). The ask did not finish: inspect before new work.`
+- `changed: HEAD moved. The ask did not finish: inspect before new work.` Use this for HEAD-only evidence.
+- `changed: none seen by Git in -w (ignored files and other folders are outside the scan). The ask did not finish: inspect before new work.`
+- `changed: unknown (comparison unavailable). The ask did not finish: inspect before new work.`
+  Other fixed reasons are `comparison incomplete` and `writable added roots outside the scan`.
+  If paths are known, append the existing bounded summary before the advice sentence.
+- Replay with saved evidence starts with `changed: see saved comparison.` Append the same advice.
+  With a valid prompt ID and a saved comparison, append ` Saved comparison: peerhub result PROMPT_ID --json`
+  using the explicit store prefix and quoting from the existing recovery hints when needed.
+For a fresh observed result, `finish` records the comparison before returning it. For a settled replay,
+check the exact own delivery via the comparison reader in `job_views.py:141` using the current store
+snapshot and generation. Give the link only for a valid saved complete or partial comparison. A failed read gives the unknown line. Never take another snapshot on replay. A blocked repeat keeps its old hint.
+`result` and `show` keep their contracts. In the `incomplete` explain entry (`recovery.py:783`), say
+`For a writable ag ask, inspect the workspace before starting a new stream.` The new default line
+puts that step before the existing recovery command in the actual failed ask.
 
-### Exact warning text
+## Limits and rollout
 
-- Observed example: `Quota limit stopped the writable ask. The workspace may contain partial edits. Inspect it before starting more work. changed: 1 file (partial.txt)`
-- Valid zero: `Quota limit stopped the writable ask. No workspace changes were observed. Inspect the workspace before starting more work.`
-- Unknown: `Quota limit stopped the writable ask. Workspace changes could not be verified. Inspect the workspace for partial edits before starting more work.`
-- For observed changes, append the bounded summary as shown. It can report partial coverage and moved HEAD.
-  A moved HEAD can contain committed paths absent from the immediate path list. The retained JSON comparison can show them.
+Only PeerHub writers registered on the same checkout invalidate an overlapping comparison. External
+edits can appear in the result. Treat the paths as changes during the turn, regardless of who made them.
+A failed comparison write or unconfirmed process exit stays unknown. If the CLI dies before printing,
+only the committed evidence is recoverable. No rollback, live precheck, schema change or new retry.
+Default callers get one more stderr line on a matching failure. Stdout, exit code and `--quiet` stay the
+same. Merged output includes the new line.
+Land after `fix/ag-probe-early-notice`. Keep its `read_only_check` branch and core receipt field in
+`run_ask` / `_print_ask_result` and `_receipt_bytes` / `_CORE_ROW_FIELDS`. Writable advice does not
+use that field. Budget about 40 product lines plus tests in `ask_cmd.py`, `ask_receipts.py`,
+`ask.py` / `workspace_changes.py`, and the explain entry. Reuse the read model. Update `docs/commands.md`, `docs/requirements.md`, `docs/adapters/ag.md`, `CHANGELOG.md` and affected explain goldens.
+Keep batch and queued follow-up output for **Workspace advice for batch and follow-up turns**. They
+render separate envelopes (`batch.py:676,994,1018`, `followup_cmd.py:416-429`). Update `docs/batch.md` there.
+Keep **Low-quota advisory before dispatch** separate. A cached estimate cannot tell which files changed.
 
-## Failure, repeats and concurrent writes
+## Tests first
 
-Leave the workspace as the turn left it. No cleanup, retry, resume, automatic wait, or stream replacement.
-A settled replay has no new comparison. A blocked repeat keeps the original recovery and can be inspected
-by the original prompt ID. A failure after the edit but before comparison commit yields unknown when a
-result is available. If the process dies before output, `result` can only read evidence already saved.
-Keep the existing writer overlap, process-exit and claim checks. Concurrent or unproven comparisons
-remain unknown. A comparison describes the time window, so do not attribute every file to the peer.
-Users who do nothing get an extra actionable warning on a matching failure. Other asks behave as before.
+1. `test_ask_refusal_output.py`: default ag `incomplete` with one edit and advice before the hint, then
+   uncertain timeout and worker error. All three observed red in CLI stubs. Final-only advice also observed red.
+2. Same file: Git ignored file and sibling outside `-w` get the scoped zero text. Writable `--add-dir`
+   and unborn HEAD give unknown. HEAD-only prints moved HEAD. Old evidence behavior seen in review probes. New exact output assertions are red by reading. Test a synthetic secret and a long name in each summary
+   surface. Raw summary exposure is red by reading. Check full JSON's raw `files` contract separately.
+3. `test_compact_ask.py` and `test_ask_refusal_output.py`: compact count and empty stderr passed in stubs.
+   Receipt field and cap under long Unicode diagnostics are red by reading for the new field. Read-only, API, delivered, earlier-record and `not_executed` are controls. Only `not_executed` was seen here.
+4. `test_wait_job_views.py` and `test_stall_evidence.py`: retained and corrupt lookup, same-ID replay,
+   no relaunch, overlap and show verification. Result/show and no relaunch passed in fakes. The named overlap test passed. Corrupt lookup was read only.
+   Replay link is red by reading. Add a batch default characterization in `test_batch_run.py` in its follow-up.
+    `test_cli_recovery.py`: new explain wording is red by reading. Implement evidence, output, then docs.
 
-## Rejected alternatives and follow-up
+## Review resolution and open points
 
-- Showing only a short-reset warning would miss sudden depletion and supply no edit evidence. The current
-  gate uses selected pools and fresh account-scoped observations where available (`peerhub/extensions/ask.py:1860`,
-  `peerhub/extensions/quota_refusal.py:137`). A short reset alone does not identify the exhausted window or
-  estimate turn cost. The follow-up can test a cache-only advisory on fresh, matching, measured low quota
-  with a future reset. It needs a threshold decision and controls for stale, omitted and foreign readings.
-- Re-snapshotting on replay could attribute later work to the stopped turn. Rolling back could erase
-  unrelated user edits. Extending show to expose held replies would change its verification contract.
+| Finding | Answer |
+| --- | --- |
+| B1, B2, M1 | Generic workspace rule. Quota diagnosis and its false alarms move to the issue below. |
+| M2–M4 | Incomplete first, scoped zero, HEAD-only text and a verified saved link. |
+| M5–M7 | Compact contract kept, batch and follow-ups split out, summary sanitized in the collector. |
+| m1–m7 | Probe status per test, existing cap, prerequisite PR first, docs, stderr effect, size and writer limits above. |
 
-## Tests first and build order
+Fakes prove the presentation cause. No live command is needed. The incident's comparison and proposed tests remain unverified.
 
-1. Add fake ag active-step and completed-step tests for default, JSON and receipt. Assert one warning,
-   correct path or unknown, existing exit/disposition, receipt cap, and result/show behavior. Red today
-   by the probe for the warning and receipt. Result/show controls already pass in the probe.
-2. Add cx and cc typed post-tool failures with an edit, plus a retry notice followed by unrelated
-   failure and a quoted error in a reply. The positive cases are red by probe. The negative cases
-   should pass by reading the failure and success gates. Implement the structured handoff first.
-3. Add complete zero, partial-zero, HEAD-only, malformed, non-Git, replay, large Unicode receipt and
-   escaped path cases. Red by reading for the new assessment. Assert no extra launch or comparison.
-   Keep the existing overlap test as the concurrency control. Implement presentation and receipt next.
-4. Update `docs/commands.md` for the field and saved-evidence lookup. Run the named regressions.
+## Follow-up issue
 
-Expected product delta is about 100 lines across `event_parser.py`, `cli_runtime.py`,
-`runtime_contract.py`, `bridge_delivery.py`, `ask.py`, `ask_cmd.py` and `ask_receipts.py`, plus tests.
-Limit the changes on the other lane's files to `run_ask` and `_receipt_bytes`. No schema migration.
-Main risks are mistaking retry chatter for a stop, leaking path text, and growing the receipt.
-
-## Not verified
-
-The incident's version, exact cause string, original comparison state, and quota-window identity are
-unknown. The fakes establish the current code paths. The harness bypassed local scratch allocation and
-cx workspace admission for the fakes. No live provider run was made. If live confirmation is needed,
-opt in on an ag account near exhaustion and use a fresh store and disposable Git worktree:
-`peerhub --db PROBE_DB ask ag -w DISPOSABLE_WORKTREE --writable --stream quota-probe --request-id quota-probe-1 --json "Create partial.txt first, then write a small arithmetic CLI and its tests."`
-If quota stops the turn after the marker, observed paths confirm a presentation gap. An unavailable
-comparison identifies an additional evidence gap. A generic error despite a confirmed quota stop
-identifies a diagnosis gap. Without a quota stop after the marker the run is inconclusive.
+**Preserve cx and cc limit diagnosis after tools and feed the quota gate.** Writable local fakes
+edited a file then returned structured limit errors. Both had a saved path and `class=failed`.
+`_provider_limit` misses quota in a JSON line or parenthetical parse error and accepts a quoted line
+that begins with a limit phrase (`ask_cmd.py:382-393`). The gate also reads error text
+(`quota_refusal.py:59,93`). First test whether leading with the recognized terminal summary
+(`cli_runtime.py:1177-1184`) fixes both without new metadata. Cover cx error plus message-less
+`turn.failed`, cc typed/assistant errors and competing candidates, retries, quoted text and read-only
+guidance. Keep certainty and ACK decisions separate. Verify the correct pool is gated only on trusted evidence.
