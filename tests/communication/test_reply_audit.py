@@ -469,6 +469,69 @@ def test_cx_foreign_turn_cannot_supply_reply_or_usage(foreign):
     assert parse_provider_usage("cx", raw)["coverage"]["reason"] == "session_mismatch"
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_cx_error_item_before_first_turn_is_notice_not_turn_activity(newline, chunked):
+    from peerhub.extensions.adapters.cx import CxSpec
+
+    events = [
+        dict(type="thread.started", thread_id="thread-1"),
+        dict(type="item.started", item=dict(id="item_0", type="error", message="startup notice one")),
+        dict(type="item.completed", item=dict(id="item_0", type="error", message="startup notice one")),
+        dict(type="item.completed", item=dict(id="item_1", type="error", severity="warning", message="startup notice two")),
+        dict(type="turn.started", turn_id="turn-1"),
+        dict(type="item.completed", item=dict(id="item_2", type="agent_message", phase="final_answer", text="pong")),
+        dict(type="turn.completed", turn_id="turn-1", usage=dict(output_tokens=3)),
+    ]
+    raw = newline.join(json.dumps(event) for event in events) + newline
+    spec = CxSpec()
+    parser = IncrementalEventParser("cx", max_bytes=4096, spec=spec)
+    if chunked:
+        encoded = raw.encode()
+        for offset in range(0, len(encoded), 7):
+            parser.feed(encoded[offset:offset + 7])
+    else:
+        parser.feed(raw.encode())
+    parser.close()
+    assert parser.parse() == "pong"
+    assert not parser.answer_loss and not parser.turn_attribution_lost
+    assert parser.parse_session_id() == "thread-1"
+    assert parser.parse_usage() == {"output_tokens": 3}
+    assert spec.parse(raw) == "pong"
+
+
+@pytest.mark.parametrize("item_type", ["agent_message", "reasoning", "command_execution", "future_item"])
+def test_cx_non_notice_item_before_turn_still_loses_attribution(item_type):
+    from peerhub.extensions.adapters.cx import CxSpec
+    from peerhub.extensions.adapters.event_parser import parse_provider_events
+
+    raw = "\n".join(map(json.dumps, [
+        dict(type="thread.started", thread_id="thread-1"),
+        dict(type="item.completed", item=dict(id="early", type=item_type, text="early")),
+        dict(type="turn.started", turn_id="turn-1"),
+        dict(type="item.completed", item=dict(id="final", type="agent_message", text="pong")),
+        dict(type="turn.completed", turn_id="turn-1"),
+    ]))
+    parser = parse_provider_events(CxSpec(), raw)
+    assert parser.turn_attribution_lost and parser.answer_loss
+
+
+@pytest.mark.parametrize("tail", [
+    [dict(type="turn.started")],
+    [dict(type="turn.completed"), dict(type="item.completed", item=dict(type="error", message="late notice"))],
+    [dict(type="turn.completed"), dict(type="turn.completed")],
+])
+def test_cx_notice_exception_does_not_hide_later_activity(tail):
+    from peerhub.extensions.adapters.cx import CxSpec
+    from peerhub.extensions.adapters.event_parser import parse_provider_events
+
+    events = [dict(type="thread.started", thread_id="thread-1"), dict(type="turn.started"),
+              dict(type="item.completed", item=dict(id="final", type="agent_message", text="pong")),
+              dict(type="turn.completed"), *tail]
+    parser = parse_provider_events(CxSpec(), "\n".join(map(json.dumps, events)))
+    assert parser.turn_attribution_lost and parser.answer_loss
+
+
 def test_ag_conflicting_conversation_cannot_supply_terminal_evidence():
     from peerhub.extensions.adapters.ag import AgSpec, parse_ag_stream_json, terminal_result
 

@@ -483,7 +483,15 @@ class IncrementalEventParser:
                     if identity is None or self._cx_scope.setdefault(field, identity) != identity:
                         self._cx_thread_conflict = True
                         self.turn_attribution_lost = True
-            if ev_type in ("turn.started", "item.started", "item.updated", "item.completed"):
+            item = event.get("item") if ev_type in ("item.started", "item.updated", "item.completed") else None
+            item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
+            is_pre_turn_error_notice = (
+                ev_type in ("item.started", "item.updated", "item.completed")
+                and item_type == "error" and not self._cx_turn_started
+            )
+            if ev_type == "turn.started" or (
+                ev_type in ("item.started", "item.updated", "item.completed") and not is_pre_turn_error_notice
+            ):
                 if self._cx_latest_activity_has_turn_completed or (ev_type == "turn.started" and self._cx_turn_started):
                     self.turn_attribution_lost = True
                 self._cx_turn_started = True
@@ -495,8 +503,6 @@ class IncrementalEventParser:
                 self._answer_gap = True
                 self._note_unknown_type(ev_type)
             if ev_type in ("item.started", "item.updated", "item.completed"):
-                item = event.get("item")
-                item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
                 if not isinstance(item_type, str):
                     self.refusal_evidence_incomplete = True
                     self._answer_gap = True
