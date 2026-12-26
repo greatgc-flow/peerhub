@@ -187,7 +187,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
 
 - Aliases: `lead-check`, `orchestrator-env`, `token-check`
-- Updated: 0.30.5
+- Updated: unreleased
 - Keywords: orchestrator, lead, check, environment, settings, token, tokens, context, compact, compaction, output, cap, diff, MCP, skills, permissions, polling, background, brief, session, quota, efficiency
 - Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
 - Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and output. Check managed, user, project, local, launch and environment layers. Treat unresolved layers and keys absent from your version's schema or help as unknown. Leave managed settings to the owner.
@@ -201,6 +201,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Permissions: peerhub diag permissions checks peers.
   - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
   - Sessions and quota: Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+  - Claude Code subagents: one started without a model runs on the lead's model, unless its agent definition or a configured default names another. Name a model on every delegation.
 - Issue: owner request 2026-12-03; #574
 
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
@@ -244,10 +245,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: 0.47.18
+- Updated: unreleased
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+- Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store). Old store copies: the backup command that `peerhub update --plan` prints writes a full copy of the store database beside it (`.pre-update-<UTC time>.bak`). PeerHub does not delete these copies, so they add up across upgrades. Delete old ones after the new version has been used cleanly.
   - The release flow counts and skips lease-active asks verified to belong to another installation. It defers on host asks, unknown ownership, unreadable processes, incomplete lease reports or failed process scans. Use the flow's blocker report as the upgrade gate. See [docs/release-workflow.md](release-workflow.md).
 - Issue: 0.25.0 plan D5; #123; #518; #520; #1272; downstream lessons 2026-11-30
 
