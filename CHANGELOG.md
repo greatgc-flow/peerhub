@@ -8,6 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.21] - 2026-12-26
+
+- `peerhub explain orchestrator-check` says that a Claude Code subagent started without a model runs on the lead's model, so name a model on every delegation.
+- `peerhub explain store-and-upgrade` says that the backup copies of the store made before an upgrade are not deleted by PeerHub and when to delete them.
+- Fixed CX startup error notices before the first `turn.started` so they no longer mark an intact reply and its usage as unattributed.
+- Show how many running asks belong to the Claude session in the status line and to the identified caller in the diagnostic plan.
+- Use one compact format for token counts and byte sizes, with uppercase units and counts such as 1M instead of 1000k.
+
 ## [0.47.20] - 2026-12-25
 
 - One command, `peerhub statusline install`, adds a status line to Claude Code. It shows model and effort, context, quota pools with pace in the monitor's order and colors, running asks, and CPU, RAM and GPU readings of the host.

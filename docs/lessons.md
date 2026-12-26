@@ -187,7 +187,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
 
 - Aliases: `lead-check`, `orchestrator-env`, `token-check`
-- Updated: unreleased
+- Updated: 0.47.21
 - Keywords: orchestrator, lead, check, environment, settings, token, tokens, context, compact, compaction, output, cap, diff, MCP, skills, permissions, polling, background, brief, session, quota, efficiency
 - Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
 - Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and output. Check managed, user, project, local, launch and environment layers. Treat unresolved layers and keys absent from your version's schema or help as unknown. Leave managed settings to the owner.
@@ -245,7 +245,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: unreleased
+- Updated: 0.47.21
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
 - Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store). Old store copies: the backup command that `peerhub update --plan` prints writes a full copy of the store database beside it (`.pre-update-<UTC time>.bak`). PeerHub does not delete these copies, so they add up across upgrades. Delete old ones after the new version has been used cleanly.
