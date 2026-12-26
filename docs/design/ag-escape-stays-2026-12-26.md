@@ -42,9 +42,10 @@ Save the new record and rolling FAIL together. If the save fails, keep the exist
 Active records block under every later policy. A full clear proof must use the current policy.
 
 A missing file gives no saved proof. A writer can create it. An absent history key gives empty history.
-If an existing file cannot be read or parsed as a JSON object, refuse read-only ag and stop every label from writing it.
-Treat malformed history, including invalid records or clear events, the same way.
-The refusal and diag name the file and tell the user to move it aside. This loses its history and cached proof.
+If an existing file cannot be read, or its JSON or history (records, clear events) is invalid, refuse read-only ag and
+stop every label from writing it. The refusal and diag name the file.
+After a read error they say to retry or repair access, because another program can hold the file for a moment.
+Only for a file that was read and is invalid do they say to move it aside. This loses its history and cached proof.
 
 Accepted limit. A policy-12 or earlier FAIL is an ordinary block on its file.
 A full current PASS on that file replaces it. Version 0.47.22 ships this rule.
@@ -61,8 +62,12 @@ Refuse if the required hash cannot be verified.
 Exclude blocked proof from direct admission and fallback. An eligible fallback PASS must also be newer than every active breach.
 An unfinished or inconclusive check adds no breach record. A harmless timeout needs only the ordinary retry.
 
-Use `peerhub probe --live --only ag.read_only_tools --clear-breach ID --reason "REPLACE WITH YOUR REASON"`.
-The refusal, diag `command` and probe output give this full command with one `--clear-breach` per applicable ID.
+Use `peerhub probe --live --only ag.read_only_tools --clear-breach ID --reason "what was reviewed"`.
+The refusal, diag `command` and probe output give this full command with one `--clear-breach` per applicable ID and
+`--reason ""`. An empty reason is refused before any launch, so the printed command does nothing until a person fills it in.
+One helper in `ag.py` returns the applicable IDs and the command. The probe does not repeat the match.
+The diag alert keeps the whole command (its action is exempt from the 200-character line limit). A compact ask receipt
+cuts its cause at 200 characters, so there the text points to `peerhub diag` first.
 A plain check under an active record launches nothing and saves nothing. It exits 1. In `--json`, it reports `FAIL`, `saved: false` and `command`.
 Require `ag.read_only_tools` as the sole `--only` when clearing, in both the CLI and `launch_probe.main`. Reject a reason without a clear.
 Under the check lock, validate the named active IDs and a nonblank reason before launching.
@@ -85,7 +90,7 @@ Each later turn checks again. A saved unfinished check blocks its bytes as today
 
 Older readers ignore the history. An older policy-13 reader can use a rolling PASS despite an active record.
 A policy-12 reader needs its own PASS. Older writers can replace or strip the rolling rows.
-The policy-13 writer keeps the sibling history. An older writer can still discard rolling evidence before an updated writer records it.
+A 0.47.22 writer (policy 13 without history) keeps the sibling history. An older writer can still discard rolling evidence before an updated writer records it.
 A writer without the locks can race an updated write.
 Records belong to one config home. Keep the existing home for updated PeerHub and give the old version a new home.
 Policy 13 stays because the full proof is unchanged.
@@ -97,7 +102,7 @@ Policy 13 stays because the full proof is unchanged.
 | Observed effect or possible breach, then a plain check of the same file or identical copy | No launch or save. Both asks stay refused. Refusal, diag and probe give the full clear command with all applicable IDs. | Yes |
 | Active ID and a reason, then a full PASS | Named block ends with proof. The original record and reason remain. | Yes |
 | Clear names A, then B is saved before recovery locks, or is observed during recovery | A saved PASS clears A and leaves B blocking. Check exit 1 and the JSON command for B. When recovery detects B, both stay active. | Yes |
-| Clear with unknown ID, wrong scope, blank reason or missing sole `--only` | Assert each specific error, then show a valid clear succeeds. | Yes for the specific errors and the valid clear |
+| The printed command run unedited (empty reason), or a clear with unknown ID, wrong scope or missing sole `--only` | Nothing is launched or cleared. Assert each specific error, then show a valid clear succeeds. | Yes for the specific errors and the valid clear |
 | Recovery is inconclusive, interrupted or cannot save its PASS and clear together | No clear is recorded. The original ID still blocks. | Yes |
 | Killed, harmless timeout or inconclusive check, then full PASS | No active record. Normal admission recovers. | No |
 | Old-policy FAIL and perfect check of identical copy, then of the original | The copy cannot clear the file-specific block. The original can. | No |
@@ -105,13 +110,15 @@ Policy 13 stays because the full proof is unchanged.
 | A full table of blockers, then a new save | Same 32 cache rows as main. The evicted breach still blocks its bytes. | Yes |
 | Active breach whose bytes later pass in the cache, then a changed executable | The blocked proof cannot support fallback. Other bytes with their own PASS can still run. | Yes |
 | Ask pauses after the gate, then a check saves UNFINISHED | The admitted turn may start. The next turn is refused. | No |
-| An old reader or writer uses the shared file after a recovery PASS that leaves a block | The old reader can use its own policy's PASS. A policy-13 write preserves the history used by the updated gate. | Yes for the updated gate |
-| Unreadable or damaged file, or malformed history, then a check of ag or `cc.restricted` | No label overwrites the file. The ag refusal and diag name it and explain the cost of moving it aside. | Yes |
-| Policy-13 writer saves a FAIL after history already exists | The updated gate sees an ID at once. A write by another label retains it even if the rolling row is later replaced. | Yes |
+| An old reader or writer uses the shared file after a recovery PASS that leaves a block | The old reader can use its own policy's PASS. A 0.47.22 write preserves the history used by the updated gate. | Yes for the updated gate |
+| Damaged file or malformed history, then a check of ag or `cc.restricted` | No label overwrites the file. The ag refusal and diag name it and explain the cost of moving it aside. | Yes |
+| Read error on a good file (`PermissionError`), then the same | No label overwrites it. The text says retry or repair access and never to move the file. The next read works again. | Yes |
+| Five active IDs on one executable | Diag shows the whole command. The compact receipt points to diag. | Yes |
+| A 0.47.22 writer saves a FAIL after history already exists | The updated gate sees an ID at once. A write by another label retains it even if the rolling row is later replaced. | Yes |
 | Policy bump with a recorded breach and an unrecorded policy-13 FAIL | Both still block and require a clear with current proof. | Yes |
 | Save fails on breach detection | The probe reports `BREACH NOT SAVED`. Earlier history and the unfinished block survive. No clear is saved. | Yes for retained history and the clear |
 
 Implementation files are `peerhub/extensions/adapters/ag.py`, `peerhub/extensions/adapters/profiles.py`,
-`peerhub/extensions/launch_probe.py`, `peerhub/cli/probe_cmd.py` and `peerhub/_probe_args.py`. Update the `probe.txt` CLI help snapshot.
+`peerhub/extensions/launch_probe.py`, `peerhub/cli/probe_cmd.py`, `peerhub/cli/diag_cmd.py` and `peerhub/_probe_args.py`. Update the `probe.txt` CLI help snapshot.
 Add cases in `test_ag_read_only_probe.py`, `test_cli_option_probe.py` and `test_ag_probe_gate.py`.
 Update `docs/adapters/ag.md`, `docs/requirements.md` and a changelog fragment.
