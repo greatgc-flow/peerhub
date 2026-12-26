@@ -73,7 +73,10 @@ def test_guard_fails_when_draw_swallows_real_probe_attempts(monkeypatch: pytest.
         for probe in (monitor_system.psutil.cpu_percent, monitor_system.psutil.virtual_memory, monitor_system.probe_gpus):
             with pytest.raises(AssertionError, match="real host probe:"):
                 probe()
-        assert calls == ["cpu_percent", "virtual_memory", "nvidia-smi"]
+        patch.setattr(monitor_system, "_load_nvml", lambda: None)
+        with pytest.raises(AssertionError, match="real host probe: nvidia-smi"):
+            monitor_system.probe_gpus()
+        assert calls == ["cpu_percent", "virtual_memory", "NVML", "nvidia-smi"]
 
 
 @pytest.mark.parametrize("gpu_state", ["ready", "late", "failed"])
@@ -249,22 +252,28 @@ def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.Monkey
     class Child:
         def communicate(self, *, timeout: float) -> tuple[bytes, bytes]:
             calls.append(timeout)
-            if timeout == 0.5:
+            if len(calls) == 1:
                 raise subprocess.TimeoutExpired("nvidia-smi", timeout)
             return b"", b""
 
         def kill(self) -> None:
             calls.append("kill")
 
+    monkeypatch.setattr(monitor_system, "_load_nvml", lambda: None)
     monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: "nvidia-smi")
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Child())
     assert monitor_system.probe_gpus(timeout=0.5)["gpu_reason"] == "timeout"
-    assert calls == [0.5, "kill", 1.0]
+    assert len(calls) == 3
+    assert isinstance(calls[0], float) and 0 < calls[0] <= 0.5
+    assert calls[1:] == ["kill", 1.0]
 
 
-@pytest.mark.parametrize("state", ["closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render"])
+@pytest.mark.parametrize("state", [
+    "closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render", "late-collection",
+])
 def test_draw_deadline_and_stdout_failures_exit_zero(state: str) -> None:
     code = _SUBPROCESS_PREAMBLE + """
+from types import SimpleNamespace
 from peerhub.cli import statusline_view
 statusline_cmd.DRAW_DEADLINE_SECONDS = 0.6
 state = sys.argv[1]
@@ -284,13 +293,21 @@ elif state == "stalled-render":
     statusline_view.render_statusline = stall
 else:
     statusline_cmd._default_frame_reader = stall
+if state == "late-collection":
+    draw = statusline_cmd._draw_with_status
+    def start_late(*args, **kwargs):
+        # Simulate the main thread resuming after its deadline, before collection begins.
+        statusline_cmd.time = SimpleNamespace(monotonic=lambda: time.monotonic() + 1)
+        return draw(*args, **kwargs)
+    statusline_cmd._draw_with_status = start_late
 raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unicode"]))
 """
     started = time.monotonic()
     proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b'{"model":{"id":"Example"}}',
                           capture_output=True, timeout=8)
     assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
-    assert proc.stdout.strip() == (b"peerhub" if state in ("stalled-store", "stalled-render") else b"")
+    expected = b"peerhub" if state in ("stalled-store", "stalled-render", "late-collection") else b""
+    assert proc.stdout.strip() == expected
     assert time.monotonic() - started < 5
 
 

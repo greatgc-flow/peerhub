@@ -52,10 +52,10 @@ How to read the tables:
 | GPU unavailable | `GPU n/a` (when present: no GPU is read) | - | Shown instead of the GPU fields. |
 | GPU status | - | `groups.system.data.gpu_status`, `groups.system.data.gpu_reason` | `ok`, `partial` or `unavailable`, and why. |
 | GPU sample time | - | `groups.system.data.gpu_observed_at` | When the GPU was read. |
-| GPU list | - | `groups.system.data.gpus` | One entry per GPU; empty when unavailable. |
+| GPU list | - | `groups.system.data.gpus` | One entry per NVIDIA GPU, ordered by index. Empty when unavailable. |
 | GPU | `GPU` | `groups.system.data.gpus[].index`, `groups.system.data.gpus[].utilization_pct` | Index and percent busy, whole percent. |
 | GPU name | - | `groups.system.data.gpus[].name` | Device name. |
-| GPU memory | `GPU` | `groups.system.data.gpus[].vram_used_mib`, `groups.system.data.gpus[].vram_total_mib` | MiB. Terminal shows GiB with one decimal. |
+| GPU memory | `GPU` | `groups.system.data.gpus[].vram_used_mib`, `groups.system.data.gpus[].vram_total_mib` | Nearest MiB. Used VRAM excludes driver reservations. Terminal shows GiB with one decimal. |
 | GPU refresh | - | `groups.system.data.gpu_refreshing`, `groups.system.data.gpu_age_seconds` (when present: a live watch is re-reading the GPU) | The shown GPU values are older. |
 
 ## DECIDE
@@ -419,7 +419,7 @@ The title and DB lines, the fields around the groups, and the `overview` and `st
 
 The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
 truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
-is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer without the NVIDIA utility. Otherwise it is `Coverage: complete`, or
+is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does unavailable NVIDIA telemetry. Otherwise it is `Coverage: complete`, or
 `Coverage: No scope evidence` when the coverage group holds no scope.
 
 ## diag --plan --json

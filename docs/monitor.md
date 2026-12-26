@@ -85,6 +85,15 @@ The line immediately above POOLS shows CPU utilization, RAM free/total, running 
 (total and per provider), and GPU utilization with used/total VRAM for each sampled GPU. Memory sizes use GiB.
 Unknown readings appear as `?` or `n/a`. Narrow frames truncate the line.
 
+GPU readings cover NVIDIA devices. The monitor loads NVML in process from the Windows system directory,
+NVIDIA's Windows driver directory under Program Files, or fixed Linux library directories.
+NVML memory info v2 reports used VRAM separately from driver reservations. The reader rounds used and
+total VRAM to the nearest MiB to match `nvidia-smi`.
+If NVML or its memory info v2 function is missing, or a call fails, the reader tries `nvidia-smi`
+once with the time left in the 2-second probe budget. A timed-out call can keep running on its daemon
+thread because Python cannot cancel native code. Later draws share that pending read until it returns.
+Live watch keeps its 5-second refresh interval for successful readings and retries failures after 30 seconds.
+
 `--expand` or opening SYSTEM adds one DISK line with free/total GiB on the store volume. On short frames,
 SYSTEM gives up space before POOLS.
 
@@ -486,7 +495,7 @@ The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when
 
 The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
 truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
-is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer without the NVIDIA utility. Otherwise it is `Coverage: complete`, or
+is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does unavailable NVIDIA telemetry. Otherwise it is `Coverage: complete`, or
 `Coverage: No scope evidence` when the coverage group holds no scope.
 
 A frame printed at a terminal height without a viewport drops the footer before any detail row. When RUNNING does not
