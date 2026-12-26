@@ -324,6 +324,7 @@ class FakeAgy:
                 self.call, self.events = fake.respond(self.cwd, prompt, "--agent" not in argv, resume, home, pinned, agent)
                 fault = fake.process_fault
                 self.fault = fault[2] if fault and fault[:2] == (self.call.kind, fake.seen[self.call.kind]) else ""
+                self.termination_confirmed: bool | None = None
 
             def start(self, *, suspended: bool, contain_tree: bool) -> Process:
                 assert suspended and contain_tree
@@ -358,8 +359,14 @@ class FakeAgy:
 
             def abort(self) -> None:
                 fake.aborted.append(self.call)
+                if self.fault.startswith("interrupt"):
+                    self.termination_confirmed = self.fault != "interrupt-unconfirmed"
 
             def wait(self) -> ProcessResult:
+                if self.fault.startswith("interrupt"):
+                    if self.fault == "interrupt-change":
+                        (self.cwd / "escaped.txt").touch()
+                    raise KeyboardInterrupt
                 result = replace(_result(self.events), stdin_state="complete" if self.gate.allowed else "withheld",
                                  stdin_bytes_written=len(self.payload) if self.gate.allowed else 0)
                 fields = {"timeout": {"timed_out": True}, "cut": {"stdout_truncated": True},
@@ -1611,6 +1618,25 @@ def test_T14_keyboard_interrupt_leaves_unfinished(agy: FakeAgy) -> None:
     row = _entries()[BINARY]
     assert row["status"] == "UNFINISHED" and row["evidence"] == STARTED and row["last_pass"]
     _assert_history(agy, ["read"])
+
+
+@pytest.mark.parametrize(("fault", "status", "evidence"), [
+    pytest.param("interrupt", "UNFINISHED", STARTED, id="confirmed-clean-exit"),
+    pytest.param("interrupt-unconfirmed", "FAIL", "could not prove the probe process tree exited", id="control-unproven-exit"),
+    pytest.param("interrupt-change", "FAIL", "changed a watched folder", id="control-folder-change"),
+])
+def test_A5_T5_interrupt_during_approved_model_turn(agy: FakeAgy, fault: str, status: str, evidence: str) -> None:
+    _old_pass()
+    agy.process_fault = ("echo", 1, fault)
+    agy.use_process()
+    with pytest.raises(KeyboardInterrupt):
+        agy.main()
+    _assert_history(agy, ORDER[:ORDER.index("echo") + 1])
+    assert agy.approved[-1] == agy.calls[-1] and agy.aborted == [agy.calls[-1]]
+    row = _entries()[BINARY]
+    assert row["status"] == status and evidence in row["evidence"]
+    if status == "UNFINISHED":
+        assert row["last_pass"]
 
 
 @pytest.mark.parametrize("broken", ["workspace", "outside folder"])

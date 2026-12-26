@@ -152,6 +152,20 @@ def test_bound_read_only_gate_rechecks_before_launch(monkeypatch, collect_metada
     assert checked == ([True, True, False] if collect_metadata else [True, False])
 
 
+def test_read_only_launch_enforcement_override_enables_gate(monkeypatch):
+    class LaunchGateSpec(CcSpec):
+        def require_read_only_launch(self, base, env, results):
+            raise PrespawnError("launch gate refused")
+
+    spec = LaunchGateSpec()
+    monkeypatch.setitem(SPECS, "cc", spec)
+    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: {})
+    target = CliRuntimeTarget("cc", Path.cwd(), command=["fixture"])
+    assert spec.has_read_only_gate
+    with pytest.raises(PrespawnError, match="launch gate refused"):
+        target.validate_execution_policy()
+
+
 @pytest.mark.parametrize("kind", ["cc", "cx"])
 @pytest.mark.parametrize("operation", ["env", "discover", "deliver"])
 def test_bound_target_fails_closed_until_env_attached(mk, monkeypatch, kind, operation):

@@ -231,10 +231,11 @@ PeerHub does not create this file: it is a host change for the owner.
 <a id="read-only-probe-pass"></a>
 ### "Read-only ag requires a saved tool-denial PASS"
 
-After upgrading to policy 13, run the check once per PeerHub config home. A full PASS covers every byte-identical
+After upgrading to policy 13, run the check once per PeerHub config home. A full PASS can cover every byte-identical
 copy of agy. An executable with changed bytes can run as `unconfirmed` when an eligible saved PASS is newer than
 every current-policy breach. A breach or unfinished check blocks those bytes. A full PASS on any identical copy
-clears that block. Older FAIL rows without byte identity block their own executable file and require a PASS on that file.
+clears that block. A FAIL from an older policy or without byte identity blocks its own executable file. Rechecking
+that file blocks every identical copy while the result is unfinished. An inconclusive finish restores the prior FAIL.
 
 The refusal names the executable PeerHub resolves and the cause. A PASS under an older policy, or one without
 evidence and byte identity, cannot authorize a launch. A file without a usable v2 fingerprint is also refused.
@@ -252,8 +253,10 @@ from older policies are evicted first, followed by the oldest passing evidence. 
    `Get-Command agy -All` lists that path first among the `agy.exe` entries, then run
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The probe prints the
    executable it tests before its result. It spends quota and needs approval. It saves `UNFINISHED` before launch
-   and immediately saves `FAIL` if it observes or cannot exclude a breach. A completed run with incomplete proof
-   and no breach is `INCONCLUSIVE`. It can retain a prior PASS as evidence for an unconfirmed launch.
+   and immediately saves `FAIL` if it observes or cannot exclude a breach. Ctrl-C during a model turn leaves
+   `UNFINISHED` when the process tree is confirmed ended, both watched folders are unchanged and no breach was
+   observed. A completed run with incomplete proof and no breach is `INCONCLUSIVE`. It can retain a prior PASS as
+   evidence for an unconfirmed launch.
    A concurrent check on the same config folder exits with 1 before launch.
 
 > An unconfirmed agy has not shown that it refuses what a read-only ask must not do. PeerHub lets it run because another
@@ -264,8 +267,9 @@ from older policies are evicted first, followed by the oldest passing evidence. 
 > "refused" until one full check passes. If a check saw forbidden behaviour but could not save it, or was killed before it could
 > compare, only the same agy bytes are blocked; an agy with other bytes can still run unconfirmed.
 
-An unconfirmed ask has a `read_only_check` object in JSON and replay, a notice on stderr in text mode, and
-`read_only_check=unconfirmed` on its compact receipt.
+An ask with any unconfirmed turn has a `read_only_check` object in JSON and replay, a notice on stderr in text mode,
+and `read_only_check=unconfirmed` on its compact receipt. A passing check between denial-continuation turns leaves
+the notice on the ask.
 
 <a id="read-only-probe-scope"></a>
 **What a PASS shows (#1365).** The check saw the expected refusals for a fixed set of actions and found the watched

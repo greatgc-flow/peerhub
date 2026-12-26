@@ -398,7 +398,8 @@ class ProviderSpec:
 
     @property
     def has_read_only_gate(self) -> bool:
-        return type(self).read_only_check is not ProviderSpec.read_only_check
+        return (type(self).read_only_check is not ProviderSpec.read_only_check
+                or type(self).require_read_only_launch is not ProviderSpec.require_read_only_launch)
 
     def read_only_check(self, base: list[str] | None, env: Mapping[str, str],
                         results: Mapping[str, object]) -> ReadOnlyCheck | None:

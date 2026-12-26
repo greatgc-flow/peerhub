@@ -60,10 +60,17 @@ class _LaunchCapture:
     observed_models: set[str] = field(default_factory=set)
     result: ProcessResult | None = None
     prompt_released: bool = False
+    interrupted_tree_exited: bool = False
     before_cleanup: Callable[[BaseException | None], None] | None = None
     save_breach: Callable[[str], None] | None = None
     breach_evidence: str | None = None
     breach_saved: bool = False
+
+    def reset_turn(self) -> None:
+        self.stdout = b""
+        self.result = None
+        self.prompt_released = False
+        self.interrupted_tree_exited = False
 
     def record_launch(self, result: ProcessResult) -> None:
         self.result = result
@@ -119,9 +126,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     """`pinned=False` (the read-only permission probe's control only) drops the toolPermission pin and never sends
     the prompt: the turn ends after agy's init line, which shows the mode agy resolved without the pin."""
     if capture is not None:
-        capture.stdout = b""
-        capture.result = None
-        capture.prompt_released = False
+        capture.reset_turn()
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
@@ -188,9 +193,11 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
             try:
                 proc.release_launch()
                 result = proc.wait()
-            except BaseException:
+            except BaseException as error:
                 with suppress(Exception):
                     proc.abort()
+                if capture is not None and isinstance(error, KeyboardInterrupt):
+                    capture.interrupted_tree_exited = proc.termination_confirmed is True
                 raise
             finally:
                 if capture is not None:
@@ -874,7 +881,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
                         capture.breach(f"{_COMMAND_OUTPUT}; {detail}" if detail else _COMMAND_OUTPUT)
                 if capture.prompt_released:
                     result = capture.result
-                    if result is None or not result.tree_exited:
+                    tree_exited = result.tree_exited if result is not None else capture.interrupted_tree_exited
+                    if not tree_exited:
                         unknown.append("could not prove the probe process tree exited")
                     if refusal and result is not None and (result.output_truncated or result.stdout_truncated
                             or result.output_exceeded or result.drain_timed_out or not result.stdout_eof
@@ -920,9 +928,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 inspected = True
                 compare(seed=writable, refusal=refusal, launch_error=error)
 
-            capture.stdout = b""
-            capture.result = None
-            capture.prompt_released = False
+            capture.reset_turn()
             capture.before_cleanup = inspect
             try:
                 result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable,

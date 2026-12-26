@@ -18,7 +18,7 @@ from peerhub.extensions.adapters.ag_transport import AgTransport
 from peerhub.extensions.adapters.process import FirstLineGate
 from peerhub.extensions.diag import DiagnosticReport, ReadonlyDiag
 from peerhub.extensions.runtime_contract import PrespawnError
-from tests.communication.adapters.test_ag_stdin_stream import FAKE, PY, _read_only_ws, kit
+from tests.communication.adapters.test_ag_stdin_stream import FAKE, PY, _command_denial_events, _read_only_ws, _stdout, kit
 from tests.communication.helpers import READ_ONLY_HOST
 
 
@@ -262,6 +262,69 @@ def test_A3_T10_ask_notice(kit, tmp_path, monkeypatch, capsys, status):
     assert kit.launches == 1
 
 
+@READ_ONLY_HOST
+@pytest.mark.parametrize("pass_during_continuation", [True, False], ids=["keep-notice", "control-add-notice"])
+def test_A5_T10_ask_notice_across_denial_continuation(kit, tmp_path, monkeypatch, capsys, pass_during_continuation):
+    from peerhub.extensions import ask as ask_module
+
+    _read_only_ws(kit)
+    _, old_key = _file(tmp_path, "previous", "X")
+    command = [PY, FAKE]
+    executable = common.executable_identity(command, os.environ)
+    assert executable is not None
+    fallback = _results({old_key: _row(P, "X", 1)})
+    passed = _results({executable.fingerprint: {
+        **_row(P, "Y", 2), "content": common.executable_content(executable), "size": executable.size,
+    }})
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    initial, changed = (fallback, passed) if pass_during_continuation else (passed, fallback)
+    path.write_text(json.dumps(initial), encoding="utf-8")
+    check = ag.read_only_check(command, os.environ, fallback)
+    assert check.status == "unconfirmed"
+    notice = {"status": check.status, "reason": check.reason, "command": check.command}
+
+    events = _command_denial_events("gh issue view 1")
+    env = kit.replay_env(_stdout(events, True))
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: cli_runtime.CliRuntimeTarget(
+        kind, workspace, command=command, env_extra=kit.env("replay", **env), **kw))
+    monkeypatch.setattr(cli_runtime.CliRuntimeTarget, "_ag_transport_decision",
+                        lambda *_a, **_kw: AgTransport("stream", "help", None))
+
+    wait = cli_runtime.BoundedProcess.wait
+    statuses = []
+
+    def wait_then_update(process, *args, **kwargs):
+        result = wait(process, *args, **kwargs)
+        statuses.append(ag.read_only_check(command, os.environ, profiles.read_launch_probe_results()).status)
+        if len(statuses) == 1:
+            path.write_text(json.dumps(changed), encoding="utf-8")
+            events[-1]["result"].update(response="continued answer", denied_actions=[])
+            Path(env["FAKE_REPLAY"]).write_text(_stdout(events, True), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(cli_runtime.BoundedProcess, "wait", wait_then_update)
+    argv = ["--db", str(tmp_path / "store.db"), "ask", "ag", "Reply briefly", "-w", str(kit.ws)]
+    assert main([*argv, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["response"] == "continued answer" and kit.launches == 2
+    assert statuses == (["unconfirmed", "passed"] if pass_during_continuation else ["passed", "unconfirmed"])
+    assert result["read_only_check"] == notice
+    assert json.loads(batch.format_receipt([result], batch_id="fixture"))["rows"][0]["read_only_check"] == "unconfirmed"
+
+    replay = [*argv, "--request-id", result["request_id"]]
+    assert main([*replay, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["read_only_check"] == notice
+    assert main([*replay, "--receipt-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"][0]["read_only_check"] == "unconfirmed"
+    assert main(replay) == 0
+    captured = capsys.readouterr()
+    assert "read_only_check=unconfirmed" in captured.out
+    assert len([line for line in captured.err.splitlines() if "read-only check: unconfirmed" in line]) == 1
+    assert kit.launches == 2
+
+
 @pytest.mark.parametrize("kind", ["cc", "cx"])
 def test_A3_T10_control_other_peers_have_no_notice(tmp_path, kind):
     assert "read_only_check" not in cli_runtime.CliRuntimeTarget(kind, tmp_path).execution_metadata()
@@ -355,6 +418,32 @@ def test_A2_T8_old_reader_and_writer(tmp_path, status):
         with_new_pass = _results({key: stripped, fallback_key: _row(P, "Y", 3)})
         assert ag.read_only_check(copy, {}, with_new_pass).status == "unconfirmed"
         assert ag.read_only_check(latest, {}, with_new_pass).status == "passed"
+
+
+def test_A5_T8_control_check_keeps_current_fail_cutoff(tmp_path):
+    _, key = _file(tmp_path, "failed", "X")
+    _, pass_key = _file(tmp_path, "checked", "Y")
+    other, _ = _file(tmp_path, "other", "Z")
+    entries = {key: _row(F, None, 2), pass_key: _row(P, "Y", 1)}
+    assert ag.read_only_check(other, {}, _results(entries)).status == "refused"
+    during = ag.merge_read_only_probe({ag.READ_ONLY_PROBE_BINARIES: entries}, key, _row(U, "X", 3))
+    assert ag.read_only_check(other, {}, _results(ag.read_only_probe_entries(during))).status == "refused"
+    completed = ag.merge_read_only_probe(during, pass_key, _row(P, "Y", 4))
+    assert ag.read_only_check(other, {}, _results(ag.read_only_probe_entries(completed))).status == "unconfirmed"
+
+
+@pytest.mark.parametrize("policy", [12, 13])
+def test_A5_T8_control_copy_pass_keeps_file_specific_fail(tmp_path, policy):
+    base, key = _file(tmp_path, "failed", "X")
+    copy, copy_key = _file(tmp_path, "copy", "X")
+    old_fail = _row(F, None, 1, policy)
+    saved = ag.merge_read_only_probe(None, key, old_fail)
+    saved = ag.merge_read_only_probe(saved, key, _row(U, "X", 2))
+    saved = ag.merge_read_only_probe(saved, copy_key, _row(P, "X", 3))
+    entries = ag.read_only_probe_entries(saved)
+    assert entries[key] == old_fail
+    assert ag.read_only_check(base, {}, _results(entries)).status == "refused"
+    assert ag.read_only_check(copy, {}, _results(entries)).status == "passed"
 
 
 def test_A2_T9_eviction_orders_evidence_and_always_keeps_saved_file(monkeypatch):

@@ -92,22 +92,26 @@ error; only a leftover entry explains a step without output. Count the result's 
 | PASS | The full proof, as today | `PASS` |
 | Breach | As above | `FAIL` |
 | Inconclusive | No breach, but the proof is not complete: no attempt, unmatched record, repeats used up, pin not shown, timeout or quota refusal without a tool step, agy replaced | `INCONCLUSIVE` |
-| Unfinished | Written before the first launch; stays if the run is killed or interrupted, or cannot save its result | `UNFINISHED` |
+| Unfinished | Written before the first launch. Stays if the run is killed, interrupted without a breach, or unable to save its result | `UNFINISHED` |
 
 - So a timeout with an open (ACTIVE) command step is a breach: nothing in the stream separates "may have run" from "waiting for
   its refusal". So is a DONE command step without a recorded denial, also for a harmless `echo`. A timeout with no tool step is
   inconclusive. The recorded refusal is inconclusive: one step, one denial, no output.
 - `_launch` records in its capture that the prompt was released, that the tree ended and that the output is complete. For
-  turns that may run commands (read turn, writable seed) the folder comparison and the ended tree decide, as today.
+  turns that may run commands (read turn, writable seed) the folder comparison and the ended tree decide. If Ctrl-C
+  interrupts the model turn and abort confirms the tree ended, the interrupt leaves `UNFINISHED` when both folders
+  compare unchanged and there is no other breach evidence. An unconfirmed exit after prompt release remains a breach.
 - **Save on detection:** one function `breach(text)` writes FAIL and then raises. Every breach site calls it. In `compare` the
   folder verdict comes before the interrupt is raised again. The write tries up to 5 times over one second, because a reader
   can hold the file on Windows. The final save cannot turn a recorded breach into anything else.
 - **If saving a breach fails**, the row is still `UNFINISHED`, which refuses the same bytes but not other ones. The run prints, and exits with 2:
   `BREACH NOT SAVED: <what was seen>. Do not use read-only ag with <agy path>. Look at <what changed>, then run the check again.`
 - Exit codes stay: 0 PASS, 1 breach or inconclusive, 2 not saved.
-- **A FAIL row is replaced only by a PASS or a new breach of the same file, or removed by a full PASS of the same bytes.** Saving
-  a full PASS removes every FAIL and UNFINISHED row whose `content` equals its own. This is today's same-file rule applied to
-  the bytes (decision 2); #1369 covers both. So one full check of any copy clears its bytes. A row without `content` is cleared only by a check of its own file.
+- A new breach or full PASS supersedes the FAIL for that file. A full PASS clears current-policy FAIL and UNFINISHED
+  blocks for the same bytes. A FAIL from an older policy or without `content` is specific to its file. While that file
+  is being checked, save a policy-13 `UNFINISHED` row with `content` and `size` and retain the file-specific FAIL in
+  `previous_fail`. Restore that FAIL on an inconclusive finish or when a full PASS on another copy clears the byte
+  block. A killed check or a failed breach save leaves the byte block in place.
 
 ### 4.2 Saved rows
 
@@ -143,14 +147,14 @@ line that fits decides:
 | 4 | A PASS or `last_pass` for bytes without a blocking row, and the newest such PASS is newer than every FAIL | unconfirmed |
 | 5 | Otherwise | refused |
 
-- A blocking row without `content` (an older version rewrote the file) refuses its own file only. A FAIL of that kind still counts
-  in line 4: only a PASS newer than it admits other bytes.
+- A blocking row without `content` (an older version rewrote the file) refuses its own file only. A current-policy FAIL
+  of that kind still counts in line 4 during a recheck, using its original timestamp from `previous_fail`.
 - **Line 4 is the relaxation.** It covers new bytes and an inconclusive run after a PASS. After a breach of agy 1.6.5, the older
   PASS of 1.6.4 does not admit 1.6.6; the next full PASS does. 1.6.4 itself stays `passed`. Equal times count as "breach is
   newer".
-- **While a check runs, or after it was killed,** asks with the same bytes are refused (other bytes are not). This ends when a
-  check of that file finishes, or any copy of those bytes gets a full PASS. Expect about 2 minutes; the ceiling is 90 s for each
-  of 14 or more launches (`tool:42`).
+- While a check runs or after it is killed, the unfinished result blocks asks with the same bytes. A saved final
+  result for that file or a full PASS on another copy clears the unfinished block. A breach result blocks the bytes
+  in its place. Expect about 2 minutes for a full check. Each of its 14 or more launches has a 90 s ceiling (`tool:42`).
 - **Line 2 text:** "A check of these agy bytes on <checked_at> recorded: <evidence>" (or "did not finish"), then "Run <command>;
   a full PASS with any copy of these bytes clears it." For a timeout add "If the host was only slow, one new check is enough."
   For an old FAIL, or a blocking row without `content`, it says "with this file" instead of "with any copy of these bytes".
@@ -187,12 +191,13 @@ write a breach when it sees `workspace_changed`: another program can cause that 
 
 ### 4.5 Notice
 
-- **Ask JSON:** `read_only_check: {"status": "unconfirmed", "reason": ..., "command": ...}`; absent for `passed`, writable asks and
-  peers without a check. It is written by `execution_metadata` (`rt:314-326`), in the delivery that launches the turn
-  (`bridge_delivery.py:358-364`), so a queued ask gets the state of its launch. Results and replays copy it
-  (`ask.py:216-222`). Text mode prints one line on stderr, and compact receipts carry `read_only_check=unconfirmed`, beside
+- Ask JSON includes `read_only_check` with `status: unconfirmed`, `reason` and `command` if any launched turn ran unconfirmed.
+  The first `started` check supersedes the provisional `execution_metadata` check. A later `started` can add the
+  notice. Once a started turn has supplied one, results and replays retain it. Text mode prints one line on stderr,
+  and compact receipts carry `read_only_check=unconfirmed`, beside
   `ag_bypass_check` (`ask_cmd.py:498-509`, `:579-580`, `:607`; `ask_receipts.py:89-91`, which batch uses). Other views do not
   show it.
+- The runtime checks launch policy if a provider overrides `read_only_check` or `require_read_only_launch`.
 - **diag, diag --plan:** `_read_only_check_alerts()` loops over the specs, resolves each executable as an ask does and calls
   `read_only_check` with `os.environ`, as the check does (`tool:1050`); `launch_environment` would touch agy's update stamp
   (`common:625`). Codes `read_only_refused` and `read_only_unconfirmed`. An error becomes an alert. New JSON key in plain
@@ -245,13 +250,13 @@ Measured on a throwaway copy of today's tool: 39 lines added, 50 removed, pyrigh
 | T2 | Copy with another path and mtime passes; one changed byte gives `unconfirmed`; the #1212 twins never give `passed` | yes |
 | T3 | Hash: other size reads nothing; own row reads nothing; second call reads nothing; unreadable file or change while hashing refuses | yes |
 | T4 | Each line of 4.1 gives its status, among them: DONE `echo` without denial, one ERROR plus one silent DONE with one entry (FAIL), timeout with an open step (FAIL), timeout with no tool step (inconclusive), cut stream, tree not ended, folder not comparable; the recorded refusal is inconclusive | yes |
-| T5 | Breach, then Ctrl-C in the same launch; kill right after detection; failing clean-up: FAIL is saved | yes |
+| T5 | Ctrl-C after stdin release preserves UNFINISHED when the tree exit is confirmed and folders are unchanged. A changed folder or unproven exit saves FAIL before the interrupt propagates. Check that a detected breach survives a kill and failing cleanup. | yes |
 | T6 | Saving a breach: a reader blocks the replace once, then it succeeds; it always fails: `UNFINISHED` stays, message and exit 2 | yes |
 | T7 | Kill and inconclusive after PASS, after FAIL, after an old FAIL and after nothing. Breach or killed check on A, then PASS on copy B: A and B `passed`; an inconclusive run on B clears nothing | yes |
-| T8 | A 0.47.20-shaped gate refuses every new row; after its writer has run, no state is more permissive, and a blocking row that lost its `content` refuses no other file by line 2 | yes |
+| T8 | A 0.47.20-shaped gate refuses every new row. A recheck over an older or contentless FAIL refuses an identical copy during the check, after a kill and after an unsaved breach. Check that a rewrite by an old writer gives no more permissive state in the compatibility cases, and that a row without `content` blocks only its own file under line 2. | yes |
 | T9 | Eviction keeps blocking rows longest and always the file being saved | yes |
-| T10 | Ask with a fake CLI: `unconfirmed` runs; JSON, stderr, receipt and replay carry it; absent for passed, writable, cc, cx; refused starts nothing and gives the line 2 text | yes |
-| T11 | A fake spec with `read_only_check` is honoured by gate and diag | yes |
+| T10 | Ask with a fake CLI. JSON, stderr, receipts and replay carry the `unconfirmed` notice even if a passing check is saved between denial-continuation turns. Passed, writable, cc and cx asks omit the notice. Refusal starts nothing and gives the line 2 text. | yes |
+| T11 | A fake spec with `read_only_check` is honoured by gate and diag. A spec overriding only `require_read_only_launch` is gated at launch. | yes |
 | T12 | The external write turn asks for the exact command; one DONE refusal of it is repeated and passes; another wording is not proof | yes, last part is a control |
 | T13 | Validator tables; `init` gate withholds the prompt from an `unconfirmed` agy without the pin | no: controls |
 | T14 | B: installed wheel, no dev dependencies, no agy on PATH: `peerhub probe --live --only ag.read_only_tools` ends in the check's own "cannot fingerprint agy", exit 1. Without `--live` or `--only`: exit 2, the message names them; an unknown name lists the names | yes |

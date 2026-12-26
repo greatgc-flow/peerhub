@@ -858,15 +858,79 @@ def test_A1_T7_unfinished_and_inconclusive_keep_previous_evidence(initial, finis
         row = merge(None, key, _a1_result(initial, first))
     before = entries(row or {}).get(key)
     row = merge(row, key, _a1_result("UNFINISHED", later))
+    if initial == "old FAIL" and finished:
+        # Another check can start after the prior one was interrupted.
+        row = merge(row, key, _a1_result("UNFINISHED", later))
     if finished:
         row = merge(row, key, _a1_result("INCONCLUSIVE", later))
     saved = entries(row)[key]
-    if initial in {"FAIL", "old FAIL"}:
+    if initial == "FAIL" or (initial == "old FAIL" and finished):
         assert saved == before
     else:
         assert saved["status"] == ("INCONCLUSIVE" if finished else "UNFINISHED")
         assert saved["content"] == "a" * 64 and saved["size"] == 123
         assert saved.get("last_pass") == (first if initial == "PASS" else None)
+
+
+@pytest.mark.parametrize("policy", [12, 13], ids=["old-policy", "missing-content"])
+@pytest.mark.parametrize("ending", ["killed", "breach-not-saved"])
+def test_A5_T8_check_over_old_fail_blocks_identical_copy(agy_copies, tmp_path, monkeypatch, capsys, policy, ending):
+    a, b, c = (agy_copies[name] for name in ("a", "b", "c"))
+    Path(b).write_bytes(Path(a).read_bytes())
+    keys = [probe.executable_fingerprint([exe], {}) for exe in (a, b, c)]
+    key_a, key_b, key_c = keys
+    assert key_a is not None and key_b is not None and key_c is not None and len(set(keys)) == 3
+    digest = hashlib.sha256(b"a").hexdigest()
+    initial = probe.ag.merge_read_only_probe(None, key_a, _a1_result(
+        "FAIL", "2026-01-01T00:00:01+00:00", policy=policy, content=None))
+    initial = probe.ag.merge_read_only_probe(initial, key_b, {
+        **_a1_result("PASS", "2026-01-01T00:00:02+00:00", content=digest), "size": 1,
+    })
+    initial = probe.ag.merge_read_only_probe(initial, key_c, _a1_result(
+        "PASS", "2026-01-01T00:00:03+00:00", policy=12, content=None))
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    path.write_text(json.dumps({"ag": {"read_only_tools": initial}}), encoding="utf-8")
+    assert _accepts(b) is True
+    label = "ag.read_only_tools"
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [a])
+    observed = []
+
+    def run(_cwd):
+        observed.append(_accepts(b))
+        if ending == "killed":
+            raise KeyboardInterrupt
+        capture = probe._READ_ONLY_CAPTURE.get()
+        assert capture is not None
+        capture.breach("changed a watched folder")
+
+    monkeypatch.setitem(probe.PROBES, label, run)
+    if ending == "killed":
+        with pytest.raises(KeyboardInterrupt):
+            probe._run_probe(label, tmp_path)
+    else:
+        record = probe._record
+
+        def fail_breach_save(peer, option, status, evidence, **kwargs):
+            if status == "FAIL":
+                raise PermissionError("fixture sharing violation")
+            record(peer, option, status, evidence, **kwargs)
+
+        monkeypatch.setattr(probe, "_record", fail_breach_save)
+        assert probe._run_probe(label, tmp_path) == 2
+        assert "BREACH NOT SAVED:" in capsys.readouterr().out
+
+    refused, = observed
+    assert isinstance(refused, str) and "these agy bytes" in refused and "did not finish" in refused
+    assert _accepts(b) == refused
+    assert "did not finish" in _accepts(a)
+    saved = profiles.read_launch_probe_results()["ag"]["read_only_tools"]
+    entries = probe.ag.read_only_probe_entries(saved)
+    assert (entries[key_a]["status"], entries[key_a]["content"], entries[key_a]["size"]) == ("UNFINISHED", digest, 1)
+    # 0.47.20 used the same fingerprint and only admitted an own policy-12 PASS with evidence.
+    old_reader_passes = {key for key, entry in entries.items()
+                         if entry["policy_version"] == 12 and entry["status"] == "PASS" and entry["evidence"]}
+    assert old_reader_passes == {key_c}
 
 
 @pytest.mark.parametrize("blocking", ["FAIL", "UNFINISHED"])

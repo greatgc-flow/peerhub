@@ -213,15 +213,19 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "denied_outside_roots", "test_scratch") if key in stored})
     if status == "failed_not_started":
         _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
+    started = False
     for evidence_kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('started','terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         if evidence_kind == "started":
             if "read_only_check" in data:
-                result.pop("read_only_check", None)
-                if data["read_only_check"] is not None:
-                    result["read_only_check"] = data["read_only_check"]
+                if not started:
+                    result.pop("read_only_check", None)  # Replace the provisional execution metadata.
+                if (notice := data["read_only_check"]) is not None:
+                    result.setdefault("read_only_check", notice)
+            started = True
             continue
-        if evidence_kind == "execution_metadata" and delivery["certainty"] != NOT_STARTED and "read_only_check" in data:
+        if (evidence_kind == "execution_metadata" and not started and delivery["certainty"] != NOT_STARTED
+                and "read_only_check" in data):
             result["read_only_check"] = data["read_only_check"]
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options",

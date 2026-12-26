@@ -610,15 +610,23 @@ def _probe_retention(entry: Mapping[str, object]) -> tuple[int, datetime]:
     return 0, checked
 
 
+def _read_probe_entry(value: Mapping[str, object]) -> dict[str, Any]:
+    entry = {field: value[field] for field in _PROBE_FIELDS if field in value}
+    previous = _mapping(value.get("previous_fail"))
+    if entry.get("status") == "UNFINISHED" and previous is not None and previous.get("status") == "FAIL":
+        entry["previous_fail"] = {field: previous[field] for field in _PROBE_FIELDS if field in previous}
+    return entry
+
+
 def read_only_probe_entries(row: Mapping[str, object]) -> dict[str, dict[str, Any]]:
     """Each saved `ag.read_only_tools` result by executable fingerprint; the per-executable map wins over the legacy row."""
     entries: dict[str, dict[str, Any]] = {}
     for key, value in (_mapping(row.get(READ_ONLY_PROBE_BINARIES)) or {}).items():
-        if key and isinstance(value, dict):
-            entries[key] = {field: value[field] for field in _PROBE_FIELDS if field in value}
+        if key and (entry := _mapping(value)) is not None:
+            entries[key] = _read_probe_entry(entry)
     binary = row.get("binary")
     if isinstance(binary, str) and binary and binary not in entries:
-        entries[binary] = {field: row[field] for field in _PROBE_FIELDS if field in row}
+        entries[binary] = _read_probe_entry(row)
     return entries
 
 
@@ -629,11 +637,23 @@ def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result:
     saved = {field: result[field] for field in _PROBE_FIELDS if field in result and field != "last_pass"}
     content = _probe_content(saved)
     status = saved.get("status")
+    previous_fail = previous if previous.get("status") == "FAIL" else previous.get("previous_fail")
     if _probe_pass(saved):
-        entries = {key: entry for key, entry in entries.items()
-                   if entry.get("content") != content or entry.get("status") not in ("FAIL", "UNFINISHED")}
-    elif previous.get("status") == "FAIL" and status != "FAIL":
-        saved = previous
+        for key, entry in list(entries.items()):
+            if _current_probe(entry) and entry.get("content") == content and entry.get("status") in ("FAIL", "UNFINISHED"):
+                # A PASS on a copy clears the byte block. A file-specific FAIL still needs its own check.
+                if (file_fail := entry.get("previous_fail")) is not None:
+                    entries[key] = file_fail
+                else:
+                    del entries[key]
+    elif previous_fail is not None and status != "FAIL":
+        if status == "INCONCLUSIVE":
+            saved = previous_fail
+        elif (status == "UNFINISHED" and content is not None and _current_probe(saved)
+              and (not _current_probe(previous_fail) or _probe_content(previous_fail) is None)):
+            saved["previous_fail"] = previous_fail
+        else:
+            saved = previous
     elif (status in ("INCONCLUSIVE", "UNFINISHED") and content is not None
           and previous.get("content") == content
           and _current_probe(previous) and _current_probe(saved)):
@@ -737,8 +757,12 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
     blocked_bytes = {_probe_content(entry) for entry in blocked}
     newest = max((when for entry in current if _probe_content(entry) not in blocked_bytes
                   and (when := _passing_time(entry)) is not None), default=None)
+    failures = [entry for entry in blocked if entry.get("status") == "FAIL"]
+    # A current-policy FAIL without content still limits fallback for other bytes during a recheck.
+    failures.extend(prior for entry in blocked
+                    if (prior := entry.get("previous_fail")) is not None and _current_probe(prior))
     if newest is not None and all((when := _probe_time(entry.get("checked_at"))) is not None and newest > when
-                                  for entry in blocked if entry.get("status") == "FAIL"):
+                                  for entry in failures):
         reason = "These agy bytes have no current PASS. A saved PASS supports an unconfirmed launch."
         if sys.platform != "win32":
             return common.ReadOnlyCheck("unconfirmed", reason + " The tool-denial check runs on Windows only.")
