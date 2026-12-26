@@ -1115,7 +1115,7 @@ def test_cli_capture_matches_older_checkout_without_shared_tools(monkeypatch):
     older = release_cli_capture.capture_checkout(checkout)
     assert release_receipt.canonical_json(current) == release_receipt.canonical_json(older)
     # Fixture v3's digest pins the embedded script, including its monitor system samples.
-    assert release_cli_capture.FIXTURE_DIGEST == "1145cec0fae303923648e0ba6ec8ff4da022f7bd74fae2f18d665c6794a13041"
+    assert release_cli_capture.FIXTURE_DIGEST == "32dd4d2637faaf1bee432a0fb174aa47c17309487285405ec79a9e1a748b5647"
 
 
 def test_cli_capture_is_host_independent(monkeypatch, tmp_path):
